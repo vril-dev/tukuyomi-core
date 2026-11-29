@@ -24,7 +24,9 @@
 //! one of its file, or a role, salt, hash, seed or recovery hash that is not understood is not read: the keys of a
 //! later version are not dropped by an earlier one.
 //!
-//! The routes with which an owner manages users are in `manage`.
+//! The login with its limits, the session or the API token of a request and the change of a password are in `auth`,
+//! the routes of the account of the user in `account`, the rules for names and passwords, the hash and the random bytes
+//! in `password`, and the routes with which an owner manages users in `manage`.
 //!
 //! `bootstrap` is the command `admin bootstrap <config> <name>`: it reads the password as one line of the standard
 //! input (a line feed, or a carriage return and a line feed, ends it; it is not shown anywhere), and makes the first
@@ -57,19 +59,22 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
-use super::Exit;
-use super::audit::{AuditLog, Event, Outcome};
-use super::auth::totp::{RECOVERY_CODES, SEED_LEN, Seed, Totp};
-use super::file_store::AUDIT_DIR;
-use super::password::{
+use self::auth::totp::{RECOVERY_CODES, SEED_LEN, Seed, Totp};
+use self::password::{
     Hash, ITERATIONS, PASSWORD_MAX, Secret, hex, unhex, valid_name, valid_password,
 };
+use super::Exit;
+use super::audit::{AuditLog, Event, Outcome};
+use super::file_store::AUDIT_DIR;
 use super::store::{self, AdminError, AdminStore};
 use crate::config::{self, AdminStoreConfig};
 use crate::log::Log;
 use crate::run::host;
 
+pub mod account;
+pub mod auth;
 pub mod manage;
+pub mod password;
 
 /// What a user may do: a role may use every route that a lower role may use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

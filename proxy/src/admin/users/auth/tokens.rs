@@ -40,8 +40,8 @@ use zeroize::Zeroize;
 use super::{Auth, Authed, Cx, Refusal, Who};
 use crate::acme::base64;
 use crate::admin::audit::Outcome;
-use crate::admin::password::{Secret, hex, random, unhex, valid_name as valid_user};
 use crate::admin::store::{AdminError, EXISTS};
+use crate::admin::users::password::{Secret, hex, random, unhex, valid_name as valid_user};
 use crate::admin::users::{Role, now_ms};
 use crate::rules::bundle::sha256;
 

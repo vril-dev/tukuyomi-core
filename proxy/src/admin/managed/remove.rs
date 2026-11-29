@@ -32,8 +32,8 @@ use super::history::rollback_target;
 use super::job::Caller;
 use super::routes::{Managed, VERSION, conflict, failed, name_of, not_found, unmanaged};
 use crate::admin::audit::Outcome;
-use crate::admin::auth::{Cx, Who};
 use crate::admin::server::Answer;
+use crate::admin::users::auth::{Cx, Who};
 use crate::managed::{Store, remove};
 use crate::rules::bundle::hex;
 

@@ -5,17 +5,18 @@
 //! own, and stops and starts without the proxy noticing.
 //!
 //! The parts, one file each: `server` (the listener, the table of routes and the checks that come before a route
-//! runs, and the start and stop of the process), `auth` (the login with its limits, the session or the API token of a
-//! request, the change of a password; its parts `auth::totp`, the second factor, `auth::tokens`, the API tokens, and
-//! `auth::session`, the sessions in memory), `account` (the routes of the account: the login and its second step, the
-//! session, the password, the second factor and the user's own tokens), `password` (the rules for names and passwords,
-//! the hash, the random bytes), `users` (the user and the role, and the first user; `users::manage` has the routes with
-//! which an owner manages users and everybody's tokens), `store` and `file_store` (where the users, the tokens, the
-//! history of the switches and the history of the changes of the managed configuration are kept: the trait and the
-//! directory of files), `audit` (the audit log), `waf` (the routes of the rules: the generations, their import, the
-//! switch of the proxy and the way back, the history and the records; the client of the control socket of the proxy
-//! is `waf::control`), and `managed` (the routes of the managed configuration: its state and its versions, the saving
-//! of a version, the job that puts one in force in the proxy, the way back, and the history).
+//! runs, and the start and stop of the process), `users` (the user and the role, and the first user; its parts are
+//! `users::auth`, the login with its limits, the session or the API token of a request, the change of a password,
+//! with its parts `users::auth::totp`, the second factor, `users::auth::tokens`, the API tokens, and
+//! `users::auth::session`, the sessions in memory; `users::account`, the routes of the account: the login and its
+//! second step, the session, the password, the second factor and the user's own tokens; `users::password`, the rules
+//! for names and passwords, the hash, the random bytes; and `users::manage`, the routes with which an owner manages
+//! users and everybody's tokens), `store` and `file_store` (where the users, the tokens, the history of the switches
+//! and the history of the changes of the managed configuration are kept: the trait and the directory of files),
+//! `audit` (the audit log), `waf` (the routes of the rules: the generations, their import, the switch of the proxy
+//! and the way back, the history and the records; the client of the control socket of the proxy is `waf::control`),
+//! and `managed` (the routes of the managed configuration: its state and its versions, the saving of a version, the
+//! job that puts one in force in the proxy, the way back, and the history).
 //!
 //! The commands: `admin <config>` runs the process and writes its records as JSON, like the proxy. `admin bootstrap
 //! <config> <name>` is a short command that writes texts for a person to read: it reads one line from the standard
@@ -36,7 +37,7 @@
 //!
 //! The routes, each with the least role that may use it (`viewer`, then `operator`, then `owner`), the state of a
 //! session that may use it, and whether a token may:
-//! - `account`: `POST /api/login` (no credential needed), `POST /api/login/mfa`, `POST /api/logout`, `GET
+//! - `users::account`: `POST /api/login` (no credential needed), `POST /api/login/mfa`, `POST /api/logout`, `GET
 //!   /api/session`, `PUT /api/account/password`, `POST /api/account/mfa/setup`, `POST /api/account/mfa/confirm`,
 //!   `DELETE /api/account/mfa`, `GET` and `POST /api/account/tokens`, `DELETE /api/account/tokens/<id>` (viewer, session
 //!   only);
@@ -57,12 +58,9 @@
 //! Sessions are kept in memory only: when the process starts again, everybody logs in again, and the second factor
 //! that was being set up is lost. The tokens are kept in the store and stay.
 
-pub mod account;
 pub mod audit;
-pub mod auth;
 pub mod file_store;
 pub mod managed;
-pub mod password;
 pub mod server;
 pub mod store;
 pub mod users;

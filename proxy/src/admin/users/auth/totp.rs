@@ -36,7 +36,7 @@ use zeroize::Zeroize;
 use super::session::Opened;
 use super::{Auth, Cx, Entered, Next, Refusal, Who};
 use crate::admin::audit::Outcome;
-use crate::admin::password::{Secret, random};
+use crate::admin::users::password::{Secret, random};
 use crate::admin::users::{User, now_ms};
 use crate::rules::bundle::sha256;
 

@@ -1,14 +1,14 @@
 use serde_json::{Value, json};
 
 use super::*;
-use crate::admin::auth::tokens::{self, Token};
-use crate::admin::auth::totp::{self, Seed, Totp};
 use crate::admin::file_store::FileAdminStore;
 use crate::admin::server::COOKIE_NAME;
 use crate::admin::server::tests::{
     JSON_TYPE, PASSWORD, Rig, Session, alter_user, rig, rig_with, session_of,
 };
 use crate::admin::store::AdminStore;
+use crate::admin::users::auth::tokens::{self, Token};
+use crate::admin::users::auth::totp::{self, Seed, Totp};
 use crate::config::Mfa;
 
 const SECRET_SEED: [u8; totp::SEED_LEN] = [7; totp::SEED_LEN];

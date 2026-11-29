@@ -8,8 +8,8 @@ use super::control::Seen;
 use super::history::rollback_target;
 use super::{Caller, GENERATION, Waf, conflict, failed, not_found, refused};
 use crate::admin::audit::Outcome;
-use crate::admin::password::hex;
 use crate::admin::server::Answer;
+use crate::admin::users::password::hex;
 use crate::rules::bundle::Fingerprint;
 use crate::rules::store::{ENGINES, RuleStore, StoreError};
 

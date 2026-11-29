@@ -14,8 +14,8 @@ use super::*;
 use crate::admin::audit::Append;
 use crate::admin::file_store::FileAdminStore;
 use crate::admin::file_store::tests::{TestDir, scratch};
-use crate::admin::password::{Hash, hex};
 use crate::admin::users::User;
+use crate::admin::users::password::{Hash, hex};
 use crate::config::{AdminStoreConfig, Mfa};
 use crate::log::{self, Lines, sink::RecordFile};
 use crate::rules::bundle::sha256;
@@ -963,7 +963,7 @@ fn the_routes_of_the_rules_are_in_the_table_with_the_roles_it_gives_them() {
 #[test]
 fn the_routes_of_the_managed_configuration_are_in_the_table_with_their_roles_and_a_token_may_use_them()
  {
-    use crate::admin::auth::tokens::mint;
+    use crate::admin::users::auth::tokens::mint;
     let rig = rig();
     let one = format!("/api/managed/versions/{}", "0123456789abcdef".repeat(4));
     let certificates = format!("/api/managed/certificates/{}", "0123456789abcdef".repeat(4));
@@ -1124,7 +1124,7 @@ fn a_body_over_the_usual_limit_is_read_only_for_a_live_session_of_an_operator() 
 
 #[test]
 fn a_body_over_the_usual_limit_is_read_for_the_token_of_an_operator_and_for_nothing_else() {
-    use crate::admin::auth::tokens::mint;
+    use crate::admin::users::auth::tokens::mint;
     let rig = rig();
     let store = FileAdminStore::open(rig.dir.path()).unwrap();
     let text = |owner: &str, role: Role| {

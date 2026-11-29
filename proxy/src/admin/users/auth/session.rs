@@ -29,7 +29,7 @@ use zeroize::Zeroize;
 
 use super::totp::Seed;
 use crate::acme::base64;
-use crate::admin::password::{hex, random};
+use crate::admin::users::password::{hex, random};
 use crate::rules::bundle::sha256;
 
 /// The bytes of an id and of a CSRF token.

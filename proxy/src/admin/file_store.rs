@@ -1,8 +1,8 @@
 //! The admin store in a directory of the file system.
 //!
 //! The directory holds `users/<name>.json`, one file for each user (see `users`), `tokens/<id>.json`, one for each
-//! API token (see `auth::tokens`), `audit/` for the audit log (see `audit`; it is made here, with the others), and
-//! `lock`, the file that a write holds with `File::try_lock` from the check to the rename, so that two processes
+//! API token (see `users::auth::tokens`), `audit/` for the audit log (see `audit`; it is made here, with the others),
+//! and `lock`, the file that a write holds with `File::try_lock` from the check to the rename, so that two processes
 //! (the admin process and a `bootstrap` or a `reset`) cannot interleave, and `process.lock`, which the admin process
 //! holds with `File::try_lock` for as long as it has the store open (`open_exclusive`), so that a second admin
 //! process does not start on the same store. A write goes to `<name>.json.new` first, which is synced
@@ -31,10 +31,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use super::audit::tail;
-use super::auth::tokens::{self, Token};
 use super::managed::Change;
-use super::password::valid_name;
 use super::store::{AdminError, AdminStore, BUSY, CONFLICT, EXISTS, FULL, IN_USE};
+use super::users::auth::tokens::{self, Token};
+use super::users::password::valid_name;
 use super::users::{Role, User};
 use super::waf::history::Activation;
 use crate::config;

@@ -9,8 +9,8 @@
 //! client of a request, for the limits and the audit log, is found as the proxy finds the client of a request, with
 //! `admin.trusted_proxies` (see `forward::client_ip`).
 //!
-//! The table of routes is in five parts: `ROUTES` here (`GET /api/audit`), `account` (the login, the session, the
-//! password, the second factor and the user's own tokens), `users::manage` (an owner's management of users and
+//! The table of routes is in five parts: `ROUTES` here (`GET /api/audit`), `users::account` (the login, the session,
+//! the password, the second factor and the user's own tokens), `users::manage` (an owner's management of users and
 //! tokens), `waf` (the rules) and `managed` (the managed configuration and the main file). Each route has its method
 //! and path (a `*` stands for one part of the path, and a `*` that ends the path of the rules for the rest of it), the
 //! least role that may use it (none: no credential is needed), the kind of state of a session that may use it
@@ -47,12 +47,11 @@ use http::{Method, StatusCode};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use super::account;
 use super::audit::AuditLog;
-use super::auth::{Auth, Authed, Credential, Cx, Refusal, Who};
 use super::managed::{self, Managed};
 use super::store::AdminStore;
-use super::users::{Role, manage};
+use super::users::auth::{Auth, Authed, Credential, Cx, Refusal, Who};
+use super::users::{Role, account, manage};
 use super::waf::{self, Op, Waf};
 use crate::config::{AdminConfig, Mfa};
 use crate::forward::client_ip::{Cidr, effective, trusts};

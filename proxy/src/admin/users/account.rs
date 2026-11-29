@@ -40,10 +40,10 @@ use serde_json::json;
 use super::auth::totp::Proof;
 use super::auth::{Changed, Cx, Entered, Login, Refusal, Who};
 use super::password::Secret;
-use super::server::{
+use super::{Role, now_ms};
+use crate::admin::server::{
     Answer, App, Gate, Handler, Req, Route, cleared_cookie, json_body, refusal, session_cookie,
 };
-use super::users::{Role, now_ms};
 use crate::log::record::millis;
 
 /// What a route of the account does.
@@ -282,7 +282,7 @@ fn session_answer(who: &Who) -> Answer {
 /// The answer with the new `csrf` and the cookie of the session that replaced the others; a session that could not
 /// be made leaves the person without one.
 fn renewed(
-    opened: Option<&crate::admin::auth::session::Opened>,
+    opened: Option<&crate::admin::users::auth::session::Opened>,
     mut body: serde_json::Value,
 ) -> Answer {
     match opened {
