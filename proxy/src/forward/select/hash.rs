@@ -24,7 +24,8 @@ const MAX_KEY: usize = 1024;
 
 /// The bytes that tell a server of a group from the others, to the hash: the family of its address (4 or 6), the
 /// address in 16 bytes (an IPv4 address in its first 4), the port, and which of the servers at the same address it is.
-type Place = [u8; 1 + 16 + 2 + 4];
+/// The checks of a group take the time of the first check of a server from it as well (see `group::health`).
+pub(in crate::forward) type Place = [u8; 1 + 16 + 2 + 4];
 
 /// The key of a request: the SHA-256 of what the policy of the group takes it from.
 pub(in crate::forward) struct Key([u8; 32]);
@@ -95,7 +96,7 @@ impl Hash {
 }
 
 /// The place of a server at `address`, which is the `nth` of the servers of its group at that address.
-fn place(address: SocketAddr, nth: usize) -> Place {
+pub(in crate::forward) fn place(address: SocketAddr, nth: usize) -> Place {
     let mut place = [0; 1 + 16 + 2 + 4];
     match address.ip() {
         IpAddr::V4(v4) => {

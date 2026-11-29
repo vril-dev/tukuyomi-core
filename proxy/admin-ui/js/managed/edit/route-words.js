@@ -1,7 +1,7 @@
 // The words of how a request is sent on, in Japanese and in English, with the sentences of the API that a check and a
-// saving can give about them: the path of a route as a regular expression and its priority, and how an upstream chooses
-// one of its servers (the method and, for a hash, its key). `i18n.js` puts them in the dictionaries. This file imports
-// nothing.
+// saving can give about them: the path of a route as a regular expression and its priority, how an upstream chooses
+// one of its servers (the method and, for a hash, its key), and how it checks them (its health check). `i18n.js` puts
+// them in the dictionaries. This file imports nothing.
 
 export const ja = {
   'edit.col.regex': '正規表現',
@@ -25,6 +25,24 @@ export const ja = {
   'edit.fault.hash_policy': 'ハッシュのキーを選んでください。',
   'edit.group.hash_key': 'ヘッダーかクッキーの名前',
   'edit.group.hash_key_hint': 'キーにする値を持つヘッダーかクッキーの名前です。ヘッダーの名前として使える文字（英数字といくつかの記号）で、1〜64 文字で入力してください。ただし、ヘッダーの名前には _ を使えません。ヘッダーの名前は大文字と小文字を区別せず、クッキーの名前は区別します。',
+  'edit.health.use': 'ヘルスチェックを行う',
+  'edit.health.use_hint': 'プロキシが、このアップストリームの各サーバーに一定の間隔でリクエストを送り、ヘルスチェックに失敗したサーバーを選ばなくします。無効にしている間も、下の値は下書きに残ります。',
+  'edit.health.path': 'パス',
+  'edit.health.path_hint': '必須です。/ で始まるパスを入力してください。? は使えません。プロキシはボディなしの GET リクエストを送り、リダイレクトには従いません。',
+  'edit.health.host': 'Host ヘッダー',
+  'edit.health.host_hint': '任意です。空欄のときは、TLS で接続するアップストリームでは TLS の名前、TLS を使わないアップストリームではサーバーのアドレス（IP:port）を使います。サーバーが Host ヘッダーでサイトを見分けるときは、名前を入力してください。',
+  'edit.health.interval': '間隔（ミリ秒）',
+  'edit.health.interval_hint': '任意です。1000〜3600000 の整数を入力してください。空欄のときは 5000 です。',
+  'edit.health.timeout': 'タイムアウト（ミリ秒）',
+  'edit.health.timeout_hint': '任意です。1 から間隔の値までの整数を入力してください。空欄のときは 2000 です（間隔が 2000 より短いときは、間隔と同じです）。',
+  'edit.health.fails': '異常とみなす失敗回数',
+  'edit.health.fails_hint': '任意です。1〜100 の整数を入力してください。ヘルスチェックが連続して何回失敗したら、そのサーバーを選ばなくするかです。空欄のときは 1 です。',
+  'edit.health.passes': '正常に戻す成功回数',
+  'edit.health.passes_hint': '任意です。1〜100 の整数を入力してください。ヘルスチェックが連続して何回成功したら、異常のサーバーをまた選ぶようにするかです。大きくすると、失敗と回復を繰り返すサーバーが戻りにくくなります。空欄のときは 1 です。',
+  'edit.health.from': '成功とみなすステータスコード（下限）',
+  'edit.health.from_hint': '任意です。レスポンスのステータスコードが、この値から上限の値まで（両端を含む。100〜599）のときに、ヘルスチェックの成功とみなします。上限と合わせて入力してください。どちらも空欄のときは 200〜399 です。',
+  'edit.health.to': '成功とみなすステータスコード（上限）',
+  'edit.health.to_hint': '任意です。下限と合わせて入力してください。どちらも空欄のときは 200〜399 です。',
 
   'a route has both a path and a path regex': 'ルートに、パスとパスの正規表現を同時に指定することはできません。',
   'a route path regex is not 1 to 255 bytes': 'パスの正規表現は 1〜255 バイトの範囲で入力してください。',
@@ -44,6 +62,15 @@ export const ja = {
   'an upstream hash_policy client_ip has a hash_key': 'ハッシュのキーがクライアントの IP アドレスのときは、名前を設定できません。ヘッダーかクッキーを選ぶか、名前を設定しないでください。',
   'an upstream hash_key is not a name of 1 to 64 token characters': '名前は、ヘッダーの名前として使える文字（英数字といくつかの記号）で、1〜64 文字で入力してください。',
   'an upstream hash_key header name has an underscore': 'ヘッダーの名前には _ を使えません。名前に _ を含むヘッダーは、プロキシが捨てるためです。_ を使わない名前にするか、クッキーを選んでください。',
+  'an upstream health has no path': 'ヘルスチェックでリクエストするパスを入力してください。',
+  'an upstream health path is malformed': 'ヘルスチェックのパスの形式が正しくありません。/ で始まり、? を含まないことを確認してください。',
+  'an upstream health host is malformed': 'ヘルスチェックの Host ヘッダーの形式が正しくありません。',
+  'an upstream health interval_ms is out of range': 'ヘルスチェックの間隔は、1000〜3600000 ミリ秒の範囲で入力してください。',
+  'an upstream health timeout_ms is out of range': 'ヘルスチェックのタイムアウトが範囲外です。1 ミリ秒から間隔の値までの範囲で入力してください。',
+  'an upstream health timeout_ms is above its interval_ms': 'ヘルスチェックのタイムアウトは、間隔より長くできません。タイムアウトを短くするか、間隔を長くしてください。',
+  'an upstream health fails is out of range': '異常とみなす失敗回数は、1〜100 の範囲で入力してください。',
+  'an upstream health passes is out of range': '正常に戻す成功回数は、1〜100 の範囲で入力してください。',
+  'an upstream health status is not a range of 100 to 599': '成功とみなすステータスコードは、100〜599 の範囲で、下限が上限以下になるように入力してください。',
 };
 
 export const en = {
@@ -68,6 +95,24 @@ export const en = {
   'edit.fault.hash_policy': 'Choose a hash key.',
   'edit.group.hash_key': 'Header or cookie name',
   'edit.group.hash_key_hint': 'The name of the header or the cookie that holds the key. Use 1 to 64 characters that a header name can have (letters, digits, and some symbols), but a header name cannot contain "_". A header name is not case-sensitive; a cookie name is.',
+  'edit.health.use': 'Run a health check',
+  'edit.health.use_hint': 'The proxy sends a request to each server of this upstream at a fixed interval, and does not choose a server that fails the check. The values below stay in the draft while this is off.',
+  'edit.health.path': 'Path',
+  'edit.health.path_hint': 'Required. The path of the request, starting with /. It cannot contain ?. The proxy sends a GET request with no body, and does not follow a redirect.',
+  'edit.health.host': 'Host header',
+  'edit.health.host_hint': 'Optional. If empty, the TLS name of the upstream is used when it connects with TLS, and the address of the server (IP:port) when it does not. Enter a name if the servers tell sites apart by the Host header.',
+  'edit.health.interval': 'Interval (ms)',
+  'edit.health.interval_hint': 'Optional. An integer from 1000 to 3600000; if empty, 5000.',
+  'edit.health.timeout': 'Timeout (ms)',
+  'edit.health.timeout_hint': 'Optional. An integer from 1 up to the interval; if empty, 2000, or the interval if that is less.',
+  'edit.health.fails': 'Failures to mark unhealthy',
+  'edit.health.fails_hint': 'Optional. An integer from 1 to 100: how many checks in a row must fail before the server is not chosen. If empty, 1.',
+  'edit.health.passes': 'Successes to mark healthy',
+  'edit.health.passes_hint': 'Optional. An integer from 1 to 100: how many checks in a row must succeed before an unhealthy server is chosen again. A larger number makes a server that keeps failing and recovering come back less often. If empty, 1.',
+  'edit.health.from': 'Lowest success status code',
+  'edit.health.from_hint': 'Optional. A check succeeds when the status code of the response is from this value up to the highest success status code, both included (100 to 599). Fill in both fields or neither. If both are empty, 200 to 399.',
+  'edit.health.to': 'Highest success status code',
+  'edit.health.to_hint': 'Optional. Fill in this and the lowest status code, or neither. If both are empty, 200 to 399.',
 
   'a route has both a path and a path regex': 'A route cannot have both a path and a regular expression for the path.',
   'a route path regex is not 1 to 255 bytes': 'The regular expression for the path must be 1 to 255 bytes.',
@@ -87,4 +132,13 @@ export const en = {
   'an upstream hash_policy client_ip has a hash_key': 'A name cannot be set when the hash key is the client IP address. Choose a header or a cookie, or leave the name out.',
   'an upstream hash_key is not a name of 1 to 64 token characters': 'The name must be 1 to 64 characters that a header name can have (letters, digits, and some symbols).',
   'an upstream hash_key header name has an underscore': 'A header name cannot contain "_". The proxy drops a header whose name contains "_". Use a name without "_", or choose a cookie.',
+  'an upstream health has no path': 'Enter the path that the health check requests.',
+  'an upstream health path is malformed': 'The path of the health check is not in the correct format. Check that it starts with / and has no ?.',
+  'an upstream health host is malformed': 'The Host header of the health check is not in the correct format.',
+  'an upstream health interval_ms is out of range': 'The interval of the health check must be from 1000 to 3600000 ms.',
+  'an upstream health timeout_ms is out of range': 'The timeout of the health check is out of range. Enter a value from 1 ms up to the interval.',
+  'an upstream health timeout_ms is above its interval_ms': 'The timeout of the health check cannot be longer than its interval. Lower the timeout, or raise the interval.',
+  'an upstream health fails is out of range': 'The number of failures that mark a server unhealthy must be from 1 to 100.',
+  'an upstream health passes is out of range': 'The number of successes that mark a server healthy must be from 1 to 100.',
+  'an upstream health status is not a range of 100 to 599': 'The status codes that count as a success must be a range within 100 to 599, with the lowest code first.',
 };

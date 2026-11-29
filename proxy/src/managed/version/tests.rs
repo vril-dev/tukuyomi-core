@@ -740,3 +740,64 @@ fn a_refusal_about_the_balance_of_a_group_is_about_that_key_of_its_group() {
         assert_eq!(refused(keys), (sentence, at(place)), "{sentence}");
     }
 }
+
+#[test]
+fn a_refusal_about_the_health_of_a_group_is_about_that_key_of_its_health() {
+    let fixture = Fixture::new();
+    let built = with_admin(&fixture);
+    let base = fixture.plain_version(b"chain", b"key");
+    let refused = |health: Value| {
+        let mut version = base.clone();
+        version["upstreams"]["app"]["health"] = health;
+        objection(&built, &version)
+    };
+    for (health, sentence, place) in [
+        (
+            json!({}),
+            "an upstream health has no path",
+            "upstreams.app.health.path",
+        ),
+        (
+            json!({"path": "health"}),
+            "an upstream health path is malformed",
+            "upstreams.app.health.path",
+        ),
+        (
+            json!({"path": "/", "host": "*"}),
+            "an upstream health host is malformed",
+            "upstreams.app.health.host",
+        ),
+        (
+            json!({"path": "/", "interval_ms": 10}),
+            "an upstream health interval_ms is out of range",
+            "upstreams.app.health.interval_ms",
+        ),
+        (
+            json!({"path": "/", "timeout_ms": 0}),
+            "an upstream health timeout_ms is out of range",
+            "upstreams.app.health.timeout_ms",
+        ),
+        (
+            json!({"path": "/", "interval_ms": 1000, "timeout_ms": 1001}),
+            "an upstream health timeout_ms is above its interval_ms",
+            "upstreams.app.health.timeout_ms",
+        ),
+        (
+            json!({"path": "/", "fails": 0}),
+            "an upstream health fails is out of range",
+            "upstreams.app.health.fails",
+        ),
+        (
+            json!({"path": "/", "passes": 101}),
+            "an upstream health passes is out of range",
+            "upstreams.app.health.passes",
+        ),
+        (
+            json!({"path": "/", "status": [200]}),
+            "an upstream health status is not a range of 100 to 599",
+            "upstreams.app.health.status",
+        ),
+    ] {
+        assert_eq!(refused(health), (sentence, at(place)), "{sentence}");
+    }
+}

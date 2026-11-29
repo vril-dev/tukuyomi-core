@@ -23,7 +23,7 @@ mod hash;
 mod least;
 
 use self::hash::Hash;
-pub(super) use self::hash::Key;
+pub(super) use self::hash::{Key, Place, place};
 
 // A `Tier` has a bit for each server of a group.
 const _: () = assert!(MAX_SERVERS <= u64::BITS as usize);

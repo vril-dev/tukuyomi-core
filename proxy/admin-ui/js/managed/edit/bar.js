@@ -444,6 +444,7 @@ export class EditScreen extends Screen {
         detectNotice(checked.detect),
         draft.choseChain() ? notice('info', w('edit.confirm.expiry')) : null,
         el('p', { class: 'tc-muted tc-small' }, w('managed.confirm.groups_reset')),
+        el('p', { class: 'tc-muted tc-small' }, w('managed.confirm.health_reset')),
       ],
       diff: diffView([w('managed.confirm.now'), w('managed.confirm.after')], diffRows(draft.base, checked.to, countsOf(draft.baseVersion, name), countsOf(checked.version, name))),
       confirm: w('edit.save'),

@@ -9,6 +9,7 @@ import { lazy, t } from '../../i18n.js';
 const SERVER_FIELD = /^upstreams\.([A-Za-z0-9_-]{1,64})\.servers\[([0-9]{1,3})\]\.(address|weight|max_fails|fail_timeout_ms)$/;
 const TLS_FIELD = /^upstreams\.([A-Za-z0-9_-]{1,64})\.tls\.(ca|server_name)$/;
 const BALANCE_FIELD = /^upstreams\.([A-Za-z0-9_-]{1,64})\.(balance|hash_policy|hash_key)$/;
+const HEALTH_FIELD = /^upstreams\.([A-Za-z0-9_-]{1,64})\.health\.(path|host|interval_ms|timeout_ms|fails|passes|status)$/;
 const SERVERS = /^upstreams\.([A-Za-z0-9_-]{1,64})\.servers$/;
 export const ENGINE_FIELD = /^upstreams\.([A-Za-z0-9_-]{1,64})\.engine$/;
 const GROUP = /^upstreams\.([A-Za-z0-9_-]{1,64})$/;
@@ -29,6 +30,18 @@ const FIXED = new Map([
   ['sites', { screen: 'sites', panel: null, cid: 'sites', field: 'notice' }],
   ['routes', { screen: 'routes', panel: null, cid: 'routes', field: 'notice' }],
   ['host_policies', { screen: 'policy', panel: null, cid: 'host_policies', field: 'notice' }],
+]);
+
+// What a key of the health check of a group stands for, as the field of its panel. The range of the status codes is two
+// fields, and a refusal of it is told at the first. A `Map`, for the same reason as above.
+const HEALTH_FIELDS = new Map([
+  ['path', 'health_path'],
+  ['host', 'health_host'],
+  ['interval_ms', 'health_interval_ms'],
+  ['timeout_ms', 'health_timeout_ms'],
+  ['fails', 'health_fails'],
+  ['passes', 'health_passes'],
+  ['status', 'health_from'],
 ]);
 
 // What a key under a site stands for, as the field of its panel. A `Map`, for the same reason as above.
@@ -137,6 +150,8 @@ export function locate(at, map) {
   if (match !== null) return placeOfGroup(map, match[1], match[2]);
   match = BALANCE_FIELD.exec(at);
   if (match !== null) return placeOfGroup(map, match[1], match[2]);
+  match = HEALTH_FIELD.exec(at);
+  if (match !== null) return placeOfGroup(map, match[1], HEALTH_FIELDS.get(match[2]));
   match = ENGINE_FIELD.exec(at);
   if (match !== null) return placeOfGroup(map, match[1], 'engine');
   match = SERVERS.exec(at);

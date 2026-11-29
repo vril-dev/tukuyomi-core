@@ -7,12 +7,16 @@ use crate::admin::managed::Op;
 use crate::admin::managed::routes::tests::rig;
 use crate::rules::bundle::sha256;
 
-/// The strings of `value` that are absolute paths.
+/// The strings of `value` that are absolute paths. The `health` of a group is left out: its `path` is the path of a
+/// request, which the answer shows as it is.
 fn paths(value: &Value, found: &mut Vec<String>) {
     match value {
         Value::String(text) if text.starts_with('/') => found.push(text.clone()),
         Value::Array(list) => list.iter().for_each(|entry| paths(entry, found)),
-        Value::Object(object) => object.values().for_each(|entry| paths(entry, found)),
+        Value::Object(object) => object
+            .iter()
+            .filter(|(key, _)| key.as_str() != "health")
+            .for_each(|(_, entry)| paths(entry, found)),
         _ => {}
     }
 }
@@ -62,6 +66,7 @@ fn the_values_of_the_main_file_are_shown_without_its_paths() {
             "balance": "hash",
             "hash_policy": "header",
             "hash_key": "X-User",
+            "health": {"path": "/healthz", "interval_ms": 2000},
         })
     );
     assert_eq!(unmanaged["kernel"]["default_engine"], json!("coraza"));
@@ -93,6 +98,7 @@ fn fixture_without_managed(fixture: &crate::managed::store::tests::Fixture) {
             "tls": {"ca_file": "/etc/tukuyomi/ca.pem", "server_name": "app.test"},
             "engine": "coraza",
             "balance": "hash", "hash_policy": "header", "hash_key": "X-User",
+            "health": {"path": "/healthz", "interval_ms": 2000},
         }});
         m["kernel"]["default_engine"] = json!("coraza");
         m["forward"]["routes"] = json!([]);

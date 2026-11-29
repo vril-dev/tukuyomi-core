@@ -5,12 +5,15 @@
 //!
 //! An answer is taken only if it has every field it has to have and every value is in the range that the proxy gives
 //! it: the number of groups 1 to 64 and of servers 1 to 64, the number of pages 1 to 64, the page 0 to 63 (and the
-//! page that was asked for), at most 16 groups or 8 servers to a page, the index of a server below the number of
+//! page that was asked for), at most 16 groups or 7 servers to a page, the index of a server below the number of
 //! servers, its weight 1 to 100, `weight_override` 1 to 100 or `null`, `max_fails` 0 to 100, `drain` a boolean,
-//! `fail_timeout_ms` 1 ms to 3600 s, `excluded_ms` 0 to 3600 s, a name of the form of the name of a group (and the one
-//! that was asked for), a `balance` that is one of the three words, an address that is an IP address and a port,
-//! `config` 64 lowercase digits and `managed` such digits or `null`; `weight_override` and `drain` are there in every
-//! server. A field that the client does not know is left out, so that a proxy that has more of them (for a later
+//! `fail_timeout_ms` 1 ms to 3600 s, `excluded_ms` 0 to 3600 s, `health` `null` or `{"down","streak","status",
+//! "reason","checked_ms"}` with `down` a boolean, `streak` 0 to 100, `status` 100 to 599 or `null`, `reason` one of the
+//! seven words or `null` and `checked_ms` a number or `null` (the two are `null` together), a name of the form of the
+//! name of a group (and the one that was asked for), a `balance` that is one of the three words, an address that is an
+//! IP address and a port, `config` 64 lowercase digits and `managed` such digits or `null`; `weight_override`, `drain`
+//! and `health` are there in every server, and so are the five keys of a `health`. A field that the client does not
+//! know is left out, so that a proxy that has more of them (for a later
 //! version) is still read. A line that is not an answer is a refusal of the proxy when it is `{"result":"error",
 //! "reason":..}` with `malformed request` or `unknown op`, which is what a proxy that does not know the question says
 //! to a line that the client made right (`Asked::Older`; a proxy of an older version does not read the keys `page` and
@@ -35,9 +38,14 @@ const PAGES: u32 = 64;
 const _: () = assert!(MAX_GROUP_SERVERS as usize == MAX_SERVERS);
 /// The most groups of an answer of the groups and servers of an answer of the servers.
 const GROUP_ROWS: usize = 16;
-const SERVER_ROWS: usize = 8;
+const SERVER_ROWS: usize = 7;
 /// The words of the `balance` of a group.
 const BALANCES: [&str; 3] = ["round_robin", "least_conn", "hash"];
+/// The words of the `reason` of the last check of a server, and the most checks in a row that its `streak` counts.
+const REASONS: [&str; 7] = [
+    "ok", "status", "connect", "send", "head", "invalid", "timeout",
+];
+const MOST_IN_A_ROW: u32 = 100;
 
 /// What a question about the groups found.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,6 +110,18 @@ pub struct ServerLine {
     pub excluded_ms: u64,
     pub fails: u32,
     pub in_progress: u64,
+    /// What the checks of the group have found of the server; none if the group has no checks.
+    pub health: Option<HealthLine>,
+}
+
+/// What the checks have found of a server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HealthLine {
+    pub down: bool,
+    pub streak: u32,
+    pub status: Option<u16>,
+    pub reason: Option<&'static str>,
+    pub checked_ms: Option<u64>,
 }
 
 /// The answer to `servers`.
@@ -164,6 +184,13 @@ impl ServersPage {
                 "excluded_ms": server.excluded_ms,
                 "fails": server.fails,
                 "in_progress": server.in_progress,
+                "health": server.health.as_ref().map(|health| json!({
+                    "down": health.down,
+                    "streak": health.streak,
+                    "status": health.status,
+                    "reason": health.reason,
+                    "checked_ms": health.checked_ms,
+                })),
             })).collect::<Vec<_>>(),
         })
     }
@@ -223,6 +250,45 @@ struct ServerRow {
     excluded_ms: u64,
     fails: u32,
     in_progress: u64,
+    /// `null` for a group without checks. The key is there in every answer.
+    #[serde(deserialize_with = "Option::deserialize")]
+    health: Option<HealthRow>,
+}
+
+#[derive(Deserialize)]
+struct HealthRow {
+    down: bool,
+    streak: u32,
+    #[serde(deserialize_with = "Option::deserialize")]
+    status: Option<u16>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    reason: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    checked_ms: Option<u64>,
+}
+
+impl HealthRow {
+    /// The health that these fields make, if every value is in its range.
+    fn line(self) -> Option<HealthLine> {
+        let reason = match self.reason {
+            Some(text) => Some(REASONS.iter().copied().find(|word| *word == text)?),
+            None => None,
+        };
+        ensure(
+            self.streak <= MOST_IN_A_ROW
+                && self
+                    .status
+                    .is_none_or(|status| (100..=599).contains(&status))
+                && reason.is_none() == self.checked_ms.is_none(),
+        )?;
+        Some(HealthLine {
+            down: self.down,
+            streak: self.streak,
+            status: self.status,
+            reason,
+            checked_ms: self.checked_ms,
+        })
+    }
 }
 
 /// A line of the proxy that is no answer: `{"result":"error","reason":..}`.
@@ -334,6 +400,10 @@ fn servers_of(line: &[u8], group: &str, page: u8) -> Option<ServersPage> {
                 excluded_ms: row.excluded_ms,
                 fails: row.fails,
                 in_progress: row.in_progress,
+                health: match row.health {
+                    Some(health) => Some(health.line()?),
+                    None => None,
+                },
             })
         })
         .collect::<Option<Vec<_>>>()?;
@@ -373,7 +443,7 @@ impl Control {
         self.question(&request, false, |line| groups_of(line, page))
     }
 
-    /// The servers of the group `group` (the form of the name of a group) of the proxy, at `page` (0 to 63), 8 to a
+    /// The servers of the group `group` (the form of the name of a group) of the proxy, at `page` (0 to 63), 7 to a
     /// page.
     pub fn servers(&self, group: &str, page: u8) -> Asked<ServersPage> {
         let request = format!(

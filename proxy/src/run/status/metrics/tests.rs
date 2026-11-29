@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use tukuyomi_kernel::{Engine, Reason};
 
 use super::*;
+use crate::forward::group::HealthState;
 use crate::inspect::driver::State;
 use crate::log::counters::{Policy, ReloadResult, RuleHit};
 use crate::log::ship::Unshipped;
@@ -98,7 +99,7 @@ fn every_family_has_its_help_and_type_once_and_its_samples_follow_them() {
             samples += 1;
         }
     }
-    assert_eq!(families.len(), 33);
+    assert_eq!(families.len(), 34);
     assert!(samples >= 29, "{samples}");
 
     for line in [
@@ -211,6 +212,7 @@ fn server_state(index: usize, usable: bool, excluded_ms: u64, in_progress: u64) 
         excluded_ms,
         fails: 1,
         in_progress,
+        health: None,
     }
 }
 
@@ -223,6 +225,29 @@ fn the_gauges_of_the_servers_have_a_sample_for_each_server_under_the_group_and_i
         drain: true,
         ..server_state(2, false, 0, 0)
     };
+    // The checks found the fourth unhealthy, so it cannot be chosen, and it is not left out or drained for that; the
+    // fifth passes its checks, and the sixth has not been checked yet.
+    let health = |down: bool, reason: Option<&'static str>| {
+        Some(HealthState {
+            down,
+            streak: 0,
+            status: None,
+            reason,
+            checked_ms: reason.map(|_| 100),
+        })
+    };
+    let unhealthy = ServerState {
+        health: health(true, Some("status")),
+        ..server_state(3, false, 0, 0)
+    };
+    let healthy = ServerState {
+        health: health(false, Some("ok")),
+        ..server_state(4, true, 0, 0)
+    };
+    let unchecked = ServerState {
+        health: health(false, None),
+        ..server_state(5, true, 0, 0)
+    };
     seen.upstream_servers = vec![
         GroupState {
             name: "main",
@@ -231,6 +256,9 @@ fn the_gauges_of_the_servers_have_a_sample_for_each_server_under_the_group_and_i
                 server_state(0, true, 0, 3),
                 server_state(1, false, 5_000, 0),
                 drained,
+                unhealthy,
+                healthy,
+                unchecked,
             ],
         },
         // The only server of a group is not left out, and the state says so: no sample says otherwise.
@@ -245,6 +273,7 @@ fn the_gauges_of_the_servers_have_a_sample_for_each_server_under_the_group_and_i
         "# TYPE tukuyomi_upstream_server_usable gauge",
         "# TYPE tukuyomi_upstream_server_excluded gauge",
         "# TYPE tukuyomi_upstream_server_draining gauge",
+        "# TYPE tukuyomi_upstream_server_unhealthy gauge",
         "# TYPE tukuyomi_upstream_server_requests_in_progress gauge",
         "tukuyomi_upstream_server_usable{group=\"main\",server=\"0\"} 1",
         "tukuyomi_upstream_server_usable{group=\"main\",server=\"1\"} 0",
@@ -258,6 +287,15 @@ fn the_gauges_of_the_servers_have_a_sample_for_each_server_under_the_group_and_i
         "tukuyomi_upstream_server_draining{group=\"main\",server=\"1\"} 0",
         "tukuyomi_upstream_server_draining{group=\"main\",server=\"2\"} 1",
         "tukuyomi_upstream_server_draining{group=\"solo\",server=\"0\"} 0",
+        "tukuyomi_upstream_server_unhealthy{group=\"main\",server=\"0\"} 0",
+        "tukuyomi_upstream_server_unhealthy{group=\"main\",server=\"2\"} 0",
+        "tukuyomi_upstream_server_unhealthy{group=\"main\",server=\"3\"} 1",
+        "tukuyomi_upstream_server_unhealthy{group=\"main\",server=\"4\"} 0",
+        "tukuyomi_upstream_server_unhealthy{group=\"main\",server=\"5\"} 0",
+        "tukuyomi_upstream_server_unhealthy{group=\"solo\",server=\"0\"} 0",
+        "tukuyomi_upstream_server_usable{group=\"main\",server=\"3\"} 0",
+        "tukuyomi_upstream_server_excluded{group=\"main\",server=\"3\"} 0",
+        "tukuyomi_upstream_server_draining{group=\"main\",server=\"3\"} 0",
         "tukuyomi_upstream_server_requests_in_progress{group=\"main\",server=\"0\"} 3",
         "tukuyomi_upstream_server_requests_in_progress{group=\"main\",server=\"1\"} 0",
         "tukuyomi_upstream_server_requests_in_progress{group=\"main\",server=\"2\"} 0",

@@ -8,7 +8,8 @@
 //! has, builds the new setup of it, and puts it in place of the old one in a single step, with the listeners of the
 //! accept side put in the order of the file. A file that is refused anywhere, or has an address that cannot be bound,
 //! leaves everything as it is. The listeners of the addresses that are gone are closed, and the old setup is retired:
-//! the connections that hold it wind down after the request they serve, and the ones that are idle end. The rules store
+//! the connections that hold it wind down after the request they serve, and the ones that are idle end. The checks of
+//! the servers of the old setup end with it, and those of the new one begin (see `forward::group`). The rules store
 //! is not read, so the generations that serve stay as they are, and no inspector is started: a configuration that has
 //! an upstream group whose engine does not serve, or is not ready (its kernel is not in the phase `Ready`), is refused
 //! (`fixed`: the engines that run are those of the start and of the switches), so that a request is never answered
@@ -36,6 +37,7 @@ use tukuyomi_kernel::Phase;
 
 use super::{Fixed, reload_certificates};
 use crate::config::{Keep, addresses};
+use crate::forward::group::Probes;
 use crate::inbound::conn::{Setup, Shared};
 use crate::inbound::transport::accept::Acceptor;
 use crate::inspect::engines::States;
@@ -153,7 +155,15 @@ impl Reloader {
         shared: &Shared,
     ) {
         let reading = match (parts, waits.accept.as_mut()) {
-            (Ok(parts), Some(acceptor)) => self.replace(*parts, acceptor, shared).await,
+            (Ok(parts), Some(acceptor)) => {
+                let reading = self.replace(*parts, acceptor, shared).await;
+                if reading.is_ok() {
+                    // The checks of the setup that was replaced end with their owner; the new setup is checked from
+                    // here on. A file that is refused leaves the checks as they are.
+                    waits.probes = Some(Probes::start(&shared.setup.current()));
+                }
+                reading
+            }
             // The thread is only started once the listeners are bound, so this cannot be; the file is refused all the
             // same.
             (Ok(_), None) => Err(refused(
@@ -265,6 +275,13 @@ impl Reloader {
         for (group, servers) in setup.upstreams.anew(&earlier.upstreams) {
             shared.log.line(&format!(
                 "reload: upstream {group}: failure counts started anew, servers {servers}"
+            ));
+        }
+        // A line for each group with servers that were found unhealthy by the checks of the group it follows, and do not
+        // go on so.
+        for (group, servers) in setup.upstreams.health_anew(&earlier.upstreams) {
+            shared.log.line(&format!(
+                "reload: upstream {group}: health state started anew, servers {servers}"
             ));
         }
         // A line for each group that had servers that were drained or had a weight set, which the new setup does not have.

@@ -1,10 +1,11 @@
-//! A server of a group, what it counts of its failures to be left out, how many requests it has, and what an operator
-//! has done to it.
+//! A server of a group, what it counts of its failures to be left out, what the checks of its group have found of it,
+//! how many requests it has, and what an operator has done to it.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
+use super::health::ActiveHealth;
 use super::lasting::{InUse, Lasting};
 use super::operate::Weight;
 use crate::config::ServerConfig;
@@ -12,10 +13,12 @@ use crate::forward::pool::Pool;
 use crate::forward::tls::Secure;
 
 /// A server of a group: where it is, its weight, how it counts, its view of the pool of the group, how it is spoken
-/// to if the group has `tls`, what has failed, how many requests it has, and whether an operator drained it or set its
-/// weight. What has failed is shared with the same server of the group that this one replaces, and of the group that
-/// replaces this one, if it counts and is spoken to as they are; how many requests it has, whether it is drained and
-/// the weight an operator set are shared with it whatever the two are like (see `follow`).
+/// to if the group has `tls`, what has failed, what the checks have found of it, how many requests it has, and whether
+/// an operator drained it or set its weight. What has failed is shared with the same server of the group that this one
+/// replaces, and of the group that replaces this one, if it counts and is spoken to as they are; what the checks have
+/// found is shared with it if its group has the same `health` and it is spoken to as it was; how many requests it
+/// has, whether it is drained and the weight an operator set are shared with it whatever the two are like (see
+/// `follow`).
 pub struct Server {
     address: SocketAddr,
     weight: i64,
@@ -24,6 +27,7 @@ pub struct Server {
     pool: Pool,
     secure: Option<Secure>,
     passive: Arc<PassiveHealth>,
+    active: Arc<ActiveHealth>,
     lasting: Arc<Lasting>,
 }
 
@@ -58,6 +62,7 @@ impl Server {
             pool,
             secure,
             passive: Arc::default(),
+            active: Arc::default(),
             lasting: Arc::default(),
         }
     }
@@ -69,8 +74,10 @@ impl Server {
     /// and `fail_timeout`, and either neither has TLS or both check for the same name against authorities that are
     /// the same bytes. The failures in the window and the time until which a server is left out are counted with
     /// these, so with another `max_fails` or `fail_timeout` they would not mean what they meant, and a failure of TLS
-    /// may not be one with other authorities.
-    pub(super) fn follow(&mut self, earlier: &Server) {
+    /// may not be one with other authorities. What the checks have found is gone on with if the two groups have the
+    /// same `health` (`health_alike`, which the group tells) and this server is spoken to as the other one was: the
+    /// checks go through TLS, so with other authorities or another name what they found would not mean the same.
+    pub(super) fn follow(&mut self, earlier: &Server, health_alike: bool) {
         self.lasting = Arc::clone(&earlier.lasting);
         let spoken_alike = match (&self.secure, &earlier.secure) {
             (None, None) => true,
@@ -83,11 +90,19 @@ impl Server {
         {
             self.passive = Arc::clone(&earlier.passive);
         }
+        if spoken_alike && health_alike {
+            self.active = Arc::clone(&earlier.active);
+        }
     }
 
     /// Whether this server counts the failures of `earlier`: the two have what has failed in common.
     pub(super) fn continues(&self, earlier: &Server) -> bool {
         Arc::ptr_eq(&self.passive, &earlier.passive)
+    }
+
+    /// Whether this server goes on with what the checks found of `earlier`: the two have it in common.
+    pub(super) fn continues_checks(&self, earlier: &Server) -> bool {
+        Arc::ptr_eq(&self.active, &earlier.active)
     }
 
     pub fn address(&self) -> SocketAddr {
@@ -115,6 +130,16 @@ impl Server {
     /// Whether an operator drained the server: it is chosen for no new request.
     pub(super) fn drained(&self) -> bool {
         self.lasting.drained()
+    }
+
+    /// What the checks of the group have found of the server.
+    pub(super) fn active(&self) -> &ActiveHealth {
+        &self.active
+    }
+
+    /// Whether the checks have found the server unhealthy: it is chosen for no new request.
+    pub(super) fn unhealthy(&self) -> bool {
+        self.active.down()
     }
 
     pub(super) fn set_drained(&self, drained: bool) {
@@ -186,6 +211,7 @@ impl Server {
     /// Forgets the failures that count against the server and the time until which it is left out, so that it is
     /// chosen again and needs `max_fails` new failures to be left out. The server of the group that this one replaces,
     /// and of the group that replaces this one, if they count as it does, forget them too: they are the same numbers.
+    /// What the checks found of the server is not touched: if it is unhealthy it is not chosen again by this.
     pub(super) fn clear_failures(&self) {
         self.passive.down_until.store(0, Ordering::Relaxed);
         self.passive.fails.store(0, Ordering::Relaxed);

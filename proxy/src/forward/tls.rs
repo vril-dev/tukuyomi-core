@@ -17,10 +17,12 @@
 //! SHA-256 of the bytes of the file of authorities that it was made from (the name of the file, for one of the
 //! managed store), and the name of each server in the order of the group. The handshake belongs to the server
 //! (`Secure`), which also knows the name and the SHA-256, so that a later reading of the configuration can tell
-//! whether a server is spoken to as it was (see `Secure::same_as`); the caller bounds its time.
+//! whether a server is spoken to as it was (see `Secure::same_as`); the caller bounds its time. The name is also the
+//! `Host` that the checks of a server make when their group writes none (see `Secure::host`).
 
 use std::fs::OpenOptions;
 use std::io::Read;
+use std::net::IpAddr;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -254,6 +256,17 @@ impl Secure {
     /// Whether `other` checks a server as this does: for the same name, against authorities that are the same bytes.
     pub(super) fn same_as(&self, other: &Secure) -> bool {
         self.name == other.name && self.authorities == other.authorities
+    }
+
+    /// The name that the server is checked for, as the text of a `Host` field (an IPv6 address is in brackets).
+    pub(super) fn host(&self) -> String {
+        match &self.name {
+            ServerName::IpAddress(address) => match IpAddr::from(*address) {
+                IpAddr::V4(v4) => v4.to_string(),
+                IpAddr::V6(v6) => format!("[{v6}]"),
+            },
+            name => name.to_str().into_owned(),
+        }
     }
 
     /// The handshake on `stream`.

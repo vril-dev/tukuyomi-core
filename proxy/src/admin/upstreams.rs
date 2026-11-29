@@ -8,7 +8,7 @@
 //! The routes of the state (a viewer may use both, and so may a request with an API token, as the records and the
 //! generations, which show the addresses of the servers as well):
 //! - `GET /api/upstreams?page=<n>`: the groups of the configuration in force, 16 to a page (see below);
-//! - `GET /api/upstreams/<name>?page=<n>`: the servers of that group, 8 to a page. 404 for a name that does not have
+//! - `GET /api/upstreams/<name>?page=<n>`: the servers of that group, 7 to a page. 404 for a name that does not have
 //!   the form of the name of a group, without asking the proxy, and for a group that the configuration in force does
 //!   not have.
 //!
@@ -30,7 +30,8 @@
 //!   choice goes by in place of the weight of the configuration (1 to 100), or takes it away (`null`; a body without
 //!   `weight` is 400, and is not taken for `null`);
 //! - `POST /api/upstreams/<name>/clear` with `{"index", "address", "replaced"}`: clears the failures that count against
-//!   the server, which is chosen again at once if it was left out for them.
+//!   the server: one that was left out for them is chosen again at once, and one that the checks found unhealthy is
+//!   not, for only its checks (`passes` in a row passing) make it healthy again.
 //!
 //! The server is named by the group (404 for a name that does not have the form of the name of a group, without asking
 //! the proxy), `index` (its place in the group, a whole number from 0 to 63) and `address` (an IP address and a port),

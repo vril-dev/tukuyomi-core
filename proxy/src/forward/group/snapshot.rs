@@ -4,15 +4,15 @@
 //! A group is read once (`Group::state`), at a time `now`, into plain values: the choice of the group, and for each
 //! server in the order of the group (the order of its addresses once the names are looked up) the figures of its
 //! settings, whether an operator drained it or set its weight, whether it can be used, how long it is left out, how
-//! many failures it counts, and how many requests it has. What a server counts is decided here, in one place, from what
+//! many failures it counts, what the checks of its group have found of it, and how many requests it has. What a server counts is decided here, in one place, from what
 //! `Server` keeps (see `Server::counted`):
 //!
 //! - `weight` is the weight of the configuration, and `weight_override` the one an operator set, if one did; the
 //!   choice goes by the second where there is one.
 //! - `drain` is whether an operator drained the server.
-//! - `usable` is the decision of `Group::usable`: a server that is drained cannot be used, and one that is not can be
-//!   when it is the only server of its group, or when it is not left out. A `backup` server that can be used is still
-//!   not chosen while a server that is not `backup` can be.
+//! - `usable` is the decision of `Group::usable`: a server that is drained, or that the checks of its group have found
+//!   unhealthy, cannot be used, and one that is neither can be when it is the only server of its group, or when it is
+//!   not left out. A `backup` server that can be used is still not chosen while a server that is not `backup` can be.
 //! - `excluded_ms` is how long the server is left out for its failures, 0 when it is not. The only server of a group
 //!   is never left out, and neither is a server with a `max_fails` of 0, so both are 0; a server that is drained is
 //!   not left out for that, and shows what its failures have made of it all the same.
@@ -20,6 +20,8 @@
 //!   not begun `fail_timeout` ago or more) and while the server is left out, so that a server that is left out shows
 //!   the failures that left it out after the window has gone by; it is 0 else, for the next failure begins a new
 //!   window. It is 0 for a `max_fails` of 0, and the only server of a group counts its failures all the same.
+//! - `health` is what the checks have found of the server, and is there only if its group has `health` (see
+//!   `HealthState`).
 //!
 //! The numbers are atomic and are read one at a time, so the figures of one server are not all of one instant: a
 //! failure that comes while a server is read may be in some of them and not in others. Nothing a client sees depends
@@ -54,6 +56,25 @@ pub struct ServerState {
     pub fails: u32,
     /// The requests that the server has.
     pub in_progress: u64,
+    /// What the checks have found of the server; none if its group has no `health`.
+    pub health: Option<HealthState>,
+}
+
+/// What the checks have found of a server at one moment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HealthState {
+    /// The checks have found the server unhealthy.
+    pub down: bool,
+    /// The checks in a row that went against what the server is found to be (failures of a healthy server, passes
+    /// of an unhealthy one); 0 when the last check went with it, and when it was found otherwise just now.
+    pub streak: u32,
+    /// The status of the last check; none if it had no status, or there was no check.
+    pub status: Option<u16>,
+    /// How the last check went (`ok`, `status`, `connect`, `send`, `head`, `invalid` or `timeout`); none if the server
+    /// was not checked yet.
+    pub reason: Option<&'static str>,
+    /// The milliseconds since the last check ended; none if the server was not checked yet.
+    pub checked_ms: Option<u64>,
 }
 
 /// A group at one moment: its name, the word of its `balance`, and its servers in order.
@@ -107,6 +128,7 @@ impl Group {
                         excluded_ms: counted.excluded_ms,
                         fails: counted.fails,
                         in_progress: server.in_use(),
+                        health: self.health.as_ref().map(|_| server.active().state(at)),
                     }
                 })
                 .collect(),

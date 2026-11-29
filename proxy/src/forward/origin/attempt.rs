@@ -59,7 +59,7 @@ fn from_body(e: &hyper::Error) -> bool {
 /// read (`base` is what had been read from the connection before the exchange), or when the connection made no
 /// progress for the idle limit; `Send` when nothing of an answer had arrived and the connection failed in another
 /// way.
-fn failure(e: &hyper::Error, gauge: &Gauge, base: u64) -> OriginError {
+pub(super) fn failure(e: &hyper::Error, gauge: &Gauge, base: u64) -> OriginError {
     if from_body(e) {
         OriginError::Body
     } else if e.is_parse() || gauge.over() {

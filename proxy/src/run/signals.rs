@@ -16,6 +16,7 @@ use tukuyomi_kernel::{Engine, Failure};
 use super::control::{Control, Order};
 use super::start::{Parts, Refusal};
 use super::status::Status;
+use crate::forward::group::Probes;
 use crate::inbound::transport::accept::{Accepted, Acceptor, Arrival};
 use crate::inspect::driver::{End, Switched};
 
@@ -102,7 +103,8 @@ pub(super) enum Event {
 /// Everything the main thread waits for, behind one poll. The order of the polls is the order of precedence: the
 /// driver's answers and the signals before the connections that ended, those before the next accept. The status
 /// listener answers on its own and is held here only so that the stop can close it; the control socket gives its
-/// orders to the main loop, which carries them out.
+/// orders to the main loop, which carries them out. The tasks that check the servers of the groups are held here too,
+/// so that they end with the setup they were started for and with the stop; they have nothing to say to the loop.
 pub(super) struct Waits {
     term: Signal,
     int: Signal,
@@ -121,6 +123,7 @@ pub(super) struct Waits {
     pub(super) accept: Option<Acceptor>,
     pub(super) status: Option<Status>,
     pub(super) control: Option<Control>,
+    pub(super) probes: Option<Probes>,
     pub(super) conns: JoinSet<()>,
 }
 
@@ -146,6 +149,7 @@ impl Waits {
             accept: None,
             status: None,
             control: None,
+            probes: None,
             conns: JoinSet::new(),
         }
     }

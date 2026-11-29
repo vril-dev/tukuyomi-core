@@ -550,3 +550,192 @@ fn a_balance_and_the_keys_of_a_hash_are_refused_with_a_sentence_for_each_and_the
         );
     }
 }
+
+#[test]
+fn a_group_has_the_health_it_writes_and_what_it_leaves_out_is_the_default() {
+    let health_of = |health: Value| {
+        load(with_balance(json!({"health": health})))
+            .unwrap()
+            .groups[0]
+            .health
+            .clone()
+    };
+    assert_eq!(
+        load(with_balance(json!({}))).unwrap().groups[0].health,
+        None
+    );
+    // The path alone: a check every 5 s that may take 2 s, one failure or one pass changes the verdict, 2xx and 3xx pass.
+    assert_eq!(
+        health_of(json!({"path": "/"})),
+        Some(Health {
+            path: "/".to_owned(),
+            host: None,
+            interval: Duration::from_millis(5000),
+            timeout: Duration::from_millis(2000),
+            fails: 1,
+            passes: 1,
+            status: 200..=399,
+        })
+    );
+    let every = json!({
+        "path": "/healthz", "host": "app.test:8080", "interval_ms": 1000, "timeout_ms": 1000, "fails": 100,
+        "passes": 3, "status": [100, 599],
+    });
+    assert_eq!(
+        health_of(every),
+        Some(Health {
+            path: "/healthz".to_owned(),
+            host: Some("app.test:8080".to_owned()),
+            interval: Duration::from_millis(1000),
+            timeout: Duration::from_millis(1000),
+            fails: 100,
+            passes: 3,
+            status: 100..=599,
+        })
+    );
+    // A timeout that is left out is 2 s, or the interval when that is less.
+    let timeout_of = |interval: u64| {
+        health_of(json!({"path": "/", "interval_ms": interval}))
+            .unwrap()
+            .timeout
+    };
+    assert_eq!(timeout_of(1000), Duration::from_millis(1000));
+    assert_eq!(timeout_of(2000), Duration::from_millis(2000));
+    assert_eq!(timeout_of(3000), Duration::from_millis(2000));
+    // The greatest time, a timeout as long as the interval, and one status.
+    let health = health_of(
+        json!({"path": "/a", "interval_ms": 3_600_000, "timeout_ms": 3_600_000, "status": [204, 204]}),
+    )
+    .unwrap();
+    assert_eq!(
+        (health.interval, health.timeout, health.status),
+        (
+            Duration::from_secs(3600),
+            Duration::from_secs(3600),
+            204..=204
+        )
+    );
+}
+
+#[test]
+fn a_health_is_refused_with_a_sentence_for_each_key_and_the_first_wrong_key_counts() {
+    let refused = |health: Value| refusal(load(with_balance(json!({"health": health}))));
+    let ok = |health: Value| load(with_balance(json!({"health": health}))).is_ok();
+    // `path` has to be there, and is a path of a route without a query.
+    let no_path = "an upstream health has no path";
+    assert_eq!(refused(json!({})), no_path);
+    assert_eq!(refused(json!({"interval_ms": 1000})), no_path);
+    let bad_path = "an upstream health path is malformed";
+    for path in ["", "healthz", "/a?b=1", "/a//b", "/a/../b", "/a b", "/%zz"] {
+        assert_eq!(refused(json!({"path": path})), bad_path, "{path:?}");
+    }
+    assert!(ok(json!({"path": "/a/b%20c"})));
+    // A `host` is a name and a port of a route, with no wildcard.
+    let bad_host = "an upstream health host is malformed";
+    for host in [
+        "",
+        "*.app.test",
+        "app..test",
+        "App.test",
+        "app.test:0",
+        "a b",
+    ] {
+        assert_eq!(
+            refused(json!({"path": "/", "host": host})),
+            bad_host,
+            "{host:?}"
+        );
+    }
+    assert!(ok(json!({"path": "/", "host": "10.0.0.1:8080"})));
+    // 1000 ms to 3600 s for the interval, 1 ms up to the interval for the timeout.
+    let interval = "an upstream health interval_ms is out of range";
+    let timeout = "an upstream health timeout_ms is out of range";
+    let above = "an upstream health timeout_ms is above its interval_ms";
+    for (keys, sentence) in [
+        (json!({"interval_ms": 999}), Some(interval)),
+        (json!({"interval_ms": 1000, "timeout_ms": 1000}), None),
+        (json!({"interval_ms": 3_600_000, "timeout_ms": 2000}), None),
+        (json!({"interval_ms": 3_600_001}), Some(interval)),
+        (json!({"interval_ms": 1000, "timeout_ms": 0}), Some(timeout)),
+        (json!({"interval_ms": 1000, "timeout_ms": 1}), None),
+        (
+            json!({"interval_ms": 3_600_000, "timeout_ms": 3_600_001}),
+            Some(timeout),
+        ),
+        (
+            json!({"interval_ms": 1000, "timeout_ms": 1001}),
+            Some(above),
+        ),
+        (
+            json!({"interval_ms": 3_600_000, "timeout_ms": 3_600_000}),
+            None,
+        ),
+    ] {
+        let mut health = json!({"path": "/"});
+        for (key, value) in keys.as_object().unwrap() {
+            health[key] = value.clone();
+        }
+        match sentence {
+            Some(sentence) => assert_eq!(refused(health), sentence, "{keys}"),
+            None => assert!(ok(health), "{keys}"),
+        }
+    }
+    // 1 to 100 checks in a row.
+    for (key, sentence) in [
+        ("fails", "an upstream health fails is out of range"),
+        ("passes", "an upstream health passes is out of range"),
+    ] {
+        for (number, fine) in [(0, false), (1, true), (100, true), (101, false)] {
+            let health = json!({"path": "/", key: number});
+            assert_eq!(ok(health.clone()), fine, "{key} {number}");
+            if !fine {
+                assert_eq!(refused(health), sentence, "{key} {number}");
+            }
+        }
+    }
+    // One range of 100 to 599, the least not above the greatest.
+    let bad_status = "an upstream health status is not a range of 100 to 599";
+    for status in [
+        json!([99, 200]),
+        json!([200, 600]),
+        json!([300, 200]),
+        json!([200]),
+        json!([200, 300, 400]),
+        json!([]),
+        json!([-1, 200]),
+    ] {
+        assert_eq!(
+            refused(json!({"path": "/", "status": status})),
+            bad_status,
+            "{status}"
+        );
+    }
+    assert!(ok(json!({"path": "/", "status": [599, 599]})));
+    // Two keys are wrong: the first in the order of the keys is the one that counts.
+    assert_eq!(
+        refused(json!({"path": "x", "host": "*", "interval_ms": 1, "fails": 0})),
+        bad_path
+    );
+    assert_eq!(
+        refused(json!({"path": "/", "interval_ms": 1, "timeout_ms": 0, "fails": 0})),
+        interval
+    );
+    // A value of the wrong type, `null` for a key and an unknown key are not read as these.
+    for health in [
+        json!(null),
+        json!([]),
+        json!({"path": null}),
+        json!({"path": "/", "interval_ms": "5000"}),
+        json!({"path": "/", "status": ["200", "300"]}),
+    ] {
+        assert_eq!(
+            refused(health.clone()),
+            "configuration has a value of the wrong type",
+            "{health}"
+        );
+    }
+    assert_eq!(
+        refused(json!({"path": "/", "retries": 3})),
+        "configuration has an unknown key"
+    );
+}

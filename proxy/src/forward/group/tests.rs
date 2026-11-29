@@ -784,3 +784,211 @@ fn a_drain_and_a_weight_go_on_when_the_configuration_is_read_again_and_are_dropp
     let elsewhere = Upstreams::following(&renamed, &config(), &later);
     assert_eq!(elsewhere.dropped(&later).collect::<Vec<_>>(), [("main", 2)]);
 }
+
+use super::health::{Checked, Reason};
+
+/// The checks that the tests give a group: a status of 200 to 399 passes.
+fn watched(fails: u32, passes: u32) -> Health {
+    Health {
+        path: "/health".to_owned(),
+        host: None,
+        interval: Duration::from_secs(5),
+        timeout: Duration::from_secs(2),
+        fails,
+        passes,
+        status: 200..=399,
+    }
+}
+
+/// What a check that was answered with `status` finds.
+fn answered(status: u16) -> Checked {
+    Checked {
+        reason: if (200..=399).contains(&status) {
+            Reason::Ok
+        } else {
+            Reason::Status
+        },
+        status: Some(status),
+    }
+}
+
+/// The group `main` of these servers with `health`, made from the groups `earlier` when there are some.
+fn checked(
+    servers: Vec<ServerConfig>,
+    health: Option<Health>,
+    earlier: Option<&Upstreams>,
+) -> Upstreams {
+    let mut forward = ForwardConfig::of(&[]);
+    forward.groups[0].servers = servers;
+    forward.groups[0].health = health;
+    match earlier {
+        Some(earlier) => Upstreams::following(&forward, &config(), earlier),
+        None => Upstreams::new(&forward, &config()),
+    }
+}
+
+#[test]
+fn a_server_that_the_checks_found_unhealthy_is_chosen_for_no_request_also_the_only_one_or_a_backup()
+{
+    let health = watched(1, 1);
+    let servers = || vec![server(0, 1, false), server(1, 1, false), server(2, 1, true)];
+    let upstreams = checked(servers(), Some(health.clone()), None);
+    let group = upstreams.group(0);
+    let now = Instant::now();
+    let record = |index: usize, status: u16| {
+        group
+            .server(index)
+            .active()
+            .record(answered(status), &health, 5);
+    };
+    // A server that was not checked is chosen, and one that fails the check is not.
+    assert!(chosen(group, now, 6).contains(&0));
+    record(0, 500);
+    assert_eq!(chosen(group, now, 4), [1, 1, 1, 1]);
+    let state = upstreams.state_of("main", now).unwrap();
+    let first = &state.servers[0];
+    assert_eq!(
+        (first.usable, first.excluded_ms, first.drain),
+        (false, 0, false)
+    );
+    assert_eq!(first.health.as_ref().map(|h| h.down), Some(true));
+    assert_eq!(state.usable(), 2);
+    // The failures of the requests and what an operator clears are another thing: the verdict stays.
+    for _ in 0..3 {
+        group.fail(0, now);
+    }
+    operate(&upstreams, 0, Change::Clear);
+    assert!(group.server(0).unhealthy());
+    assert_eq!(chosen(group, now, 4), [1, 1, 1, 1]);
+    // Both primaries unhealthy: the backup serves. The backup too: nothing is chosen.
+    record(1, 503);
+    assert_eq!(chosen(group, now, 3), [2, 2, 2]);
+    record(2, 500);
+    assert_eq!(group.pick(Tried::default(), now, None), None);
+    // A server is healthy again by the checks alone.
+    record(0, 200);
+    assert_eq!(chosen(group, now, 2), [0, 0]);
+
+    // The only server of a group is found unhealthy too, which a request's failures never do: the group has none to give.
+    let upstreams = checked(vec![server(0, 1, false)], Some(health.clone()), None);
+    let only = upstreams.group(0);
+    for _ in 0..3 {
+        only.fail(0, now);
+    }
+    assert_eq!(only.pick(Tried::default(), now, None), Some(0));
+    only.server(0).active().record(answered(500), &health, 5);
+    assert_eq!(only.pick(Tried::default(), now, None), None);
+    assert_eq!(upstreams.state_of("main", now).unwrap().usable(), 0);
+
+    // A group without checks has no `health` in its state.
+    let plain = checked(servers(), None, None);
+    let state = plain.state_of("main", now).unwrap();
+    assert!(state.servers.iter().all(|server| server.health.is_none()));
+}
+
+#[test]
+fn what_the_checks_found_goes_on_when_the_configuration_is_read_again_if_the_health_and_the_way_to_the_server_are_the_same()
+ {
+    let servers = || vec![server(0, 1, false), server(1, 1, false)];
+    let health = watched(1, 1);
+    let earlier = checked(servers(), Some(health.clone()), None);
+    let down = |upstreams: &Upstreams, index: usize| upstreams.group(0).server(index).unhealthy();
+    earlier
+        .group(0)
+        .server(0)
+        .active()
+        .record(answered(500), &health, 7);
+    // The same `health`: the server is unhealthy still, and the two groups share what they find.
+    let later = checked(servers(), Some(health.clone()), Some(&earlier));
+    assert!(down(&later, 0) && !down(&later, 1));
+    assert_eq!(later.health_anew(&earlier).count(), 0);
+    later
+        .group(0)
+        .server(0)
+        .active()
+        .record(answered(200), &health, 8);
+    assert!(!down(&earlier, 0));
+    // The last check is the time that the checks go on from.
+    assert_eq!(later.group(0).server(0).active().checked(), Some(8));
+    earlier
+        .group(0)
+        .server(0)
+        .active()
+        .record(answered(500), &health, 9);
+    // Any other `health`, and none: the server begins again as healthy and not checked, and a line says that the
+    // servers that were unhealthy do. A server that was healthy, and one that has no counterpart, are not counted.
+    let mut slower = health.clone();
+    slower.interval = Duration::from_secs(6);
+    let mut stricter = health.clone();
+    stricter.status = 200..=299;
+    for (what, other) in [
+        ("another interval", Some(slower)),
+        ("other statuses", Some(stricter)),
+        ("none", None),
+    ] {
+        let mut more = servers();
+        more.push(server(2, 1, false));
+        let later = checked(more, other, Some(&earlier));
+        assert!(!down(&later, 0), "{what}");
+        assert_eq!(later.group(0).server(0).active().checked(), None, "{what}");
+        assert_eq!(
+            later.health_anew(&earlier).collect::<Vec<_>>(),
+            [("main", 1)],
+            "{what}"
+        );
+    }
+    // A group with checks that follows one without has nothing to go on with, and counts nothing.
+    let unchecked = checked(servers(), None, None);
+    let later = checked(servers(), Some(health), Some(&unchecked));
+    assert_eq!(later.health_anew(&unchecked).count(), 0);
+}
+
+#[test]
+fn what_the_checks_found_does_not_go_on_for_a_server_that_is_spoken_to_in_another_way() {
+    use crate::config::Address;
+    use crate::forward::tls::tests::Pki;
+    use crate::forward::tls::{self, Authorities, Client, Settings};
+
+    let pki = Pki::new();
+    let health = watched(1, 1);
+    let by = |name: &str| Settings {
+        authorities: Authorities::File(pki.ca()),
+        server_name: Some(name.to_owned()),
+    };
+    let group = |settings: Option<Settings>, earlier: Option<&Upstreams>| {
+        let mut forward = ForwardConfig::of(&[]);
+        forward.groups[0].servers = vec![server(0, 1, false), server(1, 1, false)];
+        forward.groups[0].health = Some(health.clone());
+        if let Some(settings) = &settings {
+            let names = forward.groups[0]
+                .servers
+                .iter()
+                .map(|server| tls::name_of(settings, &Address::Literal(server.address)).unwrap())
+                .collect();
+            forward.groups[0].tls = Some(Client::new(tls::config(settings).unwrap(), names));
+        }
+        match earlier {
+            Some(earlier) => Upstreams::following(&forward, &config(), earlier),
+            None => Upstreams::new(&forward, &config()),
+        }
+    };
+    let earlier = group(Some(by("app.test")), None);
+    earlier
+        .group(0)
+        .server(0)
+        .active()
+        .record(answered(500), &health, 1);
+    for (what, settings, same) in [
+        ("the same", Some(by("app.test")), true),
+        ("another name", Some(by("other.test")), false),
+        ("no TLS", None, false),
+    ] {
+        let later = group(settings, Some(&earlier));
+        assert_eq!(later.group(0).server(0).unhealthy(), same, "{what}");
+        assert_eq!(
+            later.health_anew(&earlier).count(),
+            usize::from(!same),
+            "{what}"
+        );
+    }
+}

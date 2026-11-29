@@ -77,6 +77,9 @@
 //! Every wait before the head of the answer ends at an absolute instant that is never extended, and a stage whose
 //! end has already been reached does not start (see `Stage`). Informational responses are read over and not passed
 //! on; the bytes read from the upstream up to the final head, they included, are capped as a whole.
+//!
+//! A server of a group with `health` is also asked a question of its own at an interval, apart from any request (see
+//! `probe`).
 
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
@@ -105,10 +108,12 @@ use crate::inspect::driver::BodyHold;
 mod attempt;
 mod fields;
 mod head;
+mod probe;
 
 pub use self::attempt::Dispatched;
 pub(super) use self::attempt::head_cap;
 pub(super) use self::fields::{CLIENT_CLAIMS, REQUEST_HOP, RESPONSE_HOP};
+pub(super) use self::probe::{Ask, probe};
 
 /// An allowed request, as it is forwarded. `body` is the body, or its first bytes if it goes on in `upload`, which is
 /// read from the client as the upstream takes it. `peer` is the address of the connection the request came on, and
@@ -222,7 +227,7 @@ impl Body for OriginBody {
 /// 502.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OriginError {
-    /// No server of the group could be tried: each one is left out or drained.
+    /// No server of the group could be tried: each one is left out, drained, or found unhealthy by the checks.
     Unavailable,
     /// The connection to the upstream was refused or reset, could not be reached, or was not made in time.
     Connect,

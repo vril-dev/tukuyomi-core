@@ -4,14 +4,14 @@
 use serde::Serialize;
 
 use super::operate::Operated;
-use crate::forward::group::{GroupState, ServerState};
+use crate::forward::group::{GroupState, HealthState, ServerState};
 use crate::inbound::conn::Setup;
 use crate::rules::bundle::{Fingerprint, hex};
 use crate::run::start::Refusal;
 
 /// The groups that an answer of the groups has at most, and the servers that an answer of the servers has.
 const GROUPS_PER_PAGE: usize = 16;
-const SERVERS_PER_PAGE: usize = 8;
+const SERVERS_PER_PAGE: usize = 7;
 
 /// How a switch order ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +129,30 @@ pub(in crate::run) struct ServerLine {
     excluded_ms: u64,
     fails: u32,
     in_progress: u64,
+    health: Option<HealthLine>,
+}
+
+/// What the checks have found of a server, as `servers` answers it; the keys are in this order. `reason` and
+/// `checked_ms` are `null` for a server that was not checked yet.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(in crate::run) struct HealthLine {
+    down: bool,
+    streak: u32,
+    status: Option<u16>,
+    reason: Option<&'static str>,
+    checked_ms: Option<u64>,
+}
+
+impl From<&HealthState> for HealthLine {
+    fn from(health: &HealthState) -> HealthLine {
+        HealthLine {
+            down: health.down,
+            streak: health.streak,
+            status: health.status,
+            reason: health.reason,
+            checked_ms: health.checked_ms,
+        }
+    }
 }
 
 impl From<&ServerState> for ServerLine {
@@ -146,6 +170,7 @@ impl From<&ServerState> for ServerLine {
             excluded_ms: server.excluded_ms,
             fails: server.fails,
             in_progress: server.in_progress,
+            health: server.health.as_ref().map(HealthLine::from),
         }
     }
 }
@@ -271,7 +296,7 @@ impl Answer {
         })
     }
 
-    /// The answer to `servers` for `page`: of the servers of `group`, the 8 of the page, if there are so many, read as
+    /// The answer to `servers` for `page`: of the servers of `group`, the 7 of the page, if there are so many, read as
     /// `mark` says.
     pub(in crate::run) fn servers(page: u8, group: &GroupState<'_>, mark: Mark) -> Answer {
         let servers = group.servers.len();

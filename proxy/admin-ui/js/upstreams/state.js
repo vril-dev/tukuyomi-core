@@ -1,12 +1,13 @@
 // The screen of the state of the upstreams: for each upstream of the configuration that the proxy is running, how it
 // chooses a server, how many of its servers can be chosen now and how many requests are in progress; and, for one
-// upstream, each of its servers: its address, weight (and the weight that overrides it), whether it is usable, draining
-// or excluded, how many failures are counted against its limit, and its requests in progress. The proxy gives the state
-// and this screen reads it, with `GET /api/upstreams` and `GET /api/upstreams/<name>`, one page at a time
-// (`#/upstream-state?page=1`, `#/upstream-state/<name>?page=1`; a page is from 0, as the API counts). It reads when it
-// is opened, when the page changes and when the user presses Reload; nothing is polled. Each page is shown with the
-// configuration that it was read from, and the pages are not joined: a page that is read again replaces the table and
-// the configuration together. The names and the numbers of an answer are shown as text, as the API gives them.
+// upstream, each of its servers: its address, weight (and the weight that overrides it), whether it is usable, draining,
+// unhealthy (it fails the health check of its upstream) or excluded, how many failures are counted against its limit,
+// and its requests in progress. The proxy gives the state and this screen reads it, with `GET /api/upstreams` and
+// `GET /api/upstreams/<name>`, one page at a time (`#/upstream-state?page=1`, `#/upstream-state/<name>?page=1`; a page
+// is from 0, as the API counts). It reads when it is opened, when the page changes and when the user presses Reload;
+// nothing is polled. Each page is shown with the configuration that it was read from, and the pages are not joined: a
+// page that is read again replaces the table and the configuration together. The names and the numbers of an answer
+// are shown as text, as the API gives them.
 //
 // An operator or an owner can also, for each server of the table, drain it and stop draining it, override its weight
 // and remove the override, and clear the marks of its failures (`POST /api/upstreams/<name>/drain`, `/weight` and
@@ -72,15 +73,36 @@ export function readOf(answer, rows) {
 }
 
 /**
+ * What a server says of the health check of its upstream: null when the upstream has none (`health` is null); else
+ * `down` (it failed the check and is not chosen), `unchecked` (it has not been checked yet), the seconds since its last
+ * check (rounded down; null when there is none, or when the answer gives none) and the status code of that check. The
+ * status code is given only when the result of the last check is `status` or `ok`: any other result got no status code,
+ * and a code that the answer holds with it is not the code of that check.
+ */
+export function healthOf(entry) {
+  const { health } = entry;
+  if (health === null || typeof health !== 'object') return null;
+  const ms = count(health.checked_ms);
+  const status = health.reason === 'status' || health.reason === 'ok' ? count(health.status) : null;
+  return {
+    down: health.down === true,
+    unchecked: health.checked_ms === null,
+    seconds: ms === null ? null : Math.floor(ms / 1000),
+    status: status !== null && status >= 100 && status <= 599 ? status : null,
+  };
+}
+
+/**
  * The state of a server: `draining` (looked at first: a drained server is not used whatever else is true of it),
- * `usable`, or `excluded`; null when the answer says none of them. A `draining` or `excluded` server has the seconds
- * that failures keep it out (rounded up, so that a time that is left is never 0; 0 when there is none, or when the
- * answer gives none).
+ * `unhealthy` (it failed its health check), `usable`, or `excluded`; null when the answer says none of them. A
+ * `draining`, `unhealthy` or `excluded` server has the seconds that failures keep it out (rounded up, so that a time
+ * that is left is never 0; 0 when there is none, or when the answer gives none).
  */
 export function stateOf(entry) {
   const ms = count(entry.excluded_ms);
   const seconds = ms === null ? 0 : Math.ceil(ms / 1000);
   if (entry.drain === true) return { kind: 'draining', seconds };
+  if (healthOf(entry)?.down === true) return { kind: 'unhealthy', seconds };
   if (entry.usable === true) return { kind: 'usable', seconds: 0 };
   if (entry.usable !== false) return null;
   return { kind: 'excluded', seconds };
@@ -105,8 +127,9 @@ export function parseWeight(value) {
  * servers of the upstream, null when the answer gave none): `last` when no other server can be chosen and the page holds
  * every server, so that every request to the upstream would then fail with 502; `unseen` when no other server of the
  * page can be chosen but the upstream has servers that the page does not show; `plain` otherwise, which includes a server
- * that is draining already. A server that failures keep out counts like any other: it comes back when its time is over,
- * but a drain does not, so draining it can leave the upstream with none for good.
+ * that is draining already. A server that failures keep out, or that its health check has marked unhealthy, counts like
+ * any other: it comes back when its time is over or its check succeeds, but a drain does not, so draining it can leave
+ * the upstream with none for good.
  */
 export function drainLeaves(entries, entry, servers) {
   if (entry.drain === true) return 'plain';
@@ -127,21 +150,24 @@ export function failsOf(entry, servers) {
   return { kind: 'count', fails, limit, alone: servers === 1 && fails >= limit };
 }
 
-/** The sentences of a 503 that says that nothing was done: the audit log could not be written, or the proxy had no room for the order. */
-const NOTHING_DONE = new Set(['unavailable', 'the proxy is busy']);
+/** The sentence of a 503 that says that nothing was done: the proxy had no room for the order. */
+const NOTHING_DONE = 'the proxy is busy';
+/** The sentence of a 503 that does not say it: the audit log could not be written (nothing was done), or the answer did not come in time (the change may have been made). */
+const UNSURE = 'unavailable';
 
 /**
  * What the screen tells of the end of a change of a server, from the `{ body, error }` that the call gave and the
  * words `done` for a change that the proxy said it made: that it was made; that nothing was changed, because the
- * configuration or the server moved (409), or the audit log could not be written or the proxy had no room (503); that
- * the upstream is gone (404); that the result is not known (no answer, an answer that does not say `done`, or a 503
- * that does not say that nothing was done: the order may have been taken); or why it was refused. The change is a value,
- * not a step, so the operation can be repeated whatever the end was.
+ * configuration or the server moved (409), or the proxy had no room (503); that the upstream is gone (404); that the
+ * result is not known (no answer, an answer that does not say `done`, or a 503 that does not say that nothing was done:
+ * the order may have been taken, and a 503 `unavailable` is one of them, with words of its own); or why it was refused.
+ * The change is a value, not a step, so the operation can be repeated whatever the end was.
  */
 export function changeView(done, { body, error }, describe) {
   const kind = error === null ? null : error instanceof ApiError ? error.kind : 'other';
   if (kind === null && body?.result === 'done') return notice('ok', done);
-  if (kind === 'conflict' || (kind === 'unavailable' && NOTHING_DONE.has(error.sentence))) return result('warn', w('upstream_state.not_changed'), describe(error, { change: true }), w('upstream_state.reloaded'));
+  if (kind === 'conflict' || (kind === 'unavailable' && error.sentence === NOTHING_DONE)) return result('warn', w('upstream_state.not_changed'), describe(error, { change: true }), w('upstream_state.reloaded'));
+  if (kind === 'unavailable' && error.sentence === UNSURE) return result('warn', w('word.lost'), w('upstream_state.unavailable'), w('upstream_state.lost_next'));
   if (kind === null || kind === 'unknown' || kind === 'unavailable') return result('warn', w('word.lost'), w('upstream_state.lost'), w('upstream_state.lost_next'));
   if (error.status === 404) return notice('warn', w('upstream_state.gone'));
   return notice(kind === 'limited' ? 'warn' : 'bad', describe(error, { change: true }));
@@ -162,14 +188,37 @@ function groupLink(name) {
   return el('a', { class: 'tc-link tc-mono', href: hashOf('upstream-state', { id: name }) }, name);
 }
 
-/** The state of a server as badges: a drained server says so first, and the time that failures keep it out after it, when there is one. */
+/** The line below the badges of a server that fails its health check: how long ago it was last checked and the status code of that check, when the answer gives them; null when it gives no time. */
+function unhealthyLine(health) {
+  if (health.seconds === null) return null;
+  const words =
+    health.status === null
+      ? lazy(() => t('upstream_state.unhealthy_checked', { n: formatNumber(health.seconds) }))
+      : lazy(() => t('upstream_state.unhealthy_status', { n: formatNumber(health.seconds), status: health.status }));
+  return el('div', { class: 'tc-muted tc-small' }, words);
+}
+
+/**
+ * The state of a server as badges, in the order that the state is looked at: a drained server says so first, then that
+ * it fails its health check, then the time that failures keep it out, when there is one. A server of an upstream with a
+ * health check that has not been checked yet says so after them. A server that fails its health check also has a line
+ * of text below the badges, which can wrap: a badge does not.
+ */
 function stateBadge(entry) {
   const state = stateOf(entry);
   if (state === null) return '—';
-  if (state.kind === 'usable') return badge('ok', w('upstream_state.usable'));
-  const out = badge('warn', state.seconds > 0 ? lazy(() => t('upstream_state.excluded_left', { n: formatNumber(state.seconds) })) : w('upstream_state.excluded'));
-  if (state.kind === 'excluded') return out;
-  return el('span', { class: 'tc-badges' }, badge('warn', w('upstream_state.draining')), state.seconds > 0 ? out : null);
+  const health = healthOf(entry);
+  const marks = [];
+  if (state.kind === 'usable') marks.push(badge('ok', w('upstream_state.usable')));
+  if (state.kind === 'draining') marks.push(badge('warn', w('upstream_state.draining')));
+  if (health?.down === true) marks.push(badge('warn', w('upstream_state.unhealthy')));
+  if (state.kind === 'excluded' || state.seconds > 0) {
+    marks.push(badge('warn', state.seconds > 0 ? lazy(() => t('upstream_state.excluded_left', { n: formatNumber(state.seconds) })) : w('upstream_state.excluded')));
+  }
+  const note = health?.unchecked === true ? el('span', { class: 'tc-muted tc-small' }, w('upstream_state.unchecked')) : null;
+  const badges = marks.length === 1 && note === null ? marks[0] : el('span', { class: 'tc-badges' }, marks, note);
+  const line = health?.down === true ? unhealthyLine(health) : null;
+  return line === null ? badges : [badges, line];
 }
 
 /** The weight of a server: the one of the configuration, and the one that overrides it when there is one (`2 (override 5)`). */
@@ -407,6 +456,7 @@ class StateScreen {
       panelWith(this.route.id, [backLink()], kv(row(w('edit.group.balance'), lazy(() => balanceName(proxy.balance))), row(w('edit.col.servers'), numberView(proxy.servers)))).node,
       this.serverTable.node,
       rows.some((item) => item.backup === true) ? el('p', { class: 'tc-muted tc-small' }, w('upstream_state.backup_note')) : null,
+      rows.some((item) => healthOf(item) !== null) ? el('p', { class: 'tc-muted tc-small' }, w('upstream_state.health_note')) : null,
       this.operator || rows.some((item) => item.drain === true || overrideOf(item) !== null) ? el('p', { class: 'tc-muted tc-small' }, w('upstream_state.restart_note')) : null,
       configPanel(proxy),
     ];
@@ -433,7 +483,8 @@ class StateScreen {
     const input = textInput({ class: 'tc-input tc-input--short', name: 'weight', inputmode: 'numeric', maxlength: '3', autocomplete: 'off', spellcheck: 'false', 'aria-label': w('upstream_state.weight_input', { address }) });
     const error = el('span', { class: 'tc-error', id: nextId('weight-error') });
     error.hidden = true;
-    // The field stays while a change or a reading is under way, and Enter in it must do what its button does: nothing. `off` is the value when the row was drawn; this looks at the value now.
+    // The field stays while a change is sent or the table is read, and Enter in it must do what its button does:
+    // nothing. `off` is the value when the row was drawn; this looks at the value now.
     const submit = () => {
       if (this.acting || this.loading) return;
       const weight = parseWeight(input.value);

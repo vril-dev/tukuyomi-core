@@ -285,6 +285,7 @@ where
             tls: config.map(|config| Client::new(config, names)),
             engine: group.engine,
             balance: group.balance,
+            health: group.health,
         });
     }
     Ok(Completed {

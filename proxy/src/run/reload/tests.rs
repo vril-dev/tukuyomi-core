@@ -82,6 +82,7 @@ fn shared() -> Shared {
             tls: None,
             engine: Engine::Coraza,
             balance: Balance::RoundRobin,
+            health: None,
         })
         .collect();
     forward.admin = Some(AdminWay {

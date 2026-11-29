@@ -1,7 +1,8 @@
 // The items of a draft of the managed configuration and how each goes to and from a version: the groups of upstreams with
-// their servers, the access control, the rate limit, the sites and the host policies. An item holds the text that was
-// typed and a number of its own (`cid`) that never leaves the page; what is built from it starts from the object that it
-// was read from, so a key that no form holds stays as it was. Nothing runs when the module is loaded.
+// their servers and their health check, the access control, the rate limit, the sites and the host policies. An item
+// holds the text that was typed and a number of its own (`cid`) that never leaves the page; what is built from it starts
+// from the object that it was read from, so a key that no form holds stays as it was. Nothing runs when the module is
+// loaded.
 
 import { w } from '../../i18n.js';
 import { emptyField } from '../../parts.js';
@@ -21,6 +22,9 @@ const SERVER_NUMBERS = [
   ['max_fails', U32, 9],
   ['fail_timeout_ms', WIDE, 15],
 ];
+// The keys of the health check of a group that are numbers, and the fields of a group that hold it: the range of the status codes is two fields.
+const HEALTH_NUMBERS = ['interval_ms', 'timeout_ms', 'fails', 'passes'];
+export const HEALTH_FIELDS = ['health_path', 'health_host', 'health_interval_ms', 'health_timeout_ms', 'health_fails', 'health_passes', 'health_from', 'health_to'];
 const RATE_NUMBERS = [
   ['rate', U32, 9],
   ['burst', U32, 9],
@@ -122,10 +126,15 @@ function hashOf(group) {
   return { policy: group.hash_policy, key: keyHasName(group.hash_policy) ? group.hash_key : '' };
 }
 
-/** What a group holds as text, to tell whether it has changed since the draft was made: of its hash, only what its method uses. */
+/** The fields of the health check of `group`, or null for a group that has none: what is typed while it is turned off stays in the draft and does not count. */
+function healthTexts(group) {
+  return group.health ? HEALTH_FIELDS.map((field) => group[field]) : null;
+}
+
+/** What a group holds as text, to tell whether it has changed since the draft was made: of its hash, only what its method uses, and of its health check, only what it uses. */
 export function snapshot(group) {
   const servers = group.servers.map((server) => [server.address, server.weight, server.max_fails, server.fail_timeout_ms, server.backup]);
-  return JSON.stringify([group.name, group.tls, group.ca, group.server_name, group.engine, group.balance, hashOf(group), servers]);
+  return JSON.stringify([group.name, group.tls, group.ca, group.server_name, group.engine, group.balance, hashOf(group), servers, healthTexts(group)]);
 }
 
 /**
@@ -146,6 +155,9 @@ export function withBalance(built, group, faults) {
 
 export function groupOf(name, raw) {
   const tls = Object.hasOwn(raw, 'tls') ? raw.tls : {};
+  const health = Object.hasOwn(raw, 'health') ? raw.health : {};
+  // The range of the status codes is two fields, which stay empty for a version that leaves the range out.
+  const status = Array.isArray(health.status) ? health.status : [];
   const group = {
     cid: nextCid(),
     fresh: false,
@@ -160,6 +172,16 @@ export function groupOf(name, raw) {
     balance: typeof raw.balance === 'string' ? raw.balance : 'round_robin',
     hash_policy: typeof raw.hash_policy === 'string' ? raw.hash_policy : '',
     hash_key: typeof raw.hash_key === 'string' ? raw.hash_key : '',
+    // The fields of the health check are held whether it is turned on or not.
+    health: Object.hasOwn(raw, 'health'),
+    health_path: typeof health.path === 'string' ? health.path : '',
+    health_host: typeof health.host === 'string' ? health.host : '',
+    health_interval_ms: String(health.interval_ms ?? ''),
+    health_timeout_ms: String(health.timeout_ms ?? ''),
+    health_fails: String(health.fails ?? ''),
+    health_passes: String(health.passes ?? ''),
+    health_from: String(status[0] ?? ''),
+    health_to: String(status[1] ?? ''),
     raw,
   };
   group.origin = snapshot(group);
@@ -167,7 +189,29 @@ export function groupOf(name, raw) {
 }
 
 export function newGroup() {
-  return { cid: nextCid(), fresh: true, name: '', servers: [newServer()], tls: false, ca: '', server_name: '', engine: '', balance: 'round_robin', hash_policy: '', hash_key: '', raw: {} };
+  return {
+    cid: nextCid(),
+    fresh: true,
+    name: '',
+    servers: [newServer()],
+    tls: false,
+    ca: '',
+    server_name: '',
+    engine: '',
+    balance: 'round_robin',
+    hash_policy: '',
+    hash_key: '',
+    health: false,
+    health_path: '',
+    health_host: '',
+    health_interval_ms: '',
+    health_timeout_ms: '',
+    health_fails: '',
+    health_passes: '',
+    health_from: '',
+    health_to: '',
+    raw: {},
+  };
 }
 
 export function builtServer(group, server, faults) {
@@ -185,6 +229,38 @@ export function builtTls(group, faults) {
   const built = { ...group.raw.tls, ca: group.ca };
   withText(built, 'server_name', group.server_name);
   return built;
+}
+
+/**
+ * The `health` of a group, or undefined when the group has no health check. The path is required; a number or the host
+ * that is left empty is not written, and the range of the status codes is written when either of its two fields holds
+ * something, so that the one that is empty is told. The range of each is for the check of the API.
+ */
+export function builtHealth(group, faults) {
+  if (!group.health) return undefined;
+  const report = (key) => (words) => faults.push(fault('upstreams', group.cid, group.cid, key, words));
+  const built = { ...group.raw.health };
+  if (group.health_path.trim() === '') report('health_path')(emptyField());
+  built.path = group.health_path.trim();
+  withText(built, 'host', group.health_host);
+  for (const key of HEALTH_NUMBERS) {
+    const text = group[`health_${key}`];
+    if (text.trim() === '') delete built[key];
+    else built[key] = numberOf(text, U32, 9, report(`health_${key}`));
+  }
+  if (group.health_from.trim() === '' && group.health_to.trim() === '') delete built.status;
+  else built.status = [numberOf(group.health_from, U32, 9, report('health_from')), numberOf(group.health_to, U32, 9, report('health_to'))];
+  return built;
+}
+
+/** Whether the `health` of a group of a version (`raw`, or undefined) has the form that its fields are made from: an object whose path and host are text, whose numbers are numbers and whose status is two of them. */
+export function readableHealth(raw) {
+  if (raw === undefined) return true;
+  if (!plain(raw)) return false;
+  const text = (key) => !Object.hasOwn(raw, key) || typeof raw[key] === 'string';
+  const number = (key) => !Object.hasOwn(raw, key) || typeof raw[key] === 'number';
+  const range = !Object.hasOwn(raw, 'status') || (Array.isArray(raw.status) && raw.status.length === 2 && raw.status.every((value) => typeof value === 'number'));
+  return text('path') && text('host') && HEALTH_NUMBERS.every(number) && range;
 }
 
 // ---- the access control and the rate limit ----

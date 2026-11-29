@@ -14,7 +14,7 @@ import { detectNotice } from '../js/managed/edit/bar.js';
 import { removalView, screens as managedScreens } from '../js/managed/managed.js';
 import { countsOf, defaultGroupView, diffRows } from '../js/managed/screen.js';
 import { valueTree } from '../js/managed/history.js';
-import { drainLeaves, failsOf, parseWeight, readOf, screens as upstreamScreens, stateOf } from '../js/upstreams/state.js';
+import { drainLeaves, failsOf, healthOf, parseWeight, readOf, screens as upstreamScreens, stateOf } from '../js/upstreams/state.js';
 import { parseRoute, start } from '../js/app.js';
 
 // `el` builds elements with the DOM of the page. A small stand-in is enough for what these tests look at: it keeps the
@@ -1333,6 +1333,72 @@ test('the screen of the upstream groups chooses how a server is chosen, asks for
   forgetDraft();
 });
 
+test('the screen of the upstream groups turns on the health check of a group, asks for its path, writes what was typed, and tells a refusal at the field that holds it', async () => {
+  const version = { sites: [], upstreams: groupOfOne, routes: [], default_upstream: '' };
+  let refusal = { at: 'upstreams.app.health.timeout_ms', sentence: 'an upstream health timeout_ms is above its interval_ms' };
+  const { root, screen, sent, pressed, control, errorOf } = await editScreen('upstreams', version, () => refusal);
+  const type = (input, value) => {
+    input.value = value;
+    input.dispatch('input');
+  };
+  const hidden = (input) => {
+    for (let node = input; node !== null; node = node.parent) if (node.hidden) return true;
+    return false;
+  };
+  pressed('Edit');
+  // The panel is drawn again for a refusal, so the choice is looked up each time.
+  const use = () => root.querySelectorAll('label').find((item) => item.textContent.startsWith('Run a health check')).querySelector('input');
+  const labels = ['Path', 'Host header', 'Interval (ms)', 'Timeout (ms)', 'Failures to mark unhealthy', 'Successes to mark healthy', 'Lowest success status code', 'Highest success status code'];
+  assert.equal(use().checked, false);
+  for (const label of labels) assert.equal(hidden(control(label)), true, label);
+  assert.equal(Object.hasOwn(heldDraft().build().version.upstreams.app, 'health'), false);
+  use().checked = true;
+  use().dispatch('change');
+  for (const label of labels) assert.equal(hidden(control(label)), false, label);
+  // The path is required, and the rest are left out when they are empty.
+  assert.deepEqual(heldDraft().build().faults.map((one) => one.field), ['health_path']);
+  type(control('Path'), '/healthz');
+  type(control('Timeout (ms)'), '9000');
+  type(control('Interval (ms)'), '2000');
+  assert.deepEqual(heldDraft().build().version.upstreams.app.health, { path: '/healthz', timeout_ms: 9000, interval_ms: 2000 });
+  pressed('Close');
+  pressed('Check');
+  await wait();
+  await wait();
+  assert.deepEqual(sent[1].version.upstreams.app.health, { path: '/healthz', timeout_ms: 9000, interval_ms: 2000 });
+  // The refusal opens the group at the field, and writing the field takes it away.
+  const refused = control('Timeout (ms)');
+  assert.equal(refused.getAttribute('aria-invalid'), 'true');
+  assert.equal(errorOf(refused), 'an upstream health timeout_ms is above its interval_ms');
+  assert.equal(document.activeElement, refused);
+  type(refused, '1000');
+  assert.equal(refused.getAttribute('aria-invalid'), null);
+  // A refusal about the status codes is told at the field of the lowest code.
+  refusal = { at: 'upstreams.app.health.status', sentence: 'an upstream health status is not a range of 100 to 599' };
+  type(control('Lowest success status code'), '600');
+  type(control('Highest success status code'), '700');
+  pressed('Close');
+  pressed('Check');
+  await wait();
+  await wait();
+  assert.deepEqual(sent[3].version.upstreams.app.health.status, [600, 700]);
+  assert.equal(control('Lowest success status code').getAttribute('aria-invalid'), 'true');
+  assert.equal(errorOf(control('Lowest success status code')), 'an upstream health status is not a range of 100 to 599');
+  // Turned off, the group has no health check and nothing is told about it; what was typed is there when it is turned on again.
+  use().checked = false;
+  use().dispatch('change');
+  assert.equal(hidden(control('Path')), true);
+  assert.equal(Object.hasOwn(heldDraft().build().version.upstreams.app, 'health'), false);
+  assert.equal(heldDraft().faults.length, 0);
+  assert.equal(heldDraft().changed, false);
+  use().checked = true;
+  use().dispatch('change');
+  assert.equal(control('Path').value, '/healthz');
+  assert.deepEqual(heldDraft().build().version.upstreams.app.health, { path: '/healthz', timeout_ms: 1000, interval_ms: 2000, status: [600, 700] });
+  screen.stop();
+  forgetDraft();
+});
+
 test('the confirmation of a saving names the groups whose engine changes, counts the groups by engine, and says which are inspected by a generation that only detects', async () => {
   const version = { sites: [], upstreams: groupOfOne, routes: [], default_upstream: '' };
   const status = statusOf({ chosen: { coraza: FP, modsecurity: OTHER }, running: { coraza: FP, modsecurity: OTHER } });
@@ -1462,7 +1528,7 @@ test('the groups that a generation of detection inspects are named, twenty of th
 // The state of the upstreams: what the proxy answers is shown as it is, with the configuration that it was read from.
 const SEAL = { config: FP, managed: OTHER, replaced: 2, uptime_ms: 5000 };
 const listOf = (upstreams, more = {}) => ({ reachable: true, older: false, proxy: { groups: upstreams.length, pages: 1, page: 0, ...SEAL, upstreams, ...more } });
-const entry = (index, more = {}) => ({ index, address: `10.0.0.${index + 1}:8080`, weight: 1, weight_override: null, backup: false, max_fails: 3, fail_timeout_ms: 10000, usable: true, drain: false, excluded_ms: 0, fails: 0, in_progress: 0, ...more });
+const entry = (index, more = {}) => ({ index, address: `10.0.0.${index + 1}:8080`, weight: 1, weight_override: null, backup: false, max_fails: 3, fail_timeout_ms: 10000, usable: true, drain: false, excluded_ms: 0, fails: 0, in_progress: 0, health: null, ...more });
 const groupOf = (name, entries, more = {}) => ({ reachable: true, older: false, proxy: { group: name, balance: 'least_conn', servers: entries.length, pages: 1, page: 0, ...SEAL, entries, ...more } });
 
 /**
@@ -1523,6 +1589,52 @@ test('the upstream status lists the upstreams, opens one to show its servers, an
   assert.equal(root.textContent.includes('only server'), false);
   assert.equal(intro().hidden, true);
   assert.equal(root.querySelectorAll('a').some((link) => link.getAttribute('href') === '#/upstream-state'), true);
+});
+
+test('a server of an upstream with a health check says that it fails the check, before it says that failures exclude it, and says when it has not been checked; an upstream with no check says neither', async () => {
+  setLanguage('en');
+  const health = (more = {}) => ({ down: false, streak: 0, status: 200, reason: 'ok', checked_ms: 3200, ...more });
+  const down = (more = {}) => health({ down: true, streak: 1, status: 500, reason: 'status', checked_ms: 12_900, ...more });
+  const { root, cells } = upstreamState(
+    {
+      '/api/upstreams/app?page=0': groupOf('app', [
+        entry(0, { health: health() }),
+        entry(1, { health: health({ status: null, reason: null, checked_ms: null }) }),
+        entry(2, { usable: false, health: down() }),
+        // A code that is held with a result that got none is not shown: it is not the code of the last check.
+        entry(3, { usable: false, health: down({ status: 500, reason: 'timeout', checked_ms: 5000 }) }),
+        entry(4, { usable: false, excluded_ms: 3000, fails: 3, health: down() }),
+        entry(5, { usable: false, drain: true, excluded_ms: 3000, fails: 3, health: down() }),
+        entry(6, { usable: false, drain: true, health: health() }),
+      ]),
+    },
+    { id: 'app', query: {} },
+  );
+  await wait();
+  assert.deepEqual(
+    cells().map((row) => row[3]),
+    [
+      'Usable',
+      'UsableNot checked yet',
+      'UnhealthyLast health check 12 s ago, status 500',
+      'UnhealthyLast health check 5 s ago',
+      'UnhealthyExcluded (3 s left)Last health check 12 s ago, status 500',
+      'DrainingUnhealthyExcluded (3 s left)Last health check 12 s ago, status 500',
+      'Draining',
+    ],
+  );
+  assert.equal(root.textContent.includes('An unhealthy server is chosen again after its health check succeeds'), true);
+  // An upstream with no health check shows the states that it had, and no note about the check.
+  const plain = upstreamState({ '/api/upstreams/web?page=0': groupOf('web', [entry(0), entry(1, { usable: false, excluded_ms: 1000 })]) }, { id: 'web', query: {} });
+  await wait();
+  assert.deepEqual(plain.cells().map((row) => row[3]), ['Usable', 'Excluded (1 s left)']);
+  assert.equal(plain.root.textContent.includes('health check'), false);
+  // The seconds since the last check are rounded down, and what the answer does not give is not guessed.
+  assert.deepEqual(healthOf({ health: health({ checked_ms: 999 }) }), { down: false, unchecked: false, seconds: 0, status: 200 });
+  assert.deepEqual(healthOf({ health: { down: true, status: 99, checked_ms: 'x' } }), { down: true, unchecked: false, seconds: null, status: null });
+  assert.equal(healthOf({ health: null }), null);
+  assert.deepEqual(stateOf({ usable: false, drain: true, health: down() }), { kind: 'draining', seconds: 0 });
+  assert.deepEqual(stateOf({ usable: false, excluded_ms: 1500, health: down() }), { kind: 'unhealthy', seconds: 2 });
 });
 
 test('the only server of an upstream whose failures reached its limit stays usable, and the line says why it is not excluded', async () => {
@@ -1588,10 +1700,10 @@ test('the pages of the upstreams are moved by the address, and each page is show
   assert.equal(navigated[2], '#/upstream-state?page=2');
   assert.equal(asked.length, 3);
   // The servers of an upstream are counted all together too: this is the second page of 17.
-  const big = upstreamState({ '/api/upstreams/big?page=1': groupOf('big', Array.from({ length: 8 }, (_, at) => entry(8 + at)), { servers: 17, pages: 3, page: 1 }) }, { id: 'big', query: { page: '1' } });
+  const big = upstreamState({ '/api/upstreams/big?page=1': groupOf('big', Array.from({ length: 7 }, (_, at) => entry(7 + at)), { servers: 17, pages: 3, page: 1 }) }, { id: 'big', query: { page: '1' } });
   await wait();
   assert.equal(big.root.textContent.includes('Rows: 17') && big.root.textContent.includes('Page 2 of 3'), true);
-  assert.equal(big.root.textContent.includes('Rows 1–8 of 8'), false);
+  assert.equal(big.root.textContent.includes('Rows 1–7 of 7'), false);
 });
 
 const upstreamRoute = { 'upstream-state': upstreamScreens[0].route };
@@ -1761,27 +1873,27 @@ test('Enter in the field of a weight does nothing while a change is sent or the 
     input.dispatch('keydown', { key: 'Enter' });
   };
   enter();
-  assert.notEqual(root.querySelector('dialog'), null);
+  assert.equal(root.querySelector('dialog') !== null, true);
   press(buttons('Cancel', root.querySelector('dialog'))[0]);
   await wait();
-  assert.equal(root.querySelector('dialog'), null);
+  assert.equal(root.querySelector('dialog') === null, true);
   // A change is on its way.
   press(button('Clear failure counts'));
   await wait();
   enter();
-  assert.equal(root.querySelector('dialog'), null);
+  assert.equal(root.querySelector('dialog') === null, true);
   // The change is done and the table is being read again.
   post.release({ result: 'done', replaced: 2 });
   await wait();
   await wait();
   assert.equal(sent.length, 1);
   enter();
-  assert.equal(root.querySelector('dialog'), null);
+  assert.equal(root.querySelector('dialog') === null, true);
   read.release(page);
   await wait();
   await wait();
   enter();
-  assert.notEqual(root.querySelector('dialog'), null);
+  assert.equal(root.querySelector('dialog') !== null, true);
 });
 
 test('a change that was not made says nothing changed, and one whose end is not known says so; both read the page again', async () => {
@@ -1792,9 +1904,10 @@ test('a change that was not made says nothing changed, and one whose end is not 
     [new ApiError('conflict', 409, 'configuration changed'), [...nothing, 'configuration changed']],
     [new ApiError('conflict', 409, 'server changed'), [...nothing, 'server changed']],
     [new ApiError('conflict', 409, 'the proxy does not know this operation'), nothing],
-    // A 503 that says that nothing was done: the proxy had no room for the order, or the audit log could not be written.
+    // A 503 that says that nothing was done: the proxy had no room for the order.
     [new ApiError('unavailable', 503, 'the proxy is busy'), nothing],
-    [new ApiError('unavailable', 503, 'unavailable'), nothing],
+    // A 503 `unavailable` does not say it: the audit log could not be written, or the answer did not come in time and the change may have been made. It is read as an end that is not known, with words of its own.
+    [new ApiError('unavailable', 503, 'unavailable'), [...unknown, 'The admin process could not finish the request']],
     // The order may have been taken: the proxy could not be reached, or did not answer, or no answer came at all.
     [new ApiError('unavailable', 503, 'the result is not known'), unknown],
     [new ApiError('unknown', 0, ''), unknown],
@@ -1810,7 +1923,7 @@ test('a change that was not made says nothing changed, and one whose end is not 
     assert.equal(root.querySelector('dialog'), null);
     const said = root.textContent;
     for (const text of texts) assert.equal(said.includes(text), true, `${error.sentence}: ${text}`);
-    assert.equal(said.includes('Result unknown'), texts === unknown, error.sentence);
+    assert.equal(said.includes('Result unknown'), texts.includes('Result unknown'), error.sentence);
     assert.equal(asked.length, 2, error.sentence);
   }
 });

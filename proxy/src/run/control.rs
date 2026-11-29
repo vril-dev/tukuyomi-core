@@ -60,8 +60,9 @@
 //! the configuration in force, and the servers of one of them, are doing (the way to the admin process is not one of
 //! the groups: it is left out, and its name has not the form of the name of a group, so it cannot be asked for). Both
 //! only read, write no record line and give the user of the socket no power that it has not got already: what they show
-//! of the groups and the servers is written in the configuration file, which the user can read (what `drain` and
-//! `weight_override` show is not, but it is what an operator of the admin process set). `page` is a whole
+//! of the groups and the servers is written in the configuration file, which the user can read (what `drain`,
+//! `weight_override` and `health` show is not, but it is what an operator of the admin process set and what the checks
+//! of the proxy found of its servers, which `/metrics` shows as well). `page` is a whole
 //! number from 0 to 63 (more is `bad page`; a number with a sign or a fraction, or text, is not read as a number, and
 //! the line is `malformed request`), `group` has the form of the name of a group (`bad group`; a group that the
 //! configuration in force does not have is `unknown group`), and a line has the keys of its op and no others.
@@ -71,18 +72,23 @@
 //! has no group, and the counts are right), and for each group its `balance` (`round_robin`, `least_conn` or `hash`),
 //! the number of its servers, how many of them can be chosen now and how many requests they all have (a sum stops at
 //! the greatest number). `servers` gives the servers of the group, in the order of the group (that of its addresses
-//! once its names are looked up), 8 to a page: `{"group":..,"balance":..,"servers":..,"pages":..,"page":..,"config":..,
+//! once its names are looked up), 7 to a page: `{"group":..,"balance":..,"servers":..,"pages":..,"page":..,"config":..,
 //! "managed":..,"replaced":..,"uptime_ms":..,"entries":[{"index","address","weight","weight_override","backup",
-//! "max_fails","fail_timeout_ms","drain","usable","excluded_ms","fails","in_progress"}, ..]}`; what the fields of a
-//! server say is told at `forward::group` (`snapshot`): `weight` is the weight of the configuration and
+//! "max_fails","fail_timeout_ms","drain","usable","excluded_ms","fails","in_progress","health"}, ..]}`; what the fields
+//! of a server say is told at `forward::group` (`snapshot`): `weight` is the weight of the configuration and
 //! `weight_override` the one that an operator set (1 to 100, or `null`), `drain` is whether an operator drained the
-//! server, and `usable` is false for a drained server whatever else is so. Each answer says which configuration it was
+//! server, `usable` is false for a drained server and for one that the checks found unhealthy whatever else is so, and
+//! `health` is `null` for a server of a group that has no `health`, else `{"down","streak","status","reason",
+//! "checked_ms"}`: whether the checks found the server unhealthy, how many checks in a row went against that (0 to
+//! 100), the status of the last check or `null`, how it went (`ok`, `status`, `connect`, `send`, `head`, `invalid` or
+//! `timeout`) and how many milliseconds ago it ended, the last two `null` for a server that was not checked yet. Each
+//! answer says which configuration it was
 //! read from, all of it from the one that is in force when the main loop answers: `config` and `managed` as in a
 //! status, `replaced` (the readings of the configuration file again that have replaced the configuration since the
 //! proxy started, as `config_reloads` of a status counts them: two readings of the same file give the same digits, and
 //! are told apart by it) and `uptime_ms` (it falls when the proxy is started again). The answer is at most `LINE_MAX`
-//! bytes when every number has its greatest value, every name its longest form and every address a scope. Both are
-//! answered before the listeners are bound, as a status is.
+//! bytes when every number has its greatest value, every name its longest form and every address a scope, which is why
+//! a page of the servers has 7 of them. Both are answered before the listeners are bound, as a status is.
 //! `{"op":"drain","group":"<name>","index":<n>,"address":"<address>","replaced":<n>,"drain":true|false}`,
 //! `{"op":"weight","group":..,"index":..,"address":..,"replaced":..,"weight":<1 to 100>|null}` and
 //! `{"op":"clear","group":..,"index":..,"address":..,"replaced":..}` act on one server of a group of the configuration
@@ -92,7 +98,7 @@
 //! weight of the configuration, or with `null` takes it away, and the weighted round robin of the group begins again;
 //! `clear` clears the failures that count against the server and the time until which it is left out (nothing is to be
 //! done for a server with a `max_fails` of 0, and the answer is `done` all the same). The three do not touch one
-//! another's state. A line has all the keys of its op and no others, and a `weight` line without the key `weight` is
+//! another's state, nor what the checks found of the server (an unhealthy server is not chosen again by `clear`). A line has all the keys of its op and no others, and a `weight` line without the key `weight` is
 //! `malformed request`: it is not read as one that takes the weight away (a `drain` of `null` is not read either).
 //! `group` has the form of the name of a group (`bad group`), `index` is a whole number from 0 to 63 (`bad index`; as
 //! `page`, a number with a sign or a fraction, or text, is `malformed request`), `address` is an IP address and a port

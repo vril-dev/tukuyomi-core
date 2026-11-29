@@ -391,6 +391,16 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
     捨てたアップストリームごとに、`reload: upstream <name>: drain and weight overrides dropped, servers <number>` の行を 1 つ出します。
     `<number>` は、drain か重みの上書きがあったサーバーの数です。
     あとのリロードで同じアドレスのサーバーが戻っても（ロールバックなど）、drain と重みの上書きは戻りません。
+  - アップストリームのヘルスチェックの結果（下の `health`）は、前と同じサーバーなら持ち越します。
+    持ち越すのは、アップストリームの `health` が、設定キーのすべてで前と同じで、サーバーへの接続の仕方も前と同じときです。
+    接続の仕方が同じとは、どちらにも `tls` が無いか、どちらにもあって、同じ名前で検証し、同じ内容の `ca_file` を使うことです。
+    持ち越したサーバーは、正常か異常かがそのまま続き、次の確認は最後の確認から `interval_ms` 後です。
+    それ以外のサーバー（アップストリームの `health` が違う、`health` を外した、`tls` が変わった、新しく足した）は、正常で未確認として始めます。
+    最初の確認は、リロードから 0〜`interval_ms` の間のどこかです。
+    異常と判定していたサーバーがあって、持ち越さなかったアップストリームごとに、`reload: upstream <name>: health state started anew, servers <number>` の行を 1 つ出します。
+    `<number>` は、そのようなサーバーの数です。前の設定に無かったサーバーは入れません。
+    前の設定のためのヘルスチェックはリロードで終わり、新しい設定のためのヘルスチェックが始まります。
+    拒否したリロードは、ヘルスチェックをそのままにします。
   - アップストリームごとの失敗の合計、アップストリームへの待機中の接続、リスナーの TLS のセッションは作り直します。
     `tukuyomi_upstream_failures_total` は、除外を続けるサーバーがあっても、0 から数え直します。
   - ルールの世代には触れません。
@@ -788,7 +798,7 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 | 設定キー | 範囲 | 意味 |
 |---|---|---|
 | `resolve_timeout_ms` | 1 ms〜3600 s | アップストリームのサーバーの名前解決を終える時間。起動のときと、SIGHUP と制御ソケットの `reload` によるリロードのときに使います。制御ソケットの `reload` の依頼と、管理プロセスの反映が、応答を待つ時間にも効きます（下の「制御ソケット」と「managed 設定」の「反映」） |
-| `upstreams` | 1〜64 個 | アップストリームの名前（1〜64 文字の英字・数字・`-`・`_`）から `{"servers", "tls"?, "engine"?, "balance"?, "hash_policy"?, "hash_key"?}` への対応 |
+| `upstreams` | 1〜64 個 | アップストリームの名前（1〜64 文字の英字・数字・`-`・`_`）から `{"servers", "tls"?, "engine"?, "balance"?, "hash_policy"?, "hash_key"?, "health"?}` への対応 |
 | `routes` | 0〜1024 個 | リクエストの `Host` とパスから、アップストリームを選ぶルート |
 | `default_upstream` | アップストリームの名前か空の文字列 | どのルートにも一致しないリクエストのアップストリーム。空なら、そうしたリクエストは 404 になります |
 
@@ -813,7 +823,7 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 - リクエストのサーバーは、まだ試していない使えるサーバーの中から、アップストリームの `balance` に従って選びます（下）。
   `balance` が無ければ、重みに合わせて順にサーバーを選びます（smooth weighted round robin）。
 - アップストリームのサーバーが 1 つだけなら、除外しません（drain はできます。下）。
-  サーバーを使えるのは、drain しておらず、除外してもいないときです。
+  サーバーを使えるのは、drain しておらず、アップストリームのヘルスチェックで異常と判定されておらず（下の `health`）、除外してもいないときです。
   アップストリームのどのサーバーも使えないときは、何も試さずに 502 で応答します。
 - アップストリームのサーバーが 1 つだけでも、`max_fails` が 1 以上なら失敗は数えます。
   リロードで 2 つ目を追加すると、それまでに数えた失敗で、1 つ目がすぐに除外されることがあります。`fail_timeout_ms` が過ぎれば、また使います。
@@ -834,6 +844,7 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
     重みの上書きを外すと、そのときの設定ファイルの `weight` に戻ります。
   - 失敗の数を消すと、そのサーバーが除外のために数えているもの（失敗の数、数える窓、除外している時刻）を空にします。
     除外していたサーバーは、すぐにまた選ばれ、もう一度除外されるには `max_fails` 回の新しい失敗が要ります。
+    ヘルスチェックで異常と判定しているサーバーは、これでは選ばれるようになりません。`passes` 回続けて確認に成功すると、また選ばれます（下の `health`）。
     drain と重みの上書きには触れません。
   - これらの操作は、指したアップストリームのそのサーバー 1 台だけに効きます。
     ほかのアップストリームにある同じアドレスのサーバーは別のサーバーで、drain も重みの上書きも失敗の数も別々です（失敗も、アップストリームごとに数えます）。
@@ -842,7 +853,7 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
     リロードをまたいで残り（上の「SIGHUP（設定のリロード）」）、プロキシを再起動すると消えます。
   - `managed` の無い設定で、設定のアップストリームを通して管理画面へつないでいるとき（[管理リファレンス](admin-reference.ja.md) の「外部からの利用」）、そのアップストリームの最後のサーバーを drain すると、プロキシ経由では管理画面へつながらなくなります。
     戻すには、プロキシを再起動する（drain は再起動で消えます）か、`admin.listen` の管理プロセスへ直接つなぐか、制御ソケットで `drain` の依頼を送ります。
-- サーバーごとの、使えるかどうか、drain しているかどうか、重みの上書き、除外の残りの時間、数えた失敗の数、処理中のリクエストの数は、制御ソケットの `upstreams`・`servers` の依頼（下の「制御ソケット」）と、`tukuyomi_upstream_server_` で始まるメトリクス（下の「メトリクス（`/metrics`）」）で見られます。
+- サーバーごとの、使えるかどうか、drain しているかどうか、重みの上書き、除外の残りの時間、数えた失敗の数、処理中のリクエストの数、ヘルスチェックの結果は、制御ソケットの `upstreams`・`servers` の依頼（下の「制御ソケット」）と、`tukuyomi_upstream_server_` で始まるメトリクス（下の「メトリクス（`/metrics`）」）で見られます。
 - 次のときは、サーバーの失敗として数えます。
   - 接続を拒否された・切断された、到達できない、`upstream_connect_ms` 以内に接続できない（TLS のハンドシェイクの失敗も含みます）
   - リクエストを送信できない、`upstream_header_ms` 以内に応答のヘッダー部が来ない、ヘッダー部の途中で切断された
@@ -912,7 +923,7 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
   - サーバーごとに、キーとそのサーバーから点数を出し、点数がいちばん良いサーバーを選びます（rendezvous hash）。
     重みが大きいサーバーは、キーの割合も大きくなります。
     サーバーを見分けるのは、アドレスとポートと、同じアドレスのサーバーの中での位置です。アップストリームの名前や、ファイルでの位置は使いません。
-  - キーの行き先のサーバーを使えないとき（除外しているときや drain しているときなど）は、次に点数が良いサーバーへ行きます。
+  - キーの行き先のサーバーを使えないとき（除外しているとき、drain しているとき、異常と判定されているときなど）は、次に点数が良いサーバーへ行きます。
     動くのは、そのサーバーに行っていたキーだけで、そのサーバーをまた使えるようになると戻ります。
     `backup` のサーバーを選ぶのは、ほかのどのサーバーも使えないときだけです。
   - 点数は浮動小数点数で計算します。
@@ -938,6 +949,67 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
   ビルドを前に戻すときは、先にこの 3 つを外してください。
   ログ送信プロセスも設定ファイルを読みます。
   設定ファイルにこの 3 つを書く前に、ログ送信プロセスをプロキシと同じビルドにしてください（下の「ログ送信プロセスの起動」）。
+
+アップストリームの `health` は、プロキシが動いている間、転送するリクエストとは別に、そのアップストリームの各サーバーに対して行うヘルスチェックです。
+`health` が無いアップストリームは、確認しません。
+
+| 設定キー | 意味 |
+|---|---|
+| `path` | 確認のパス。ルートの `path` と同じ書き方で（`/` で始まる 1〜255 バイト）、`?` は書けません。必ず書きます |
+| `host` | 確認の `Host`。ルートの `host` と同じ書き方の、小文字の名前と、あれば port です。ワイルドカードは使えません。省いたときは下を参照してください |
+| `interval_ms` | 1000 ms〜3600 s。サーバー 1 台の次の確認は、前の確認を始めてからこの時間後にします（下）。省くと 5000 |
+| `timeout_ms` | 1 ms〜3600 s で、`interval_ms` 以下。確認を始めてから、応答のヘッダー部を読み終えるまでの、確認にかけてよい時間。省くと 2000（`interval_ms` が 2000 より短いときは `interval_ms`） |
+| `fails` | 1〜100。この回数続けて確認に失敗したサーバーを、異常と判定します。省くと 1 |
+| `passes` | 1〜100。この回数続けて確認に成功した異常のサーバーを、正常に戻します。省くと 1 |
+| `status` | `[from, to]`。成功とみなすステータスで、`from` から `to` まで（両端を含む）です。どちらも 100〜599 で、`from` は `to` 以下です。省くと `[200, 399]` |
+
+- 確認の送り方: プロキシはサーバーへ新しい接続を作り（アップストリームに `tls` があれば TLS で、リクエストと同じ検証をします）、`Host` と `Connection: close` だけを付けた `GET <path> HTTP/1.1` を、本文なしで送ります（`User-Agent` も付けません）。
+  読むのは応答のヘッダー部までで、ボディは読まず、接続を閉じます。
+  再利用を待つ接続は使わず、その接続を残しもしません。
+  リダイレクトは追いません。リダイレクトのステータスも、ほかのステータスと同じに判定します（既定の範囲なら成功です）。
+  確認は検査しません。クライアントのリクエストではないので、サーバーの処理中のリクエストの数には入れず、サーバーを除外する失敗にも `tukuyomi_upstream_failures_total` にも加えません。
+- 時間: 接続、TLS のハンドシェイク、送信、ヘッダー部の待ちのすべてを、確認を始めてから `timeout_ms` 以内に終えなければなりません。
+  確認は、順番が来てから始めます。プロキシ全体で同時に 32 本、1 つのアップストリームでは 8 本までで（どちらも設定ではありません）、待った確認は遅れて始まり、時間は始めたときから数えます。
+  次の確認は、前の確認を始めてから `interval_ms` 後にするので、遅れて始まった確認は、その後の確認も後ろにずらします。順番を待つ確認が多いときや、プロキシが忙しいときは、1 台のサーバーの確認と確認の間が `interval_ms` より長くなります。
+  `timeout_ms` が `interval_ms` 以下なので、1 台のサーバーに対する確認は、同時には 1 つだけです。
+  各サーバーの最初の確認は、プロキシが待ち受けを始めてから 0〜`interval_ms` の間のどこかで、アップストリームの名前と、サーバーのアドレス・ポート・同じアドレスの中での位置で決まります。全部のサーバーを同じときに確認しないためです。
+  待ち受けを始める前は、確認しません。
+- 負荷: 確認は、そのたびに新しい接続を作ります。`tls` のあるアップストリームでは、そのたびに TLS のハンドシェイクもするので、平文のアップストリームの確認より CPU を多く使います。確認が使う CPU は、サーバーの台数を `interval_ms` で割った値に比例して増え、プロキシがリクエストの受け付けと転送に使う CPU と同じです。サーバーが多いときや `tls` のあるときは、`interval_ms` を長くしてください。
+- `host` を省いたときの `Host`: `tls` のあるアップストリームでは、そのサーバーを検証する名前です（`server_name`、無ければサーバーを書いた名前、IP アドレスで書いたときはそのアドレス。IPv6 のアドレスは `[ ]` で囲みます）。port は付けません。
+  `tls` が無いアップストリームでは、サーバーのアドレスと port を `ip:port`（IPv6 は `[ip]:port`）で送ります。
+  サーバーを書いた名前は、名前解決の後は残らないので、`Host` でサイトを見分けるサーバーには `host` が要ります。
+- 成功と失敗: 応答のステータスが `status` の中なら成功です。
+  200 未満のステータスのうち、確認が受け取れるのは 101 だけです。100 と 102〜199 の応答は読み飛ばし、そのあとの応答のステータスで判定します（そのため、`status` を `[100, 199]` にすると、成功するのは 101 のときだけです）。
+  次のときは失敗です。サーバーに届かない、または TLS のハンドシェイクに失敗した（`connect`）、リクエストを送れない（`send`）、応答のヘッダー部が来ない、または途中で切れた（`head`）、ヘッダー部が正しくない（`invalid`）、`timeout_ms` を過ぎた（`timeout`）、ステータスが `status` の外（`status`）。
+  プロキシ自身の都合で確認できなかったとき（接続を作る file descriptor や port が尽きたなど）は、成功とも失敗とも数えません。何も変えず、最後の結果もそのままです。数えると、すべてのサーバーが一度に異常になるためです。
+- 正常と異常: 確認していないサーバーは正常です。プロキシを起動してから最初の確認までも正常です。
+  `fails` 回続けて失敗すると異常になり、`passes` 回続けて成功すると正常に戻ります。
+  決めるのは確認だけです。リクエストが成功しても、異常のサーバーは正常になりません。リクエストが失敗しても、異常にはなりません（除外のために数えます。上）。失敗の数を消しても、確認で分かったことは変わりません。
+  判定が替わっても、ログの行は出しません。判定は、制御ソケットの `servers` の依頼の `health`（下）と、`tukuyomi_upstream_server_unhealthy` で見ます。
+- 異常のサーバーは、drain と同じく、新しいリクエストに選びません。`backup` のサーバーにも、アップストリームのたった 1 つのサーバーにも効きます（使えるサーバーが無ければ、502 で応答します）。
+  処理中のリクエスト、WebSocket のトンネル、再利用を待っている接続は切りません。
+  運用者が drain しているサーバーも確認します。drain を戻したときに、新しい判定になっているようにするためです。
+  `/readyz` は、確認の結果に左右されません。
+- 同じサーバーをアップストリームに 2 回書いたとき、また複数のアップストリームに同じアドレスのサーバーがあるときは、書いた場所ごとに確認します。判定も場所ごとに別で、そのサーバーには書いた数だけ確認が届きます。
+- 確認が送るのは `Host`（と `Connection: close`）だけです。認証が要るサーバーは 401 を返すので、`status` に 401 を含めないと異常になります。たとえば `[200, 401]` と書くと、401 も正常とみなします。
+  `managed` の無い設定で、管理画面へつなぐアップストリーム（[管理リファレンス](admin-reference.ja.md) の「外部からの利用」）に `health` を書くと、確認は管理プロセスの待ち受け（`admin.listen`）にも届きます。
+- 使えない値は、次のどれかで受け付けません。
+  複数の設定キーが誤っているときは、`path`、`host`、`interval_ms`、`timeout_ms`、`fails`、`passes`、`status` の順で、最初のものを知らせます。
+  `null`、型の違う値、表に無い設定キーは、ほかの設定キーと同じに受け付けず、次の文は使いません。
+  - `an upstream health has no path`
+  - `an upstream health path is malformed`
+  - `an upstream health host is malformed`
+  - `an upstream health interval_ms is out of range`
+  - `an upstream health timeout_ms is out of range`
+  - `an upstream health timeout_ms is above its interval_ms`
+  - `an upstream health fails is out of range`
+  - `an upstream health passes is out of range`
+  - `an upstream health status is not a range of 100 to 599`
+- `health` を知らない前のビルドは、これを書いた設定ファイルやバージョンを、未知の設定キーがあるものとして受け付けません。
+  ビルドを前に戻すときは、先に `health` を外してください。
+  ログ送信プロセスも設定ファイルを読みます。
+  設定ファイルに `health` を書く前に、ログ送信プロセスをプロキシと同じビルドにしてください（下の「ログ送信プロセスの起動」）。
+- サーバーごとの状態は、制御ソケットの `servers` の依頼の `health`（下）、管理画面、`/metrics` の `tukuyomi_upstream_server_unhealthy` で見られます。
 
 ルートは `{"host"?, "path"?, "path_regex"?, "priority"?, "upstream", "access"?, "rewrite"?, "stream"?, "max_body"?, "records"?}` です。
 
@@ -1300,7 +1372,7 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 | `{"op":"switch","engine"?:"<engine>","expect":"<fingerprint>"}` | `engine`（`coraza` か `modsecurity`。省略するとデフォルトのエンジン）について、ルールストアで選択中の世代が `expect` と同じときだけ、そのエンジンを SIGUSR1 と同じように切り替えます（稼働していないエンジンは起動します）。切り替えが終わってから、`{"result", "reason"?, "generation"}` で応答します。`generation` は、応答するときにそのエンジンで稼働中の世代です。稼働していなければ `null` です |
 | `{"op":"reload","managed":"<version>"}` | 設定ファイルと指定されたバージョンで、SIGHUP と同じように設定をリロードします。managed ストアの `current` は読み込みません。同じバージョンでもリロードします。リロードが終わってから応答します（下） |
 | `{"op":"upstreams","page":<n>}` | 稼働中の設定のアップストリームを、1 ページに 16 個ずつ返します（下） |
-| `{"op":"servers","group":"<name>","page":<n>}` | 1 つのアップストリームのサーバーを、1 ページに 8 台ずつ返します（下） |
+| `{"op":"servers","group":"<name>","page":<n>}` | 1 つのアップストリームのサーバーを、1 ページに 7 台ずつ返します（下） |
 | `{"op":"drain","group":"<name>","index":<n>,"address":"<address>","replaced":<n>,"drain":<boolean>}` | サーバーを drain します（`true`）。`false` なら drain をやめます（下） |
 | `{"op":"weight","group":"<name>","index":<n>,"address":"<address>","replaced":<n>,"weight":<weight か null>}` | サーバーの重みの上書き（1〜100）を設定します。`null` なら外します（下） |
 | `{"op":"clear","group":"<name>","index":<n>,"address":"<address>","replaced":<n>}` | サーバーの失敗の数と除外を消します（下） |
@@ -1437,7 +1509,7 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 | `usable` | 今選べるサーバーの数 |
 | `in_progress` | アップストリームのすべてのサーバーで処理中のリクエストの数の合計。合計は、この項目が持てる最大の数で止まります |
 
-`servers` の応答は `{"group", "balance", "servers", "pages", "page", "config", "managed", "replaced", "uptime_ms", "entries": [{"index", "address", "weight", "weight_override", "backup", "max_fails", "fail_timeout_ms", "drain", "usable", "excluded_ms", "fails", "in_progress"}, ..]}` です。
+`servers` の応答は `{"group", "balance", "servers", "pages", "page", "config", "managed", "replaced", "uptime_ms", "entries": [{"index", "address", "weight", "weight_override", "backup", "max_fails", "fail_timeout_ms", "drain", "usable", "excluded_ms", "fails", "in_progress", "health"}, ..]}` です。
 `group`、`balance`、`servers`、`pages`、`page` は、アップストリームの名前、その `balance`、サーバーの数、ページの数、この応答のページです。
 `entries` より前のほかの項目は、`upstreams` の応答と同じです。
 
@@ -1448,10 +1520,11 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 | `weight`、`backup`、`max_fails`、`fail_timeout_ms` | 設定の値 |
 | `weight_override` | 運用者がそのサーバーに設定した重みの上書き（1〜100）。上書きが無ければ `null` です。あるときは、`weight` ではなく、この重みで選びます |
 | `drain` | 運用者がそのサーバーを drain しているかどうか |
-| `usable` | 今そのサーバーを選べるかどうか。drain している間と、除外している間は `false` です。`backup` のサーバーは、選べるときでも、`backup` でないサーバーを選べる間は使いません |
+| `usable` | 今そのサーバーを選べるかどうか。drain している間と、ヘルスチェックで異常と判定している間と、除外している間は `false` です。`backup` のサーバーは、選べるときでも、`backup` でないサーバーを選べる間は使いません |
 | `excluded_ms` | 失敗のために、そのサーバーを除外し続ける残りの時間（ミリ秒）。除外していなければ 0 です。`max_fails` が 0 のときと、アップストリームのサーバーが 1 つだけのときは、いつも 0 です（1 つだけのサーバーは、失敗を数えていても除外しません。「`forward`」）。drain しているサーバーは、drain したことでは除外しません。除外の残りの時間は、drain していないときと同じように出ます |
 | `fails` | そのサーバーが、最後の窓で数えた失敗の数。窓がまだ開いている間（数え始めてから `fail_timeout_ms` が過ぎていない）と、除外している間は、その数を出します。どちらでもなければ 0 です（次の失敗で新しい窓になるため）。たとえば `max_fails` が 3、`fail_timeout_ms` が 10000 のとき、0 秒、4 秒、8 秒の失敗で 18 秒まで除外し、`fails` は 18 秒まで 3 です。10 秒から 18 秒は窓が終わっていますが、除外している間は、除外の理由になった数を出します。18 秒を過ぎると 0 です。`max_fails` が 0 なら 0 です。アップストリームのサーバーが 1 つだけでも、失敗は数えます |
 | `in_progress` | そのサーバーで処理中のリクエストの数（「`forward`」の `balance` の `least_conn`） |
+| `health` | そのサーバーのヘルスチェックの結果。アップストリームに `health` が無ければ `null`、あれば `{"down", "streak", "status", "reason", "checked_ms"}` です。`down` は、確認で異常と判定しているかどうか。`streak` は、今の判定に逆らう結果が続いている回数（0〜100）で、正常のサーバーでは失敗、異常のサーバーでは成功を数えます。最後の確認が今の判定のとおりだったときと、判定が替わった直後は 0 です。`status` は、最後の確認のステータス。その確認がステータスを得られなかったとき（`connect`・`send`・`head`・`invalid`・`timeout`）は `null` で、前の確認のステータスは残しません。`reason` は、最後の確認の結果で、`ok`・`status`・`connect`・`send`・`head`・`invalid`・`timeout` のどれかです（「`forward`」の `health`）。`checked_ms` は、最後の確認が終わってからのミリ秒です。まだ確認していないサーバーは、`reason`・`checked_ms`・`status` が `null` です |
 
 - 1 台のサーバーの値は 1 つずつ読むので、同じ瞬間の値とは限りません。
   サーバーを読んでいる間に来た失敗が、一部の値に入って、ほかには入らないことがあります。
@@ -2305,7 +2378,7 @@ ACME のサイトについては、下の「ACME のサイト」を参照して�
 - 同じバージョンでもリロードします。
   そのときも SIGHUP と同じく、待機中の keep-alive の接続を閉じ、HTTP/2 の接続には `GOAWAY` を送ります。
   アップストリームのサーバーの除外と失敗の数は、SIGHUP と同じ条件で持ち越すので、除外しているサーバーは、同じバージョンを反映しても除外を続けます（上の「SIGHUP（設定のリロード）」）。
-  運用者が設定した drain と重みの上書きも持ち越します。
+  運用者が設定した drain と重みの上書きも持ち越し、ヘルスチェックの結果も、上の条件で持ち越します。
 - ログには、`reload: control reload <version>`、SIGHUP と同じ `reload:` の行、`control: reload <version>: <result> (<reason>)` が出ます（下の「ほかのログ」）。
   このうち `reload: control reload <version>` は、制御ソケットの依頼でリロードを始めたときに出ます。
 
@@ -2899,7 +2972,7 @@ ACME のチャレンジと管理画面のルートには効きません。
 | 文 | 場合 |
 |---|---|
 | `start: ...` | 起動の各段階（`start: managed version <version>`、起動するエンジンごとの `start: rules generation <fingerprint>`・`start: rules engine <name>`・`start: rules mode block`（か `detect`）・`start: rules routes <count>`（デフォルトのエンジンが先）、検知のみの世代を選択しているエンジンへ向くアップストリームごとの `start: upstream <name>: engine <engine>, mode detect`、`start: rules store refused: <reason>`、`start: rules generation refused: <reason>`、`start: tls certificate not issued yet (<place>)`、`start: the kernel is ready`、`start: listening`、`start: record file refused: <reason>`、`start: control socket refused: <reason>` など） |
-| `reload: ...` | SIGHUP・SIGUSR1・SIGUSR2 と、制御ソケットの `reload` の依頼を受けたこと（`reload: SIGHUP`、`reload: control reload <version>` など）。設定のリロードの各段階と結果（`reload: configuration replaced <sha256>`、`managed` のある設定では `reload: configuration replaced <sha256> managed <version>`、`reload: configuration refused: <reason>`、`reload: tls certificate not issued yet (<place>)`、`reload: rate limit table started anew`、`reload: rate limit table of host policy <name> started anew`、0 から数え直すサーバーがあるアップストリームごとの `reload: upstream <name>: failure counts started anew, servers <number>`、drain か重みの上書きがあったサーバーが新しい設定に無いアップストリームごとの `reload: upstream <name>: drain and weight overrides dropped, servers <number>`、検知のみの世代を選択しているエンジンへ向くアップストリームごとの `reload: upstream <name>: engine <engine>, mode detect` など。上の「SIGHUP（設定のリロード）」）。切り替え（SIGUSR1 と制御ソケット。エンジンごとに、始めるときに `reload: starting generation <fingerprint>`・`reload: rules engine <name>`・`reload: rules mode block`（か `detect`）・`reload: rules routes <count>`、準備ができたときに `reload: generation <fingerprint> is ready, switched`、前の世代を停止したときに `reload: generation <fingerprint> retired, engine <engine>, clean true`（か `false`）、すでに稼働している世代のときに `reload: generation <fingerprint> is already running`、起動に失敗したときに `reload: generation <fingerprint> failed to start: <reason>`、切り替えの途中のときに `reload: a switch is in progress, ignored`、拒否したときに `reload: rules store refused: <reason>`）と、証明書の入れ替えの結果 |
+| `reload: ...` | SIGHUP・SIGUSR1・SIGUSR2 と、制御ソケットの `reload` の依頼を受けたこと（`reload: SIGHUP`、`reload: control reload <version>` など）。設定のリロードの各段階と結果（`reload: configuration replaced <sha256>`、`managed` のある設定では `reload: configuration replaced <sha256> managed <version>`、`reload: configuration refused: <reason>`、`reload: tls certificate not issued yet (<place>)`、`reload: rate limit table started anew`、`reload: rate limit table of host policy <name> started anew`、0 から数え直すサーバーがあるアップストリームごとの `reload: upstream <name>: failure counts started anew, servers <number>`、drain か重みの上書きがあったサーバーが新しい設定に無いアップストリームごとの `reload: upstream <name>: drain and weight overrides dropped, servers <number>`、ヘルスチェックで異常と判定していたサーバーが、リロードの後は異常でなくなるアップストリームごとの `reload: upstream <name>: health state started anew, servers <number>`、検知のみの世代を選択しているエンジンへ向くアップストリームごとの `reload: upstream <name>: engine <engine>, mode detect` など。上の「SIGHUP（設定のリロード）」）。切り替え（SIGUSR1 と制御ソケット。エンジンごとに、始めるときに `reload: starting generation <fingerprint>`・`reload: rules engine <name>`・`reload: rules mode block`（か `detect`）・`reload: rules routes <count>`、準備ができたときに `reload: generation <fingerprint> is ready, switched`、前の世代を停止したときに `reload: generation <fingerprint> retired, engine <engine>, clean true`（か `false`）、すでに稼働している世代のときに `reload: generation <fingerprint> is already running`、起動に失敗したときに `reload: generation <fingerprint> failed to start: <reason>`、切り替えの途中のときに `reload: a switch is in progress, ignored`、拒否したときに `reload: rules store refused: <reason>`）と、証明書の入れ替えの結果 |
 | `control: switch ...`、`control: reload ...`、`control: drain ...`、`control: weight ...`、`control: clear ...` | 制御ソケットの切り替え、リロード、drain、重み、消去の依頼への応答（`control: reload <version>: <result> (<reason>)`、`control: drain upstream <name> server <index> <address>: on (<result>[ <reason>])` など。上の「制御ソケット」） |
 | `driver: inspector incarnation changed, engine <engine>, inc <count>, restarts <count>` | 検査プロセスが再起動した場合 |
 | `driver: stop, engine <engine>, records <count>, held <count>, waiting <count>` | 停止の始めに、起動しているエンジンごとに 1 つ出ます（上の「停止」） |
@@ -3305,9 +3378,10 @@ DB に接続したとき、ログ送信プロセスはテーブルを探し、�
 | `tukuyomi_certificate_reloads_total` | `counter` | `result`（`replaced`、`refused`） | SIGUSR2 による証明書の再読み込み |
 | `tukuyomi_config_reloads_total` | `counter` | `result`（`replaced`、`refused`） | SIGHUP と制御ソケットの `reload` による設定のリロード。リロードの途中に受けて無視した SIGHUP と、リロードを始めなかった `reload` の依頼（`busy`、`unmanaged`、`error` の応答）は数えません |
 | `tukuyomi_upstream_failures_total` | `counter` | `group` | アップストリームのサーバーの失敗。設定のリロードで、除外を続けるサーバーがあっても、0 から数え直します（「SIGHUP（設定のリロード）」） |
-| `tukuyomi_upstream_server_usable` | `gauge` | `group`、`server` | 今そのサーバーを選べれば 1、drain しているか除外していれば 0。`server` は、アップストリームの中でのサーバーの番号です。名前を解決した後の並びで 0 から数えます（制御ソケットの `servers` の依頼の `index` と同じ）。設定のすべてのアップストリームの、すべてのサーバーに 1 つずつ |
+| `tukuyomi_upstream_server_usable` | `gauge` | `group`、`server` | 今そのサーバーを選べれば 1、drain しているか、異常と判定しているか、除外していれば 0。`server` は、アップストリームの中でのサーバーの番号です。名前を解決した後の並びで 0 から数えます（制御ソケットの `servers` の依頼の `index` と同じ）。設定のすべてのアップストリームの、すべてのサーバーに 1 つずつ |
 | `tukuyomi_upstream_server_excluded` | `gauge` | `group`、`server` | 失敗のためにそのサーバーを除外していれば 1、そうでなければ 0。サーバーが 1 つだけのアップストリームは除外しないので 0 で、`max_fails` が 0 のサーバーも 0 です |
 | `tukuyomi_upstream_server_draining` | `gauge` | `group`、`server` | 運用者がそのサーバーを drain していれば 1、そうでなければ 0。drain しているサーバーは `tukuyomi_upstream_server_usable` も 0 で、`tukuyomi_upstream_server_excluded` は失敗による除外だけを示します |
+| `tukuyomi_upstream_server_unhealthy` | `gauge` | `group`、`server` | アップストリームのヘルスチェックで、そのサーバーを異常と判定していれば 1、そうでなければ 0。`health` が無いアップストリームのサーバーと、まだ確認していないサーバーは 0 です。異常のサーバーは `tukuyomi_upstream_server_usable` も 0 で、`tukuyomi_upstream_server_excluded` は失敗による除外だけを示します |
 | `tukuyomi_upstream_server_requests_in_progress` | `gauge` | `group`、`server` | そのサーバーで処理中のリクエストの数（「`forward`」の `balance` の `least_conn`） |
 | `tukuyomi_records_dropped_total` | `counter` | | 捨てたログ（上の「ログを書けないとき」） |
 | `tukuyomi_record_write_errors_total` | `counter` | | 書き込みに失敗したログ |
@@ -3318,8 +3392,8 @@ DB に接続したとき、ログ送信プロセスはテーブルを探し、�
 | `tukuyomi_records_unshipped_bytes` | `gauge` | | ログ送信プロセスがまだ送っていない、ログファイルのバイト数。`records.ship` があるときだけ出ます。ログ送信プロセスの遅れが分からない間は、値がありません |
 | `tukuyomi_start_time_seconds` | `gauge` | | 起動した時刻（Unix 時間の秒） |
 
-- `tukuyomi_upstream_server_` で始まる 4 つのメトリクスは、設定のすべてのアップストリームの、すべてのサーバーに 1 行ずつあります。
-  64 のアップストリームに 64 台ずつサーバーがあれば、64 × 64 × 4 行です。
+- `tukuyomi_upstream_server_` で始まる 5 つのメトリクスは、設定のすべてのアップストリームの、すべてのサーバーに 1 行ずつあります。
+  64 のアップストリームに 64 台ずつサーバーがあれば、64 × 64 × 5 行です。
   管理画面のルートのためにプロキシが作るアップストリームは出ません。
 
 ### systemd への通知

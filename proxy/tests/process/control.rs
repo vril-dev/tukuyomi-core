@@ -5,6 +5,7 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{Read, Write};
+use std::net::SocketAddr;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -468,6 +469,156 @@ fn a_drained_server_gets_no_new_request_and_gets_them_again_when_the_drain_is_ta
         l.starts_with("reload: configuration replaced ")
     });
     finish(proxy, 6);
+}
+
+/// One group of two servers that are checked, the first two of `others`: the first upstream of the proxy has no part
+/// in it, so the checks do not count among its connections. Three failed checks in a row find a server unhealthy, so
+/// that a check of the server that answers well, which a busy host delays beyond its second once, does not.
+fn checked_servers(addresses: &[SocketAddr]) -> Value {
+    json!({
+        "resolve_timeout_ms": RESOLVE_TIMEOUT_MS,
+        "upstreams": {"main": {
+            "servers": [server(addresses[1]), server(addresses[2])],
+            "health": {"path": "/healthz", "interval_ms": 1000, "timeout_ms": 1000, "fails": 3},
+        }},
+        "routes": [],
+        "default_upstream": "main",
+    })
+}
+
+/// The requests that an upstream has been sent, but for the checks.
+fn requests_but_checks(upstream: &Upstream) -> usize {
+    upstream
+        .requests()
+        .iter()
+        .filter(|request| !Message::parse(request).start.contains("/healthz"))
+        .count()
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
+fn a_server_that_fails_its_checks_gets_no_request_and_gets_them_again_when_its_checks_pass() {
+    let status_port = free_port();
+    let knobs = Knobs {
+        upstreams: 3,
+        forward: checked_servers,
+        ..Knobs::quick()
+    };
+    let proxy = Proxy::start_with("ctl_health", knobs, |root| {
+        add_admin(root, Some(status_port));
+    });
+    let root = proxy.root().to_path_buf();
+    // The state of the servers, asked for until `done` says it is what is wanted: a check is made every second, and
+    // the first of each is at a time within that.
+    let until = |what: &str, done: &dyn Fn(&Value) -> bool| -> Value {
+        let deadline = Instant::now() + MARGIN;
+        loop {
+            let state = ask(
+                &root,
+                "{\"op\":\"servers\",\"group\":\"main\",\"page\":0}\n",
+            );
+            if done(&state) {
+                return state;
+            }
+            assert!(Instant::now() < deadline, "no {what}: {state}");
+            std::thread::sleep(50 * MS);
+        }
+    };
+    let health = |state: &Value, index: usize| state["entries"][index]["health"].clone();
+    // Both servers pass: they are healthy, and checked.
+    until("both servers checked", &|state| {
+        (0..2).all(|index| health(state, index)["reason"] == "ok")
+    });
+    // The first server answers 500 from now on. It is found unhealthy by its third check, and cannot be chosen.
+    proxy.others[0].answer_with(500);
+    let state = until("unhealthy server", &|state| {
+        health(state, 0)["down"] == true
+    });
+    assert_eq!(
+        (
+            &state["entries"][0]["usable"],
+            &health(&state, 0)["reason"],
+            &health(&state, 0)["status"],
+            &health(&state, 1)["down"]
+        ),
+        (&json!(false), &json!("status"), &json!(500), &json!(false))
+    );
+    let page = metrics(status_port);
+    for line in [
+        "tukuyomi_upstream_server_unhealthy{group=\"main\",server=\"0\"} 1",
+        "tukuyomi_upstream_server_unhealthy{group=\"main\",server=\"1\"} 0",
+        "tukuyomi_upstream_server_usable{group=\"main\",server=\"0\"} 0",
+        "tukuyomi_upstream_server_excluded{group=\"main\",server=\"0\"} 0",
+    ] {
+        assert!(has_line(&page, line), "{line} in {page}");
+    }
+    // Every new request goes to the second server, and none to the first.
+    for path in ["/one", "/two", "/three", "/four"] {
+        assert_eq!(exchange(proxy.port, &get(path)).status(), 200, "{path}");
+    }
+    assert_eq!(
+        (
+            requests_but_checks(&proxy.others[0]),
+            requests_but_checks(&proxy.others[1])
+        ),
+        (0, 4)
+    );
+    // It answers well again: it is healthy at its next check, and both get requests.
+    proxy.others[0].answer_with(0);
+    until("healthy server", &|state| health(state, 0)["down"] == false);
+    for path in ["/five", "/six", "/seven", "/eight"] {
+        assert_eq!(exchange(proxy.port, &get(path)).status(), 200, "{path}");
+    }
+    assert_eq!(
+        (
+            requests_but_checks(&proxy.others[0]),
+            requests_but_checks(&proxy.others[1])
+        ),
+        (2, 6)
+    );
+    let page = metrics(status_port);
+    assert!(has_line(
+        &page,
+        "tukuyomi_upstream_server_unhealthy{group=\"main\",server=\"0\"} 0"
+    ));
+
+    // A reading of the file again with another `health`, while no server is found unhealthy, has nothing to say of
+    // the state of the checks.
+    let timeout = |ms: u64| {
+        rewrite(&root, |config| {
+            config["forward"]["upstreams"]["main"]["health"]["timeout_ms"] = json!(ms);
+        });
+        proxy.signal("HUP");
+    };
+    timeout(900);
+    proxy.records.wait_lines("the first replacement", 1, |l| {
+        l.starts_with("reload: configuration replaced ")
+    });
+    let lines = proxy.records.lines();
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.contains("health state started anew")),
+        "{lines:#?}"
+    );
+    // The first server is found unhealthy again, and a reading with another `health` again does not go on with that:
+    // the server begins as healthy and not checked, and one line says that one server was found unhealthy.
+    proxy.others[0].answer_with(500);
+    until("unhealthy server again", &|state| {
+        health(state, 0)["down"] == true
+    });
+    timeout(1000);
+    proxy.records.wait_lines("the second replacement", 2, |l| {
+        l.starts_with("reload: configuration replaced ")
+    });
+    let lines = proxy.records.lines();
+    let anew = "reload: upstream main: health state started anew, servers 1";
+    assert_eq!(
+        lines.iter().filter(|l| l.as_str() == anew).count(),
+        1,
+        "{lines:#?}"
+    );
+    finish(proxy, 0);
 }
 
 #[test]

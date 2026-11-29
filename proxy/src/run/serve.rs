@@ -20,6 +20,7 @@ use super::{EXIT_FAILED, control};
 use crate::config::{
     AdminConfig, ForwardConfig, Keep, PolicyConfig, ProxyConfig, StatusConfig, addresses,
 };
+use crate::forward::group::Probes;
 use crate::inbound::challenge::Challenge;
 use crate::inbound::conn::{Ctx, Setup, Shared, SharedSetup};
 use crate::inbound::session::{self, RequestIds};
@@ -239,6 +240,8 @@ async fn until_stop(
     readiness.bound();
     log.line("start: listening");
     notify.ready(log);
+    // The servers are not checked before the proxy listens: until then they are all taken to be healthy.
+    waits.probes = Some(Probes::start(&shared.setup.current()));
 
     loop {
         match waits.wait(None).await {

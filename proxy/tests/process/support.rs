@@ -5,7 +5,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -556,6 +556,8 @@ pub(crate) struct Seen {
     connections: AtomicUsize,
     /// The bytes of each request that was read to its end (head and body).
     requests: Mutex<Vec<Vec<u8>>>,
+    /// The status of the empty answer that every request gets; 0: the ordinary answer.
+    status: AtomicU16,
 }
 
 /// A loopback listener on a port of its own that answers every request with `upstream_reply`. It counts every
@@ -600,6 +602,11 @@ impl Upstream {
 
     pub(crate) fn requests(&self) -> Vec<Vec<u8>> {
         lock(&self.seen.requests).clone()
+    }
+
+    /// Answers every request from now on with an empty answer of this status; 0: the ordinary answer again.
+    pub(crate) fn answer_with(&self, status: u16) {
+        self.seen.status.store(status, Ordering::SeqCst);
     }
 
     /// Closes the listener (the port then refuses connections) once every connection that was waiting to be
@@ -684,6 +691,13 @@ fn serve_upstream(mut sock: TcpStream, seen: &Seen, keeps: bool) {
         lock(&seen.requests).push(request.clone());
         if Message::parse(&request).values("upgrade") == ["websocket"] {
             echo(&mut sock, &request);
+            return;
+        }
+        let status = seen.status.load(Ordering::SeqCst);
+        if status != 0 {
+            let reply =
+                format!("HTTP/1.1 {status} Test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            let _ = sock.write_all(reply.as_bytes());
             return;
         }
         if sock.write_all(&upstream_reply(keeps)).is_err() || !keeps {

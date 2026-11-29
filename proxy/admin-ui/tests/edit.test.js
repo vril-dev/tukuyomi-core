@@ -144,6 +144,62 @@ test('the method of a group is built back as it was read, and a key that the met
   forgetDraft();
 });
 
+test('the health check of a group is built back as it was read, a number or a host left empty is not written, and what is typed while it is off stays', () => {
+  const version = sampleVersion();
+  const server = { address: '127.0.0.1:9000', weight: 1, max_fails: 1, fail_timeout_ms: 10000, backup: false };
+  version.upstreams.plain = { servers: [server] };
+  version.upstreams.checked = { servers: [server], health: { path: '/healthz', host: 'app.internal', interval_ms: 2000, timeout_ms: 500, fails: 3, passes: 2, status: [200, 204] } };
+  version.upstreams.bare = { servers: [server], health: { path: '/up' } };
+  const draft = draftOf(version);
+  assert.deepEqual(draft.build().version, version);
+  assert.equal(draft.changed, false);
+  const [plain, checked, bare] = ['plain', 'checked', 'bare'].map((name) => groupNamed(draft, name));
+  const built = (name) => draft.build().version.upstreams[name];
+  assert.deepEqual([plain.health, checked.health, bare.health], [false, true, true]);
+  // A group with no health check gets one by turning it on, and the path is required: it is told at its field and nothing is built.
+  const toldAt = () => draft.build().faults.map((one) => [one.cid, one.field]);
+  draft.write(plain, 'health', true);
+  assert.deepEqual(toldAt(), [[plain.cid, 'health_path']]);
+  draft.write(plain, 'health_path', ' /ping ');
+  assert.deepEqual(built('plain'), { servers: [server], health: { path: '/ping' } });
+  // What was left empty is not written, and one that was written is taken away when it is emptied.
+  draft.write(checked, 'health_host', ' ');
+  draft.write(checked, 'health_interval_ms', '');
+  assert.deepEqual(built('checked').health, { path: '/healthz', timeout_ms: 500, fails: 3, passes: 2, status: [200, 204] });
+  assert.equal(draft.groupChanged(checked), true);
+  draft.write(checked, 'health_host', 'app.internal');
+  draft.write(checked, 'health_interval_ms', '2000');
+  assert.deepEqual(built('checked'), version.upstreams.checked);
+  assert.equal(draft.groupChanged(checked), false);
+  // The range of the status codes is written when either end is typed, and the end that is empty is told.
+  draft.write(bare, 'health_from', '200');
+  assert.deepEqual(toldAt(), [[bare.cid, 'health_to']]);
+  draft.write(bare, 'health_to', '299');
+  assert.deepEqual(built('bare').health, { path: '/up', status: [200, 299] });
+  draft.write(bare, 'health_to', '29x');
+  assert.deepEqual(toldAt(), [[bare.cid, 'health_to']]);
+  draft.write(bare, 'health_from', '');
+  draft.write(bare, 'health_to', '');
+  assert.deepEqual(built('bare'), version.upstreams.bare);
+  // Turned off, the group has no `health` and keeps what was typed; turned on again, it is as it was.
+  draft.write(checked, 'health', false);
+  assert.equal(Object.hasOwn(built('checked'), 'health'), false);
+  assert.equal(draft.groupChanged(checked), true);
+  draft.write(checked, 'health', true);
+  assert.deepEqual(built('checked'), version.upstreams.checked);
+  assert.equal(draft.groupChanged(checked), false);
+  // A key of the version that no field holds stays as it was.
+  const kept = draftOf({ ...version, upstreams: { plain: { servers: [server], health: { path: '/up', later: 1 } } } });
+  assert.deepEqual(kept.build().version.upstreams.plain.health, { path: '/up', later: 1 });
+  // A version whose health check is not in the form of its fields is not edited.
+  const odd = (health) => readableVersion({ ...version, upstreams: { plain: { servers: [server], health } } });
+  assert.equal(odd({ path: '/up', status: [200, 399] }), true);
+  for (const health of [null, 'x', [], { path: 7 }, { path: '/up', host: 7 }, { path: '/up', fails: '3' }, { path: '/up', status: [200] }, { path: '/up', status: '200-399' }]) assert.equal(odd(health), false, JSON.stringify(health));
+  // The group is one line of what a saving changes.
+  assert.deepEqual(changesBetween(version, draft.build().version).map((line) => [line.area, line.action, line.label]), [['upstream', 'change', 'plain']]);
+  forgetDraft();
+});
+
 test('a draft from a version and a new base leave the sites and the routes as the draft carried them', () => {
   const source = sampleVersion();
   source.routes.push({ path: '/other/', upstream: 'api' });
@@ -250,6 +306,12 @@ test('a place in a refusal is found in the request as it was sent', () => {
   assert.deepEqual(locate('upstreams.app', map), { screen: 'upstreams', panel: app.cid, cid: app.cid, field: 'name' });
   assert.deepEqual(locate('upstreams.app.engine', map), { screen: 'upstreams', panel: app.cid, cid: app.cid, field: 'engine' });
   for (const field of ['balance', 'hash_policy', 'hash_key']) assert.deepEqual(locate(`upstreams.api.${field}`, map), { screen: 'upstreams', panel: api.cid, cid: api.cid, field });
+  // A refusal about the health check is told at the field that holds the key; the range of the status codes is told at its first field.
+  for (const [key, field] of [['path', 'health_path'], ['host', 'health_host'], ['interval_ms', 'health_interval_ms'], ['timeout_ms', 'health_timeout_ms'], ['fails', 'health_fails'], ['passes', 'health_passes'], ['status', 'health_from']]) {
+    assert.deepEqual(locate(`upstreams.api.health.${key}`, map), { screen: 'upstreams', panel: api.cid, cid: api.cid, field }, key);
+  }
+  assert.equal(locate('upstreams.api.health', map), null);
+  assert.equal(locate('upstreams.api.health.other', map), null);
   assert.deepEqual(locate('rate_limit.keys', map), { screen: 'policy', panel: null, cid: 'rate', field: 'keys' });
   assert.deepEqual(locate('files[0]', map), { screen: 'upstreams', panel: app.cid, cid: app.cid, field: 'ca' });
   assert.equal(locate('files[1]', map), null);
@@ -265,6 +327,8 @@ test('a place in a refusal is found in the request as it was sent', () => {
   assert.equal(locate('upstreams.constructor', map), null);
   assert.equal(locate('upstreams.__proto__.engine', map), null);
   assert.equal(locate('upstreams.__proto__.hash_key', map), null);
+  assert.equal(locate('upstreams.__proto__.health.path', map), null);
+  assert.equal(locate('upstreams.nothing.health.path', map), null);
   assert.equal(locate('upstreams.nothing.engine', map), null);
   // A line that was taken away after the request does not shift what the answer means.
   const kept = api.servers[1].cid;

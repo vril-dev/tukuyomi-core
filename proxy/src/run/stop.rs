@@ -157,6 +157,8 @@ pub(super) async fn stop(
     waits.accept = None;
     // The control socket is closed and its file removed first of all: a client that waits for an answer gets none.
     waits.control = None;
+    // No server is checked from here on: a check that is under way is ended.
+    waits.probes = None;
     connections.close();
 
     // The driver finishes what it holds by `inspect_by`. The channel has room for this message by construction;

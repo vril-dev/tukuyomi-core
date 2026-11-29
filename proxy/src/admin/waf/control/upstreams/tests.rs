@@ -19,9 +19,10 @@ fn group_row(name: &str, balance: &str, servers: u32, usable: u32) -> String {
     )
 }
 
-/// A server row of the second server of a group of two, left out for 5 s, drained, with a weight set.
+/// A server row of the second server of a group of two, left out for 5 s, drained, with a weight set, and found
+/// unhealthy by the checks.
 fn server_row() -> String {
-    "{\"index\":1,\"address\":\"[::1]:9001\",\"weight\":3,\"weight_override\":5,\"backup\":true,\"max_fails\":2,\"fail_timeout_ms\":10000,\"drain\":true,\"usable\":false,\"excluded_ms\":5000,\"fails\":2,\"in_progress\":0}".to_owned()
+    "{\"index\":1,\"address\":\"[::1]:9001\",\"weight\":3,\"weight_override\":5,\"backup\":true,\"max_fails\":2,\"fail_timeout_ms\":10000,\"drain\":true,\"usable\":false,\"excluded_ms\":5000,\"fails\":2,\"in_progress\":0,\"health\":{\"down\":true,\"streak\":0,\"status\":503,\"reason\":\"status\",\"checked_ms\":1250}}".to_owned()
 }
 
 fn groups_line() -> String {
@@ -128,6 +129,16 @@ fn the_groups_and_the_servers_are_asked_by_their_lines_and_read_without_the_fiel
     );
     assert_eq!((entry.drain, entry.weight_override), (true, Some(5)));
     assert_eq!(
+        entry.health,
+        Some(HealthLine {
+            down: true,
+            streak: 0,
+            status: Some(503),
+            reason: Some("status"),
+            checked_ms: Some(1250),
+        })
+    );
+    assert_eq!(
         servers.json(),
         serde_json::from_str::<Value>(&servers_line()).unwrap()
     );
@@ -192,7 +203,7 @@ fn a_line_with_a_value_out_of_its_range_or_a_field_missing_is_not_an_answer_and_
     // The servers: the greatest of each value is read, and so is the least.
     let entry = |index: u32, weight: u32, max_fails: u32, fail_ms: u64, excluded: u64| {
         format!(
-            "{{\"index\":{index},\"address\":\"127.0.0.1:1\",\"weight\":{weight},\"weight_override\":null,\"backup\":false,\"max_fails\":{max_fails},\"fail_timeout_ms\":{fail_ms},\"drain\":false,\"usable\":true,\"excluded_ms\":{excluded},\"fails\":0,\"in_progress\":0}}"
+            "{{\"index\":{index},\"address\":\"127.0.0.1:1\",\"weight\":{weight},\"weight_override\":null,\"backup\":false,\"max_fails\":{max_fails},\"fail_timeout_ms\":{fail_ms},\"drain\":false,\"usable\":true,\"excluded_ms\":{excluded},\"fails\":0,\"in_progress\":0,\"health\":null}}"
         )
     };
     let page = |servers: u32, entries: Vec<String>| {
@@ -202,8 +213,8 @@ fn a_line_with_a_value_out_of_its_range_or_a_field_missing_is_not_an_answer_and_
             entries.join(",")
         )
     };
-    let top: Vec<String> = (0..8)
-        .map(|n| entry(56 + n, 100, 100, 3_600_000, 3_600_000))
+    let top: Vec<String> = (0..7)
+        .map(|n| entry(57 + n, 100, 100, 3_600_000, 3_600_000))
         .collect();
     assert!(matches!(
         servers_of_reply(page(64, top.clone())),
@@ -222,10 +233,10 @@ fn a_line_with_a_value_out_of_its_range_or_a_field_missing_is_not_an_answer_and_
         );
         assert!(matches!(servers_of_reply(line), Asked::Answer(_)), "{set}");
     }
-    let nine: Vec<String> = (0..9).map(|n| entry(n, 1, 1, 1, 0)).collect();
+    let eight: Vec<String> = (0..8).map(|n| entry(n, 1, 1, 1, 0)).collect();
     let one = page(1, vec![entry(0, 1, 1, 1, 0)]);
     let bad_servers = [
-        page(64, nine),
+        page(64, eight),
         page(65, top.clone()),
         page(64, vec![entry(64, 1, 1, 1, 0)]),
         page(2, vec![entry(0, 101, 1, 1, 0)]),
@@ -240,13 +251,43 @@ fn a_line_with_a_value_out_of_its_range_or_a_field_missing_is_not_an_answer_and_
         one.replace("\"fails\":0", "\"fails\":-1"),
         one.replace("\"weight_override\":null", "\"weight_override\":0"),
         one.replace("\"weight_override\":null", "\"weight_override\":101"),
-        // `weight_override` and `drain` are in every server.
+        // `weight_override`, `drain` and `health` are in every server.
         one.replace("\"weight_override\":null,", ""),
         one.replace("\"drain\":false,", ""),
         one.replace("\"drain\":false", "\"drain\":null"),
+        one.replace(",\"health\":null", ""),
     ];
     for line in bad_servers {
         assert_eq!(servers_of_reply(line.clone()), Asked::Unreachable, "{line}");
+    }
+    // The `health` of a server: five keys, and the least and the greatest of their values are read.
+    let health = |text: &str| one.replace("\"health\":null", &format!("\"health\":{text}"));
+    for text in [
+        r#"{"down":false,"streak":100,"status":null,"reason":null,"checked_ms":null}"#,
+        r#"{"down":true,"streak":0,"status":599,"reason":"ok","checked_ms":18446744073709551615}"#,
+        r#"{"down":true,"streak":0,"status":100,"reason":"timeout","checked_ms":0}"#,
+    ] {
+        let reply = health(text);
+        assert!(
+            matches!(servers_of_reply(reply), Asked::Answer(_)),
+            "{text}"
+        );
+    }
+    for text in [
+        r#"{"down":false,"streak":101,"status":null,"reason":null,"checked_ms":null}"#,
+        r#"{"down":false,"streak":0,"status":99,"reason":"ok","checked_ms":0}"#,
+        r#"{"down":false,"streak":0,"status":600,"reason":"ok","checked_ms":0}"#,
+        r#"{"down":false,"streak":0,"status":null,"reason":"loud","checked_ms":0}"#,
+        // A server that was checked has both a reason and a time, and one that was not has neither.
+        r#"{"down":false,"streak":0,"status":null,"reason":"ok","checked_ms":null}"#,
+        r#"{"down":false,"streak":0,"status":null,"reason":null,"checked_ms":0}"#,
+        // Every key is there.
+        r#"{"down":false,"streak":0,"reason":null,"checked_ms":null}"#,
+        r#"{"down":null,"streak":0,"status":null,"reason":null,"checked_ms":null}"#,
+        r#"{}"#,
+    ] {
+        let reply = health(text);
+        assert_eq!(servers_of_reply(reply), Asked::Unreachable, "{text}");
     }
 }
 

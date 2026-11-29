@@ -356,6 +356,7 @@ fn a_group_without_tls_speaks_plain_and_a_group_with_it_speaks_tls() {
             tls: None,
             engine: Engine::Coraza,
             balance: Balance::RoundRobin,
+            health: None,
         });
         let ctx = ctx_of(&forward, keeping());
         for group in [0, 1, 0, 1] {

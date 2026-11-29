@@ -139,7 +139,7 @@ fn groups_line(page: u32) -> String {
 
 fn servers_line() -> String {
     format!(
-        "{{\"group\":\"main\",\"balance\":\"round_robin\",\"servers\":1,\"pages\":1,{},\"entries\":[{{\"index\":0,\"address\":\"127.0.0.1:9000\",\"weight\":1,\"weight_override\":null,\"backup\":false,\"max_fails\":1,\"fail_timeout_ms\":10000,\"drain\":false,\"usable\":true,\"excluded_ms\":0,\"fails\":0,\"in_progress\":0}}]}}\n",
+        "{{\"group\":\"main\",\"balance\":\"round_robin\",\"servers\":1,\"pages\":1,{},\"entries\":[{{\"index\":0,\"address\":\"127.0.0.1:9000\",\"weight\":1,\"weight_override\":null,\"backup\":false,\"max_fails\":1,\"fail_timeout_ms\":10000,\"drain\":false,\"usable\":true,\"excluded_ms\":0,\"fails\":0,\"in_progress\":0,\"health\":{{\"down\":false,\"streak\":0,\"status\":200,\"reason\":\"ok\",\"checked_ms\":1250}}}}]}}\n",
         mark_fields(0)
     )
 }

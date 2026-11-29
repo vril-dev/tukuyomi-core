@@ -64,7 +64,9 @@ mod operate;
 mod upstreams;
 
 pub use self::operate::{Ordered, Refusal, Target};
-pub use self::upstreams::{Asked, GroupLine, GroupsPage, Mark, ServerLine, ServersPage};
+pub use self::upstreams::{
+    Asked, GroupLine, GroupsPage, HealthLine, Mark, ServerLine, ServersPage,
+};
 
 /// The longest line of an answer in bytes, its line feed included.
 const LINE_MAX: usize = 4096;

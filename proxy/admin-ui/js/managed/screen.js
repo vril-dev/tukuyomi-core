@@ -454,6 +454,7 @@ export class Screen {
         before === null || after === null ? el('p', { class: 'tc-muted tc-small' }, w('managed.confirm.unread')) : null,
         this.fileWaits() ? notice('warn', w('managed.file_waits')) : null,
         el('p', { class: 'tc-muted tc-small' }, w('managed.confirm.groups_reset')),
+        el('p', { class: 'tc-muted tc-small' }, w('managed.confirm.health_reset')),
       ],
       diff: diffView([w('managed.confirm.now'), w('managed.confirm.after')], diffRows(from, to, before, after, { detecting: this.detecting() })),
       confirm,

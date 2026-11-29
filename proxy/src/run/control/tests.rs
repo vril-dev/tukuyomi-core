@@ -10,7 +10,7 @@ use tukuyomi_kernel::Failure;
 use super::operate::Operation;
 use super::*;
 use crate::config::{self, ForwardConfig, Keep, PolicyConfig};
-use crate::forward::group::{Change, GroupState, ServerState, Weight};
+use crate::forward::group::{Change, GroupState, HealthState, ServerState, Weight};
 use crate::inbound::transport::tls::Tls;
 use crate::inspect::driver::State;
 use crate::log::recording;
@@ -729,6 +729,7 @@ fn server_state(index: usize) -> ServerState {
         excluded_ms: 0,
         fails: 0,
         in_progress: 2,
+        health: None,
     }
 }
 
@@ -851,17 +852,38 @@ fn the_groups_and_the_servers_are_answered_by_page_with_the_counts_of_all_of_the
     assert_eq!(
         Answer::servers(0, &one, mark()).line(),
         format!(
-            "{{\"group\":\"main\",\"balance\":\"round_robin\",\"servers\":1,\"pages\":1,\"page\":0,\"config\":\"{0}\",\"managed\":null,\"replaced\":5,\"uptime_ms\":1234,\"entries\":[{{\"index\":0,\"address\":\"127.0.0.1:9000\",\"weight\":1,\"weight_override\":null,\"backup\":false,\"max_fails\":1,\"fail_timeout_ms\":10000,\"drain\":false,\"usable\":true,\"excluded_ms\":0,\"fails\":0,\"in_progress\":2}}]}}\n",
+            "{{\"group\":\"main\",\"balance\":\"round_robin\",\"servers\":1,\"pages\":1,\"page\":0,\"config\":\"{0}\",\"managed\":null,\"replaced\":5,\"uptime_ms\":1234,\"entries\":[{{\"index\":0,\"address\":\"127.0.0.1:9000\",\"weight\":1,\"weight_override\":null,\"backup\":false,\"max_fails\":1,\"fail_timeout_ms\":10000,\"drain\":false,\"usable\":true,\"excluded_ms\":0,\"fails\":0,\"in_progress\":2,\"health\":null}}]}}\n",
             "ab".repeat(32)
         )
     );
+    // A server of a group with `health` tells what the checks found: one that was not checked yet has nothing but
+    // `down` and `streak`, and one that was has the rest.
+    let health = |checked: Option<(u16, &'static str, u64)>| HealthState {
+        down: checked.is_some(),
+        streak: 3,
+        status: checked.map(|(status, _, _)| status),
+        reason: checked.map(|(_, reason, _)| reason),
+        checked_ms: checked.map(|(_, _, ms)| ms),
+    };
+    let mut watched = group_state("main", 2);
+    watched.servers[0].health = Some(health(None));
+    watched.servers[1].health = Some(health(Some((500, "status", 1_250))));
+    let line = Answer::servers(0, &watched, mark()).line();
+    assert!(
+        line.contains("\"health\":{\"down\":false,\"streak\":3,\"status\":null,\"reason\":null,\"checked_ms\":null}}"),
+        "{line}"
+    );
+    assert!(
+        line.contains("\"health\":{\"down\":true,\"streak\":3,\"status\":500,\"reason\":\"status\",\"checked_ms\":1250}}"),
+        "{line}"
+    );
 
-    // 8 servers to a page, in the order of the group.
+    // 7 servers to a page, in the order of the group.
     let many = group_state("many", 10);
     let page = |page: u8| -> Value {
         serde_json::from_str(&Answer::servers(page, &many, mark()).line()).unwrap()
     };
-    for (number, first, count) in [(0, 0, 8), (1, 8, 2), (2, 0, 0), (63, 0, 0)] {
+    for (number, first, count) in [(0, 0, 7), (1, 7, 3), (2, 0, 0), (63, 0, 0)] {
         let line = page(number);
         assert_eq!(
             (line["servers"].as_u64(), line["pages"].as_u64()),
@@ -904,6 +926,14 @@ fn a_page_with_every_field_at_its_greatest_value_is_no_longer_than_a_line_may_be
         excluded_ms: u64::MAX,
         fails: u32::MAX,
         in_progress: u64::MAX,
+        // The longest word of a reason has 7 letters.
+        health: Some(HealthState {
+            down: false,
+            streak: u32::MAX,
+            status: Some(u16::MAX),
+            reason: Some("invalid"),
+            checked_ms: Some(u64::MAX),
+        }),
     };
     let mark = Mark {
         config: "f".repeat(64),
@@ -911,7 +941,7 @@ fn a_page_with_every_field_at_its_greatest_value_is_no_longer_than_a_line_may_be
         replaced: u64::MAX,
         uptime_ms: u64::MAX,
     };
-    // 8 servers, a page of the servers.
+    // 8 servers would be 4096 bytes and more: a page of the servers has 7.
     let group = GroupState {
         name: &name,
         balance: "round_robin",
@@ -933,7 +963,7 @@ fn a_page_with_every_field_at_its_greatest_value_is_no_longer_than_a_line_may_be
     let groups = Answer::upstreams(63, 64, std::iter::repeat_n(big, 64 * 16), mark).line();
     assert!(groups.len() <= LINE_MAX, "{} bytes", groups.len());
     // The page that the largest row is on is full: both have all the rows that a page may.
-    assert_eq!(servers.matches("\"index\"").count(), 8);
+    assert_eq!(servers.matches("\"index\"").count(), 7);
     assert_eq!(groups.matches("\"name\"").count(), 16);
 }
 
