@@ -1467,8 +1467,9 @@ const groupOf = (name, entries, more = {}) => ({ reachable: true, older: false, 
 
 /**
  * Mounts the screen of the state of the upstreams for a user of `role` with the answers of the API by path (a change is
- * answered by `POST <path>`, and by `done` when none is given); an `Error` is thrown. Gives what the tests look at: the
- * paths that were read (`asked`), the changes that were sent (`sent`, as `[path, body]`), and the buttons by their words.
+ * answered by `POST <path>`, and by `done` when none is given); an `Error` is thrown, and a function is called for the
+ * answer, which lets a test hold one back. Gives what the tests look at: the paths that were read (`asked`), the changes
+ * that were sent (`sent`, as `[path, body]`), and the buttons by their words.
  */
 function upstreamState(answers, route = { id: null, query: {} }, role = 'viewer') {
   const asked = [];
@@ -1480,6 +1481,7 @@ function upstreamState(answers, route = { id: null, query: {} }, role = 'viewer'
       if (method === 'GET') asked.push(path);
       else sent.push([path, body]);
       if (answers[key] instanceof Error) throw answers[key];
+      if (typeof answers[key] === 'function') return answers[key]();
       return answers[key] ?? (method === 'GET' ? {} : { result: 'done', replaced: 2 });
     },
   };
@@ -1729,6 +1731,57 @@ test('a weight override is a whole number from 1 to 100, asks first, and is remo
   assert.equal(sent.length, 2);
   assert.deepEqual(sent[1], ['/api/upstreams/app/weight', { index: 0, address: '10.0.0.1:8080', replaced: 2, weight: null }]);
   assert.equal(Object.hasOwn(sent[1][1], 'weight'), true);
+});
+
+test('Enter in the field of a weight does nothing while a change is sent or the table is read, as its button does', async () => {
+  setLanguage('en');
+  const held = () => {
+    const hold = {};
+    hold.promise = new Promise((resolve) => {
+      hold.release = resolve;
+    });
+    return hold;
+  };
+  const post = held();
+  const read = held();
+  const page = groupOf('app', [entry(0, { fails: 1 })]);
+  let reads = 0;
+  const { root, sent, button, buttons } = operatorOf([entry(0, { fails: 1 })], {
+    [appPath]: () => {
+      reads += 1;
+      return reads === 2 ? read.promise : page;
+    },
+    'POST /api/upstreams/app/clear': () => post.promise,
+  });
+  await wait();
+  // The table is drawn again with every state, so the field is looked up when Enter is pressed.
+  const enter = () => {
+    const input = root.querySelectorAll('input')[0];
+    input.value = '7';
+    input.dispatch('keydown', { key: 'Enter' });
+  };
+  enter();
+  assert.notEqual(root.querySelector('dialog'), null);
+  press(buttons('Cancel', root.querySelector('dialog'))[0]);
+  await wait();
+  assert.equal(root.querySelector('dialog'), null);
+  // A change is on its way.
+  press(button('Clear failure counts'));
+  await wait();
+  enter();
+  assert.equal(root.querySelector('dialog'), null);
+  // The change is done and the table is being read again.
+  post.release({ result: 'done', replaced: 2 });
+  await wait();
+  await wait();
+  assert.equal(sent.length, 1);
+  enter();
+  assert.equal(root.querySelector('dialog'), null);
+  read.release(page);
+  await wait();
+  await wait();
+  enter();
+  assert.notEqual(root.querySelector('dialog'), null);
 });
 
 test('a change that was not made says nothing changed, and one whose end is not known says so; both read the page again', async () => {

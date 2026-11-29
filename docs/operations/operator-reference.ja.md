@@ -835,6 +835,9 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
   - 失敗の数を消すと、そのサーバーが除外のために数えているもの（失敗の数、数える窓、除外している時刻）を空にします。
     除外していたサーバーは、すぐにまた選ばれ、もう一度除外されるには `max_fails` 回の新しい失敗が要ります。
     drain と重みの上書きには触れません。
+  - これらの操作は、指したアップストリームのそのサーバー 1 台だけに効きます。
+    ほかのアップストリームにある同じアドレスのサーバーは別のサーバーで、drain も重みの上書きも失敗の数も別々です（失敗も、アップストリームごとに数えます）。
+    ホストを使わないようにするときは、そのホストをサーバーに持つアップストリームのそれぞれで drain してください。
   - これらはプロキシが動いている間だけ持ちます。
     リロードをまたいで残り（上の「SIGHUP（設定のリロード）」）、プロキシを再起動すると消えます。
   - `managed` の無い設定で、設定のアップストリームを通して管理画面へつないでいるとき（[管理リファレンス](admin-reference.ja.md) の「外部からの利用」）、そのアップストリームの最後のサーバーを drain すると、プロキシ経由では管理画面へつながらなくなります。
@@ -1389,7 +1392,10 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 | `busy` | `{"result":"busy","reason":..}` | `starting`（リスナーをバインドする前）、`too many orders`、`stopping`、`no answer`（プロキシが 2 秒以内に行えませんでした） |
 
 - `starting`、`too many orders`、`stopping` では、何もしていません。
-  `no answer` の依頼は、あとから行うことはありませんが、待つのをやめたちょうどそのとき、行われていることがあります。もう一度送る前に、状態を読み直してください。
+  `no answer` の依頼も、あとから行うことはありません。
+  プロキシは、待っている側がいなくなった依頼を行いませんし、行った依頼に `no answer` と答えることもありません。
+  待つ側のほうが先にあきらめたときは別です。プロキシは行を読んでから 2 秒まで待ちますが、待つ側は行を送ったときから数えるので、待つのをやめた依頼を、プロキシがまだ行うことがあります。
+  応答が何も来なかったときは、行われたかどうかは分からないので、もう一度送る前に状態を読み直してください。
 - これらの依頼に応答するたびに、ログに 1 行出します。
   drain は `control: drain upstream <name> server <index> <address>: on (<result>[ <reason>])`（`false` なら `off`）、重みは `control: weight upstream <name> server <index> <address>: <weight> (<result>[ <reason>])`（上書きを外すときは `none`）、消去は `control: clear upstream <name> server <index> <address>: (<result>[ <reason>])` です。
   `<result>[ <reason>]` は、`done`、`refused` とその理由、`busy` とその理由のどれかです。

@@ -68,7 +68,7 @@ fn the_answers_of_the_proxy_are_what_became_of_the_order_and_any_other_line_is_n
         // read them and does not know the op says `unknown op`.
         (error("malformed request"), Ordered::Older),
         (error("unknown op"), Ordered::Older),
-        // The order may have been done just as the proxy gave up waiting: not known. So is the rest.
+        // A `busy` answer is read as not known, whatever its word is. So is the rest.
         (busy("no answer"), Ordered::Unknown),
         (busy("starting"), Ordered::Unknown),
         (refused("no such word"), Ordered::Unknown),

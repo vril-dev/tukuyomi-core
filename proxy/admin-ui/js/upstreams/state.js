@@ -433,7 +433,9 @@ class StateScreen {
     const input = textInput({ class: 'tc-input tc-input--short', name: 'weight', inputmode: 'numeric', maxlength: '3', autocomplete: 'off', spellcheck: 'false', 'aria-label': w('upstream_state.weight_input', { address }) });
     const error = el('span', { class: 'tc-error', id: nextId('weight-error') });
     error.hidden = true;
+    // The field stays while a change or a reading is under way, and Enter in it must do what its button does: nothing. `off` is the value when the row was drawn; this looks at the value now.
     const submit = () => {
+      if (this.acting || this.loading) return;
       const weight = parseWeight(input.value);
       error.hidden = weight !== null;
       if (weight === null) {

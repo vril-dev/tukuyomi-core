@@ -65,7 +65,7 @@ pub(in crate::run) enum Operated {
     /// Nothing was done, for the reason: `configuration changed`, `unknown group` or `server changed`.
     Refused(&'static str),
     /// The order was not taken, or its end was not waited for; the word says why. An order that was waited for in
-    /// vain is not done afterwards (`dropped`), but the main loop may have done it just as the wait ended.
+    /// vain is not done afterwards (`dropped`), and an order that is done is never answered `busy`.
     Busy(&'static str),
 }
 

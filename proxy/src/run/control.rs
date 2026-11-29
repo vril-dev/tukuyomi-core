@@ -107,13 +107,16 @@
 //! come one after the other from the main loop, which takes the setup in force and does the order in a single step, so
 //! no reading of the configuration comes between the check and the change. The main loop does not do an order that
 //! nobody waits for any more (the connection gave up with `busy`, or went away): it writes `dropped` for it in the
-//! records and nothing is changed, so a client that was told `busy` does not find the order done later; but the answer
-//! may be sent and the wait may end in the same moment, and then the order is done and the client has `busy`. Each
-//! order sets an absolute value, so it may be read again and sent again. `{"result":"busy","reason":..}` is the answer
-//! when the order was not taken or its end was not waited for: `starting` (before the listeners are bound), `too many
-//! orders`, `stopping`, or `no answer` (the main loop did not answer within 2 s). What these orders do is kept by the
-//! proxy as long as it runs, through every reading of the configuration (see `forward::group`), and is gone when it
-//! stops. These orders give the user of the socket a power that the others do not: to make no server of a group chosen,
+//! records and nothing is changed, so a client that was told `busy` does not find the order done later. An order that
+//! is done is never answered `busy`: the proxy runs on one thread, so the main loop does an order between two steps of
+//! the connection, and the connection takes an answer that was sent before it gave up waiting. A client that gives up
+//! before the proxy does is not seen, for the connection does not look at the client while it waits for the main loop:
+//! the order is done and its answer has nobody to go to. Each order sets an absolute value, so it may be read again
+//! and sent again. `{"result":"busy","reason":..}` is the answer when the order was not taken or its end was not
+//! waited for: `starting` (before the listeners are bound), `too many orders`, `stopping`, or `no answer` (the main
+//! loop did not answer within 2 s). What these orders do is kept by the proxy as long as it runs, through every
+//! reading of the configuration (see `forward::group`), and is gone when it stops. These orders give the user of the
+//! socket a power that the others do not: to make no server of a group chosen,
 //! so that the requests of the routes that go to it are answered 502, and to steer the requests of a group to the
 //! servers that the user likes, by a weight or a drain, whatever the configuration file says. With `managed`, the user
 //! already has a power near that: it can write `current` in the managed store and send SIGHUP, which puts in force a

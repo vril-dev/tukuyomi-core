@@ -1613,6 +1613,10 @@ managed 設定を使っていなくても使えます。
 - **失敗の数**: 消すと、失敗のために除外されていたサーバーが、すぐ選ばれるようになります。
   drain と重みの上書きは変わりません。
   `max_fails` が 0 のサーバーには消すものがありませんが、応答は `done` です。
+- **変更が効く相手**: 変更は、アップストリームの名前、`index`、`address` で指した 1 台のサーバーにだけ効きます。
+  ほかのアップストリームにある同じアドレスのサーバーは別のサーバーで、それぞれが自分の状態を持つため、変わりません。
+  そのアドレスを使わなくするには、それを持つアップストリームのそれぞれで drain してください。
+  サーバーの失敗の数と除外も、アップストリームごとに別々に持ちます。
 
 状態が続く間は、次のとおりです。
 
@@ -2134,7 +2138,7 @@ managed 設定の画面:
 | 429 | クライアントの回数の超過 | `too many tries` |
 | 500 | 管理プロセスの中の不整合、ルールストアか managed ストアを読めない、選択中の世代の記録が壊れている・食い違っている | `internal error`、ルールストアと managed ストアの文（`the current generation record is broken` と `the current generation records of the engine disagree` を含む） |
 | 502 | プロキシが切り替えなかった | `the proxy did not switch` |
-| 503 | 保存先や監査ログの行を読み書きできない、時間切れ、プロキシに接続できない、サーバーを変更した結果が分からない、managed 設定の検証が重なった | `unavailable`、`the proxy cannot be reached`、`the proxy is busy`、`the proxy did not say how the switch ended`、`the result is not known`、`a check of a managed version is under way` |
+| 503 | 保存先や監査ログの行を読み書きできない、応答が時間内に用意できない（30 秒。上の「時間のかかる応答」の API はもっと長い。処理が済んだ後のこともあります）、プロキシに接続できない、サーバーを変更した結果が分からない、managed 設定の検証が重なった | `unavailable`、`the proxy cannot be reached`、`the proxy is busy`、`the proxy did not say how the switch ended`、`the result is not known`、`a check of a managed version is under way` |
 
 `the current generation record is broken` または `the current generation records of the engine disagree` の 500 は、管理 API では直せません。
 `GET /api/generations` と `GET /api/status` も 500 になるため、管理画面では世代の一覧の表示も切り替えもできません。

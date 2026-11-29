@@ -8,12 +8,14 @@
 //!
 //! A line is an answer of the proxy when it is `{"result":"done","replaced":..}`, `{"result":"refused","reason":..}` with
 //! `configuration changed`, `server changed` or `unknown group`, or `{"result":"busy","reason":..}` with `starting`,
-//! `too many orders`, `stopping` or `no answer` (the order may have been done just as the proxy gave up waiting; it
-//! is not done after that). `{"result":"error","reason":..}` with `malformed request` or `unknown op` is what a proxy
+//! `too many orders`, `stopping` or `no answer` (the proxy gave up waiting for its main loop, and does not do the
+//! order after that). `{"result":"error","reason":..}` with `malformed request` or `unknown op` is what a proxy
 //! that does not know the order says to a line that the client made right (`Ordered::Older`: a proxy of an older
 //! version does not read the keys of the orders, and says `malformed request` before it looks at the op). A line that
 //! is any other, a connection that cannot be made, and no line in time are `Ordered::Unknown`: what became of the order
-//! is not known.
+//! is not known, and so is it after a `busy` answer, whatever its word is. A client that gives up before the proxy does
+//! (its wait is counted from the moment it sent the line, the wait of the proxy from the moment it read it) leaves an
+//! order that the proxy may still do, which is why an end with no line in time is not asked again.
 
 use std::net::SocketAddr;
 use std::thread::sleep;
