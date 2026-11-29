@@ -3,7 +3,8 @@
 // screen a row that is one box (the cells are named by `data-label`). The rules of sorting, filtering and paging are
 // plain functions, `sortRows`, `filterRows` and `pageOf`; `Table` draws what they give. A list that the server reads
 // in parts (the records) hangs the buttons that read the parts on the ends of the pager (`edges`: each gives the
-// promise of its read). Nothing runs when the module is loaded.
+// promise of its read). A list that the server pages itself (`edges.total` is the number of its whole list) counts that
+// number, not the rows that were read. Nothing runs when the module is loaded.
 
 import { button, el, mount } from './dom.js';
 import { formatNumber, lazy, t, w } from './i18n.js';
@@ -218,6 +219,11 @@ export class Table {
   }
 
   drawCount(shown) {
+    const whole = this.edges?.total;
+    if (typeof whole === 'number') {
+      mount(this.count, lazy(() => t('table.count', { n: formatNumber(whole) })));
+      return;
+    }
     const total = this.rows.length;
     mount(
       this.count,
@@ -274,11 +280,13 @@ export class Table {
     };
     this.before.disabled = this.moves.before === null;
     this.after.disabled = this.moves.after === null;
+    // With no row there is no range to name: the count alone. So it is for a list that the server pages: the rows that
+    // were read are a part of it.
+    const whole = typeof edges?.total === 'number' ? edges.total : count === 0 ? 0 : null;
     mount(
       this.range,
-      // With no row there is no range to name: the count alone.
-      count === 0
-        ? lazy(() => t('table.count', { n: formatNumber(0) }))
+      whole !== null
+        ? lazy(() => t('table.count', { n: formatNumber(whole) }))
         : lazy(() => t('table.range', { from: formatNumber(page.from), to: formatNumber(page.to), total: formatNumber(count) })),
       edges?.note === undefined || edges?.note === null ? null : [' ', edges.note],
     );

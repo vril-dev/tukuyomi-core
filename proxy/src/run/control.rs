@@ -1,6 +1,6 @@
-//! The control socket: how another process of this user (the admin process) asks the proxy for its state, to switch
-//! an engine to the generation of rules that the rules store chooses for it, and to read the configuration again with
-//! a managed version. The path is `admin.control` of the configuration.
+//! The control socket: how another process of this user (the admin process) asks the proxy for its state and for the
+//! state of its upstream groups, to switch an engine to the generation of rules that the rules store chooses for it,
+//! and to read the configuration again with a managed version. The path is `admin.control` of the configuration.
 //!
 //! The socket is bound after `prepare` and before the driver starts, so a path that cannot be used ends the start
 //! before the inspector runs. Its directory must be a real directory owned by this user without group or other bits:
@@ -55,9 +55,34 @@
 //! (a reading of SIGHUP or of another order is under way), `too many orders` or `stopping`. A reading is waited for as
 //! long as the names of the configuration in force may take to be looked up (`resolve_timeout`) and the margin; a
 //! client that has waited that long gets `busy` and `reload under way`, and the reading goes on.
+//! `{"op":"upstreams","page":<n>}` and `{"op":"servers","group":"<name>","page":<n>}` tell how the upstream groups of
+//! the configuration in force, and the servers of one of them, are doing (the way to the admin process is not one of
+//! the groups: it is left out, and its name has not the form of the name of a group, so it cannot be asked for). Both
+//! only read, write no record line and give the user of the socket no power that it has not got already: what they show
+//! of the groups and the servers is written in the configuration file, which the user can read. `page` is a whole
+//! number from 0 to 63 (more is `bad page`; a number with a sign or a fraction, or text, is not read as a number, and
+//! the line is `malformed request`), `group` has the form of the name of a group (`bad group`; a group that the
+//! configuration in force does not have is `unknown group`), and a line has the keys of its op and no others.
+//! `upstreams` gives the groups in the order of the configuration, 16 to a page:
+//! `{"groups":..,"pages":..,"page":..,"config":..,"managed":..,"replaced":..,"uptime_ms":..,"upstreams":[{"name",
+//! "balance","servers","usable","in_progress"}, ..]}`, with the number of groups and of pages (a page after the last
+//! has no group, and the counts are right), and for each group its `balance` (`round_robin`, `least_conn` or `hash`),
+//! the number of its servers, how many of them can be chosen now and how many requests they all have (a sum stops at
+//! the greatest number). `servers` gives the servers of the group, in the order of the group (that of its addresses
+//! once its names are looked up), 8 to a page: `{"group":..,"balance":..,"servers":..,"pages":..,"page":..,"config":..,
+//! "managed":..,"replaced":..,"uptime_ms":..,"entries":[{"index","address","weight","backup","max_fails",
+//! "fail_timeout_ms","usable","excluded_ms","fails","in_progress"}, ..]}`; what the fields of a server say is told at
+//! `forward::group` (`snapshot`). Each answer says which configuration it was read from, all of it from the one that is
+//! in force when the main loop answers: `config` and `managed` as in a status, `replaced` (the readings of the
+//! configuration file again that have replaced the configuration since the proxy started, as `config_reloads` of a
+//! status counts them: two readings of the same file give the same digits, and are told apart by it) and `uptime_ms`
+//! (it falls when the proxy is started again). The answer is at most `LINE_MAX` bytes when every number has its
+//! greatest value, every name its longest form and every address a scope. Both are answered before the listeners are
+//! bound, as a status is.
 //! A line that is not a request gets `{"result":"error","reason":..}` with `line too long`, `malformed request`,
-//! `unknown op`, `bad expect`, `bad engine` or `bad managed`, and a status that the main loop does not answer within
-//! 2 s gets `no answer`. Each answer to a switch order or a reload order is one line in the records
+//! `unknown op`, `bad expect`, `bad engine`, `bad managed`, `bad page`, `bad group` or `unknown group`, and a status
+//! or a question about the groups that the main loop does not answer within 2 s gets `no answer`. Each answer to a
+//! switch order or a reload order is one line in the records
 //! (`control: switch ..`, `control: reload <64 digits>: <result> (<reason>)`), the busy answers of the connection
 //! itself included (the queue of orders is full, the wait is over, the order was dropped); an order that gets such an
 //! answer and then ends gets a second line when it ends.
@@ -94,7 +119,10 @@ use crate::rules::bundle::Fingerprint;
 mod answer;
 mod order;
 
-pub(super) use self::answer::{Answer, Figures, Outcome, Reloaded};
+pub(super) use self::answer::{Answer, Figures, Mark, Outcome, Reloaded};
+// For the tests of `reload`, which make orders by the name of a group.
+#[cfg(test)]
+pub(super) use self::order::GroupName;
 pub(super) use self::order::{Order, ReloadOrder};
 
 /// The most connections served at once; another one is accepted and closed.
@@ -207,6 +235,10 @@ impl Shared {
         let (reply, told) = oneshot::channel();
         let (order, wait, late) = match ask {
             Ask::Status => (Order::Status(reply), READ_WAIT, "no answer"),
+            Ask::Upstreams(page) => (Order::Upstreams(page, reply), READ_WAIT, "no answer"),
+            Ask::Servers(group, page) => {
+                (Order::Servers(group, page, reply), READ_WAIT, "no answer")
+            }
             Ask::Switch(engine, expect) => (
                 Order::Switch(SwitchOrder {
                     engine: engine.unwrap_or(self.default_engine),
@@ -239,10 +271,10 @@ impl Shared {
     }
 
     /// The answer of a connection that could not get one from the main loop. A switch order and a reload order get
-    /// their record line as well; a status gets `no answer`.
+    /// their record line as well; a status and the questions about the groups get `no answer`.
     fn busy(&self, reason: &'static str, ask: Ask) -> Answer {
         match ask {
-            Ask::Status => Answer::Error("no answer"),
+            Ask::Status | Ask::Upstreams(_) | Ask::Servers(..) => Answer::Error("no answer"),
             Ask::Switch(engine, expect) => {
                 let engine = engine.unwrap_or(self.default_engine);
                 let generation = self.state.borrow().of(engine).map(|state| state.generation);

@@ -126,6 +126,7 @@ pub(crate) fn rig_with(trusted: &[&str], mfa: Mfa) -> Rig {
         ITER,
         None,
         None,
+        None,
     )
     .unwrap();
     Rig {
@@ -1018,6 +1019,54 @@ fn the_routes_of_the_managed_configuration_are_in_the_table_with_their_roles_and
         let answer = rig.send(method, path, &headers, "{}");
         assert_eq!(answer.status, StatusCode::NOT_FOUND, "{method} {path}");
     }
+}
+
+#[test]
+fn the_routes_of_the_upstream_state_are_in_the_table_for_a_viewer_and_a_token_and_need_a_credential()
+ {
+    use crate::admin::users::auth::tokens::mint;
+    let rig = rig();
+    let paths = [
+        "/api/upstreams",
+        "/api/upstreams/main",
+        "/api/upstreams/a-b_1",
+    ];
+    // No credential is 401, and nothing is written for it.
+    let before = rig.audit().len();
+    for path in paths {
+        assert_eq!(
+            rig.send("GET", path, &[], "").status,
+            StatusCode::UNAUTHORIZED,
+            "{path}"
+        );
+    }
+    assert_eq!(rig.audit().len(), before);
+    // A viewer passes every check of the server, and the rig has no routes of the upstream state, so it is 404.
+    let vera = rig.login("vera");
+    for path in paths {
+        let answer = rig.with(&vera, "GET", path, &[], "");
+        assert_eq!(answer.status, StatusCode::NOT_FOUND, "{path}");
+    }
+    // So does a token, also of a viewer.
+    let store = FileAdminStore::open(rig.dir.path()).unwrap();
+    let (text, token) = mint(
+        "vera",
+        Role::Viewer,
+        "test",
+        crate::admin::users::now_ms(),
+        1,
+    )
+    .unwrap();
+    store.create_token(&token).unwrap();
+    let bearer = format!("Bearer {}", text.as_str());
+    for path in paths {
+        let answer = rig.send("GET", path, &[("authorization", bearer.as_str())], "");
+        assert_eq!(answer.status, StatusCode::NOT_FOUND, "{path}");
+    }
+    // Only a read: another method is 405.
+    let answer = rig.with(&vera, "POST", "/api/upstreams", &[], "{}");
+    assert_eq!(answer.status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(answer.allow.as_deref(), Some("GET, HEAD"));
 }
 
 #[test]

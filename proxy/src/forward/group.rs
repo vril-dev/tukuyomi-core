@@ -46,6 +46,9 @@
 //! own with the one server `admin.listen`. The group is not one of the groups of the configuration, so no route can
 //! name it, and its name cannot be the name of one: it is not counted in `failures`.
 //!
+//! The state of the groups and of their servers that the control socket and `/metrics` show is read through
+//! `Upstreams::states` and `Upstreams::state_of`, and only through them (see `snapshot`).
+//!
 //! The counts are atomic numbers that are read and written one at a time, so two failures that come in the same
 //! instant may count as one; a count that is a little low or high changes how soon a server is left out, nothing
 //! that a client sees. The times are milliseconds from one start, that of the first groups of the proxy, which the
@@ -72,9 +75,11 @@ use crate::route::{RequestHost, Table};
 
 mod lasting;
 mod server;
+mod snapshot;
 
 pub(in crate::forward) use self::lasting::InUse;
 pub use self::server::Server;
+pub use self::snapshot::{GroupState, ServerState};
 
 /// The name of the group of the way to the admin process: not the name of a group of the configuration, which is made
 /// of letters, digits, `-` and `_`.

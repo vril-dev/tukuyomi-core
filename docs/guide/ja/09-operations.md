@@ -51,7 +51,7 @@
 - **検査プロセスとルールの世代**: `tukuyomi_inspector_up`（起動しているエンジンの検査カーネルがすべて準備できていれば 1、そうでなければ 0）、`tukuyomi_inspector_restarts_total`、エンジンごとの `tukuyomi_inspector_engine_up` と `tukuyomi_inspector_engine_restarts_total`、リクエストを受けている世代を示す `tukuyomi_rules_generation_info`
 - **操作の結果（`result` ラベル）**: `tukuyomi_rules_switches_total`（SIGUSR1 と制御ソケットによる世代の切り替え）、`tukuyomi_certificate_reloads_total`（SIGUSR2）、`tukuyomi_config_reloads_total`（SIGHUP と制御ソケットの `reload`）
 - **ログ**: `tukuyomi_records_dropped_total`、`tukuyomi_record_write_errors_total`、`tukuyomi_record_file_errors_total`、`tukuyomi_records_refused_total`、`tukuyomi_records_healthy`、`tukuyomi_records_admitting`、`tukuyomi_records_unshipped_bytes`（第7章）
-- **接続とアップストリーム**: `tukuyomi_connections_open`、`tukuyomi_tls_handshake_failures_total`、`tukuyomi_upstream_failures_total`（設定のリロードで 0 から数え直します）など
+- **接続とアップストリーム**: `tukuyomi_connections_open`、`tukuyomi_tls_handshake_failures_total`、`tukuyomi_upstream_failures_total`（設定のリロードで 0 から数え直します）、`tukuyomi_upstream_server_usable`、`tukuyomi_upstream_server_excluded`、`tukuyomi_upstream_server_requests_in_progress`（アップストリームのサーバーごとの値で、ラベルは `group` と `server`）など
 
 すべてのメトリクスの名前、型、ラベルは、付録A 運用リファレンスの「メトリクス（`/metrics`）」を参照してください。
 

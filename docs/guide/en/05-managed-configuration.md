@@ -151,7 +151,7 @@ If the admin host is inspected with the CRS, the PUT and DELETE methods and the 
 
 There are three roles, `viewer`, `operator`, and `owner`, and each can do more than the one before it.
 
-- **`viewer`**: can read the state, the list and contents of generations, the switch history, and the logs, as well as the state of the managed configuration, the list of versions, and the configuration history. A viewer can also manage their own password, two-factor authentication, and API tokens.
+- **`viewer`**: can read the state, the state of the upstream servers, the list and contents of generations, the switch history, and the logs, as well as the state of the managed configuration, the list of versions, and the configuration history. A viewer can also manage their own password, two-factor authentication, and API tokens.
 - **`operator`**: everything a viewer can do, plus reading the audit log, importing rules, choosing generations, rolling back, and removing generations. For the managed configuration, an operator can check, save and apply, apply by name, roll back, and remove versions.
 - **`owner`**: everything an operator can do, plus creating users and changing their roles and whether they are enabled. An owner can also reset other users' passwords and two-factor authentication, and view and remove everyone's API tokens.
 
@@ -410,7 +410,7 @@ Which screens you can use depends on the role, and the menu shows only the scree
 | (no name) | Overview (viewer or above) | The numbers and state of the proxy, the state of the generations for each engine, and the SHA-256 of the configuration file. When the managed configuration is used, the selected and running versions |
 | WAF | Rule generations (viewer or above), Rule import (operator or above), Switch history (viewer or above) | The list and detail of generations, import, choosing, switching the proxy, starting an engine, removal, and rollback (operator or above) |
 | Logs | Access log (viewer or above), Audit log (operator or above) | Searching the logs with conditions. The newest 200 lines of the audit log |
-| Proxy | Sites, Upstreams, Routes (operator or above) | Editing the draft of the managed configuration |
+| Proxy | Upstream status (viewer or above), Sites, Upstreams, Routes (operator or above) | The state of each upstream's servers in the running configuration (usable or excluded, failures, and requests in progress). Editing the draft of the managed configuration |
 | Policy | Access control and rate limits (operator or above) | Editing the global settings and the host policies of the draft (see Chapter 6) |
 | Configuration | Configuration versions, Configuration history (viewer or above), Configuration file (operator or above) | The selected and running versions, the contents of a version, apply by name, and removal. The configuration history and rollback. The values of the configuration file (they cannot be changed) |
 | Admin | Account (viewer or above), Users (owner) | Password, two-factor authentication, and API tokens. Creating and managing users |

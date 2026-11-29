@@ -139,6 +139,13 @@ fn metrics_count_a_forwarded_and_a_blocked_request_and_a_scrape_is_no_request() 
         &generation()[..16]
     );
     assert!(text.lines().any(|have| have == info), "{info} in {text}");
+    // The one server of the one group can be chosen and is not left out.
+    for line in [
+        "tukuyomi_upstream_server_usable{group=\"main\",server=\"0\"} 1",
+        "tukuyomi_upstream_server_excluded{group=\"main\",server=\"0\"} 0",
+    ] {
+        assert!(text.lines().any(|have| have == line), "{line} in {text}");
+    }
 
     // Each family has its HELP and its TYPE once.
     let names = |prefix: &str| -> Vec<String> {
@@ -152,8 +159,8 @@ fn metrics_count_a_forwarded_and_a_blocked_request_and_a_scrape_is_no_request() 
     unique.sort();
     unique.dedup();
     // There is no shipper here, so the family of its distance is not there.
-    assert_eq!(helped.len(), 28, "{helped:?}");
-    assert_eq!((unique.len(), &typed), (28, &helped));
+    assert_eq!(helped.len(), 31, "{helped:?}");
+    assert_eq!((unique.len(), &typed), (31, &helped));
     assert!(!text.contains("tukuyomi_records_unshipped_bytes"), "{text}");
 
     // The scrape and the other pages were not requests: the two records are the only ones.

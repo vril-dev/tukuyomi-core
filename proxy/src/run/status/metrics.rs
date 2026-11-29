@@ -1,15 +1,19 @@
 //! The page of `/metrics`, in the Prometheus text format, version 0.0.4.
 //!
 //! A family is written once: its `# HELP` line, its `# TYPE` line and then all its samples, one after another. The
-//! label values come from fixed lists or are the names of the upstream groups of the configuration, never a value of
-//! a request, and they are written with `\`, `"` and the line feed escaped. The counters are those of `Counters`; the
-//! numbers that fall as well as rise are given by the caller, who reads them from `Counters`, the permits, the rate
-//! limit and the configuration when the page is asked for. Every counter starts at 0 when the process starts.
+//! label values come from fixed lists or are the names of the upstream groups of the configuration and the places of
+//! their servers in them (decimal digits), never a value of a request, and they are written with `\`, `"` and the line
+//! feed escaped. The three families of the servers have a sample for each server of each group of the configuration (at
+//! most 64 groups of 64 servers), read through the state of the groups (`forward::group`). The counters are those of
+//! `Counters`; the numbers that fall as well as rise are given by the caller, who reads them from `Counters`, the
+//! permits, the rate limit and the configuration when the page is asked for. Every counter starts at 0 when the process
+//! starts.
 
 use std::fmt::{Display, Write as _};
 
 use tukuyomi_kernel::Phase;
 
+use crate::forward::group::{GroupState, ServerState};
 use crate::inspect::engines::States;
 use crate::log::counters::Counters;
 use crate::log::ship::Unshipped;
@@ -29,6 +33,8 @@ pub(super) struct Scrape<'a> {
     pub(super) inspections_waiting: usize,
     /// The name of each upstream group and its failures.
     pub(super) upstream_failures: Vec<(&'a str, u64)>,
+    /// Each upstream group of the configuration with its servers, as they are now.
+    pub(super) upstream_servers: Vec<GroupState<'a>>,
     /// The clients that the rate limits count in all their tables, and those they dropped to make room; both 0 without
     /// a rate limit.
     pub(super) rate_limit_keys: usize,
@@ -43,6 +49,9 @@ pub(super) struct Scrape<'a> {
     /// How much of the record files the shipper has not shipped; none: there is no shipper.
     pub(super) records_unshipped: Option<Unshipped>,
 }
+
+/// A family of the servers: its name, its help, and the value of a server for it.
+type Gauge = (&'static str, &'static str, fn(&ServerState) -> u64);
 
 /// A label value with `\`, `"` and the line feed escaped.
 fn escaped(value: &str) -> String {
@@ -85,6 +94,41 @@ impl Page {
     fn single(&mut self, name: &str, kind: &str, help: &str, value: impl Display) {
         self.family(name, kind, help);
         self.sample(name, &[], value);
+    }
+
+    /// The three families of the servers: a sample for each server of each group, under the labels `group` (the name)
+    /// and `server` (its place in the group, from 0).
+    fn servers(&mut self, groups: &[GroupState<'_>]) {
+        let families: [Gauge; 3] = [
+            (
+                "tukuyomi_upstream_server_usable",
+                "1 if the server can be chosen now, otherwise 0.",
+                |server| u64::from(server.usable),
+            ),
+            (
+                "tukuyomi_upstream_server_excluded",
+                "1 if the server is left out for its failures, otherwise 0; 0 for the only server of a group, which is never left out.",
+                |server| u64::from(server.excluded_ms > 0),
+            ),
+            (
+                "tukuyomi_upstream_server_requests_in_progress",
+                "Requests that the server has: chosen for them, and their answers not over.",
+                |server| server.in_progress,
+            ),
+        ];
+        for (name, help, value) in families {
+            self.family(name, "gauge", help);
+            for group in groups {
+                for server in &group.servers {
+                    let place = server.index.to_string();
+                    self.sample(
+                        name,
+                        &[("group", group.name), ("server", &place)],
+                        value(server),
+                    );
+                }
+            }
+        }
     }
 
     /// A family of one sample for each label in `samples`.
@@ -250,6 +294,7 @@ pub(super) fn render(scrape: &Scrape<'_>) -> String {
         "group",
         &scrape.upstream_failures,
     );
+    page.servers(&scrape.upstream_servers);
     page.single(
         "tukuyomi_records_dropped_total",
         "counter",

@@ -36,6 +36,10 @@
 //! `replaced` and nothing else, `managed` 64 lowercase digits or `null` (none for `error`), and `detail`, for `refused`
 //! only, 1 to 512 bytes from 0x20 to 0x7e. The answer of a proxy that does not know the order (`error`, `unknown op`)
 //! is such a line.
+//!
+//! The questions about the upstream groups of the proxy, `upstreams` and `servers`, are asked and read in `upstreams`,
+//! which puts them in `Control` as well; they are asked as a status is, and what they tell of a proxy that is not
+//! there, has no place or does not know them is told there.
 
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -53,10 +57,14 @@ use crate::managed::apply::{self, Answered, Look};
 use crate::rules::bundle::{Fingerprint, hex};
 use crate::rules::store::{ENGINES, index};
 
+mod upstreams;
+
+pub use self::upstreams::{Asked, GroupLine, GroupsPage, Mark, ServerLine, ServersPage};
+
 /// The longest line of an answer in bytes, its line feed included.
 const LINE_MAX: usize = 4096;
 const ASK_WAIT: Duration = Duration::from_secs(2);
-/// The time before a status question that found the proxy without a place is asked again.
+/// The time before a question that found the proxy without a place is asked again.
 const ASK_AGAIN: Duration = Duration::from_millis(250);
 const STATUS: &str = "{\"op\":\"status\"}\n";
 /// What a switch is waited for besides the time the kernel may take to be ready: the proxy's 5 s and 2 s more.

@@ -23,7 +23,8 @@ use crate::route::parse_port;
 pub(super) const MAX_GROUPS: usize = 64;
 /// The most servers a group has, as the file writes them and once the names are looked up.
 pub(crate) const MAX_SERVERS: usize = 64;
-const MAX_NAME: usize = 64;
+/// The most bytes of the name of a group.
+pub(crate) const MAX_NAME: usize = 64;
 
 /// A group as it is written. `T` is its `tls`: `RawTls` in the main file and in the document of `managed import`,
 /// `StoredTls` in a managed version.

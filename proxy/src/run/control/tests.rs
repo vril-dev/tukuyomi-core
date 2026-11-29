@@ -1,12 +1,15 @@
+use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::os::unix::net::UnixListener as StdListener;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use serde_json::Value;
 use tokio::io::AsyncWriteExt;
 use tukuyomi_kernel::Failure;
 
 use super::*;
 use crate::config::{self, ForwardConfig, Keep, PolicyConfig};
+use crate::forward::group::{GroupState, ServerState};
 use crate::inbound::transport::tls::Tls;
 use crate::inspect::driver::State;
 use crate::log::recording;
@@ -707,5 +710,278 @@ fn a_reload_is_waited_for_as_long_as_the_setup_in_force_may_look_names_up_and_th
                 format!("control: reload {b}: busy (stopping)"),
             ]
         );
+    });
+}
+
+/// The state of the server at `index` of a group, for the pages that the tests make.
+fn server_state(index: usize) -> ServerState {
+    ServerState {
+        index,
+        address: "127.0.0.1:9000".parse().unwrap(),
+        weight: 1,
+        backup: false,
+        max_fails: 1,
+        fail_timeout_ms: 10_000,
+        usable: true,
+        excluded_ms: 0,
+        fails: 0,
+        in_progress: 2,
+    }
+}
+
+fn group_state(name: &str, servers: usize) -> GroupState<'_> {
+    GroupState {
+        name,
+        balance: "round_robin",
+        servers: (0..servers).map(server_state).collect(),
+    }
+}
+
+/// The setup that an answer was read from: the file `ab` 32 times, no managed version, the 5th replacement, 1.234 s.
+fn mark() -> Mark {
+    Mark {
+        config: "ab".repeat(32),
+        managed: None,
+        replaced: 5,
+        uptime_ms: 1_234,
+    }
+}
+
+#[test]
+fn the_questions_about_the_groups_have_their_keys_and_a_page_that_is_a_whole_number_below_64() {
+    let read = |line: &str| parse(line.as_bytes());
+    assert_eq!(
+        read(r#"{"op":"upstreams","page":0}"#),
+        Ok(Ask::Upstreams(0))
+    );
+    assert_eq!(
+        read(r#"{"op":"upstreams","page":63}"#),
+        Ok(Ask::Upstreams(63))
+    );
+    let Ok(Ask::Servers(group, page)) = read(r#"{"op":"servers","group":"main-1_a","page":7}"#)
+    else {
+        panic!("not a question about the servers");
+    };
+    assert_eq!((group.as_str(), page), ("main-1_a", 7));
+    let longest = format!(
+        r#"{{"op":"servers","group":"{}","page":0}}"#,
+        "a".repeat(64)
+    );
+    assert!(matches!(read(&longest), Ok(Ask::Servers(..))));
+
+    // A page of 64 is told so; a number with a sign is not read.
+    assert_eq!(read(r#"{"op":"upstreams","page":64}"#), Err("bad page"));
+    assert_eq!(
+        read(r#"{"op":"upstreams","page":-1}"#),
+        Err("malformed request")
+    );
+    // A group has the form of the name of a group; when both are wrong the group is told first.
+    let long = format!(
+        r#"{{"op":"servers","group":"{}","page":0}}"#,
+        "a".repeat(65)
+    );
+    assert_eq!(read(&long), Err("bad group"));
+    // The name of the way to the admin process is not of that form: it cannot be asked for.
+    assert_eq!(
+        read(r#"{"op":"servers","group":"admin route","page":64}"#),
+        Err("bad group")
+    );
+    assert_eq!(
+        read(r#"{"op":"servers","group":"main","page":64}"#),
+        Err("bad page")
+    );
+    // Each op has its keys and no others.
+    for line in [
+        r#"{"op":"upstreams"}"#,
+        r#"{"op":"upstreams","page":0,"group":"main"}"#,
+        r#"{"op":"servers","page":0}"#,
+        r#"{"op":"servers","group":"main"}"#,
+        r#"{"op":"status","page":0}"#,
+        r#"{"op":"status","group":"main"}"#,
+        r#"{"op":"switch","page":0,"expect":"a"}"#,
+    ] {
+        assert_eq!(read(line), Err("malformed request"), "{line}");
+    }
+    // The line that a proxy of an older version writes for a line with `page` or `group`: its reading knew four keys
+    // only and refused the rest before it looked at the op.
+    assert_eq!(
+        Answer::Error("malformed request").line(),
+        "{\"result\":\"error\",\"reason\":\"malformed request\"}\n"
+    );
+}
+
+#[test]
+fn the_groups_and_the_servers_are_answered_by_page_with_the_counts_of_all_of_them_and_the_setup_they_were_read_from()
+ {
+    let names: Vec<String> = (0..20).map(|n| format!("group{n}")).collect();
+    let states = || names.iter().map(|name| group_state(name, 1));
+    let answer = |page: u8| Answer::upstreams(page, 20, states(), mark()).line();
+    let listed = |page: u8| -> Value { serde_json::from_str(&answer(page)).unwrap() };
+    // 16 groups to a page, then the rest, then none, with the counts right.
+    for (page, first, count) in [
+        (0, "group0", 16),
+        (1, "group16", 4),
+        (2, "", 0),
+        (63, "", 0),
+    ] {
+        let line = listed(page);
+        assert_eq!(
+            (line["groups"].as_u64(), line["pages"].as_u64()),
+            (Some(20), Some(2))
+        );
+        assert_eq!(line["page"], page);
+        let groups = line["upstreams"].as_array().unwrap();
+        assert_eq!(groups.len(), count, "page {page}");
+        if count > 0 {
+            assert_eq!(groups[0]["name"], first);
+        }
+    }
+    // One group with a server: the keys are in the order of the answer, and so are the figures.
+    let one = group_state("main", 1);
+    assert_eq!(
+        Answer::upstreams(0, 1, std::iter::once(one.clone()), mark()).line(),
+        format!(
+            "{{\"groups\":1,\"pages\":1,\"page\":0,\"config\":\"{0}\",\"managed\":null,\"replaced\":5,\"uptime_ms\":1234,\"upstreams\":[{{\"name\":\"main\",\"balance\":\"round_robin\",\"servers\":1,\"usable\":1,\"in_progress\":2}}]}}\n",
+            "ab".repeat(32)
+        )
+    );
+    assert_eq!(
+        Answer::servers(0, &one, mark()).line(),
+        format!(
+            "{{\"group\":\"main\",\"balance\":\"round_robin\",\"servers\":1,\"pages\":1,\"page\":0,\"config\":\"{0}\",\"managed\":null,\"replaced\":5,\"uptime_ms\":1234,\"entries\":[{{\"index\":0,\"address\":\"127.0.0.1:9000\",\"weight\":1,\"backup\":false,\"max_fails\":1,\"fail_timeout_ms\":10000,\"usable\":true,\"excluded_ms\":0,\"fails\":0,\"in_progress\":2}}]}}\n",
+            "ab".repeat(32)
+        )
+    );
+
+    // 8 servers to a page, in the order of the group.
+    let many = group_state("many", 10);
+    let page = |page: u8| -> Value {
+        serde_json::from_str(&Answer::servers(page, &many, mark()).line()).unwrap()
+    };
+    for (number, first, count) in [(0, 0, 8), (1, 8, 2), (2, 0, 0), (63, 0, 0)] {
+        let line = page(number);
+        assert_eq!(
+            (line["servers"].as_u64(), line["pages"].as_u64()),
+            (Some(10), Some(2))
+        );
+        let entries = line["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), count, "page {number}");
+        if count > 0 {
+            assert_eq!(entries[0]["index"], first);
+        }
+    }
+    // A managed version is told in 64 digits.
+    let managed = Mark {
+        managed: Some("cd".repeat(32)),
+        ..mark()
+    };
+    let line: Value = serde_json::from_str(&Answer::servers(0, &one, managed).line()).unwrap();
+    assert_eq!(line["managed"], "cd".repeat(32));
+}
+
+#[test]
+fn a_page_with_every_field_at_its_greatest_value_is_no_longer_than_a_line_may_be() {
+    let name = "g".repeat(64);
+    let far = SocketAddr::V6(SocketAddrV6::new(
+        Ipv6Addr::from(u128::MAX),
+        u16::MAX,
+        0,
+        u32::MAX,
+    ));
+    let largest = ServerState {
+        index: usize::MAX,
+        address: far,
+        weight: i64::MAX,
+        backup: false,
+        max_fails: u32::MAX,
+        fail_timeout_ms: u64::MAX,
+        usable: false,
+        excluded_ms: u64::MAX,
+        fails: u32::MAX,
+        in_progress: u64::MAX,
+    };
+    let mark = Mark {
+        config: "f".repeat(64),
+        managed: Some("f".repeat(64)),
+        replaced: u64::MAX,
+        uptime_ms: u64::MAX,
+    };
+    // 8 servers, a page of the servers.
+    let group = GroupState {
+        name: &name,
+        balance: "round_robin",
+        servers: vec![largest.clone(); 8],
+    };
+    let servers = Answer::servers(0, &group, mark.clone()).line();
+    assert!(servers.len() <= LINE_MAX, "{} bytes", servers.len());
+    // 16 groups of 64 servers that can all be chosen and have the greatest figures, at page 63: the groups before the
+    // page are passed over.
+    let usable = ServerState {
+        usable: true,
+        ..largest
+    };
+    let big = GroupState {
+        name: &name,
+        balance: "round_robin",
+        servers: vec![usable; 64],
+    };
+    let groups = Answer::upstreams(63, 64, std::iter::repeat_n(big, 64 * 16), mark).line();
+    assert!(groups.len() <= LINE_MAX, "{} bytes", groups.len());
+    // The page that the largest row is on is full: both have all the rows that a page may.
+    assert_eq!(servers.matches("\"index\"").count(), 8);
+    assert_eq!(groups.matches("\"name\"").count(), 16);
+}
+
+#[test]
+fn a_question_about_the_groups_goes_to_the_main_loop_and_is_answered_by_it_or_told_no_answer() {
+    runtime().block_on(async {
+        let dir = scratch();
+        let path = dir.path().join("c.sock");
+        let (log, lines) = recording();
+        let (mut control, _changes) = serving(&path, Duration::from_secs(30), unused(), &log);
+
+        let client = tokio::spawn(ask(
+            path.clone(),
+            b"{\"op\":\"upstreams\",\"page\":2}\n".to_vec(),
+        ));
+        let Some(Order::Upstreams(page, reply)) = control.orders.recv().await else {
+            panic!("no order for the groups");
+        };
+        assert_eq!(page, 2);
+        let one = group_state("main", 1);
+        let answer = Answer::upstreams(page, 1, std::iter::once(one.clone()), mark());
+        let line = answer.line();
+        reply.send(answer).unwrap();
+        assert_eq!(client.await.unwrap(), line);
+
+        let client = tokio::spawn(ask(
+            path.clone(),
+            b"{\"op\":\"servers\",\"group\":\"main\",\"page\":1}\n".to_vec(),
+        ));
+        let Some(Order::Servers(group, page, reply)) = control.orders.recv().await else {
+            panic!("no order for the servers");
+        };
+        assert_eq!((group.as_str(), page), ("main", 1));
+        reply.send(Answer::Error("unknown group")).unwrap();
+        assert_eq!(
+            client.await.unwrap(),
+            "{\"result\":\"error\",\"reason\":\"unknown group\"}\n"
+        );
+
+        // The main loop that drops the order (it is stopping) leaves the client with `no answer`.
+        let client = tokio::spawn(ask(
+            path.clone(),
+            b"{\"op\":\"upstreams\",\"page\":0}\n".to_vec(),
+        ));
+        let Some(Order::Upstreams(_, reply)) = control.orders.recv().await else {
+            panic!("no order for the groups");
+        };
+        drop(reply);
+        assert_eq!(
+            client.await.unwrap(),
+            "{\"result\":\"error\",\"reason\":\"no answer\"}\n"
+        );
+        // They write no record line.
+        assert!(lines.texts().is_empty());
     });
 }

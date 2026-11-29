@@ -591,6 +591,7 @@ A server is `{"address", "weight", "max_fails", "fail_timeout_ms", "backup"}`, a
 - If an upstream has only one server, it is not excluded. If none of an upstream's servers is usable, the proxy responds with 502 without trying anything.
 - The failures of an upstream's only server are counted too (if its `max_fails` is 1 or more), though it is not excluded. When a reload adds a second server, a failure that was counted before can exclude the first server at once. It is used again after `fail_timeout_ms`.
 - An excluded server stays excluded when the configuration is reloaded (SIGHUP, a `reload` request on the control socket, or applying a version, the same version included), if it is the same server with the same `max_fails`, `fail_timeout_ms`, and `tls`. It is used again after `fail_timeout_ms` has passed, or after the proxy is restarted. For the conditions, see "SIGHUP (Configuration Reload)" above.
+- Whether each server is usable, how long it stays excluded, how many failures it has counted, and how many requests are in progress on it are shown by the `upstreams` and `servers` requests of the control socket (see "Control Socket" below), and by the `tukuyomi_upstream_server_*` metrics (see "Metrics (`/metrics`)" below).
 - The following count as a server failure.
   - The connection was refused or cut off, the server is unreachable, or the connection cannot be made within `upstream_connect_ms` (a failed TLS handshake is included)
   - The request cannot be sent, the response header section does not arrive within `upstream_header_ms`, or the connection was cut off in the middle of the header section
@@ -879,7 +880,7 @@ With `managed`, `route` is the route through which the proxy forwards requests t
 
 #### Control Socket
 
-A Unix domain socket through which the admin process queries the proxy's status and asks it to switch generations or to reload the configuration with a specified managed configuration version.
+A Unix domain socket through which the admin process queries the proxy's status and the state of its upstream servers, and asks it to switch generations or to reload the configuration with a specified managed configuration version.
 
 - How it is made:
   - The socket's directory must be a directory that is not a symbolic link, owned by the proxy's OS user, with no permissions for the group and other users (the same check as for the rules store). The socket is created with 0600.
@@ -895,7 +896,9 @@ The requests and responses are as follows.
 | `{"op":"status"}` | `{"generation", "mode", "engine", "phase", "switching", "reloading", "ready", "uptime_ms", "requests", "blocked", "policy_refused", "upstream_failures", "config", "managed", "resolve_timeout_ms", "config_reloads", "engines"}`. In order: the fingerprint (64 hexadecimal digits) of the default engine's running generation, that generation's mode (`block`, `detect`), the engine (`coraza` or `modsecurity`), the inspection kernel's phase (`starting`, `ready`, `stopping`, `stopped`, `failed`), whether a switch is in progress, whether a configuration reload (SIGHUP or a `reload` request) is in progress, and whether `/readyz` responds with `ready`. The next nine are the proxy's counts and values (below). The last, `engines`, is the state of each engine that has started, listed in engine name order in the form `[{"engine", "generation", "mode", "phase"}, ..]` |
 | `{"op":"switch","engine"?:"<engine>","expect":"<fingerprint>"}` | Only if the generation chosen in the rules store for `engine` (`coraza` or `modsecurity`; if omitted, the default engine) is the same as `expect`, it switches that engine in the same way as SIGUSR1 (an engine that is not running is started). After the switch ends, it responds with `{"result", "reason"?, "generation"}`. `generation` is the generation running on that engine at the time of the response (`null` if it is not running) |
 | `{"op":"reload","managed":"<version>"}` | With the configuration file and the specified version, it reloads the configuration in the same way as SIGHUP. It does not read the managed store's `current`. It reloads even for the same version. It responds after the reload ends (below) |
-| Any other line | `{"result":"error","reason":..}`. `reason` is one of `line too long`, `malformed request`, `unknown op`, `bad expect`, `bad engine`, `bad managed` |
+| `{"op":"upstreams","page":<n>}` | The upstreams of the running configuration, 16 to a page (below) |
+| `{"op":"servers","group":"<name>","page":<n>}` | The servers of one upstream, 8 to a page (below) |
+| Any other line | `{"result":"error","reason":..}`. `reason` is one of `line too long`, `malformed request`, `unknown op`, `bad expect`, `bad engine`, `bad managed`, `bad page`, `bad group`, `unknown group` |
 
 The `status` counts and values are read when the response is built. Except for `uptime_ms`, `config`, `managed`, and `resolve_timeout_ms`, they are the same as the values that `/metrics` outputs (see "Metrics (`/metrics`)" below).
 
@@ -926,7 +929,7 @@ The `result` of `switch` is as follows.
 
 - The result of a switch is counted in `tukuyomi_rules_switches_total`, as with SIGUSR1. The only responses not counted are `unchanged`, `busy`, and `current changed`. `store refused` is counted in `refused`, and `driver did not take the order` and `not switched` in `failed`.
 - A switch request waits for the response for `ready_wait_ms` plus 5 seconds. After that it responds with `busy` (`switch under way`), and the switch continues.
-- When the proxy cannot respond to the status query within 2 seconds (including when there are too many requests and during a stop), it returns `{"result":"error","reason":"no answer"}`.
+- When the proxy cannot respond to the status query, or to `upstreams` or `servers`, within 2 seconds (including when there are too many requests and during a stop), it returns `{"result":"error","reason":"no answer"}`.
 - Every time the proxy responds to a switch request, one line `control: switch expect <fingerprint>: <result> (<reason>), serving <fingerprint>` is written to the log. This includes a `busy` response. When a switch that got the response `busy` ends later, one more is written at that time. This line does not name the engine. `serving` is the generation running on the engine of the request, or `none` if it is not running.
 
 In every response to `reload`, `managed` is the version running at the time of the response (`null` for a configuration without `managed`).
@@ -943,6 +946,44 @@ In every response to `reload`, `managed` is the version running at the time of t
 - A reload started by a `reload` request is counted in `tukuyomi_config_reloads_total`, as with SIGHUP. A request that did not start a reload (`busy`, `unmanaged`, `error`) is not counted.
 - When a request starts a reload, the log gets a `reload: control reload <version>` line, and one `control: reload <version>: <result> (<reason>)` line for each response (`replaced` has no `(<reason>)`). For a request that got the response `busy` because the waiting time ran out, one more line is written when the reload ends.
 - For how the admin process uses this request to apply a configuration, see "Applying" under "Managed Configuration" below.
+
+The `upstreams` and `servers` requests show the state of the upstream servers of the running configuration. They only read: they change nothing and write no log line.
+
+- `page` is a whole number from 0 to 63. A whole number of 64 or more is `bad page`. A value that is not a whole number (a negative number, a number with a fraction, or text) cannot be read, and the line is `malformed request`.
+- `group` must have the form of the name of an upstream (1 to 64 characters of letters, digits, `-`, and `_`), or it is `bad group`. An upstream that the running configuration does not have is `unknown group`. The upstream that the proxy makes for the admin route (see `admin.route`) is not an upstream of the configuration: it is not shown in either response, and its name cannot be asked for.
+- A line has the keys of its request and no others (`malformed request`).
+- `upstreams` gives the upstreams in the order they are written in the configuration file, or, for a configuration with `managed`, in the byte order of their names (a version keeps the setting keys of each object in byte order). `servers` gives the servers of one upstream in the order after name resolution. A page after the last one has an empty list, with the numbers of upstreams or servers and of pages right.
+- A response is one line of at most 4096 bytes including the line feed, the same limit as for a request.
+- Both are answered before the listeners are bound too (as `status` is).
+- A response is made from the one configuration that is running when the proxy answers. Pages are asked for one at a time, and a reload between two pages can change the upstreams and the servers. Every response says which configuration it was read from (`config`, `managed`, `replaced`, and `uptime_ms` below), so do not put pages that were read from different configurations together into one table.
+
+The response to `upstreams` is `{"groups", "pages", "page", "config", "managed", "replaced", "uptime_ms", "upstreams": [{"name", "balance", "servers", "usable", "in_progress"}, ..]}`.
+
+| Field | Content |
+|---|---|
+| `groups`, `pages`, `page` | The number of upstreams, the number of pages, and the page of this response |
+| `config`, `managed` | The SHA-256 of the running configuration file and the version of the running managed configuration, as in `status` (`managed` is `null` for a configuration without `managed`) |
+| `replaced` | The number of reloads that switched the configuration since the proxy started (`replaced` of `config_reloads` of `status`). Reading a file with the same content again gives the same `config` and `managed`, and this number tells the two apart |
+| `uptime_ms` | Milliseconds since the proxy started. When it is smaller than in an earlier response, the proxy was started again |
+| `name`, `balance` | The name of the upstream and its `balance` (`round_robin`, `least_conn`, or `hash`) |
+| `servers` | The number of servers |
+| `usable` | The number of servers that can be chosen now |
+| `in_progress` | The number of requests in progress on all the servers of the upstream. The sum stops at the greatest number that the field can hold |
+
+The response to `servers` is `{"group", "balance", "servers", "pages", "page", "config", "managed", "replaced", "uptime_ms", "entries": [{"index", "address", "weight", "backup", "max_fails", "fail_timeout_ms", "usable", "excluded_ms", "fails", "in_progress"}, ..]}`. `group`, `balance`, `servers`, `pages`, and `page` are the name of the upstream, its `balance`, the number of its servers, the number of pages, and the page of this response. The other fields before `entries` are those of `upstreams`.
+
+| Field of an entry | Content |
+|---|---|
+| `index` | The place of the server in its upstream, counted from 0 in the order after name resolution (the `server` label of `/metrics` is the same number). When a name resolves to a different number of addresses each time, the numbers after it change |
+| `address` | The address and port after name resolution, as `ip:port` (`[ip]:port` for IPv6). An IPv4 address that was written as an IPv6 address is shown as the IPv4 address |
+| `weight`, `backup`, `max_fails`, `fail_timeout_ms` | The values of the configuration |
+| `usable` | Whether the server can be chosen now. It is `false` only while the server is excluded. A `backup` server that is usable is still used only when no server that is not `backup` can be used |
+| `excluded_ms` | The time in milliseconds that the server stays excluded because of its failures. 0 if it is not excluded. It is always 0 when `max_fails` is 0, and for the only server of an upstream, which is not excluded even when it has counted failures (see "`forward`") |
+| `fails` | The number of failures that the server counted in its last window. It is shown while the window is still open (`fail_timeout_ms` has not passed since it began) and while the server is excluded, and is 0 otherwise, because the next failure begins a new window. For example, with `max_fails` 3 and `fail_timeout_ms` 10000, failures at 0, 4, and 8 seconds exclude the server until 18 seconds, and it shows 3 until then, also from 10 to 18 seconds, when the window is over; after 18 seconds it shows 0. 0 when `max_fails` is 0. The only server of an upstream counts its failures too |
+| `in_progress` | The number of requests in progress on the server (see `least_conn` of `balance` under "`forward`") |
+
+- The figures of one server are read one at a time, so they are not necessarily those of one instant: a failure that comes while a server is read may be in some of them and not in others.
+- An earlier build that does not know these requests answers `malformed request` to a line that has `page` or `group` (it refuses the line before it looks at the request). The admin process takes that as a proxy of an earlier build (see "Upstream Status" in the [admin reference](admin-reference.md)).
 
 ### Relations Between Values
 
@@ -2144,7 +2185,7 @@ When you write `status` in the configuration, the proxy responds to the followin
 
 ### Metrics (`/metrics`)
 
-The metric values are kept in the proxy's memory and start again from 0 after a restart. Label values are only fixed words or names from the configuration (values that come from requests are not used as labels).
+The metric values are kept in the proxy's memory and start again from 0 after a restart. Label values are only fixed words, names from the configuration, or the place of a server in its upstream, in decimal digits (values that come from requests are not used as labels).
 
 | Name | Type | Labels | Content |
 |---|---|---|---|
@@ -2169,6 +2210,9 @@ The metric values are kept in the proxy's memory and start again from 0 after a 
 | `tukuyomi_certificate_reloads_total` | `counter` | `result` (`replaced`, `refused`) | Certificate reloads by SIGUSR2 |
 | `tukuyomi_config_reloads_total` | `counter` | `result` (`replaced`, `refused`) | Configuration reloads by SIGHUP and by `reload` on the control socket. A SIGHUP that was received during a reload and ignored, and a `reload` request that did not start a reload (the responses `busy`, `unmanaged`, and `error`), are not counted |
 | `tukuyomi_upstream_failures_total` | `counter` | `group` | Failures of upstream servers. Reset to 0 at a configuration reload, also when a server that was excluded stays excluded (see "SIGHUP (Configuration Reload)") |
+| `tukuyomi_upstream_server_usable` | `gauge` | `group`, `server` | 1 if the server can be chosen now, 0 if it is excluded. `server` is the place of the server in the upstream, counted from 0 in the order after name resolution (the `index` of the `servers` request of the control socket). One for each server of each upstream of the configuration |
+| `tukuyomi_upstream_server_excluded` | `gauge` | `group`, `server` | 1 if the server is excluded because of its failures, 0 otherwise. It is 0 for the only server of an upstream, which is not excluded, and for a server whose `max_fails` is 0 |
+| `tukuyomi_upstream_server_requests_in_progress` | `gauge` | `group`, `server` | The number of requests in progress on the server (see `least_conn` of `balance` under "`forward`") |
 | `tukuyomi_records_dropped_total` | `counter` | | Logs that were discarded (see "When Logs Cannot Be Written" above) |
 | `tukuyomi_record_write_errors_total` | `counter` | | Logs that failed to be written |
 | `tukuyomi_record_file_errors_total` | `counter` | | Logs that could not be written to the log file, and failed syncs (see "Log Files (`records`)" above) |
@@ -2177,6 +2221,8 @@ The metric values are kept in the proxy's memory and start again from 0 after a 
 | `tukuyomi_records_admitting` | `gauge` | | 1 if requests to `required` routes are accepted now, 0 if they are refused (the three conditions in "How Logs Are Kept (`keep` and the `records` of a Route)" above). It is also exposed when there is no `required` route |
 | `tukuyomi_records_unshipped_bytes` | `gauge` | | The bytes of the log files that the records shipper has not sent yet. Exposed only when `records.ship` is present. While the proxy cannot tell how far the records shipper is behind, it has no value |
 | `tukuyomi_start_time_seconds` | `gauge` | | The start time (Unix time in seconds) |
+
+- The three `tukuyomi_upstream_server_*` metrics have a line for each server of each upstream of the configuration, so with 64 upstreams of 64 servers each there are 64 × 64 × 3 lines. The upstream that the proxy makes for the admin route is not shown.
 
 ### Notifications to systemd
 

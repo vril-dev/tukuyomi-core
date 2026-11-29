@@ -15,7 +15,7 @@ The admin process runs separately from the proxy, as the `admin` command of the 
 | Admin process | `tukuyomi-proxy admin <config>`. It serves the admin screens and the admin API on a loopback listener, without TLS |
 | Admin screens | Screens built into the executable (Japanese and English). The admin process serves them |
 | Admin store | `admin.store.dir` in the configuration. The directory that holds the users, API tokens, audit log, switch history, and configuration history |
-| Control socket | `admin.control` in the configuration. A Unix domain socket that the proxy creates. The admin process uses it to ask for the proxy's state, to request a generation switch for each engine, and to request a configuration reload with a managed configuration version (for the proxy side, see "Control Socket" in the [operator reference](operator-reference.md)) |
+| Control socket | `admin.control` in the configuration. A Unix domain socket that the proxy creates. The admin process uses it to ask for the proxy's state and the state of the upstream servers, to request a generation switch for each engine, and to request a configuration reload with a managed configuration version (for the proxy side, see "Control Socket" in the [operator reference](operator-reference.md)) |
 | Log files | `records.dir` in the configuration. The proxy puts copies of its logs there. The admin process reads them (see "Log Files (`records`)" in the [operator reference](operator-reference.md)) |
 | Managed store | `managed.dir` in the configuration (only for a configuration that has `managed`). The directory that holds the managed configuration versions and the files they use, such as certificates. The admin process saves and removes versions. The proxy only reads them (see "Managed Store and Versions" in the [operator reference](operator-reference.md)) |
 
@@ -348,7 +348,7 @@ A user has a name, a role, and a password. A name is 1 to 32 bytes of lowercase 
 
 | Role | What it can do |
 |---|---|
-| `viewer` | Can read the state, the list and contents of generations, the switch history, and the logs. For the managed configuration, can read the state, the list of versions, the apply jobs, and the configuration history. Can manage their own password, two-factor authentication, and API tokens |
+| `viewer` | Can read the state, the state of the upstream servers, the list and contents of generations, the switch history, and the logs. For the managed configuration, can read the state, the list of versions, the apply jobs, and the configuration history. Can manage their own password, two-factor authentication, and API tokens |
 | `operator` | Everything a viewer can do, plus reading the audit log, importing rules, choosing generations, rolling back, and removing generations. For the managed configuration, also reading the contents of versions, the certificate information, and the values in the configuration file, and checking, saving and applying, applying by name, rolling back, and removing |
 | `owner` | Everything an operator can do, plus creating users, changing roles and the enabled or disabled state, resetting other users' passwords and two-factor authentication, and viewing and removing everyone's API tokens |
 
@@ -458,7 +458,7 @@ API tokens let programs use the admin API.
   - `days`: 1 to 365. The token expires this many days after it is created.
   - One user can have up to 50 tokens (more is refused with 409 `the user has too many tokens`). Expired tokens count toward the 50. Expired tokens are not deleted automatically, so delete them with `DELETE /api/account/tokens/<id>`.
   - The response is the token's information (`id`, `owner`, `name`, `role`, `created`, `expires`, `expired`, `last_used`; the times are epoch milliseconds), plus `token` (the whole string).
-- APIs it can use: status, generations, import, choosing, rollback, removal, history, logs, the audit log, the managed configuration, and the values of the configuration file (those with "yes" in the "Token" column of "API Paths" below). It cannot be used for the account APIs or the user management APIs (403). This keeps an owner's token from being used to reset another user's password or two-factor authentication and log in as that user.
+- APIs it can use: status, the state of the upstream servers, generations, import, choosing, rollback, removal, history, logs, the audit log, the managed configuration, and the values of the configuration file (those with "yes" in the "Token" column of "API Paths" below). It cannot be used for the account APIs or the user management APIs (403). This keeps an owner's token from being used to reset another user's password or two-factor authentication and log in as that user.
 - The request has the token's role (the owner's role or lower). A CSRF token is not needed. For a request that changes something, `Origin`, if present, must be the same as `admin.origin`.
 - Every time it is used, these are checked:
   - The form is correct, the store has that ID, and the SHA-256 of the secret matches
@@ -516,7 +516,7 @@ Passwords, API tokens, verification codes, recovery codes, two-factor authentica
 | `managed-apply`, `managed-activate`, `managed-rollback` | The "Save and apply", "Apply by name", and "Roll back" operations of the managed configuration (see "Managed Configuration Operations" below) |
 | `managed-remove` | Removing a managed configuration version |
 | `create`, `reset` | The commands `admin bootstrap` and `admin reset` |
-| `action` of each API | The name of an API that was refused; a `denied` line is written (see the note below). Besides the `action` values of the generation operations and the managed configuration above, the names are `status`, `generations`, `generation` (reading one generation), `history`, `records`, `audit`, `session`, `users`, `user_update` (`PUT /api/users/<name>`), `tokens`, `managed` (`GET /api/managed`), `managed-versions`, `managed-version` (reading one version), `managed-job`, `managed-history`, `managed-check`, `managed-certificates`, and `config` (`GET /api/config`) |
+| `action` of each API | The name of an API that was refused; a `denied` line is written (see the note below). Besides the `action` values of the generation operations and the managed configuration above, the names are `status`, `upstreams` (`GET /api/upstreams`), `upstream` (`GET /api/upstreams/<name>`), `generations`, `generation` (reading one generation), `history`, `records`, `audit`, `session`, `users`, `user_update` (`PUT /api/users/<name>`), `tokens`, `managed` (`GET /api/managed`), `managed-versions`, `managed-version` (reading one version), `managed-job`, `managed-history`, `managed-check`, `managed-certificates`, and `config` (`GET /api/config`) |
 
 - A request refused by an API's checks gets a `denied` line if the user is known. `reason` is `origin`, `csrf`, `token` (an API that cannot use an API token), `role`, `state`, `second factor pending`, `password change`, or `second factor setup`.
 - A request refused before the user is known is not written: for example, a request with neither a session nor an API token, an API token that does not match, a login over the client's attempt limit, a login with a wrong `Origin`, and a path that does not exist. This keeps anyone who can send requests from pushing the old lines out.
@@ -909,6 +909,63 @@ Steps (the response comes from the first stage that refuses):
 - If a line could not be written, the apply job's `history` is `false` and a failure (`history`) is written to the audit log.
 - If `managed` was absent when the admin process started, it gives 409, and if the history cannot be read, 503.
 
+## Upstream Status
+
+`GET /api/upstreams` and `GET /api/upstreams/<name>` (viewer or above, API tokens allowed) return the state of the upstream servers in the running configuration, as the proxy reports it. They only read, so they change nothing and write no line to the audit log unless they are refused up front. They do not need the managed configuration. A viewer or an API token can read the addresses of the servers here, as it can in the request log (see "Request Log (`request`)" in the [operator reference](operator-reference.md)).
+
+- `GET /api/upstreams?page=<n>`: the upstreams of the running configuration, 16 to a page. They are in the order they are written in the configuration file, or, for a configuration with `managed`, in the byte order of their names (a version keeps the setting keys of each object in byte order).
+- `GET /api/upstreams/<name>?page=<n>`: the servers of the upstream `<name>`, in the order they have after their names are resolved, 8 to a page.
+- The query is empty or `page=<n>` alone. `page` counts from 0, and a request without a query reads page 0. A query that has another key, a `page` given twice, or a `page` that is not a whole number from 0 to 63 written in digits gives 400. A page past the last one is not an error: the response has an empty list and the right number of pages.
+- `<name>` is the name of an upstream in the running configuration. A name that is not 1 to 64 characters of ASCII letters, digits, `_`, and `-`, and a name that the running configuration does not have, give 404. The internal upstream that forwards requests to the admin process (for `admin.route`) is not listed, and naming it gives 404.
+- The admin process asks the proxy once for each request. If the proxy has no room to answer, it asks once more after 250 ms, as for `GET /api/status`.
+
+The response is `{"reachable", "older", "proxy"}` with status 200.
+
+| Key | Content |
+|---|---|
+| `reachable` | `false` when the proxy cannot be reached (see "Control Socket" above for what that means). A proxy that has no room to answer is treated as reachable, and `proxy` is `null` |
+| `older` | `true` when the proxy does not know this query, as a proxy of an earlier version does. `proxy` is `null`. Use the same build for the admin process and the proxy |
+| `proxy` | The proxy's response, or `null` when it could not be read |
+
+Both responses of the proxy have these values, which say what configuration the page was read from.
+
+| Key | Content |
+|---|---|
+| `config` | The SHA-256 of the running configuration file (64 lowercase hexadecimal digits) |
+| `managed` | The name of the running managed configuration version (64 lowercase hexadecimal digits). `null` for a configuration without `managed` |
+| `replaced` | The number of configuration reloads since the proxy started that switched the configuration. It is the same number as `replaced` in `config_reloads` of `GET /api/status` |
+| `uptime_ms` | Milliseconds since the proxy started |
+| `pages`, `page` | The number of pages, and the number of the page that this response is |
+
+The same configuration file can be read again, and then `config` and `managed` do not change, so `replaced` tells such a reload apart. When the proxy is restarted, `replaced` goes back to 0 and `uptime_ms` gets smaller. Each page is read on its own, so pages that are read at different times can be from different configurations. When you read more than one page, compare these values before you put the pages together.
+
+`GET /api/upstreams` returns `{"groups", "pages", "page", "config", "managed", "replaced", "uptime_ms", "upstreams"}`. `groups` is the number of upstreams. Each item of `upstreams` is as follows.
+
+| Key | Content |
+|---|---|
+| `name` | The name of the upstream |
+| `balance` | `round_robin`, `least_conn`, or `hash`. For how each method chooses a server, see `upstreams` under "`forward`" in the [operator reference](operator-reference.md) |
+| `servers` | The number of servers |
+| `usable` | The number of servers that can be chosen now |
+| `in_progress` | The total of the requests in progress on all the servers of the upstream. The sum stops at the largest number that can be held |
+
+`GET /api/upstreams/<name>` returns `{"group", "balance", "servers", "pages", "page", "config", "managed", "replaced", "uptime_ms", "entries"}`. `servers` is the number of servers. Each item of `entries` is as follows.
+
+| Key | Content |
+|---|---|
+| `index` | The number of the server in its upstream. It counts from 0 in the order after the names are resolved, and is the same as the `server` label in `/metrics`. If a server name resolves to a different number of addresses each time, the numbers of the servers after it move |
+| `address` | The address and port, as text such as `10.0.0.1:8080` or `[::1]:8080`. An IPv4-mapped IPv6 address (such as `::ffff:192.0.2.1`) is written in the IPv4 form |
+| `weight`, `backup`, `max_fails`, `fail_timeout_ms` | The values in the configuration |
+| `usable` | Whether the server can be chosen now. A `backup` server that is usable is still not used while a server that is not a backup is usable |
+| `excluded_ms` | The time left, in milliseconds, for which failures keep the server from being chosen. 0 when the server is not excluded, and always 0 when `max_fails` is 0. The only server of an upstream is never excluded, so it is 0 even when its failures have reached `max_fails` |
+| `fails` | The failures counted in the last window. While the window is open (`fail_timeout_ms` has not passed since the count began) or while the server is excluded, it is that count. Otherwise it is 0, because the next failure opens a new window. For example, with `max_fails` 3 and `fail_timeout_ms` 10000, failures at 0, 4, and 8 seconds exclude the server until 18 seconds, and `fails` is 3 from 8 to 18 seconds, so an excluded server never shows 0 failures. It is 0 when `max_fails` is 0. The failures of the only server of an upstream are counted too |
+| `in_progress` | The number of requests in progress. A request counts until its response body or its tunnel ends |
+
+- In this document and on the screens, "excluded" means only that the server is no longer chosen.
+- Each number is read on its own, so the values of one server are not necessarily from the same instant.
+- Fields may be added in a later version. A program that reads these responses must ignore the fields that it does not know.
+- `/metrics` also has, for each server, whether it is usable, whether it is excluded, and its requests in progress: `tukuyomi_upstream_server_usable`, `tukuyomi_upstream_server_excluded`, and `tukuyomi_upstream_server_requests_in_progress` (see "Metrics (`/metrics`)" in the [operator reference](operator-reference.md)). The admin process reads the state with the `upstreams` and `servers` requests of the control socket (see "Control Socket" there).
+
 ## Reading Logs
 
 `GET /api/records` (viewer or above, API tokens allowed) reads the files in `records.dir`, starting from the newest line, and returns the lines that match the conditions. Each line is the JSON object as it was written, and characters that came from a request (such as `path`) stay in the `%XX` form (see "Logs" in the [operator reference](operator-reference.md)). The order of the keys may change.
@@ -944,9 +1001,9 @@ The conditions (the query) are as follows. Each can be given once, and a value c
 The admin screens are served by the admin process. Open `https://admin.example.com/` (`admin.origin`) in a browser.
 
 - The files are in `proxy/admin-ui/`, and are built into the executable. The admin process and the admin screens are always the same version. The admin process does not read any files of the host.
-- The only paths that it serves are `GET /` (the page) and `GET /ui/<ui-version>/<name>` (a style sheet, an icon, and 34 scripts, 36 files in all). A script's name is its path under `proxy/admin-ui/js/` (`js/app.js` is `/ui/<ui-version>/app.js`, and `js/waf/waf.js` is `/ui/<ui-version>/waf/waf.js`). No session is needed (the files contain no secret).
-- `<ui-version>` in the path is 16 lowercase hexadecimal digits derived from the names and contents of the 36 files (the first 16 digits of the SHA-256 of a list of each file's name and SHA-256). It is computed once, at the first request for the page or a file, and the page is served with `/ui/` in it replaced by `/ui/<ui-version>/`. As long as the files' contents do not change, `<ui-version>` does not change either.
-- `/ui/<name>` without `<ui-version>`, a path with a different `<ui-version>`, and a name that is not one of the 36 all fall through to the API table and get 404. A method other than `GET` and `HEAD` on the page or on the files under `<ui-version>` gets 405 (`Allow: GET, HEAD`).
+- The only paths that it serves are `GET /` (the page) and `GET /ui/<ui-version>/<name>` (a style sheet, an icon, and 37 scripts, 39 files in all). A script's name is its path under `proxy/admin-ui/js/` (`js/app.js` is `/ui/<ui-version>/app.js`, and `js/waf/waf.js` is `/ui/<ui-version>/waf/waf.js`). No session is needed (the files contain no secret).
+- `<ui-version>` in the path is 16 lowercase hexadecimal digits derived from the names and contents of the 39 files (the first 16 digits of the SHA-256 of a list of each file's name and SHA-256). It is computed once, at the first request for the page or a file, and the page is served with `/ui/` in it replaced by `/ui/<ui-version>/`. As long as the files' contents do not change, `<ui-version>` does not change either.
+- `/ui/<name>` without `<ui-version>`, a path with a different `<ui-version>`, and a name that is not one of the 39 all fall through to the API table and get 404. A method other than `GET` and `HEAD` on the page or on the files under `<ui-version>` gets 405 (`Allow: GET, HEAD`).
 - The response headers for the page and the files:
 
 | Header | Value |
@@ -980,6 +1037,7 @@ Which screens you can use depends on the role. The menu arranges the screens in 
 | WAF | Switch history | viewer or above | It shows the switch history (newest first, up to 200; the screen says so too; the "Engine" column shows "—" for old lines that have no `engine`) and each engine's rollback target. An operator or above can roll back ("Roll back") for each engine that has a rollback target |
 | Logs | Access log | viewer or above | It searches the logs by conditions. The "Engine" condition (Any, Coraza, ModSecurity) narrows the logs to those that engine inspected. Text that came from a request is shown as it is, in the `%XX` form. For a log that has a request ID, pressing the row's content (the method, host, and path, and so on) opens its details. The request ID appears in the `title` attribute of the content, and in "All fields" and "JSON" in the details. A log without a request ID (such as a connection log or a `line` log of the proxy) opens with "Open" on the row. An opened log first shows the main points (the `class`, `status`, and `reason` of the result, the rule, `score`, the time, the client, the method, host, and path, the generation, and the engine), with "All fields" and "JSON" collapsed below them. In "All fields", if you select "Also show the URL-decoded text", the decoded text is also shown |
 | Logs | Audit log | operator or above | It shows the newest 200 lines (newest first; the screen says so too). When the request ID is in the form that the proxy and the admin process generate, you can open the Access log screen from that ID |
+| Proxy | Upstream status | viewer or above | It shows each upstream of the running configuration with its load balancing method, its number of servers and of usable servers, and its requests in progress, and, for one upstream, the state of each server: whether it is usable or excluded, its failures against its limit, and its requests in progress (see "Upstream Status" above and "Upstream status screen" below) |
 | Proxy | Sites | operator or above | It lists and edits the sites in the managed configuration draft (name, hosts, certificate; the certificate is either certificate chain and private key files, or ACME). The list and the editing panel show the expiry, the state, and the host names of the certificate in the managed store (see "Certificate Information" above) |
 | Proxy | Upstreams | operator or above | It edits the draft's default upstream, and lists and edits the upstreams (engine, load balancing method, servers, TLS, and CA file; see "Upstreams screen" below). The engine is one of "Default engine (Coraza)" (the parentheses hold the default engine's name), "Coraza", and "ModSecurity". The help for the choices points to "ModSecurity Generations" in the [operator reference](operator-reference.md). The list's "Engine" column shows the engine that inspects ("(default engine)" is added for an upstream that follows the default engine). Before saving, a notice is shown when the chosen engine has no chosen generation, is not running in the proxy, or is starting, or when the ModSecurity inspector process is not in `kernel.engines` in the configuration file |
 | Proxy | Routes | operator or above | It lists and edits the draft's routes (host, path or a regular expression for it, priority, upstream; and, in the collapsed part, access control, streaming responses, and rewrite; see "Routes screen" below). It loads up to 1024 routes |
@@ -999,7 +1057,7 @@ Which screens you can use depends on the role. The menu arranges the screens in 
 - The screens never refresh by themselves on a timer. The exception is the managed configuration's apply job: until it ends, the screen reads `GET /api/managed/job` 1 second after the previous response to check the state. If it cannot read a response 3 times in a row, or when the longest time an apply job may take has passed, it stops checking and says so. While it checks, every request counts as using the session, so the session does not end through `admin.session_idle_ms` (it does end through `admin.session_total_ms`). When you use the screens through the proxy and logs are not kept with `security`, each check adds one line to the proxy's log. When you change something from a screen, the related displays are read again. To get the latest data, use "Reload" (the Rule import screen does not have it).
 - In a list table, pressing the name of a sortable column sorts by that column (each press switches between ascending and descending, and rows with no value come last). Typing words in the field above the table narrows it to the rows whose visible cell text contains all the words (words are separated by spaces, and case is ignored; the column of operation buttons is not searched). Rows are split into pages of 50, and you move between them with "Previous" and "Next". Sorting and narrowing apply only to the rows that the screen has loaded. Some small tables, such as a generation's bypass route table, have no field for narrowing.
 - The Access log screen shows one `GET /api/records` response (up to 500 lines) in pages of 50 lines. If the response has a continuation (`next`), "Next" on the last page loads the older logs that follow. "Previous" on the first page goes back to the newer ones that were loaded before. The position to continue from is not put in the URL, so if you open the URL again, it loads from the start.
-- The part of the URL after `#` identifies the screen. It is `#/<screen>` (`overview`, `generations`, `import`, `history`, `records`, `audit`, `sites`, `upstreams`, `routes`, `policy`, `managed`, `managed-history`, `config`, `account`, `users`); in addition, a generation's details are `#/generations/<fingerprint>`, a version's contents are `#/managed/<version>`, a single log is `#/records/<id>`, and a log search is `#/records?<key>=<value>` (the condition names are the same as for `GET /api/records`, except for the position to continue from). Every move is added to the browser history, so the browser's back and forward buttons work. Opening the URL again shows the same screen.
+- The part of the URL after `#` identifies the screen. It is `#/<screen>` (`overview`, `generations`, `import`, `history`, `records`, `audit`, `upstream-state`, `sites`, `upstreams`, `routes`, `policy`, `managed`, `managed-history`, `config`, `account`, `users`); in addition, a generation's details are `#/generations/<fingerprint>`, a version's contents are `#/managed/<version>`, a single log is `#/records/<id>`, a log search is `#/records?<key>=<value>` (the condition names are the same as for `GET /api/records`, except for the position to continue from), the servers of an upstream are `#/upstream-state/<name>`, and a page of either list of the Upstream status screen is `?page=<n>` (from 0, as in the API). Every move is added to the browser history, so the browser's back and forward buttons work. Opening the URL again shows the same screen.
 - The values in the URL are checked for form before they are used. A value in the wrong form, a condition that the screen does not recognize, and extra parts are not used and are removed from the URL, and "Removed the invalid parts of the address." is shown. An unknown screen, or a screen that the role cannot use, opens the Overview. For a single log that is not among the loaded rows, the screen searches for it by that request ID, and if it is not found, says so.
 - Times are shown in one form at a time. By default they are local times (in the form `2026-11-04 16:33:56 (JST)`; the parentheses hold the short name of the time zone that the browser returns, such as `JST` or `GMT+8`), and "Time" in the bar at the top of the screen switches them to UTC (`(UTC)`). In a table, the time zone name appears once, in the column name (`Time (JST)` and so on), not in the cells. Only a time in a different time zone from the column name (because of summer time, for example) also has the time zone in its cell. The other form of each time appears in its `title` attribute (the text shown when you hold the pointer over it). The log search's `from` and `to` are always written in RFC 3339 in UTC (ending in `Z`), whichever form is selected.
 - After login, while the session is waiting for a password change or for two-factor setup, only that screen is shown.
@@ -1059,6 +1117,18 @@ Host policy screen:
 - The list shows "A per-host setting applies only to requests whose Host header is one of its hosts. Only the global settings apply to requests for other hosts that reach the same upstream through the default upstream, a route whose host starts with *., or a route without a host. We recommend writing a route for each host and setting the default upstream to 'None'."
 - If you write a country list while the configuration file has no `geo`, the check's `at` points to that host policy's access control. If you write the same host as the admin route, the check's `at` points to that row.
 
+Upstream status screen:
+
+- The list shows, for each upstream, the name, the load balancing method, the number of servers, the number of usable servers, and the requests in progress. The name is a link that opens the servers of that upstream (`#/upstream-state/<name>`).
+- The servers of an upstream are in a table with "No." (the `index` of the API, from 0, the same number as the `server` label in `/metrics`), "Address", "Weight", "State", "Failures / limit", and "Requests in progress". A server with `backup` has the mark "Backup" after its address, and when the page has one, the screen says that a backup server is not used while any server that is not a backup is usable.
+- "State" is "Usable" or "Excluded". For an excluded server it also shows the seconds left, rounded up from `excluded_ms` ("Excluded (12 s left)").
+- "Failures / limit" shows `fails` and `max_fails`, as in `2 / 3`. When `max_fails` is 0 it shows "Not counted". For the only server of an upstream whose failures have reached `max_fails`, it adds "It is the only server, so it is not excluded." and the server stays "Usable".
+- Each page shows when it was read ("Status as of") and a "Running configuration" panel: the SHA-256 of the configuration file and the running version in their short form (the first 12 digits, with the whole value as the title and by "Copy"), and "Reloads that switched the configuration" (`replaced`). The pages are not put together: a page that is read again replaces its table and its panel together. If the proxy reloads its configuration between two pages, they show different configurations.
+- The screen reads when it is opened, when the page changes, and when you press "Reload". It does not read again by itself. A page change is a new address in the browser history. The page is in the address (`?page=<n>`), and "Previous" and "Next" move between pages, with "Page n of m" next to them.
+- The tables are not sorted or filtered by the screen: the rows are in the order that the proxy gives them, and a page holds only a part of them. A page past the last one shows "This page is past the last page.", and "Previous" goes to the last page.
+- When the proxy cannot be reached, the screen shows "The proxy cannot be reached. Check that it is running." For a proxy of an earlier version (`older`), it shows "This proxy does not report the state of its upstreams. Use the same build for the admin process and the proxy." When the proxy has no room to answer, it shows "The proxy is too busy to report its status right now. Wait a moment and reload." In each case there is no table.
+- For an upstream that the running configuration does not have (404), the screen shows "This upstream is not in the running configuration." and the link "Back to the list".
+
 ## API Paths
 
 The "Token" column shows whether an API token can be used. The "State" column shows the session states in which the API can be used ("Normal" means that the state does not restrict the API; for the states, see "Login and Two-Factor Authentication" above).
@@ -1077,6 +1147,8 @@ The "Token" column shows whether an API token can be used. The "State" column sh
 | POST | `/api/account/tokens` | viewer | no | Normal | Create an API token |
 | DELETE | `/api/account/tokens/<id>` | viewer | no | Normal | Remove your own API token. Another user's API token gives 404 |
 | GET | `/api/status` | viewer | yes | Normal | State of the proxy and the generations |
+| GET | `/api/upstreams` | viewer | yes | Normal | State of the upstreams. A page of 16 (see "Upstream Status" above) |
+| GET | `/api/upstreams/<name>` | viewer | yes | Normal | State of the servers of an upstream. A page of 8 |
 | GET | `/api/generations` | viewer | yes | Normal | List of generations |
 | GET | `/api/generations/<fingerprint>` | viewer | yes | Normal | Details of a generation |
 | POST | `/api/generations` | operator | yes | Normal | Import |
@@ -1114,6 +1186,7 @@ The "Token" column shows whether an API token can be used. The "State" column sh
   - `POST /api/account/mfa/setup`: `{"secret", "uri"}`. `POST /api/account/mfa/confirm`: `{"csrf", "recovery"}` and a new cookie
   - `GET /api/users`: `{"users": [..]}` (`name`, `role`, `disabled`, `mfa`, `must_change`, `created`, `changed`). `POST /api/users` and `PUT /api/users/<name>` return that user
   - `GET /api/account/tokens`, `GET /api/tokens`: `{"tokens": [..]}` (newest first; the secret is not included)
+  - `GET /api/upstreams`, `GET /api/upstreams/<name>`: 200 `{"reachable", "older", "proxy"}` (see "Upstream Status" above)
   - `POST /api/managed/check`: 200 `{"version", "detect"}`. `POST /api/managed/apply`: 202 `{"version", "placed", "job"}`. `POST /api/managed/activate`, `POST /api/managed/rollback`: 202 `{"version", "job"}`. `DELETE /api/managed/versions/<version>`: 200 `{"removed", "cleaned"}` (see "Managed Configuration Operations" above)
 
 ## Response Format
@@ -1137,7 +1210,7 @@ The "Token" column shows whether an API token can be used. The "State" column sh
 | 400 | The body is not a JSON object, it has a key that the API does not recognize, there are both a cookie and an API token, an input error | `bad request`, a message for each API. `/api/managed/check` and `/api/managed/apply` also have `at` |
 | 401 | There is neither a session nor an API token, the session has ended, the user was changed, an invalid API token. A login error | `unauthorized`, `invalid credentials` |
 | 403 | Refused by `Origin`, CSRF, the role, the state, or an API that cannot use an API token. A wrong password or verification code. Other refusals | `forbidden`, `second factor required`, `password change required`, `second factor setup required`, `the password is wrong`, `the current password is wrong`, `the code is wrong`, `mfa is required` |
-| 404 | A path that is not in the table, a generation, a managed configuration version, a user, or an API token that does not exist, a configuration without `records` | `not found`, `no such generation`, `records are not configured` |
+| 404 | A path that is not in the table, a generation, a managed configuration version, a user, or an API token that does not exist, an upstream that the running configuration does not have (or a name that is not in the form of an upstream name), a configuration without `records` | `not found`, `no such generation`, `records are not configured` |
 | 405 | The path does not have that method. `Allow` is added (it includes `HEAD` if there is `GET`) | `method not allowed` |
 | 408 | The body does not arrive within 30 seconds | `request timeout` |
 | 409 | It overlaps another change, it does not fit the state, a limit on a count, the engine of the generation cannot be used, a proxy that does not return the state of each engine, no generation is chosen for an upstream's engine, there is no managed configuration, the configuration file is rejected | `conflict`, `the name is taken`, `the store has too many users`, `the user has too many tokens`, `the last enabled owner stays`, `the user was changed since it was read`, a generation operation message (`the chosen generation is not the one that was expected`, `the proxy does not report its engines`, and so on), `the configuration has no managed object`, `a change of the managed configuration is under way`, a managed configuration operation message (`no generation is chosen for the engine of an upstream`, and so on) |

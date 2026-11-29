@@ -14,7 +14,8 @@ import { detectNotice } from '../js/managed/edit/bar.js';
 import { removalView, screens as managedScreens } from '../js/managed/managed.js';
 import { countsOf, defaultGroupView, diffRows } from '../js/managed/screen.js';
 import { valueTree } from '../js/managed/history.js';
-import { start } from '../js/app.js';
+import { failsOf, readOf, screens as upstreamScreens, stateOf } from '../js/upstreams/state.js';
+import { parseRoute, start } from '../js/app.js';
 
 // `el` builds elements with the DOM of the page. A small stand-in is enough for what these tests look at: it keeps the
 // tree, the attributes and the listeners, finds elements by a few selectors, and has the focus. Each
@@ -571,7 +572,7 @@ test('the page opens the shell for the role of the user, follows the address, an
 
   const links = () => app.querySelectorAll('a').filter((link) => link.getAttribute('data-screen') !== null);
   // A viewer is offered the screens that a viewer may open, and no others; the address is made right at the start.
-  assert.deepEqual(links().map((link) => link.getAttribute('data-screen')), ['overview', 'generations', 'history', 'records', 'managed', 'managed-history', 'account']);
+  assert.deepEqual(links().map((link) => link.getAttribute('data-screen')), ['overview', 'generations', 'history', 'records', 'upstream-state', 'managed', 'managed-history', 'account']);
   assert.equal(globalThis.location.hash, '#/overview');
   assert.equal(links()[0].getAttribute('aria-current'), 'page');
   const main = app.querySelector('main');
@@ -582,7 +583,7 @@ test('the page opens the shell for the role of the user, follows the address, an
   hash.handlers.forEach((handler) => handler());
   await wait();
   assert.equal(main.querySelector('h1').textContent, 'Rule generations');
-  assert.deepEqual(links().map((link) => link.getAttribute('aria-current')), [null, 'page', null, null, null, null, null]);
+  assert.deepEqual(links().map((link) => link.getAttribute('aria-current')), [null, 'page', null, null, null, null, null, null]);
   // A value that is not of its form is dropped from the address and told.
   globalThis.location.hash = '#/generations/not-a-fingerprint';
   hash.handlers.forEach((handler) => handler());
@@ -1456,4 +1457,168 @@ test('the groups that a generation of detection inspects are named, twenty of th
   assert.equal(twenty.includes('only: 20 (') && twenty.includes('g19') && !twenty.includes('more'), true);
   const more = detectNotice(names(21)).textContent;
   assert.equal(more.includes('g19') && !more.includes('g20') && more.includes('and 1 more'), true);
+});
+
+// The state of the upstreams: what the proxy answers is shown as it is, with the configuration that it was read from.
+const SEAL = { config: FP, managed: OTHER, replaced: 2, uptime_ms: 5000 };
+const listOf = (upstreams, more = {}) => ({ reachable: true, older: false, proxy: { groups: upstreams.length, pages: 1, page: 0, ...SEAL, upstreams, ...more } });
+const entry = (index, more = {}) => ({ index, address: `10.0.0.${index + 1}:8080`, weight: 1, backup: false, max_fails: 3, fail_timeout_ms: 10000, usable: true, excluded_ms: 0, fails: 0, in_progress: 0, ...more });
+const groupOf = (name, entries, more = {}) => ({ reachable: true, older: false, proxy: { group: name, balance: 'least_conn', servers: entries.length, pages: 1, page: 0, ...SEAL, entries, ...more } });
+
+/** Mounts the screen of the state of the upstreams with the answers of the API by path; an `Error` is thrown. Gives what the tests look at. */
+function upstreamState(answers, route = { id: null, query: {} }) {
+  const asked = [];
+  const navigated = [];
+  const api = {
+    async call(method, path) {
+      asked.push(path);
+      if (answers[path] instanceof Error) throw answers[path];
+      return answers[path] ?? {};
+    },
+  };
+  const root = document.createElement('main');
+  document.body.append(root);
+  const screen = upstreamScreens[0].mount({ api, describe: String, navigate: (hash) => navigated.push(hash) }, root, route);
+  const cells = () => root.querySelectorAll('[data-row]').map((line) => line.querySelectorAll('td').map((cell) => cell.textContent));
+  const button = (words) => root.querySelectorAll('button').find((item) => item.textContent === words);
+  return { root, screen, asked, navigated, cells, button };
+}
+
+test('the upstream status lists the upstreams, opens one to show its servers, and tells a server that is excluded, a backup and a limit of 0', async () => {
+  setLanguage('en');
+  const { root, screen, asked, cells } = upstreamState({
+    '/api/upstreams?page=0': listOf([
+      { name: 'app', balance: 'least_conn', servers: 3, usable: 2, in_progress: 1234 },
+      { name: 'api', balance: 'hash', servers: 1, usable: 1, in_progress: 0 },
+    ]),
+    '/api/upstreams/app?page=0': groupOf('app', [entry(0), entry(1, { usable: false, excluded_ms: 11_200, fails: 3 }), entry(2, { backup: true, max_fails: 0 })]),
+  });
+  await wait();
+  assert.deepEqual(cells(), [['app', 'Least connections', '3', '2', '1,234'], ['api', 'Hash', '1', '1', '0']]);
+  assert.equal(root.querySelectorAll('a').some((link) => link.getAttribute('href') === '#/upstream-state/app'), true);
+  // The page says which configuration it was read from, in the short form of its two names and the number of reloads.
+  for (const text of ['Status as of', `${FP.slice(0, 12)}…`, `${OTHER.slice(0, 12)}…`, 'Reloads that switched the configuration']) assert.equal(root.textContent.includes(text), true, text);
+  const intro = () => root.querySelectorAll('p').find((item) => item.getAttribute('class') === 'tc-intro');
+  assert.equal(intro().hidden, false);
+
+  screen.show({ id: 'app', query: {} });
+  await wait();
+  assert.deepEqual(asked, ['/api/upstreams?page=0', '/api/upstreams/app?page=0']);
+  assert.deepEqual(cells(), [
+    ['0', '10.0.0.1:8080', '1', 'Usable', '0 / 3', '0'],
+    ['1', '10.0.0.2:8080', '1', 'Excluded (12 s left)', '3 / 3', '0'],
+    ['2', '10.0.0.3:8080 Backup', '1', 'Usable', 'Not counted', '0'],
+  ]);
+  assert.equal(root.textContent.includes('A backup server is not used while any server that is not a backup is usable.'), true);
+  assert.equal(root.textContent.includes('only server'), false);
+  assert.equal(intro().hidden, true);
+  assert.equal(root.querySelectorAll('a').some((link) => link.getAttribute('href') === '#/upstream-state'), true);
+});
+
+test('the only server of an upstream whose failures reached its limit stays usable, and the line says why it is not excluded', async () => {
+  setLanguage('en');
+  const { root, cells } = upstreamState(
+    { '/api/upstreams/solo?page=0': groupOf('solo', [entry(0, { max_fails: 2, fails: 2 })], { balance: 'round_robin' }) },
+    { id: 'solo', query: {} },
+  );
+  await wait();
+  assert.deepEqual(cells(), [['0', '10.0.0.1:8080', '1', 'Usable', '2 / 2It is the only server, so it is not excluded.', '0']]);
+  assert.equal(root.textContent.includes('Weighted round robin'), true);
+});
+
+test('a proxy that cannot be reached, that is older or that is busy, and an upstream that the running configuration has not, are told with no table', async () => {
+  setLanguage('en');
+  for (const [answer, text] of [
+    [{ reachable: false, older: false, proxy: null }, 'The proxy cannot be reached.'],
+    [{ reachable: true, older: true, proxy: null }, 'This proxy does not report the state of its upstreams.'],
+    [{ reachable: true, older: false, proxy: null }, 'The proxy is too busy to report its status right now.'],
+  ]) {
+    const { root, cells } = upstreamState({ '/api/upstreams?page=0': answer });
+    await wait();
+    assert.equal(root.textContent.includes(text), true, text);
+    assert.equal(root.textContent.includes('Status as of'), false);
+    assert.deepEqual(cells(), []);
+  }
+  const { root } = upstreamState({ '/api/upstreams/gone?page=0': new ApiError('refused', 404, 'not found') }, { id: 'gone', query: {} });
+  await wait();
+  assert.equal(root.textContent.includes('This upstream is not in the running configuration.'), true);
+  assert.equal(root.querySelectorAll('a').some((link) => link.getAttribute('href') === '#/upstream-state'), true);
+});
+
+test('the pages of the upstreams are moved by the address, and each page is shown with the configuration that it was read from', async () => {
+  setLanguage('en');
+  const upstream = (name) => ({ name, balance: 'hash', servers: 1, usable: 1, in_progress: 0 });
+  const { root, screen, asked, navigated, cells, button } = upstreamState({
+    '/api/upstreams?page=0': listOf([upstream('a')], { groups: 40, pages: 3 }),
+    '/api/upstreams?page=1': listOf([upstream('b')], { groups: 40, pages: 3, page: 1, config: OTHER, managed: null, replaced: 3 }),
+    '/api/upstreams?page=9': listOf([], { groups: 40, pages: 3, page: 9 }),
+  });
+  await wait();
+  assert.equal(root.textContent.includes('Page 1 of 3'), true);
+  // The count is of the whole list, not of the one row that this page has.
+  assert.equal(root.textContent.includes('Rows: 40'), true);
+  assert.equal(root.textContent.includes('Rows 1–1 of 1'), false);
+  assert.equal(button('Previous').disabled, true);
+  press(button('Next'));
+  assert.deepEqual(navigated, ['#/upstream-state?page=1']);
+  screen.show({ id: null, query: { page: '1' } });
+  await wait();
+  // The second page replaces the table and the configuration together: nothing of the first is left.
+  assert.deepEqual(cells(), [['b', 'Hash', '1', '1', '0']]);
+  assert.equal(root.textContent.includes(`${OTHER.slice(0, 12)}…`), true);
+  assert.equal(root.textContent.includes(`${FP.slice(0, 12)}…`), false);
+  press(button('Previous'));
+  assert.equal(navigated[1], '#/upstream-state');
+  // A page past the last one is empty, with the right number of pages, and goes back to the last page.
+  screen.show({ id: null, query: { page: '9' } });
+  await wait();
+  assert.equal(root.textContent.includes('This page is past the last page.'), true);
+  assert.equal(root.textContent.includes('Page 10 of 3'), true);
+  press(button('Previous'));
+  assert.equal(navigated[2], '#/upstream-state?page=2');
+  assert.equal(asked.length, 3);
+  // The servers of an upstream are counted all together too: this is the second page of 17.
+  const big = upstreamState({ '/api/upstreams/big?page=1': groupOf('big', Array.from({ length: 8 }, (_, at) => entry(8 + at)), { servers: 17, pages: 3, page: 1 }) }, { id: 'big', query: { page: '1' } });
+  await wait();
+  assert.equal(big.root.textContent.includes('Rows: 17') && big.root.textContent.includes('Page 2 of 3'), true);
+  assert.equal(big.root.textContent.includes('Rows 1–8 of 8'), false);
+});
+
+const upstreamRoute = { 'upstream-state': upstreamScreens[0].route };
+
+test('an upstream name of 1 to 64 characters and a page from 0 to 63 are taken from the address, and the first value past each is dropped', () => {
+  const name = (n) => 'a'.repeat(n);
+  const taken = parseRoute(`#/upstream-state/${name(64)}?page=63`, upstreamRoute);
+  assert.deepEqual([taken.id, taken.query, taken.invalid], [name(64), { page: '63' }, []]);
+  assert.deepEqual(parseRoute('#/upstream-state/web_1-b', upstreamRoute).invalid, []);
+  assert.deepEqual(parseRoute(`#/upstream-state/${name(65)}`, upstreamRoute).invalid, ['id']);
+  for (const bad of ['a%2Fb', 'a%20b', '%C3%A9']) assert.deepEqual(parseRoute(`#/upstream-state/${bad}`, upstreamRoute).invalid, ['id'], bad);
+  for (const bad of ['64', '07', '-1', '1.5', 'x']) {
+    const dropped = parseRoute(`#/upstream-state?page=${bad}`, upstreamRoute);
+    assert.deepEqual([dropped.query, dropped.invalid], [{}, ['page']], bad);
+  }
+});
+
+test('an answer is read as unreachable first, then as an older proxy, then as busy; a proxy that has no rows is older too', () => {
+  const proxy = { upstreams: [] };
+  assert.equal(readOf({ reachable: false, older: true, proxy: null }, 'upstreams').kind, 'unreachable');
+  assert.equal(readOf({ reachable: true, older: true, proxy: null }, 'upstreams').kind, 'older');
+  assert.equal(readOf({ reachable: true, older: false, proxy: null }, 'upstreams').kind, 'busy');
+  assert.equal(readOf({ reachable: true, older: false, proxy: {} }, 'upstreams').kind, 'older');
+  assert.equal(readOf({ reachable: true, older: false, proxy }, 'entries').kind, 'older');
+  assert.deepEqual(readOf({ reachable: true, older: false, proxy }, 'upstreams'), { kind: 'ready', proxy });
+});
+
+test('an excluded server says the seconds left rounded up, and the only server of an upstream is told as not excluded when its failures reach the limit', () => {
+  assert.deepEqual(stateOf({ usable: true, excluded_ms: 0 }), { kind: 'usable', seconds: 0 });
+  assert.deepEqual(stateOf({ usable: false, excluded_ms: 1 }), { kind: 'excluded', seconds: 1 });
+  assert.deepEqual(stateOf({ usable: false, excluded_ms: 10_000 }), { kind: 'excluded', seconds: 10 });
+  assert.deepEqual(stateOf({ usable: false, excluded_ms: 0 }), { kind: 'excluded', seconds: 0 });
+  assert.equal(stateOf({}), null);
+  // A limit of 0 counts nothing, whatever the number of failures says.
+  assert.deepEqual(failsOf({ max_fails: 0, fails: 0 }, 3), { kind: 'off' });
+  assert.deepEqual(failsOf({ max_fails: 3, fails: 2 }, 1), { kind: 'count', fails: 2, limit: 3, alone: false });
+  assert.deepEqual(failsOf({ max_fails: 3, fails: 3 }, 1), { kind: 'count', fails: 3, limit: 3, alone: true });
+  assert.deepEqual(failsOf({ max_fails: 3, fails: 3 }, 2), { kind: 'count', fails: 3, limit: 3, alone: false });
+  assert.deepEqual(failsOf({ max_fails: 3 }, 1), { kind: 'none' });
 });

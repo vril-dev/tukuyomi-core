@@ -21,6 +21,7 @@ import { screens as managedScreens } from './managed/managed.js';
 import { Field, checkFields, clock, emptyField, hashOf, keepFocus, textInput } from './parts.js';
 import { refilter } from './table.js';
 import { screens as userScreens } from './account/users.js';
+import { screens as upstreamScreens } from './upstreams/state.js';
 import { generationState, screens as wafScreens } from './waf/waf.js';
 
 const KEYS = { language: 'tukuyomi_admin_language', theme: 'tukuyomi_admin_theme', time: 'tukuyomi_admin_time' };
@@ -38,12 +39,12 @@ const GROUPS = [
   { label: null, screens: ['overview'] },
   { label: w('nav.group.waf'), screens: ['generations', 'import', 'history'] },
   { label: w('nav.group.records'), screens: ['records', 'audit'] },
-  { label: w('nav.group.forward'), screens: ['sites', 'upstreams', 'routes'] },
+  { label: w('nav.group.forward'), screens: ['upstream-state', 'sites', 'upstreams', 'routes'] },
   { label: w('nav.group.policy'), screens: ['policy'] },
   { label: w('nav.group.managed'), screens: ['managed', 'managed-history', 'config'] },
   { label: w('nav.group.admin'), screens: ['account', 'users'] },
 ];
-const ALL = [...wafScreens, ...managedScreens, ...accountScreens, ...userScreens];
+const ALL = [...wafScreens, ...managedScreens, ...accountScreens, ...userScreens, ...upstreamScreens];
 /** The screens in the order of the menu. */
 const screens = GROUPS.flatMap((group) => group.screens.map((id) => ALL.find((screen) => screen.id === id)));
 

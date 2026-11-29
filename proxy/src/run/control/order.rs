@@ -6,9 +6,44 @@ use tokio::sync::oneshot;
 use tukuyomi_kernel::Engine;
 
 use super::answer::{Answer, Outcome, Reloaded, reload_line, switch_line};
+use crate::config::{MAX_NAME, name_ok};
 use crate::inbound::conn::Setup;
 use crate::log::Log;
 use crate::rules::bundle::Fingerprint;
+
+/// The pages that an answer about the upstream groups may be asked for: 0 up to this number, not including it.
+const PAGES: u8 = 64;
+
+/// The name of an upstream group as a line gives it: 1 to `MAX_NAME` letters, digits, `-` and `_`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::run) struct GroupName {
+    bytes: [u8; MAX_NAME],
+    len: usize,
+}
+
+impl GroupName {
+    /// The name that `text` is, if it has the form of the name of a group.
+    pub(in crate::run) fn parse(text: &str) -> Option<GroupName> {
+        if !name_ok(text) {
+            return None;
+        }
+        let mut bytes = [0; MAX_NAME];
+        bytes
+            .get_mut(..text.len())?
+            .copy_from_slice(text.as_bytes());
+        Some(GroupName {
+            bytes,
+            len: text.len(),
+        })
+    }
+
+    pub(in crate::run) fn as_str(&self) -> &str {
+        self.bytes
+            .get(..self.len)
+            .and_then(|name| std::str::from_utf8(name).ok())
+            .unwrap_or_default()
+    }
+}
 
 /// A request to switch an engine, and where its answer goes.
 pub(in crate::run) struct SwitchOrder {
@@ -70,6 +105,10 @@ pub(in crate::run) enum Order {
     Status(oneshot::Sender<Answer>),
     Switch(SwitchOrder),
     Reload(ReloadOrder),
+    /// The groups of the configuration in force, at this page.
+    Upstreams(u8, oneshot::Sender<Answer>),
+    /// The servers of the group of this name, at this page.
+    Servers(GroupName, u8, oneshot::Sender<Answer>),
 }
 
 /// What a line asks for.
@@ -81,6 +120,10 @@ pub(super) enum Ask {
     Switch(Option<Engine>, Fingerprint),
     /// A reading of the configuration with the managed version of this name.
     Reload([u8; 32]),
+    /// The groups of the configuration, at this page (0 to 63).
+    Upstreams(u8),
+    /// The servers of the group, at this page (0 to 63).
+    Servers(GroupName, u8),
 }
 
 #[derive(Deserialize)]
@@ -90,26 +133,52 @@ struct Raw {
     expect: Option<String>,
     managed: Option<String>,
     engine: Option<String>,
+    /// A whole number: a line with a page that is not one (negative, with a fraction, or text) is not read.
+    page: Option<u64>,
+    group: Option<String>,
+}
+
+/// The page that `number` names: 0 up to 63.
+fn page_of(number: u64) -> Result<u8, &'static str> {
+    u8::try_from(number)
+        .ok()
+        .filter(|page| *page < PAGES)
+        .ok_or("bad page")
 }
 
 /// What the line asks for, or the word that says why it is not a request. A name is 64 lowercase hexadecimal digits,
-/// and an engine is `coraza` or `modsecurity`.
+/// an engine is `coraza` or `modsecurity`, a group is named by the form of the name of a group, and a page is a whole
+/// number from 0 to 63.
 pub(super) fn parse(line: &[u8]) -> Result<Ask, &'static str> {
     const MALFORMED: &str = "malformed request";
     let raw: Raw = serde_json::from_slice(line).map_err(|_| MALFORMED)?;
-    match (raw.op.as_str(), raw.expect, raw.managed, raw.engine) {
-        ("status", None, None, None) => Ok(Ask::Status),
-        ("switch", Some(expect), None, engine) => {
+    match (
+        raw.op.as_str(),
+        raw.expect,
+        raw.managed,
+        raw.engine,
+        raw.page,
+        raw.group,
+    ) {
+        ("status", None, None, None, None, None) => Ok(Ask::Status),
+        ("switch", Some(expect), None, engine, None, None) => {
             let expect = Fingerprint::from_hex(expect.as_bytes()).ok_or("bad expect")?;
             let engine = engine
                 .map(|name| Engine::parse(&name).ok_or("bad engine"))
                 .transpose()?;
             Ok(Ask::Switch(engine, expect))
         }
-        ("reload", None, Some(managed), None) => Fingerprint::from_hex(managed.as_bytes())
-            .map(|name| Ask::Reload(name.bytes()))
-            .ok_or("bad managed"),
-        ("status" | "switch" | "reload", ..) => Err(MALFORMED),
+        ("reload", None, Some(managed), None, None, None) => {
+            Fingerprint::from_hex(managed.as_bytes())
+                .map(|name| Ask::Reload(name.bytes()))
+                .ok_or("bad managed")
+        }
+        ("upstreams", None, None, None, Some(page), None) => Ok(Ask::Upstreams(page_of(page)?)),
+        ("servers", None, None, None, Some(page), Some(group)) => {
+            let group = GroupName::parse(&group).ok_or("bad group")?;
+            Ok(Ask::Servers(group, page_of(page)?))
+        }
+        ("status" | "switch" | "reload" | "upstreams" | "servers", ..) => Err(MALFORMED),
         _ => Err("unknown op"),
     }
 }

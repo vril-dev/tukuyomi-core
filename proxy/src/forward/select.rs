@@ -45,6 +45,15 @@ impl Method {
         }
     }
 
+    /// The word that `balance` names the method by.
+    pub(super) fn name(&self) -> &'static str {
+        match self {
+            Method::RoundRobin => "round_robin",
+            Method::LeastConn => "least_conn",
+            Method::Hash(_) => "hash",
+        }
+    }
+
     /// The key of a request from `client`, with these `fields`, if the method is `hash` and the request has one.
     pub(super) fn key(&self, client: IpAddr, fields: &HeaderMap) -> Option<Key> {
         match self {
@@ -122,6 +131,11 @@ impl Turn {
             backup: servers.iter().map(|s| s.backup).collect(),
             current: Mutex::new(vec![0; servers.len()]),
         }
+    }
+
+    /// Whether the server at `index` is a `backup` server.
+    pub(super) fn is_backup(&self, index: usize) -> bool {
+        self.backup.get(index).copied().unwrap_or(false)
     }
 
     /// The servers that a choice is made among, if `may` accepts them: those that are not `backup`, or, if `may`

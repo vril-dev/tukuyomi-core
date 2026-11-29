@@ -50,6 +50,7 @@ use crate::admin::audit::AuditLog;
 use crate::admin::file_store::AUDIT_DIR;
 use crate::admin::managed::Managed;
 use crate::admin::store;
+use crate::admin::upstreams::Upstreams;
 use crate::admin::users::password::ITERATIONS;
 use crate::admin::waf::{self, Waf};
 use crate::config::{self, AdminStoreConfig};
@@ -285,6 +286,7 @@ pub fn run(path: &Path, log: &Log) -> Exit {
         audit.clone(),
         log.clone(),
     );
+    let upstreams = Upstreams::from_config(&loaded, &admin);
     let Some(app) = App::new(
         &admin,
         store,
@@ -293,6 +295,7 @@ pub fn run(path: &Path, log: &Log) -> Exit {
         ITERATIONS,
         Some(waf),
         Some(managed),
+        Some(upstreams),
     ) else {
         log.line("admin: no random number is available");
         return Exit::Failed;

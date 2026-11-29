@@ -12,7 +12,11 @@ fn fp(n: u8) -> Fingerprint {
 
 /// A socket in `dir` that takes one connection, reads its line and, if `reply` is there, answers with it and closes.
 /// Without a reply it keeps the connection open for `hold`. The thread gives back the line it read.
-fn serve(dir: &Path, reply: Option<String>, hold: Duration) -> (PathBuf, JoinHandle<String>) {
+pub(super) fn serve(
+    dir: &Path,
+    reply: Option<String>,
+    hold: Duration,
+) -> (PathBuf, JoinHandle<String>) {
     let path = dir.join("c.sock");
     let listener = UnixListener::bind(&path).unwrap();
     let thread = thread::spawn(move || {
@@ -49,7 +53,7 @@ fn figures_line() -> String {
     )
 }
 
-fn control(path: &Path) -> Control {
+pub(super) fn control(path: &Path) -> Control {
     Control::new(path, Duration::from_secs(1))
 }
 
@@ -314,7 +318,11 @@ fn no_socket_no_answer_and_an_answer_that_is_not_the_proxys_are_all_unreachable(
 
 /// A socket in `dir` that takes `closed` connections and closes each at once, and then, if `then` is there, serves one
 /// connection with that line.
-fn closing(dir: &Path, closed: usize, then: Option<String>) -> (PathBuf, JoinHandle<()>) {
+pub(super) fn closing(
+    dir: &Path,
+    closed: usize,
+    then: Option<String>,
+) -> (PathBuf, JoinHandle<()>) {
     let path = dir.join("c.sock");
     let listener = UnixListener::bind(&path).unwrap();
     let thread = thread::spawn(move || {

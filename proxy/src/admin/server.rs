@@ -9,14 +9,14 @@
 //! client of a request, for the limits and the audit log, is found as the proxy finds the client of a request, with
 //! `admin.trusted_proxies` (see `forward::client_ip`).
 //!
-//! The table of routes is in five parts: `ROUTES` here (`GET /api/audit`), `users::account` (the login, the session,
-//! the password, the second factor and the user's own tokens), `users::manage` (an owner's management of users and
-//! tokens), `waf` (the rules) and `managed` (the managed configuration and the main file). Each route has its method
-//! and path (a `*` stands for one part of the path, and a `*` that ends the path of the rules for the rest of it), the
-//! least role that may use it (none: no credential is needed), the kind of state of a session that may use it
-//! (`Gate`), and whether a request with an API token may. A body is at most `BODY_MAX`, but for the routes whose part
-//! says otherwise (the import of a generation, the version to apply or to check: `body_limit`); such a body is read
-//! only for a client of at least the least role of its route (see `body`).
+//! The table of routes is in six parts: `ROUTES` here (`GET /api/audit`), `users::account` (the login, the session, the
+//! password, the second factor and the user's own tokens), `users::manage` (an owner's management of users and tokens),
+//! `waf` (the rules), `managed` (the managed configuration and the main file) and `upstreams` (the state of the
+//! upstream groups). Each route has its method and path (a `*` stands for one part of the path, and a `*` that ends the
+//! path of the rules for the rest of it), the least role that may use it (none: no credential is needed), the kind of
+//! state of a session that may use it (`Gate`), and whether a request with an API token may. A body is at most
+//! `BODY_MAX`, but for the routes whose part says otherwise (the import of a generation, the version to apply or to
+//! check: `body_limit`); such a body is read only for a client of at least the least role of its route (see `body`).
 //!
 //! A request goes through these steps, and the first that refuses answers: the path (404 if the table has no route
 //! with it) and the method (405 with `Allow`; `HEAD` is taken as `GET`); for a route that names a least role, the
@@ -50,6 +50,7 @@ use serde_json::{Value, json};
 use super::audit::AuditLog;
 use super::managed::{self, Managed};
 use super::store::AdminStore;
+use super::upstreams::{self, Upstreams};
 use super::users::auth::{Auth, Authed, Credential, Cx, Refusal, Who};
 use super::users::{Role, account, manage};
 use super::waf::{self, Op, Waf};
@@ -77,6 +78,7 @@ pub(super) enum Handler {
     Users(manage::Op),
     Waf(Op),
     Managed(managed::Op),
+    Upstreams(upstreams::Op),
 }
 
 /// What kind of state of a session may use a route: a pending session (the password was right, the second factor is
@@ -293,8 +295,8 @@ fn proxy_form(text: &str) -> bool {
     })
 }
 
-/// The routes of the table: `GET /api/audit`, then those of the account, of the management, of the rules and of the
-/// managed configuration.
+/// The routes of the table: `GET /api/audit`, then those of the account, of the management, of the rules, of the
+/// managed configuration and of the state of the upstream groups.
 fn routes() -> impl Iterator<Item = &'static Route> {
     ROUTES
         .iter()
@@ -302,11 +304,12 @@ fn routes() -> impl Iterator<Item = &'static Route> {
         .chain(manage::ROUTES.iter())
         .chain(waf::ROUTES.iter())
         .chain(managed::ROUTES.iter())
+        .chain(upstreams::ROUTES.iter())
 }
 
 /// The path as the table has it: a path below `/api/generations/`, `/api/account/tokens/`, `/api/tokens/`,
-/// `/api/managed/versions/` or `/api/managed/certificates/` ends in `*`, and `/api/users/<name>` with nothing,
-/// `password` or `mfa` after the name has `*` for the name.
+/// `/api/managed/versions/`, `/api/managed/certificates/` or `/api/upstreams/` ends in `*`, and `/api/users/<name>`
+/// with nothing, `password` or `mfa` after the name has `*` for the name.
 fn pattern(path: &str) -> &str {
     let rules = waf::pattern(path);
     if rules != path {
@@ -317,6 +320,7 @@ fn pattern(path: &str) -> &str {
         ("/api/tokens/", "/api/tokens/*"),
         ("/api/managed/versions/", "/api/managed/versions/*"),
         ("/api/managed/certificates/", "/api/managed/certificates/*"),
+        ("/api/upstreams/", "/api/upstreams/*"),
     ] {
         if path.starts_with(prefix) {
             return star;
@@ -371,14 +375,17 @@ pub struct App {
     ids: RequestIds,
     waf: Option<Waf>,
     managed: Option<Managed>,
+    upstreams: Option<Upstreams>,
     /// The time an answer may take.
     answer_wait: Duration,
 }
 
 impl App {
     /// The routes over `store` and `audit`, for the configuration. `iterations` are the rounds of a new password
-    /// hash. `waf` are the routes of the rules and `managed` those of the managed configuration; without them those
-    /// routes are 404. None: no random number.
+    /// hash. `waf` are the routes of the rules, `managed` those of the managed configuration and `upstreams` those of
+    /// the state of the upstream groups; without them those routes are 404. None: no random number.
+    // One argument for each part of what the routes work with; a struct of them would only repeat their names.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         config: &AdminConfig,
         store: Arc<dyn AdminStore>,
@@ -387,6 +394,7 @@ impl App {
         iterations: u32,
         waf: Option<Waf>,
         managed: Option<Managed>,
+        upstreams: Option<Upstreams>,
     ) -> Option<App> {
         Some(App {
             origin: config.origin.clone(),
@@ -403,6 +411,7 @@ impl App {
             answer_wait: ANSWER_WAIT.max(waf.as_ref().map_or(Duration::ZERO, Waf::longest)),
             waf,
             managed,
+            upstreams,
         })
     }
 
@@ -490,6 +499,10 @@ impl App {
             },
             (Handler::Managed(op), Some(who)) => match &self.managed {
                 Some(managed) => managed.handle(op, req, &who, cx),
+                None => Answer::error(StatusCode::NOT_FOUND, "not found"),
+            },
+            (Handler::Upstreams(op), Some(_)) => match &self.upstreams {
+                Some(upstreams) => upstreams.handle(op, req),
                 None => Answer::error(StatusCode::NOT_FOUND, "not found"),
             },
             // A route that names a least role has a user by now.

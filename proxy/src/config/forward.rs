@@ -84,7 +84,7 @@ mod group;
 
 pub use self::balance::{Balance, HashKey};
 pub(super) use self::group::host_ok;
-pub(crate) use self::group::{Groups, MAX_SERVERS, RawTls, StoredTls, name_ok};
+pub(crate) use self::group::{Groups, MAX_NAME, MAX_SERVERS, RawTls, StoredTls, name_ok};
 
 const MAX_ROUTES: usize = 1024;
 

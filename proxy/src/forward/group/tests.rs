@@ -465,3 +465,117 @@ fn the_requests_that_a_server_has_are_counted_together_by_the_old_group_and_the_
         (0, 0, 0)
     );
 }
+
+/// The state of the group `main` of `upstreams` at the instant `now`.
+fn state_at(upstreams: &Upstreams, now: Instant) -> GroupState<'_> {
+    upstreams.state_of("main", now).unwrap()
+}
+
+#[test]
+fn a_server_shows_how_long_it_is_left_out_and_the_failures_that_left_it_out_after_their_window_is_over()
+ {
+    // Three failures leave the server out, within the window of 10 s.
+    let (upstreams, at) = build(vec![server(0, 3, false), server(1, 3, false)]);
+    let group = upstreams.group(0);
+    for ms in [0, 4_000, 8_000] {
+        group.fail(0, at(ms));
+    }
+    // The times are those of a start a moment before `at(0)`, so the rests are a little short, never long.
+    let first = &state_at(&upstreams, at(9_000)).servers[0];
+    assert!((8_900..=9_000).contains(&first.excluded_ms), "{first:?}");
+    assert_eq!((first.usable, first.fails), (false, 3));
+    // The window is over, and the server is left out still: it shows the failures that left it out.
+    let first = &state_at(&upstreams, at(12_000)).servers[0];
+    assert!((5_900..=6_000).contains(&first.excluded_ms), "{first:?}");
+    assert_eq!((first.usable, first.fails), (false, 3));
+    // It is back, and its window is over: the next failure begins a new one.
+    let first = &state_at(&upstreams, at(18_100)).servers[0];
+    assert_eq!((first.usable, first.excluded_ms, first.fails), (true, 0, 0));
+    // The other server counted nothing.
+    let second = &state_at(&upstreams, at(9_000)).servers[1];
+    assert_eq!(
+        (second.usable, second.excluded_ms, second.fails),
+        (true, 0, 0)
+    );
+}
+
+#[test]
+fn the_only_server_of_a_group_is_never_shown_left_out_and_a_server_that_counts_none_shows_no_failures()
+ {
+    let (upstreams, at) = build(vec![server(0, 1, false)]);
+    for ms in 0..5 {
+        upstreams.group(0).fail(0, at(ms));
+    }
+    // It counts its failures while their window is open, and is not left out for them.
+    let only = &state_at(&upstreams, at(10)).servers[0];
+    assert_eq!((only.usable, only.excluded_ms, only.fails), (true, 0, 5));
+    let only = &state_at(&upstreams, at(10_100)).servers[0];
+    assert_eq!((only.usable, only.excluded_ms, only.fails), (true, 0, 0));
+
+    let (upstreams, at) = build(vec![server(0, 0, false), server(1, 1, false)]);
+    for ms in 0..5 {
+        upstreams.group(0).fail(0, at(ms));
+    }
+    let silent = &state_at(&upstreams, at(10)).servers[0];
+    assert_eq!(
+        (silent.usable, silent.excluded_ms, silent.fails),
+        (true, 0, 0)
+    );
+    // The group counted them all the same.
+    assert_eq!(upstreams.group(0).failures(), 5);
+}
+
+#[test]
+fn the_state_of_a_group_has_its_servers_in_order_with_their_settings_and_the_requests_they_have() {
+    // The first and the third server are at one address: they are told apart by their places.
+    let mut servers = vec![server(0, 1, false), server(1, 2, true), server(2, 1, false)];
+    servers[2].address = servers[0].address;
+    servers[1].weight = 7;
+    let (upstreams, at) = build(servers);
+    let request = upstreams.group(0).server(1).count_request();
+    let state = state_at(&upstreams, at(1));
+    assert_eq!((state.name, state.balance), ("main", "round_robin"));
+    assert_eq!(
+        state
+            .servers
+            .iter()
+            .map(|server| (server.index, server.address.port(), server.backup))
+            .collect::<Vec<_>>(),
+        [(0, 9000, false), (1, 9001, true), (2, 9000, false)]
+    );
+    let second = &state.servers[1];
+    assert_eq!(
+        (second.weight, second.max_fails, second.fail_timeout_ms),
+        (7, 2, 10_000)
+    );
+    assert_eq!((state.usable(), state.in_progress()), (3, 1));
+    drop(request);
+    assert_eq!(state_at(&upstreams, at(1)).in_progress(), 0);
+
+    // The word of each balance.
+    for (balance, word) in [
+        (Balance::LeastConn, "least_conn"),
+        (Balance::Hash(HashKey::ClientIp), "hash"),
+    ] {
+        let (upstreams, at) = balanced(vec![server(0, 1, false)], balance);
+        assert_eq!(state_at(&upstreams, at(1)).balance, word);
+    }
+}
+
+#[test]
+fn the_way_to_the_admin_process_and_a_group_that_is_not_there_have_no_state() {
+    let mut forward = ForwardConfig::of(&["127.0.0.1:9000".parse().unwrap()]);
+    forward.admin = Some(AdminWay {
+        host: "admin.example".to_owned(),
+        access: Access::default(),
+        server: "127.0.0.1:9180".parse().unwrap(),
+        engine: Engine::Coraza,
+    });
+    let upstreams = Upstreams::new(&forward, &config());
+    let now = Instant::now();
+    assert_eq!(upstreams.group_count(), 1);
+    let names: Vec<&str> = upstreams.states(now).map(|group| group.name).collect();
+    assert_eq!(names, ["main"]);
+    assert!(upstreams.state_of(ADMIN_GROUP, now).is_none());
+    assert!(upstreams.state_of("other", now).is_none());
+}

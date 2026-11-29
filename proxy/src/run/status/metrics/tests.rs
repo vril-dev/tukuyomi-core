@@ -38,6 +38,7 @@ fn scrape<'a>(counters: &'a Counters, groups: Vec<(&'a str, u64)>) -> Scrape<'a>
         body_buffer_bytes: 4096,
         inspections_waiting: 1,
         upstream_failures: groups,
+        upstream_servers: Vec::new(),
         rate_limit_keys: 12,
         rate_limit_evicted: 13,
         records_dropped: 7,
@@ -97,7 +98,7 @@ fn every_family_has_its_help_and_type_once_and_its_samples_follow_them() {
             samples += 1;
         }
     }
-    assert_eq!(families.len(), 29);
+    assert_eq!(families.len(), 32);
     assert!(samples >= 29, "{samples}");
 
     for line in [
@@ -194,4 +195,63 @@ fn the_inspector_is_up_only_when_the_kernel_of_every_engine_that_runs_is_in_the_
     let text = render(&seen);
     assert!(text.contains("\ntukuyomi_inspector_up 1\n"));
     assert!(!text.contains("engine=\"modsecurity\""));
+}
+
+fn server_state(index: usize, usable: bool, excluded_ms: u64, in_progress: u64) -> ServerState {
+    ServerState {
+        index,
+        address: "127.0.0.1:9000".parse().unwrap(),
+        weight: 1,
+        backup: false,
+        max_fails: 1,
+        fail_timeout_ms: 10_000,
+        usable,
+        excluded_ms,
+        fails: 1,
+        in_progress,
+    }
+}
+
+#[test]
+fn the_gauges_of_the_servers_have_a_sample_for_each_server_under_the_group_and_its_place_in_it() {
+    let counters = Counters::start();
+    let mut seen = scrape(&counters, Vec::new());
+    seen.upstream_servers = vec![
+        GroupState {
+            name: "main",
+            balance: "round_robin",
+            servers: vec![
+                server_state(0, true, 0, 3),
+                server_state(1, false, 5_000, 0),
+            ],
+        },
+        // The only server of a group is not left out, and the state says so: no sample says otherwise.
+        GroupState {
+            name: "solo",
+            balance: "hash",
+            servers: vec![server_state(0, true, 0, 0)],
+        },
+    ];
+    let text = render(&seen);
+    for line in [
+        "# TYPE tukuyomi_upstream_server_usable gauge",
+        "# TYPE tukuyomi_upstream_server_excluded gauge",
+        "# TYPE tukuyomi_upstream_server_requests_in_progress gauge",
+        "tukuyomi_upstream_server_usable{group=\"main\",server=\"0\"} 1",
+        "tukuyomi_upstream_server_usable{group=\"main\",server=\"1\"} 0",
+        "tukuyomi_upstream_server_usable{group=\"solo\",server=\"0\"} 1",
+        "tukuyomi_upstream_server_excluded{group=\"main\",server=\"0\"} 0",
+        "tukuyomi_upstream_server_excluded{group=\"main\",server=\"1\"} 1",
+        "tukuyomi_upstream_server_excluded{group=\"solo\",server=\"0\"} 0",
+        "tukuyomi_upstream_server_requests_in_progress{group=\"main\",server=\"0\"} 3",
+        "tukuyomi_upstream_server_requests_in_progress{group=\"main\",server=\"1\"} 0",
+        "tukuyomi_upstream_server_requests_in_progress{group=\"solo\",server=\"0\"} 0",
+    ] {
+        assert!(text.lines().any(|have| have == line), "{line} in {text}");
+    }
+    // A configuration with no state of its servers has the families and no sample.
+    seen.upstream_servers = Vec::new();
+    let text = render(&seen);
+    assert!(text.contains("# TYPE tukuyomi_upstream_server_excluded gauge\n"));
+    assert!(!text.contains("tukuyomi_upstream_server_excluded{"));
 }

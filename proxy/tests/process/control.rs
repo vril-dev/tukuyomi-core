@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use crate::rules::rules;
 use crate::support::*;
+use crate::upstreams::two_servers;
 
 /// The control socket of the proxy in `root`.
 fn socket(root: &Path) -> PathBuf {
@@ -273,6 +274,100 @@ fn the_control_socket_has_mode_0600_and_switches_only_to_the_generation_that_is_
     );
     // The socket goes with the proxy, and nothing but the configuration and the store is left in the root.
     finish(proxy, 3);
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
+fn a_server_that_was_stopped_is_left_out_for_the_questions_about_the_groups_and_for_metrics() {
+    let status_port = free_port();
+    let knobs = Knobs {
+        upstreams: 2,
+        forward: two_servers,
+        ..Knobs::quick()
+    };
+    let mut proxy = Proxy::start_with("ctl_servers", knobs, |root| {
+        add_admin(root, Some(status_port));
+    });
+    let root = proxy.root().to_path_buf();
+    let servers = |root: &Path| ask(root, "{\"op\":\"servers\",\"group\":\"main\",\"page\":0}\n");
+    // Two servers that can be chosen: the first of the group is the one that the test stops.
+    let before = servers(&root);
+    assert_eq!(before["group"], "main");
+    assert_eq!(before["servers"], 2);
+    assert_eq!(
+        before["entries"][0]["address"],
+        proxy.others[0].addr().to_string()
+    );
+    assert_eq!(
+        before["entries"][1]["address"],
+        proxy.upstream.addr().to_string()
+    );
+    for entry in before["entries"].as_array().unwrap() {
+        assert_eq!(
+            (&entry["usable"], &entry["excluded_ms"], &entry["fails"]),
+            (&json!(true), &json!(0), &json!(0))
+        );
+    }
+    proxy.others[0].stop();
+    // The first request finds the stopped server first, and the failure leaves it out for 30 s.
+    for path in ["/one", "/two", "/three", "/four"] {
+        assert_eq!(exchange(proxy.port, &get(path)).status(), 200, "{path}");
+    }
+    let after = servers(&root);
+    let (stopped, running) = (&after["entries"][0], &after["entries"][1]);
+    assert_eq!(
+        (&stopped["usable"], &stopped["fails"]),
+        (&json!(false), &json!(1))
+    );
+    let rest = stopped["excluded_ms"].as_u64().unwrap();
+    assert!((1..=30_000).contains(&rest), "{stopped}");
+    assert_eq!(
+        (
+            &running["usable"],
+            &running["excluded_ms"],
+            &running["fails"]
+        ),
+        (&json!(true), &json!(0), &json!(0))
+    );
+    assert_eq!(after["config"], before["config"]);
+    assert_eq!(after["replaced"], 0);
+    // The groups: one, with one of its two servers that can be chosen.
+    let groups = ask(&root, "{\"op\":\"upstreams\",\"page\":0}\n");
+    assert_eq!(
+        (&groups["groups"], &groups["pages"]),
+        (&json!(1), &json!(1))
+    );
+    assert_eq!(groups["upstreams"][0]["name"], "main");
+    assert_eq!(
+        (
+            &groups["upstreams"][0]["servers"],
+            &groups["upstreams"][0]["usable"]
+        ),
+        (&json!(2), &json!(1))
+    );
+    // Metrics tell the same by the group and the place of the server.
+    let page = metrics(status_port);
+    for line in [
+        "tukuyomi_upstream_server_usable{group=\"main\",server=\"0\"} 0",
+        "tukuyomi_upstream_server_usable{group=\"main\",server=\"1\"} 1",
+        "tukuyomi_upstream_server_excluded{group=\"main\",server=\"0\"} 1",
+        "tukuyomi_upstream_server_excluded{group=\"main\",server=\"1\"} 0",
+    ] {
+        assert!(has_line(&page, line), "{line} in {page}");
+    }
+    // A group that the configuration has not, and a page that is not one.
+    assert_eq!(
+        ask(
+            &root,
+            "{\"op\":\"servers\",\"group\":\"other\",\"page\":0}\n"
+        ),
+        json!({"result": "error", "reason": "unknown group"})
+    );
+    assert_eq!(
+        ask(&root, "{\"op\":\"upstreams\",\"page\":64}\n"),
+        json!({"result": "error", "reason": "bad page"})
+    );
+    finish(proxy, 4);
 }
 
 #[test]

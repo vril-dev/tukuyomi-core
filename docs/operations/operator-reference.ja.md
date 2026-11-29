@@ -813,6 +813,7 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 - 設定をリロードしても（SIGHUP、制御ソケットの `reload`、バージョンの反映。同じバージョンでも）、除外しているサーバーは除外を続けます。
   ただし、前と同じサーバーで、`max_fails`・`fail_timeout_ms`・`tls` が前と同じときです。
   `fail_timeout_ms` が過ぎるか、プロキシを再起動すると、またそのサーバーを使います。条件は、上の「SIGHUP（設定のリロード）」を参照してください。
+- サーバーごとの、使えるかどうか、除外の残りの時間、数えた失敗の数、処理中のリクエストの数は、制御ソケットの `upstreams`・`servers` の依頼（下の「制御ソケット」）と、`tukuyomi_upstream_server_` で始まるメトリクス（下の「メトリクス（`/metrics`）」）で見られます。
 - 次のときは、サーバーの失敗として数えます。
   - 接続を拒否された・切断された、到達できない、`upstream_connect_ms` 以内に接続できない（TLS のハンドシェイクの失敗も含みます）
   - リクエストを送信できない、`upstream_header_ms` 以内に応答のヘッダー部が来ない、ヘッダー部の途中で切断された
@@ -1239,7 +1240,7 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 #### 制御ソケット
 
 制御ソケットは、管理プロセスがプロキシとやり取りするための Unix ドメインソケットです。
-管理プロセスはこのソケットでプロキシに状態を問い合わせ、世代の切り替えと、managed 設定のバージョンを指定した設定のリロードを依頼します。
+管理プロセスはこのソケットでプロキシに状態とアップストリームのサーバーの状態を問い合わせ、世代の切り替えと、managed 設定のバージョンを指定した設定のリロードを依頼します。
 
 - ソケットの作り方は、次のとおりです。
   - ソケットのあるディレクトリは、シンボリックリンクでないディレクトリで、所有者がプロキシの OS ユーザーであり、グループとその他のユーザーに権限が無いことが必要です（ルールストアと同じ検証）。
@@ -1265,7 +1266,9 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 | `{"op":"status"}` | `{"generation", "mode", "engine", "phase", "switching", "reloading", "ready", "uptime_ms", "requests", "blocked", "policy_refused", "upstream_failures", "config", "managed", "resolve_timeout_ms", "config_reloads", "engines"}`。前から順に、次の値です。デフォルトのエンジンで稼働中の世代のフィンガープリント（64 桁の 16 進数）、その世代のモード（`block`、`detect`）、エンジン（`coraza` か `modsecurity`）、検査カーネルの段階（`starting`、`ready`、`stopping`、`stopped`、`failed`）、切り替えの途中かどうか、設定のリロード（SIGHUP か `reload` の依頼）の途中かどうか、`/readyz` が `ready` と応答する状態かどうか。続く 9 つはプロキシの数と値です（下）。最後の `engines` は、起動しているエンジンごとの状態です。エンジンの名前の順に `[{"engine", "generation", "mode", "phase"}, ..]` の形で並びます |
 | `{"op":"switch","engine"?:"<engine>","expect":"<fingerprint>"}` | `engine`（`coraza` か `modsecurity`。省略するとデフォルトのエンジン）について、ルールストアで選択中の世代が `expect` と同じときだけ、そのエンジンを SIGUSR1 と同じように切り替えます（稼働していないエンジンは起動します）。切り替えが終わってから、`{"result", "reason"?, "generation"}` で応答します。`generation` は、応答するときにそのエンジンで稼働中の世代です。稼働していなければ `null` です |
 | `{"op":"reload","managed":"<version>"}` | 設定ファイルと指定されたバージョンで、SIGHUP と同じように設定をリロードします。managed ストアの `current` は読み込みません。同じバージョンでもリロードします。リロードが終わってから応答します（下） |
-| ほかの行 | `{"result":"error","reason":..}`。`reason` は `line too long`、`malformed request`、`unknown op`、`bad expect`、`bad engine`、`bad managed` のどれかです |
+| `{"op":"upstreams","page":<n>}` | 稼働中の設定のアップストリームを、1 ページに 16 個ずつ返します（下） |
+| `{"op":"servers","group":"<name>","page":<n>}` | 1 つのアップストリームのサーバーを、1 ページに 8 台ずつ返します（下） |
+| ほかの行 | `{"result":"error","reason":..}`。`reason` は `line too long`、`malformed request`、`unknown op`、`bad expect`、`bad engine`、`bad managed`、`bad page`、`bad group`、`unknown group` のどれかです |
 
 `status` の数と値は、応答を作るときに読み取ります。
 `uptime_ms`、`config`、`managed`、`resolve_timeout_ms` のほかは、`/metrics` が出力する値と同じです（下の「メトリクス（`/metrics`）」）。
@@ -1302,7 +1305,7 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
   `store refused` は `refused` に、`driver did not take the order` と `not switched` は `failed` に数えます。
 - 切り替えの依頼は、`ready_wait_ms` に 5 秒を加えた時間まで応答を待ちます。
   それを過ぎると、`busy`（`switch under way`）で応答し、切り替えそのものは続きます。
-- 依頼が多すぎるときと停止の間を含め、状態の問い合わせに 2 秒以内に応答できないときは、`{"result":"error","reason":"no answer"}` を返します。
+- 状態の問い合わせと、`upstreams`・`servers` の依頼に 2 秒以内に応答できないときは（依頼が多すぎるときと停止の間を含みます）、`{"result":"error","reason":"no answer"}` を返します。
 - 切り替えの依頼に応答するたびに、ログに `control: switch expect <fingerprint>: <result> (<reason>), serving <fingerprint>` の行を 1 つ出します。`busy` の応答のときも出します。
   `busy` で応答した切り替えが後で終了すると、終了したときにもう 1 行出ます。
   この行には、エンジンの名前は出ません。
@@ -1326,6 +1329,59 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 - 依頼でリロードを始めるときは、ログに `reload: control reload <version>` の行を出し、応答ごとに `control: reload <version>: <result> (<reason>)` の行を 1 つ出します（`replaced` には `(<reason>)` がありません）。
   待つ時間が尽きて `busy` で応答した依頼では、リロードが終了したときに、もう 1 行出ます。
 - 管理プロセスがこの依頼で反映する手順は、下の「managed 設定」の「反映」を参照してください。
+
+`upstreams` と `servers` の依頼は、稼働中の設定のアップストリームのサーバーの状態を返します。
+どちらも読むだけで、何も変更せず、ログの行も出しません。
+
+- `page` は 0〜63 の整数です。
+  64 以上の整数は `bad page` です。
+  整数でない値（負の数、小数、文字）は数として読めないので、その行は `malformed request` です。
+- `group` はアップストリームの名前の形（英数字、`-`、`_` の 1〜64 文字）でなければ `bad group` です。
+  稼働中の設定に無いアップストリームは `unknown group` です。
+  管理画面のルート（`admin.route`）のためにプロキシが作るアップストリームは、設定のアップストリームではありません。
+  どちらの応答にも出ず、名前を指すこともできません。
+- 行には、その依頼のキーだけを書きます。ほかのキーがあれば `malformed request` です。
+- `upstreams` は、設定ファイルでは書いた順に、`managed` のある設定では名前のバイト順に並べます（バージョンは、オブジェクトの設定キーをバイト順に並べるため）。
+  `servers` は、名前を解決した後の順に並べます。
+  最後のページより後のページは、一覧が空で、アップストリームやサーバーの数とページの数は正しく返ります。
+- 応答は、改行を含めて 4096 バイトまでの 1 行です（依頼と同じ上限）。
+- どちらの依頼も、リスナーをバインドする前にも応答します（`status` と同じ）。
+- 応答は、プロキシが答えるときに稼働中の 1 つの設定から作ります。
+  ページは 1 つずつ別に読むので、2 つのページの間にリロードが入ると、アップストリームやサーバーが変わることがあります。
+  どの応答にも、どの設定から読んだかを示す値（下の `config`・`managed`・`replaced`・`uptime_ms`）が付きます。
+  別の設定から読んだページを、1 つの表にまとめないでください。
+
+`upstreams` の応答は `{"groups", "pages", "page", "config", "managed", "replaced", "uptime_ms", "upstreams": [{"name", "balance", "servers", "usable", "in_progress"}, ..]}` です。
+
+| 項目 | 内容 |
+|---|---|
+| `groups`、`pages`、`page` | アップストリームの数、ページの数、この応答のページ |
+| `config`、`managed` | 稼働中の設定ファイルの SHA-256 と、稼働中の managed 設定のバージョン。`status` と同じです（`managed` の無い設定では `managed` が `null`） |
+| `replaced` | プロキシが起動してから、設定を切り替えたリロードの数（`status` の `config_reloads` の `replaced`）。同じ内容のファイルを読み直しても `config` と `managed` は変わらないので、この数で区別します |
+| `uptime_ms` | プロキシが起動してからのミリ秒。前の応答より小さければ、プロキシを起動し直しています |
+| `name`、`balance` | アップストリームの名前と、その `balance`（`round_robin`、`least_conn`、`hash`） |
+| `servers` | サーバーの数 |
+| `usable` | 今選べるサーバーの数 |
+| `in_progress` | アップストリームのすべてのサーバーで処理中のリクエストの数の合計。合計は、この項目が持てる最大の数で止まります |
+
+`servers` の応答は `{"group", "balance", "servers", "pages", "page", "config", "managed", "replaced", "uptime_ms", "entries": [{"index", "address", "weight", "backup", "max_fails", "fail_timeout_ms", "usable", "excluded_ms", "fails", "in_progress"}, ..]}` です。
+`group`、`balance`、`servers`、`pages`、`page` は、アップストリームの名前、その `balance`、サーバーの数、ページの数、この応答のページです。
+`entries` より前のほかの項目は、`upstreams` の応答と同じです。
+
+| `entries` の項目 | 内容 |
+|---|---|
+| `index` | アップストリームの中でのサーバーの番号。名前を解決した後の並びで、0 から数えます（`/metrics` の `server` ラベルと同じ番号です）。名前を解決するたびにアドレスの数が違うと、その後ろのサーバーの番号が変わります |
+| `address` | 名前を解決した後のアドレスとポート。`ip:port` の形です（IPv6 は `[ip]:port`）。IPv4 を IPv6 の形で書いたアドレスは、IPv4 のアドレスで出ます |
+| `weight`、`backup`、`max_fails`、`fail_timeout_ms` | 設定の値 |
+| `usable` | 今そのサーバーを選べるかどうか。`false` になるのは、除外している間だけです。`backup` のサーバーは、選べるときでも、`backup` でないサーバーを選べる間は使いません |
+| `excluded_ms` | 失敗のために、そのサーバーを除外し続ける残りの時間（ミリ秒）。除外していなければ 0 です。`max_fails` が 0 のときと、アップストリームのサーバーが 1 つだけのときは、いつも 0 です（1 つだけのサーバーは、失敗を数えていても除外しません。「`forward`」） |
+| `fails` | そのサーバーが、最後の窓で数えた失敗の数。窓がまだ開いている間（数え始めてから `fail_timeout_ms` が過ぎていない）と、除外している間は、その数を出します。どちらでもなければ 0 です（次の失敗で新しい窓になるため）。たとえば `max_fails` が 3、`fail_timeout_ms` が 10000 のとき、0 秒、4 秒、8 秒の失敗で 18 秒まで除外し、`fails` は 18 秒まで 3 です。10 秒から 18 秒は窓が終わっていますが、除外している間は、除外の理由になった数を出します。18 秒を過ぎると 0 です。`max_fails` が 0 なら 0 です。アップストリームのサーバーが 1 つだけでも、失敗は数えます |
+| `in_progress` | そのサーバーで処理中のリクエストの数（「`forward`」の `balance` の `least_conn`） |
+
+- 1 台のサーバーの値は 1 つずつ読むので、同じ瞬間の値とは限りません。
+  サーバーを読んでいる間に来た失敗が、一部の値に入って、ほかには入らないことがあります。
+- この依頼を知らない前のビルドは、`page` か `group` のある行に `malformed request` と応答します（依頼の種類を見る前に拒否するためです）。
+  管理プロセスは、これを前のビルドのプロキシとして扱います（[管理リファレンス](admin-reference.ja.md) の「アップストリームの状態」）。
 
 ### 値どうしの関係
 
@@ -3148,7 +3204,7 @@ DB に接続したとき、ログ送信プロセスはテーブルを探し、�
 ### メトリクス（`/metrics`）
 
 メトリクスの値はプロキシのメモリの中にあり、再起動すると 0 から数えます。
-ラベルの値は決まった語か設定の名前だけで、リクエストから来る値はラベルにしません。
+ラベルの値は、決まった語、設定の名前、アップストリームの中でのサーバーの番号（10 進数）だけで、リクエストから来る値はラベルにしません。
 
 | 名前 | 型 | ラベル | 内容 |
 |---|---|---|---|
@@ -3173,6 +3229,9 @@ DB に接続したとき、ログ送信プロセスはテーブルを探し、�
 | `tukuyomi_certificate_reloads_total` | `counter` | `result`（`replaced`、`refused`） | SIGUSR2 による証明書の再読み込み |
 | `tukuyomi_config_reloads_total` | `counter` | `result`（`replaced`、`refused`） | SIGHUP と制御ソケットの `reload` による設定のリロード。リロードの途中に受けて無視した SIGHUP と、リロードを始めなかった `reload` の依頼（`busy`、`unmanaged`、`error` の応答）は数えません |
 | `tukuyomi_upstream_failures_total` | `counter` | `group` | アップストリームのサーバーの失敗。設定のリロードで、除外を続けるサーバーがあっても、0 から数え直します（「SIGHUP（設定のリロード）」） |
+| `tukuyomi_upstream_server_usable` | `gauge` | `group`、`server` | 今そのサーバーを選べれば 1、除外していれば 0。`server` は、アップストリームの中でのサーバーの番号です。名前を解決した後の並びで 0 から数えます（制御ソケットの `servers` の依頼の `index` と同じ）。設定のすべてのアップストリームの、すべてのサーバーに 1 つずつ |
+| `tukuyomi_upstream_server_excluded` | `gauge` | `group`、`server` | 失敗のためにそのサーバーを除外していれば 1、そうでなければ 0。サーバーが 1 つだけのアップストリームは除外しないので 0 で、`max_fails` が 0 のサーバーも 0 です |
+| `tukuyomi_upstream_server_requests_in_progress` | `gauge` | `group`、`server` | そのサーバーで処理中のリクエストの数（「`forward`」の `balance` の `least_conn`） |
 | `tukuyomi_records_dropped_total` | `counter` | | 捨てたログ（上の「ログを書けないとき」） |
 | `tukuyomi_record_write_errors_total` | `counter` | | 書き込みに失敗したログ |
 | `tukuyomi_record_file_errors_total` | `counter` | | ログファイルに書けなかったログと、失敗した同期（上の「ログファイル」） |
@@ -3181,6 +3240,10 @@ DB に接続したとき、ログ送信プロセスはテーブルを探し、�
 | `tukuyomi_records_admitting` | `gauge` | | `required` のルートのリクエストを今受け付けるなら 1、拒否するなら 0（上の「ログの残し方」の 3 つの条件）。`required` のルートが無くても出ます |
 | `tukuyomi_records_unshipped_bytes` | `gauge` | | ログ送信プロセスがまだ送っていない、ログファイルのバイト数。`records.ship` があるときだけ出ます。ログ送信プロセスの遅れが分からない間は、値がありません |
 | `tukuyomi_start_time_seconds` | `gauge` | | 起動した時刻（Unix 時間の秒） |
+
+- `tukuyomi_upstream_server_` で始まる 3 つのメトリクスは、設定のすべてのアップストリームの、すべてのサーバーに 1 行ずつあります。
+  64 のアップストリームに 64 台ずつサーバーがあれば、64 × 64 × 3 行です。
+  管理画面のルートのためにプロキシが作るアップストリームは出ません。
 
 ### systemd への通知
 

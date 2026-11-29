@@ -36,6 +36,14 @@ struct PassiveHealth {
     down_until: AtomicU64,
 }
 
+/// What a server counts of its failures at one moment, as the state of the group shows it (see `snapshot`).
+pub(super) struct Counted {
+    /// The milliseconds the server is left out for; 0: it is not.
+    pub(super) excluded_ms: u64,
+    /// The failures that it counts, while its window is open or it is left out; else 0.
+    pub(super) fails: u32,
+}
+
 impl Server {
     pub(super) fn new(cfg: &ServerConfig, pool: Pool, secure: Option<Secure>) -> Server {
         Server {
@@ -87,6 +95,17 @@ impl Server {
         self.weight
     }
 
+    /// The failures within `fail_timeout` that leave the server out, as the configuration gives it; 0: it counts none.
+    pub(super) fn max_fails(&self) -> u32 {
+        self.max_fails
+    }
+
+    /// The time in milliseconds of a window of failures and of the time a server is left out, as the configuration
+    /// gives it.
+    pub(super) fn fail_timeout_ms(&self) -> u64 {
+        self.fail_timeout_ms
+    }
+
     pub(in crate::forward) fn pool(&self) -> &Pool {
         &self.pool
     }
@@ -130,5 +149,31 @@ impl Server {
 
     pub(super) fn up(&self, now: u64) -> bool {
         self.max_fails == 0 || now >= self.passive.down_until.load(Ordering::Relaxed)
+    }
+
+    /// What the server counts of its failures at `now`, in milliseconds from the start that the times are counted
+    /// from. `alone`: it is the only server of its group, which is never left out. A server is left out where `up`
+    /// says it is not; it shows the failures that it counts while the window that they began is open (`fail` begins
+    /// a new one when the window is over) and while it is left out.
+    pub(super) fn counted(&self, now: u64, alone: bool) -> Counted {
+        if self.max_fails == 0 {
+            return Counted {
+                excluded_ms: 0,
+                fails: 0,
+            };
+        }
+        let fails = self.passive.fails.load(Ordering::Relaxed);
+        let window = self.passive.window.load(Ordering::Relaxed);
+        let down_until = self.passive.down_until.load(Ordering::Relaxed);
+        let excluded_ms = if alone {
+            0
+        } else {
+            down_until.saturating_sub(now)
+        };
+        let open = now.saturating_sub(window) < self.fail_timeout_ms;
+        Counted {
+            excluded_ms,
+            fails: if open || excluded_ms > 0 { fails } else { 0 },
+        }
     }
 }

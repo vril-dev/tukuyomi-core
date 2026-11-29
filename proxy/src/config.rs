@@ -103,7 +103,9 @@ pub use forward::{
     Address, AdminWay, Balance, ForwardConfig, ForwardSettings, GroupConfig, HashKey, RouteConfig,
     ServerConfig, Stream,
 };
-pub(crate) use forward::{At, Groups, MAX_SERVERS, RawRoute, RawTls, StoredTls, located, name_ok};
+pub(crate) use forward::{
+    At, Groups, MAX_NAME, MAX_SERVERS, RawRoute, RawTls, StoredTls, located, name_ok,
+};
 pub use kernel::KernelSettings;
 pub use listeners::{
     CertificateAcme, CertificateConfig, Http2Config, ListenerConfig, ListenerKind, MinVersion,
