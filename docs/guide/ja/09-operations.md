@@ -1,7 +1,7 @@
 # 第9章　運用
 
 本章では、動作中のプロキシを運用するときの操作を説明します。
-扱うのは、監視（`/readyz`、`/metrics`、systemd への通知）、シグナルによる設定のリロード、停止、バージョンの更新と前のバージョンへの切り戻しです。
+扱うのは、監視（`/readyz`、`/metrics`、systemd への通知）、シグナルによる設定のリロード、停止、バージョンの更新と前のバージョンへの切り戻し、アップストリームのサーバーを止めずに外す手順です。
 操作の結果はログの行とメトリクスで確認します。
 
 ## 9.1　監視
@@ -51,7 +51,7 @@
 - **検査プロセスとルールの世代**: `tukuyomi_inspector_up`（起動しているエンジンの検査カーネルがすべて準備できていれば 1、そうでなければ 0）、`tukuyomi_inspector_restarts_total`、エンジンごとの `tukuyomi_inspector_engine_up` と `tukuyomi_inspector_engine_restarts_total`、リクエストを受けている世代を示す `tukuyomi_rules_generation_info`
 - **操作の結果（`result` ラベル）**: `tukuyomi_rules_switches_total`（SIGUSR1 と制御ソケットによる世代の切り替え）、`tukuyomi_certificate_reloads_total`（SIGUSR2）、`tukuyomi_config_reloads_total`（SIGHUP と制御ソケットの `reload`）
 - **ログ**: `tukuyomi_records_dropped_total`、`tukuyomi_record_write_errors_total`、`tukuyomi_record_file_errors_total`、`tukuyomi_records_refused_total`、`tukuyomi_records_healthy`、`tukuyomi_records_admitting`、`tukuyomi_records_unshipped_bytes`（第7章）
-- **接続とアップストリーム**: `tukuyomi_connections_open`、`tukuyomi_tls_handshake_failures_total`、`tukuyomi_upstream_failures_total`（設定のリロードで 0 から数え直します）、`tukuyomi_upstream_server_usable`、`tukuyomi_upstream_server_excluded`、`tukuyomi_upstream_server_requests_in_progress`（アップストリームのサーバーごとの値で、ラベルは `group` と `server`）など
+- **接続とアップストリーム**: `tukuyomi_connections_open`、`tukuyomi_tls_handshake_failures_total`、`tukuyomi_upstream_failures_total`（設定のリロードで 0 から数え直します）、`tukuyomi_upstream_server_usable`、`tukuyomi_upstream_server_draining`、`tukuyomi_upstream_server_excluded`、`tukuyomi_upstream_server_requests_in_progress`（アップストリームのサーバーごとの値で、ラベルは `group` と `server`）など
 
 すべてのメトリクスの名前、型、ラベルは、付録A 運用リファレンスの「メトリクス（`/metrics`）」を参照してください。
 
@@ -153,6 +153,10 @@ SIGHUP を受けると、プロキシは起動のときと同じパスの設定�
   持ち越さないサーバーは 0 から数えます。
   前の設定にもあって、今は 0 から数えるサーバーがあるアップストリームごとに、`reload: upstream <name>: failure counts started anew, servers <number>` の行を出します。
   条件は、付録A 運用リファレンスの「SIGHUP（設定のリロード）」を参照してください。
+- サーバーの drain と重みの上書きは、前と同じサーバーなら、ほかの設定が違っても持ち越します。
+  前と同じサーバーとは、同じ名前のアップストリームにある、同じアドレスのサーバーです。
+  なくなったサーバーのものは捨て、そのアップストリームごとに `reload: upstream <name>: drain and weight overrides dropped, servers <number>` の行を出します。
+  プロキシを再起動すると消えます（9.5）。
 - サーバーごとの処理中のリクエストの数は、`least_conn` が使う数です。
   前と同じサーバーなら、ほかの設定が違っても持ち越します。
   前と同じサーバーとは、同じ名前のアップストリームにある、同じアドレスのサーバーです。
@@ -289,7 +293,31 @@ sudo tar -C / -xpf /var/backups/tukuyomi-core/before-update.tar
 ログのディレクトリは戻さないため、更新の後のログは残ります。
 ほかの注意点は、付録A 運用リファレンスの「前のバージョンへの切り戻し」を参照してください。
 
-## 9.5　運用上の注意
+## 9.5　アップストリームのサーバーを止めずに外す
+
+アップストリームのサーバーの作業（更新、再起動、保守）で、そのサーバーが処理中のリクエストを失敗させないためには、先にそのサーバーを drain します。
+drain 中のサーバーには、プロキシが新しいリクエストを送りません。処理中のリクエストと WebSocket のトンネルは、そのまま続きます。
+設定の編集もリロードも要りません。operator 以上が、アップストリームの状態の画面か管理 API で行います（付録B 管理リファレンスの「アップストリームの状態」と「アップストリームの状態の画面」）。
+
+1. アップストリームの状態の画面でアップストリームを開き、サーバーの「drain する」を押して、確認します。サーバーの「状態」が「drain 中」になります。
+   アップストリームに選べるほかのサーバーが無いときは、確認のダイアログが、そのアップストリームへのリクエストがすべて 502 になると表示します。
+   そのときは、先にほかのサーバーを使えるようにするか、キャンセルしてください。
+2. サーバーの「処理中のリクエスト」が 0 になるのを待ちます。
+   画面は自動では更新されないので、「再読み込み」を押してください。`/metrics` の `tukuyomi_upstream_server_requests_in_progress` でも、同じ数を確認できます。
+   リクエストは、レスポンスのボディかトンネルが終わるまで数えるので、長い WebSocket のトンネルがあるサーバーは、トンネルが閉じるまで 0 になりません。
+   プロキシはトンネルを切りません。待つか、そのままサーバーを止めるかを判断してください。
+3. サーバーの作業をします。
+4. 「戻す」を押します。サーバーの「状態」が「使用可能」になれば、またリクエストを受けます。
+   サーバーが止まっている間に失敗を数えていたときは、最大 `fail_timeout_ms` のあいだ「除外中」のままのことがあります。
+   すぐ使えるようにするには、「失敗の数を消す」を押してください。
+
+drain と重みの上書きは、プロキシのメモリの中にあります。
+
+- 設定のリロードでは、アップストリームに残っているサーバーについて持ち越します。サーバーを drain したまま、managed 設定のバージョンを反映することもできます。
+- プロキシを再起動すると消えます。drain していたサーバーは、プロキシが起動するとすぐ、またリクエストを受けます。作業が終わっていなければ、もう一度 drain してください。
+- サーバーを外さずに、リクエストの割合だけを減らしたいときは、同じ画面で重み（1〜100）を上書きします。「上書きを外す」を押すと、設定の重みに戻ります。上書きはプロキシを再起動すると消えるので、重みを残したいときは、設定に書いてください。
+
+## 9.6　運用上の注意
 
 最後に、日々の運用で気を付ける点をまとめます。
 
@@ -301,4 +329,5 @@ sudo tar -C / -xpf /var/backups/tukuyomi-core/before-update.tar
 - **証明書と鍵だけの再読み込み**: SIGHUP ではなく SIGUSR2 を送ってください。
   SIGHUP は設定ファイルの全体を読み込むため、書きかけの設定を読み込んでしまうことがあります。
 - **実行ファイルのビルド**: 管理プロセス、プロキシ、ログ送信プロセスは、同じビルドにそろえてください。
+- **サーバーを止めずに外す**: 先にそのサーバーを drain し、処理中のリクエストが 0 になってから作業を始めてください。drain と重みの上書きは、プロキシを再起動すると消えます。
 - **バックアップと切り戻し**: 更新の前にバックアップを取り、前のバージョンへはこのバックアップを戻して切り戻します。

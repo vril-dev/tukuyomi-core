@@ -19,7 +19,7 @@
 | 管理プロセス | `tukuyomi-proxy admin <config>` で起動します。ループバックのリスナーで待ち受け、TLS を使わずに管理画面と管理 API に応答します |
 | 管理画面 | 実行ファイルに組み込まれた画面（日本語と英語）です。管理プロセスが提供します |
 | 管理データの保存先 | 設定の `admin.store.dir` で指定するディレクトリです。ユーザー、API トークン、監査ログ、切り替えの履歴、設定の変更履歴を置きます |
-| 制御ソケット | 設定の `admin.control` で指定する、プロキシが作る Unix ドメインソケットです。管理プロセスはこのソケットを使ってプロキシの状態とアップストリームのサーバーの状態を問い合わせ、エンジンごとの世代の切り替えや、managed 設定のバージョンによる設定のリロードを依頼します（プロキシ側の動作は [運用リファレンス](operator-reference.ja.md) の「制御ソケット」） |
+| 制御ソケット | 設定の `admin.control` で指定する、プロキシが作る Unix ドメインソケットです。管理プロセスはこのソケットを使ってプロキシの状態とアップストリームのサーバーの状態を問い合わせ、エンジンごとの世代の切り替えや、managed 設定のバージョンによる設定のリロードを依頼し、アップストリームのサーバーの状態（drain、重みの上書き、失敗の数を消す操作）を変更します（プロキシ側の動作は [運用リファレンス](operator-reference.ja.md) の「制御ソケット」） |
 | ログファイル | 設定の `records.dir` で指定するディレクトリです。プロキシがログのコピーを置き、管理プロセスがそれを読み出します（[運用リファレンス](operator-reference.ja.md) の「ログファイル（`records`）」） |
 | managed ストア | 設定の `managed.dir` で指定するディレクトリです。`managed` のある設定だけにあります。managed 設定のバージョンと、バージョンが使う証明書などのファイルを置きます。バージョンの保存と削除は管理プロセスが行い、プロキシは読むだけです（[運用リファレンス](operator-reference.ja.md) の「managed ストアとバージョン」） |
 
@@ -326,6 +326,9 @@ TLS は使わず、HTTP/1.1 で応答します。
   - そうでなければ `failed` とします。
   - 途中で接続できなくなったときは、`unconfirmed` とします。
     待つ時間が終わったときに、まだリロード中か、まだ問い合わせに応答できない場合も、`unconfirmed` とします。
+- アップストリームのサーバーの変更（`drain`、`weight`、`clear`）は、プロキシが受け付ける余裕が無かったときだけ、250 ms 後に 1 回送り直します。このときプロキシは変更を読んでいないので、何も行われていません。
+  受け付けられた可能性のある変更は、送り直しません。
+  応答が無いときは、結果が分からないものとして扱い、API は 503 `the result is not known` を返します（下の「アップストリームの状態」）。
 
 結果の扱いは、下の「世代の操作」と「managed 設定の操作」を参照してください。
 反映の順序と、反映が途中で停止したときの扱いは、[運用リファレンス](operator-reference.ja.md) の「反映」を参照してください。
@@ -546,7 +549,7 @@ SecRule REQUEST_HEADERS:Host "@rx ^admin\.example\.com(?::[0-9]{1,5})?$" \
 | ロール | できること |
 |---|---|
 | `viewer` | 状態、アップストリームのサーバーの状態、世代の一覧と内容、切り替えの履歴、ログを読めます。managed 設定については、状態、バージョンの一覧、反映の処理、設定の変更履歴を読めます。自分のパスワード、二要素認証、API トークンを扱えます |
-| `operator` | viewer のすべてに加えて、監査ログを読めます。ルールのインポート、世代の選択、ロールバック、削除ができます。managed 設定については、バージョンの内容と証明書の情報、設定ファイルの値を読めるほか、検証、保存して反映、名前で反映、ロールバック、削除ができます |
+| `operator` | viewer のすべてに加えて、監査ログを読めます。ルールのインポート、世代の選択、ロールバック、削除ができます。アップストリームのサーバーについては、drain、重みの上書き、失敗の数を消す操作もできます。managed 設定については、バージョンの内容と証明書の情報、設定ファイルの値を読めるほか、検証、保存して反映、名前で反映、ロールバック、削除ができます |
 | `owner` | operator のすべてに加えて、ユーザーの作成、ロールと有効・無効の変更、ほかのユーザーのパスワードと二要素認証の初期化、全員の API トークンの閲覧と削除ができます |
 
 - 最初の owner は `admin bootstrap` で作成します。
@@ -791,11 +794,12 @@ API トークンは、プログラムから管理 API を使うためのトー�
 | `token_create`、`token_revoke` | API トークンの作成（`after` がロール）と削除 |
 | `user_create`、`role`、`disable`、`enable`、`user_password`、`user_mfa` | owner が行うユーザーの管理 |
 | `import`、`activate`、`rollback`、`remove` | 世代の操作（下の「世代の操作」） |
+| `upstream_drain`、`upstream_weight`、`upstream_clear` | アップストリームのサーバーの drain（と、その解除）、重みの上書き（と、その解除）、失敗の数を消す操作（下の「アップストリームの状態」） |
 | `managed-import` | `POST /api/managed/apply`（「保存して反映」の操作）で、バージョンを保存する前に書く行（下の「managed 設定の操作」の「保存して反映」） |
 | `managed-apply`、`managed-activate`、`managed-rollback` | managed 設定の「保存して反映」「名前で反映」「ロールバック」の操作（下の「managed 設定の操作」） |
 | `managed-remove` | managed 設定のバージョンの削除 |
 | `create`、`reset` | コマンド `admin bootstrap`、`admin reset` |
-| API ごとの `action` | 拒否した API の名前で、`denied` の行を書きます（下の注）。名前は、上の世代の操作と managed 設定の `action` のほかに、`status`、`upstreams`（`GET /api/upstreams`）、`upstream`（`GET /api/upstreams/<name>`）、`generations`、`generation`（世代 1 つの読み出し）、`history`、`records`、`audit`、`session`、`users`、`user_update`（`PUT /api/users/<name>`）、`tokens`、`managed`（`GET /api/managed`）、`managed-versions`、`managed-version`（バージョン 1 つの読み出し）、`managed-job`、`managed-history`、`managed-check`、`managed-certificates`、`config`（`GET /api/config`）です |
+| API ごとの `action` | 拒否した API の名前で、`denied` の行を書きます（下の注）。名前は、上の世代の操作、アップストリームのサーバーの操作、managed 設定の `action` のほかに、`status`、`upstreams`（`GET /api/upstreams`）、`upstream`（`GET /api/upstreams/<name>`）、`generations`、`generation`（世代 1 つの読み出し）、`history`、`records`、`audit`、`session`、`users`、`user_update`（`PUT /api/users/<name>`）、`tokens`、`managed`（`GET /api/managed`）、`managed-versions`、`managed-version`（バージョン 1 つの読み出し）、`managed-job`、`managed-history`、`managed-check`、`managed-certificates`、`config`（`GET /api/config`）です |
 
 - API ごとの検証で拒否したリクエストは、ユーザーが分かっていれば `denied` の行を書きます。
   `reason` は、`origin`、`csrf`、`token`（API トークンが使えない API）、`role`、`state`、`second factor pending`、`password change`、`second factor setup` です。
@@ -809,6 +813,15 @@ API トークンは、プログラムから管理 API を使うためのトー�
   - `failed` の `reason` は、`expect`、`store`、`refused`、`failed`、`unconfirmed`、`history`（履歴の行を書き込めなかった）です。インポートでは `store` と `trial` です。
   - 変更の前に拒否したときは `denied` で、`reason` は `expect`、`engine`、`version`（エンジンごとの状態を返さないプロキシ）、`busy`、`unreachable` です。
   - 削除の `reason` は、選択中の世代のときは `chosen`、ロールバック先のときは `rollback target` です。
+- アップストリームのサーバーの行では、`target` に `<アップストリーム>/<番号> <アドレス>` を書きます。
+  アップストリームの名前と、ページが示したサーバーの番号とアドレスです。
+  頼まれた値は `after` に書きます。
+  `upstream_drain` は `on` か `off`、`upstream_weight` は重み（1〜100）か `none` で、`upstream_clear` には `after` がありません。
+  変更の前の値は書きません。
+  `ok` の行は、プロキシに依頼する前に書くので、成功を示す行ではありません。
+  変更が行われなかったときは、後に `failed` の行がもう 1 つ続きます。
+  `reason` は、`configuration changed` か `server changed`（ページが古くなっていた。409）、`version`（プロキシがこの操作を知らない。409）、`unknown group`（プロキシにそのアップストリームが無い。404）、`busy`（プロキシが 2 回とも受け付けられなかった。503。何も変更していません）、`unconfirmed`（結果が分からない。503。変更が効いていることもあります）です。
+  変更が行われたときは、`failed` の行はありません。
 - managed 設定の行では、`target` に対象のバージョンの名前を書きます。
   `managed-apply`、`managed-activate`、`managed-rollback` の `ok` の行は、反映の処理がプロキシに依頼する前に書きます。
   `before` には変更前のバージョン、`after` には変更後のバージョンを書きます。
@@ -1478,6 +1491,7 @@ managed 設定を使うかどうか、managed ストアとバージョンの形�
 読むだけで何も変更しないので、監査ログには、入口で拒否したとき以外は行を書きません。
 managed 設定を使っていなくても使えます。
 サーバーのアドレスは、リクエストのログと同じく、viewer 以上と API トークンが読めます（[運用リファレンス](operator-reference.ja.md) の「リクエストのログ（`request`）」）。
+operator 以上は、ほかに 3 つの API で、サーバーの状態を変更できます（下の「drain、重みの上書き、失敗の数」）。
 
 - `GET /api/upstreams?page=<n>`: 稼働中の設定のアップストリームを、1 ページ 16 件ずつ返します。
   順は、設定ファイルでは書いた順で、`managed` のある設定では名前のバイト順です（バージョンは、オブジェクトの設定キーをバイト順に並べるため）。
@@ -1525,7 +1539,7 @@ managed 設定を使っていなくても使えます。
 | `name` | アップストリームの名前 |
 | `balance` | `round_robin`、`least_conn`、`hash`。各方式がサーバーを選ぶ方法は、[運用リファレンス](operator-reference.ja.md) の「`forward`」の `upstreams` を参照してください |
 | `servers` | サーバーの数 |
-| `usable` | 今選べるサーバーの数 |
+| `usable` | 今選べるサーバーの数。drain 中のサーバーと除外中のサーバーは数えません |
 | `in_progress` | アップストリームのすべてのサーバーの、処理中のリクエストの合計。足し算は、保持できる最大の数で止まります |
 
 `GET /api/upstreams/<name>` は `{"group", "balance", "servers", "pages", "page", "config", "managed", "replaced", "uptime_ms", "entries"}` を返します。
@@ -1536,17 +1550,81 @@ managed 設定を使っていなくても使えます。
 |---|---|
 | `index` | アップストリームの中でのサーバーの番号。名前を解決した後の順に 0 から数え、`/metrics` の `server` ラベルと同じ番号です。サーバーの名前を解決するたびに違う数のアドレスになると、そのサーバーより後ろの番号がずれます |
 | `address` | アドレスとポート。`10.0.0.1:8080` や `[::1]:8080` の形の文字列です。IPv4-mapped IPv6 アドレス（`::ffff:192.0.2.1` など）は、IPv4 の形で書きます |
-| `weight`、`backup`、`max_fails`、`fail_timeout_ms` | 設定の値 |
-| `usable` | 今そのサーバーを選べるか。`backup` のサーバーは、選べても、バックアップでないサーバーが使用可能な間は使われません |
-| `excluded_ms` | 失敗のために、サーバーが選ばれなくなっている残りの時間（ミリ秒）。除外していなければ 0 で、`max_fails` が 0 のときは常に 0 です。アップストリームの中の 1 台だけのサーバーは除外しないので、失敗が `max_fails` に届いていても 0 です |
+| `weight`、`backup`、`max_fails`、`fail_timeout_ms` | 設定の値。`weight` は、上書きがあっても、設定の重みです |
+| `weight_override` | `weight` の代わりに使う重み。1〜100 の整数で、上書きが無いときは `null` です |
+| `drain` | サーバーが drain 中のときは `true`、そうでなければ `false` です |
+| `usable` | 今そのサーバーを選べるか。drain 中のときと、失敗のために除外しているときは `false` です。`backup` のサーバーは、選べても、バックアップでないサーバーが使用可能な間は使われません |
+| `excluded_ms` | 失敗のために、サーバーが選ばれなくなっている残りの時間（ミリ秒）。drain しても変わりません。除外していなければ 0 で、`max_fails` が 0 のときは常に 0 です。アップストリームの中の 1 台だけのサーバーは除外しないので、失敗が `max_fails` に届いていても 0 です |
 | `fails` | 最後の窓の失敗の数。窓がまだ開いている（数え始めから `fail_timeout_ms` が過ぎていない）か、そのサーバーを今除外しているときは、その数です。どちらでもなければ 0 です（次の失敗で新しい窓になるため）。例: `max_fails` が 3、`fail_timeout_ms` が 10000 のとき、0 秒、4 秒、8 秒に失敗すると、18 秒までサーバーを除外し、8〜18 秒のあいだ `fails` は 3 です。除外中のサーバーの失敗が 0 と見えることはありません。`max_fails` が 0 のときは 0 です。1 台だけのサーバーの失敗も数えます |
 | `in_progress` | 処理中のリクエストの数。レスポンスのボディかトンネルが終わるまで数えます |
 
-- この文書と画面で「除外」と言うときは、そのサーバーが選ばれなくなっていることだけを指します。
+- この文書と画面で「除外」と言うときは、失敗のために、そのサーバーが選ばれなくなっていることを指します。
+  drain 中のサーバーは「drain 中」と言い、除外とは言いません。drain 中のサーバーを、失敗のためにも除外しているときは、両方です。
 - 数は 1 つずつ読むので、1 台の値が、同じ瞬間の値とは限りません。
 - 後のバージョンで、項目が増えることがあります。この応答を読むプログラムは、知らない項目を無視してください。
-- `/metrics` にも、サーバーごとに、使用可能か、除外中か、処理中のリクエストの数があります（`tukuyomi_upstream_server_usable`、`tukuyomi_upstream_server_excluded`、`tukuyomi_upstream_server_requests_in_progress`。[運用リファレンス](operator-reference.ja.md) の「メトリクス（`/metrics`）」）。
+- `/metrics` にも、サーバーごとに、使用可能か、drain 中か、除外中か、処理中のリクエストの数があります（`tukuyomi_upstream_server_usable`、`tukuyomi_upstream_server_draining`、`tukuyomi_upstream_server_excluded`、`tukuyomi_upstream_server_requests_in_progress`。[運用リファレンス](operator-reference.ja.md) の「メトリクス（`/metrics`）」）。
   管理プロセスは、制御ソケットの `upstreams` と `servers` の依頼で状態を読みます（同じ文書の「制御ソケット」）。
+
+### drain、重みの上書き、失敗の数
+
+operator 以上は、設定をリロードせずに、稼働中の設定にある 1 台のサーバーの状態を変更できます。
+サーバーを drain する（プロキシが新しいリクエストを送らなくなります）、重みを上書きする、失敗の数を消す、の 3 つです。
+API は `POST /api/upstreams/<name>/drain`、`POST /api/upstreams/<name>/weight`、`POST /api/upstreams/<name>/clear` です（operator 以上、API トークン可。セッションでは、ほかの変更と同じく CSRF トークンも必要です）。
+managed 設定を使っていなくても使えます。
+管理プロセスがプロキシへ送る依頼と、プロキシ側の動きは、[運用リファレンス](operator-reference.ja.md) の「制御ソケット」を参照してください。
+
+| API | ボディ | 変更 |
+|---|---|---|
+| `POST /api/upstreams/<name>/drain` | `{"index", "address", "replaced", "drain"}` | `drain` が `true` ならサーバーを drain し、`false` なら drain を戻します |
+| `POST /api/upstreams/<name>/weight` | `{"index", "address", "replaced", "weight"}` | `weight` は、サーバーの重みを上書きする 1〜100 の整数か、上書きを外す `null` です。`weight` のキーは必ず書いてください。キーが無いボディは 400 で、`null` とは読みません |
+| `POST /api/upstreams/<name>/clear` | `{"index", "address", "replaced"}` | サーバーの失敗の数と、除外を消します |
+
+- キーはすべて必要です。表に無いキーがあると 400 になります。
+  `index` は 0〜63 の整数、`address` はサーバーのアドレスとポートの文字列（`10.0.0.1:8080` など）、`replaced` は整数です。
+  3 つとも、サーバーを表示しているページから取ります。`index` と `address` は項目の値、`replaced` はそのページの `replaced` です。
+  `<name>` がアップストリームの名前の形でないときは、プロキシに問い合わせずに 404 になります。
+- プロキシは、今持っているものがページの示したものと同じときだけ、変更を行います。
+  プロキシ自身の `replaced` が同じで、`index` の番号のサーバーが `address` のアドレスを持っているときです。
+  違うときは何も変更せずに、409 `configuration changed`（ページを読んだ後に、プロキシが設定を切り替えた）か、409 `server changed`（その番号のサーバーが無いか、アドレスが違う）を返します。
+  ページを再読み込みして、もう一度試してください。
+  プロキシを再起動すると `replaced` は 0 に戻りますが、変更が効くのは、同じ番号で同じアドレスのサーバーだけです。
+- 稼働中の設定に無いアップストリームは 404 になります。
+  この依頼を知らない以前のバージョンのプロキシは、409 `the proxy does not know this operation` を返します。何も変更していません。
+- 管理プロセスは、ボディと名前を確認し、監査ログの行を書き（書けないときは、何も変更せずに 503 `unavailable`）、プロキシに変更を送ります。
+  プロキシが受け付ける余裕が無いときは、250 ms 後にもう 1 回送ります。
+  それでも受け付けられないときは 503 `the proxy is busy` で、何も変更していません。
+  受け付けられた可能性のある変更は、送り直しません。
+  プロキシに接続できない、時間内に応答が無い、`busy` と応答した、応答が無い、のどれかのときは 503 `the result is not known` で、結果は分かりません。変更が効いていることもあります。
+- 値は絶対の値です（`true` か `false`、重みか `null`）。
+  503 のあとは、ページを再読み込みして、効いていなければ同じ変更をもう一度送ってください。2 回送っても、同じ状態になります。
+- 成功すると、200 `{"result": "done", "replaced": <n>}` を返します。`replaced` は、今のプロキシの数です。
+
+それぞれの変更でできることは、次のとおりです。
+
+- **drain**: drain 中のサーバーには、プロキシが新しいリクエストを送りません。`usable` は `false` になります。
+  処理中のリクエストと WebSocket のトンネルは続き、リクエストを切ることはありません。
+  サーバーへの待機中の接続は使わず、それぞれのタイムアウトで閉じます。
+  drain 中の `backup` のサーバーも使いません。
+  サーバーが 1 台だけのアップストリームも drain できます。
+  ほかに選べるサーバーが無いときは、アップストリームへのリクエストはすべて 502 になります。
+- **重みの上書き**: 上書きした重みは、設定の重みの代わりに、どの方式（`round_robin`、`least_conn`、`hash`）でも使います。
+  上書きを付ける、変える、外すと、そのアップストリームの重み付きの順番は、最初からやり直します。
+  `hash` では、重みを変えると、一部のキーがほかのサーバーに移ります（[運用リファレンス](operator-reference.ja.md) の「`forward`」の `upstreams` を参照してください）。
+- **失敗の数**: 消すと、失敗のために除外されていたサーバーが、すぐ選ばれるようになります。
+  drain と重みの上書きは変わりません。
+  `max_fails` が 0 のサーバーには消すものがありませんが、応答は `done` です。
+
+状態が続く間は、次のとおりです。
+
+- drain と重みの上書きは、プロキシのメモリの中にあります。
+  設定のリロード（managed 設定のバージョンの反映とロールバックを含む）では、同じ名前のアップストリームに残っている、同じアドレスのサーバーについて持ち越します。
+  なくなったサーバーのものは捨て、アップストリームごとに `reload: upstream <name>: drain and weight overrides dropped, servers <number>` の行を出します。
+  ロールバックなどでサーバーが戻っても、drain や上書きは戻りません。
+- drain と重みの上書きは、プロキシを再起動すると消えます。重みを残したいときは、設定に書いてください。
+- `managed` の無い設定では、管理画面へのリクエストは、`forward.upstreams` のアップストリームを通ります（上の「外部からの利用」）。
+  そのアップストリームで、選べる最後のサーバーを drain すると、管理画面のホストへのリクエストが 502 になり、画面からは戻せません。
+  戻すには、プロキシを再起動する（drain が消えます）、管理プロセスへ直接リクエストを送る（`admin.listen`）、制御ソケットに `drain` の依頼を送る（[運用リファレンス](operator-reference.ja.md) の「制御ソケット」）のどれかを行います。
+  `managed` のある設定では、`admin.route` の先のアップストリームは一覧に出ず、drain できません。
 
 ## ログの読み出し
 
@@ -1660,7 +1738,7 @@ managed 設定を使っていなくても使えます。
 | WAF | 切り替え履歴 | viewer 以上 | 切り替えの履歴と、エンジンごとのロールバック先を表示します。履歴は新しい順に 200 件までで、画面にもそう書かれています。列「エンジン」は、`engine` の無い古い行では「—」です。operator 以上は、ロールバック先があるエンジンごとに、「前の世代にロールバックする」ができます |
 | ログ | アクセスログ | viewer 以上 | 条件を指定して、ログを検索します。条件「エンジン」（指定しない、Coraza、ModSecurity）で、検査したエンジンを絞り込めます。リクエストから来た文字は、`%XX` の形のまま表示します。リクエスト ID を持つログは、行の内容（メソッドとホストとパスなど）を押すと、詳細が開きます。リクエスト ID は、内容の `title` 属性と、詳細の「すべての欄」と「JSON」に出ます。リクエスト ID を持たないログ（接続や、プロキシの文の行など）は、行の「詳細」で開きます。詳細では、まず要点（結果の `class`・`status`・`reason`、ルール、`score`、時刻、クライアント、メソッドとホストとパス、世代、エンジン）を表示し、その下に、折りたたんだ「すべての欄」と「JSON」を置きます。「すべての欄」で「URL デコードした文字も表示する」を選択すると、デコードした文字も表示します |
 | ログ | 監査ログ | operator 以上 | 最新の 200 件を新しい順に表示します（画面にもそう書かれています）。リクエスト ID が、プロキシと管理プロセスが付与する形式のときは、その ID からアクセスログを開けます |
-| プロキシ | アップストリームの状態 | viewer 以上 | 稼働中の設定のアップストリームごとに、負荷分散方式、サーバーの数と使用可能なサーバーの数、処理中のリクエストを表示します。1 つのアップストリームを開くと、サーバーごとの状態（使用可能か除外中か）、失敗回数と最大失敗回数、処理中のリクエストを表示します（上の「アップストリームの状態」と、下の「アップストリームの状態の画面」） |
+| プロキシ | アップストリームの状態 | viewer 以上 | 稼働中の設定のアップストリームごとに、負荷分散方式、サーバーの数と使用可能なサーバーの数、処理中のリクエストを表示します。1 つのアップストリームを開くと、サーバーごとの重みと上書き、状態（使用可能か、drain 中か、除外中か）、失敗回数と最大失敗回数、処理中のリクエストを表示します。operator 以上は、サーバーの drain、重みの上書き、失敗の数を消す操作もできます（上の「アップストリームの状態」と、下の「アップストリームの状態の画面」） |
 | プロキシ | サイト | operator 以上 | managed 設定の下書きで、サイトの一覧を表示し、編集します（名前、ホスト、証明書）。証明書は、証明書チェーンと秘密鍵のファイルか ACME です。一覧と編集の枠には、managed ストアにある証明書の有効期限、状態、証明書に含まれるホスト名を表示します（上の「証明書の情報」） |
 | プロキシ | アップストリーム | operator 以上 | 下書きで、デフォルトのアップストリームを編集し、アップストリームの一覧を表示して編集します（エンジン、負荷分散方式、サーバー、TLS と CA のファイル。下の「アップストリームの画面」を参照してください）。エンジンは、「デフォルトのエンジン（Coraza）」（かっこの中は、デフォルトのエンジンの名前）、「Coraza」、「ModSecurity」から選びます。選択肢の説明は、[運用リファレンス](operator-reference.ja.md) の「ModSecurity の世代」を案内しています。一覧の列「エンジン」には、検査するエンジンを表示します。デフォルトのエンジンに従うアップストリームには、「（デフォルトのエンジン）」を添えます。保存の前に、選んだエンジンに選択中の世代が無いとき、プロキシで稼働していないとき、起動中のとき、ModSecurity の検査プロセスが設定ファイルの `kernel.engines` に無いときは、その旨の注意を表示します |
 | プロキシ | ルート | operator 以上 | 下書きで、ルートの一覧を表示し、編集します（ホスト、パスか正規表現、優先度、アップストリーム。下の「ルートの画面」を参照してください）。アクセス制御、ストリーミング応答、書き換えは、折りたたんだ部分にあります。読み込むのは 1024 本までです |
@@ -1883,14 +1961,41 @@ managed 設定の画面:
 
 - 一覧には、アップストリームごとに、名前、負荷分散方式、サーバー数、使用可能なサーバー数、処理中のリクエストを表示します。
   名前は、そのアップストリームのサーバーを開くリンクです（`#/upstream-state/<name>`）。
-- アップストリームのサーバーは、「番号」（API の `index`。0 から数え、`/metrics` の `server` ラベルと同じ番号）、「アドレス」、「重み」、「状態」、「失敗回数 / 最大失敗回数」、「処理中のリクエスト」の表で表示します。
+- アップストリームのサーバーは、「番号」（API の `index`。0 から数え、`/metrics` の `server` ラベルと同じ番号）、「アドレス」、「重み」、「状態」、「失敗回数 / 最大失敗回数」、「処理中のリクエスト」の表で表示します（operator 以上には、「操作」の列も表示します）。
   `backup` のサーバーには、アドレスの後ろにラベル「バックアップ」を付けます。
   ページに 1 台でもあるときは、バックアップのサーバーは、バックアップでないサーバーが 1 台でも使用可能な間は使われない、という文を添えます。
-- 「状態」は「使用可能」か「除外中」です。
+- 「状態」は「使用可能」、「drain 中」、「除外中」のどれかです。
+  drain 中のサーバーには「drain 中」を先に表示し、失敗のためにも除外しているときは、その後ろに「除外中」を表示します。
   除外中のサーバーには、`excluded_ms` を切り上げた残りの秒数も表示します（「除外中（残り 12 秒）」）。
+- 「重み」には設定の重みを表示します。上書きがあるサーバーには、`2（上書き 5）` の形で両方を表示します。
 - 「失敗回数 / 最大失敗回数」には、`fails` と `max_fails` を `2 / 3` の形で表示します。
   `max_fails` が 0 のときは「数えない」と表示します。
   アップストリームの中の 1 台だけのサーバーで、失敗が `max_fails` に届いているときは、「1 台だけなので、除外しません。」を添え、状態は「使用可能」のままです。
+- 「操作」の列は operator 以上だけに表示し、viewer には表示しません。
+  サーバーごとに、「drain する」（drain 中のサーバーは「戻す」）、「失敗の数を消す」（失敗の数が 0 で、除外中でもないサーバーでは押せません）、重みの欄と「上書きする」を表示します。
+  上書きがあるサーバーには、「上書きを外す」も表示します。
+  重みの欄には、1〜100 の整数を入力します。
+  それ以外の値は、画面で「重みは 1〜100 の整数で入力してください。」と表示して拒否し、何も送りません。
+  欄で Enter を押すのは、「上書きする」を押すのと同じです。
+- 「drain する」と「上書きする」は、先に確認のダイアログを表示します。
+  「drain する」のダイアログには、プロキシがそのサーバーに新しいリクエストを送らなくなること、処理中のリクエストと開いているトンネルは続くことを表示します。
+  そのサーバーのほかに、アップストリームに選べるサーバーが無いときは、drain を戻すか、ほかのサーバーが選べるようになるまで、アップストリームへのリクエストがすべて 502 になることも表示し、ボタンを赤にします。
+  drain するサーバー自身が今、失敗のために除外されているときも同じです。除外は時間がたてば終わりますが、drain は終わらないためです。
+  画面が見られるのは、アップストリームの 1 ページ分だけです。
+  ページにはほかに選べるサーバーが無くても、ほかのページにサーバーがあるときは、同じように確認し、ほかのページは確認していないことを表示します。
+  「上書きする」のダイアログには、今の重みと新しい重み、「上書きを外す」で設定の重みに戻ること、`hash` でサーバーを選ぶアップストリームでは、一部のキーがほかのサーバーに移ることを表示します。
+  どちらのダイアログにも、同じサーバーが残る設定のリロードでは drain と重みの上書きは消えず、設定から外したサーバーの分は消えること、プロキシを再起動するとすべて消えることを表示します。
+  同じ文は、operator 以上には表の下に、viewer には、ページに drain 中のサーバーか上書きのあるサーバーがあるときに、表の下に表示します。
+  「戻す」、「上書きを外す」、「失敗の数を消す」は、確認せずに送ります。
+- 変更では、ページが示したサーバー（`index` と `address`）と、ページの `replaced` を送ります。
+  変更を送っている間と、表を再読み込みしている間は、ボタンを押せません。
+  終わり方にかかわらず、画面は同じページを再読み込みし（ほかのものは読みません）、結果を表の上に表示します。
+  成功したときは、サーバーを drain した、drain を戻した、重みを上書きした、上書きを外した、失敗の数を消した、のどれかを表示します。
+  409 のときと、503 `unavailable`・`the proxy is busy`（何も行われていない）のときは、「変更していません」と、応答の文と、「表を再読み込みしました。確認してから、もう一度操作してください。」を表示します。
+  404 のときは、「このアップストリームは、稼働中の設定にありません。」を表示します。
+  応答が無いときと、ほかの 503（`the result is not known`）のときは、「結果不明」と、「プロキシから結果が返らなかったため、変更が効いたかどうかは分かりません。」と、「表を再読み込みしました。表で結果を確認し、反映されていなければ、もう一度操作してください。」を表示します。
+  ほかの失敗では、応答の文を表示します。
+  結果は、「再読み込み」を押すか、ページかアップストリームを変えるまで、表示したままです。
 - ページごとに、読んだ時刻（「取得:」）と、「稼働中の設定」の枠を表示します。
   枠には、設定ファイルの SHA-256 と稼働中のバージョンの短い形（先頭 12 桁。全体は title と「コピー」で取れます）と、「設定を切り替えたリロードの数」（`replaced`）を表示します。
   ページどうしはつなげず、読み直したページは、表と枠をいっしょに置き換えます。
@@ -1928,6 +2033,9 @@ managed 設定の画面:
 | GET | `/api/status` | viewer | ○ | 通常 | プロキシと世代の状態 |
 | GET | `/api/upstreams` | viewer | ○ | 通常 | アップストリームの状態。1 ページ 16 件（上の「アップストリームの状態」） |
 | GET | `/api/upstreams/<name>` | viewer | ○ | 通常 | アップストリームのサーバーの状態。1 ページ 8 台 |
+| POST | `/api/upstreams/<name>/drain` | operator | ○ | 通常 | サーバーの drain と、その解除。`{"index", "address", "replaced", "drain"}`（上の「アップストリームの状態」） |
+| POST | `/api/upstreams/<name>/weight` | operator | ○ | 通常 | サーバーの重みの上書きと、その解除。`{"index", "address", "replaced", "weight"}` |
+| POST | `/api/upstreams/<name>/clear` | operator | ○ | 通常 | サーバーの失敗の数を消す。`{"index", "address", "replaced"}` |
 | GET | `/api/generations` | viewer | ○ | 通常 | 世代の一覧 |
 | GET | `/api/generations/<fingerprint>` | viewer | ○ | 通常 | 世代の詳細 |
 | POST | `/api/generations` | operator | ○ | 通常 | インポート |
@@ -1970,6 +2078,7 @@ managed 設定の画面:
     `POST /api/users` と `PUT /api/users/<name>` は、そのユーザーを返します
   - `GET /api/account/tokens`、`GET /api/tokens`: `{"tokens": [..]}`（新しい順。秘密は含みません）
   - `GET /api/upstreams`、`GET /api/upstreams/<name>`: 200 `{"reachable", "older", "proxy"}`（上の「アップストリームの状態」）
+  - `POST /api/upstreams/<name>/drain`、`POST /api/upstreams/<name>/weight`、`POST /api/upstreams/<name>/clear`: 200 `{"result", "replaced"}`（上の「アップストリームの状態」）
   - `POST /api/managed/check`: 200 `{"version", "detect"}`。
     `POST /api/managed/apply`: 202 `{"version", "placed", "job"}`。
     `POST /api/managed/activate`、`POST /api/managed/rollback`: 202 `{"version", "job"}`。
@@ -2018,14 +2127,14 @@ managed 設定の画面:
 | 404 | 表に無いパス、存在しない世代・managed 設定のバージョン・ユーザー・API トークン、稼働中の設定に無いアップストリームと、アップストリームの名前の形でない名前、`records` が無い設定 | `not found`、`no such generation`、`records are not configured` |
 | 405 | パスにそのメソッドが無いとき。`Allow` を付けます（`GET` があれば `HEAD` も含めます） | `method not allowed` |
 | 408 | ボディが 30 秒以内に届かない | `request timeout` |
-| 409 | 別の変更と重なった、状態に合わない、数の上限、世代のエンジンが使えない、エンジンごとの状態を返さないプロキシ、アップストリームのエンジンに選択中の世代が無い、managed 設定が無い、設定ファイルが受け付けられない | `conflict`、`the name is taken`、`the store has too many users`、`the user has too many tokens`、`the last enabled owner stays`、`the user was changed since it was read`、世代の操作の文（`the chosen generation is not the one that was expected`、`the proxy does not report its engines` など）、`the configuration has no managed object`、`a change of the managed configuration is under way`、managed 設定の操作の文（`no generation is chosen for the engine of an upstream` など） |
+| 409 | 別の変更と重なった、状態に合わない、数の上限、世代のエンジンが使えない、エンジンごとの状態を返さないプロキシ、アップストリームのエンジンに選択中の世代が無い、サーバーを変更するときの、ページが古くなっている、その変更を知らないプロキシ、managed 設定が無い、設定ファイルが受け付けられない | `conflict`、`the name is taken`、`the store has too many users`、`the user has too many tokens`、`the last enabled owner stays`、`the user was changed since it was read`、世代の操作の文（`the chosen generation is not the one that was expected`、`the proxy does not report its engines` など）、`the configuration has no managed object`、`a change of the managed configuration is under way`、managed 設定の操作の文（`no generation is chosen for the engine of an upstream` など）、`configuration changed`、`server changed`、`the proxy does not know this operation` |
 | 413 | ボディが上限を超える | `payload too large` |
 | 415 | ボディを読み込む API に、`application/json` でない `Content-Type` | `unsupported media type` |
 | 422 | インポートの事前検証の失敗 | `the trial failed` |
 | 429 | クライアントの回数の超過 | `too many tries` |
 | 500 | 管理プロセスの中の不整合、ルールストアか managed ストアを読めない、選択中の世代の記録が壊れている・食い違っている | `internal error`、ルールストアと managed ストアの文（`the current generation record is broken` と `the current generation records of the engine disagree` を含む） |
 | 502 | プロキシが切り替えなかった | `the proxy did not switch` |
-| 503 | 保存先や監査ログの行を読み書きできない、時間切れ、プロキシに接続できない、managed 設定の検証が重なった | `unavailable`、`the proxy cannot be reached`、`the proxy is busy`、`the proxy did not say how the switch ended`、`a check of a managed version is under way` |
+| 503 | 保存先や監査ログの行を読み書きできない、時間切れ、プロキシに接続できない、サーバーを変更した結果が分からない、managed 設定の検証が重なった | `unavailable`、`the proxy cannot be reached`、`the proxy is busy`、`the proxy did not say how the switch ended`、`the result is not known`、`a check of a managed version is under way` |
 
 `the current generation record is broken` または `the current generation records of the engine disagree` の 500 は、管理 API では直せません。
 `GET /api/generations` と `GET /api/status` も 500 になるため、管理画面では世代の一覧の表示も切り替えもできません。

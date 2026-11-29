@@ -133,6 +133,13 @@ impl Turn {
         }
     }
 
+    /// Sets the number of every server to 0, as it is when the group is made: the weights have changed, and the
+    /// numbers that were built up with the old ones would lead the choice astray for a while.
+    pub(super) fn reset(&self) {
+        let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
+        current.fill(0);
+    }
+
     /// Whether the server at `index` is a `backup` server.
     pub(super) fn is_backup(&self, index: usize) -> bool {
         self.backup.get(index).copied().unwrap_or(false)

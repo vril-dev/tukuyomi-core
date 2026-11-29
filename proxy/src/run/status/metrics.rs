@@ -3,7 +3,7 @@
 //! A family is written once: its `# HELP` line, its `# TYPE` line and then all its samples, one after another. The
 //! label values come from fixed lists or are the names of the upstream groups of the configuration and the places of
 //! their servers in them (decimal digits), never a value of a request, and they are written with `\`, `"` and the line
-//! feed escaped. The three families of the servers have a sample for each server of each group of the configuration (at
+//! feed escaped. The four families of the servers have a sample for each server of each group of the configuration (at
 //! most 64 groups of 64 servers), read through the state of the groups (`forward::group`). The counters are those of
 //! `Counters`; the numbers that fall as well as rise are given by the caller, who reads them from `Counters`, the
 //! permits, the rate limit and the configuration when the page is asked for. Every counter starts at 0 when the process
@@ -96,19 +96,24 @@ impl Page {
         self.sample(name, &[], value);
     }
 
-    /// The three families of the servers: a sample for each server of each group, under the labels `group` (the name)
+    /// The four families of the servers: a sample for each server of each group, under the labels `group` (the name)
     /// and `server` (its place in the group, from 0).
     fn servers(&mut self, groups: &[GroupState<'_>]) {
-        let families: [Gauge; 3] = [
+        let families: [Gauge; 4] = [
             (
                 "tukuyomi_upstream_server_usable",
-                "1 if the server can be chosen now, otherwise 0.",
+                "1 if the server can be chosen now, otherwise 0; 0 for a server that is drained or left out for its failures.",
                 |server| u64::from(server.usable),
             ),
             (
                 "tukuyomi_upstream_server_excluded",
                 "1 if the server is left out for its failures, otherwise 0; 0 for the only server of a group, which is never left out.",
                 |server| u64::from(server.excluded_ms > 0),
+            ),
+            (
+                "tukuyomi_upstream_server_draining",
+                "1 if an operator drained the server, so that it is chosen for no new request, otherwise 0.",
+                |server| u64::from(server.drain),
             ),
             (
                 "tukuyomi_upstream_server_requests_in_progress",

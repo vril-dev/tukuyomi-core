@@ -1,6 +1,9 @@
 // The words of the screen of the state of the upstreams, in Japanese and in English. `i18n.js` puts them in the
 // dictionaries. The names of the columns and the methods of choosing a server are the words that the screens of the
 // upstreams already have (`edit.group.balance`, `edit.balance.*`, `edit.server.*`); they are not written again here.
+// `configuration changed`, `server changed` and `the proxy does not know this operation` are the sentences that the API
+// gives when it refuses a change of a server (409) because the page that it was asked from has moved on, or because the
+// proxy is of an older version; like the sentences of the other screens, they are keys, spelled as the API gives them.
 // This file imports nothing.
 
 export const ja = {
@@ -25,6 +28,36 @@ export const ja = {
   'upstream_state.config': '稼働中の設定',
   'upstream_state.replaced': '設定を切り替えたリロードの数',
   'upstream_state.config_note': 'この状態は、ここに表示している設定から読み取ったものです。ページを移るあいだにプロキシが設定をリロードしても、各ページには、そのページを読み取った設定を表示します。',
+  'upstream_state.draining': 'drain 中',
+  'upstream_state.weight_override': '{weight}（上書き {override}）',
+  'upstream_state.drain': 'drain する',
+  'upstream_state.undrain': '戻す',
+  'upstream_state.clear': '失敗の数を消す',
+  'upstream_state.weight_input': '{address} の重みの上書き（1〜100）',
+  'upstream_state.weight_set': '上書きする',
+  'upstream_state.weight_clear': '上書きを外す',
+  'upstream_state.weight_invalid': '重みは 1〜100 の整数で入力してください。',
+  'upstream_state.restart_note': '同じサーバーが残る設定のリロードでは、drain と重みの上書きは消えません。設定から外したサーバーの分は消えます。プロキシを再起動すると、すべて消えます。',
+  'upstream_state.drain.title': 'サーバーを drain しますか？',
+  'upstream_state.drain.what': '{address} に、新しいリクエストを送らなくなります。処理中のリクエストと、開いているトンネルは、そのまま続きます。',
+  'upstream_state.drain.last': 'このサーバーを drain すると、アップストリーム {name} に選べるサーバーがなくなります。drain を戻すか、ほかのサーバーが選べるようになるまで、{name} へのリクエストはすべて 502 になります。',
+  'upstream_state.drain.unseen': 'このページには、ほかに選べるサーバーがありません。ほかのページのサーバーは確認していません。それらも選べないと、{name} へのリクエストはすべて 502 になります。',
+  'upstream_state.weight.title': '重みを上書きしますか？',
+  'upstream_state.weight.what': '{address} の重みを {now} から {next} に変更します。',
+  'upstream_state.weight.config': '上書きを外すと、設定の重み（{weight}）に戻ります。',
+  'upstream_state.weight.hash': 'このアップストリームは hash でサーバーを選びます。重みを変えると、ほかのサーバーに移るキーがあります。',
+  'upstream_state.done.drain': '{address} を drain しました。',
+  'upstream_state.done.undrain': '{address} の drain を戻しました。',
+  'upstream_state.done.weight': '{address} の重みを {n} に上書きしました。',
+  'upstream_state.done.unweight': '{address} の重みの上書きを外しました。',
+  'upstream_state.done.clear': '{address} の失敗の数を消しました。',
+  'upstream_state.not_changed': '変更していません',
+  'upstream_state.reloaded': '表を再読み込みしました。確認してから、もう一度操作してください。',
+  'upstream_state.lost': 'プロキシから結果が返らなかったため、変更が効いたかどうかは分かりません。',
+  'upstream_state.lost_next': '表を再読み込みしました。表で結果を確認し、反映されていなければ、もう一度操作してください。',
+  'configuration changed': 'このページを読み込んだあとに、プロキシが設定を切り替えました。',
+  'server changed': 'この番号のサーバーが、このページを読み込んだときと違います。',
+  'the proxy does not know this operation': 'このプロキシはこの操作を知らないため、変更を受け付けませんでした。管理プロセスとプロキシを同じビルドにそろえてください。何も変更していません。',
 };
 
 export const en = {
@@ -49,4 +82,34 @@ export const en = {
   'upstream_state.config': 'Running configuration',
   'upstream_state.replaced': 'Reloads that switched the configuration',
   'upstream_state.config_note': 'This state was read from the configuration shown here. If the proxy reloads its configuration while you move between pages, each page shows the configuration it was read from.',
+  'upstream_state.draining': 'Draining',
+  'upstream_state.weight_override': '{weight} (override {override})',
+  'upstream_state.drain': 'Drain',
+  'upstream_state.undrain': 'Stop draining',
+  'upstream_state.clear': 'Clear failure counts',
+  'upstream_state.weight_input': 'Weight override for {address} (1 to 100)',
+  'upstream_state.weight_set': 'Override',
+  'upstream_state.weight_clear': 'Remove override',
+  'upstream_state.weight_invalid': 'Enter a whole number from 1 to 100.',
+  'upstream_state.restart_note': 'When the configuration is reloaded, drain and weight overrides are kept for a server that stays in its upstream, and dropped for a server that is removed. All of them are cleared when the proxy restarts.',
+  'upstream_state.drain.title': 'Drain this server?',
+  'upstream_state.drain.what': 'The proxy stops sending new requests to {address}. Requests in progress and open tunnels continue.',
+  'upstream_state.drain.last': 'After this server is drained, upstream {name} has no server that can be chosen. Every request to {name} fails with 502 until you stop draining it or another server becomes usable.',
+  'upstream_state.drain.unseen': 'No other server on this page can be chosen, and the servers on other pages were not checked. If none of them can be chosen either, every request to {name} fails with 502.',
+  'upstream_state.weight.title': 'Override the weight?',
+  'upstream_state.weight.what': 'The weight of {address} changes from {now} to {next}.',
+  'upstream_state.weight.config': 'Removing the override returns it to the configured weight ({weight}).',
+  'upstream_state.weight.hash': 'This upstream chooses servers by hash. Some keys move to other servers when a weight changes.',
+  'upstream_state.done.drain': '{address} is now draining.',
+  'upstream_state.done.undrain': '{address} is no longer draining.',
+  'upstream_state.done.weight': 'The weight of {address} is overridden to {n}.',
+  'upstream_state.done.unweight': 'The weight override of {address} is removed.',
+  'upstream_state.done.clear': 'The failure counts of {address} are cleared.',
+  'upstream_state.not_changed': 'Not changed',
+  'upstream_state.reloaded': 'The table has been reloaded. Check it, then try again.',
+  'upstream_state.lost': 'The proxy did not report the result, so it is not known whether the change took effect.',
+  'upstream_state.lost_next': 'The table has been reloaded. Check the result there, and repeat the operation if it did not take effect.',
+  'configuration changed': 'The proxy switched its configuration after this page was read.',
+  'server changed': 'The server with this number is not the one that was read on this page.',
+  'the proxy does not know this operation': 'The proxy does not know this operation, so the change was not accepted. Use the same build for the admin process and the proxy. Nothing was changed.',
 };

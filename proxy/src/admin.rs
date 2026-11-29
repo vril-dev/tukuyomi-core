@@ -16,8 +16,9 @@
 //! routes of the rules: the generations, their import, the switch of the proxy and the way back, the history and the
 //! records; the client of the control socket of the proxy is `waf::control`), `managed` (the routes of the managed
 //! configuration: its state and its versions, the saving of a version, the job that puts one in force in the proxy, the
-//! way back, and the history), and `upstreams` (the routes of the state of the upstream groups of the proxy: the
-//! groups, and the servers of a group, which it tells by its control socket).
+//! way back, and the history), and `upstreams` (the routes of the upstream groups of the proxy: their state, the
+//! groups and the servers of a group, which the proxy tells by its control socket, and the orders that drain a server,
+//! set its weight or clear its failures, which this process sends to it by the same socket).
 //!
 //! The commands: `admin <config>` runs the process and writes its records as JSON, like the proxy. `admin bootstrap
 //! <config> <name>` is a short command that writes texts for a person to read: it reads one line from the standard
@@ -46,8 +47,8 @@
 //!   `POST /api/users`, `PUT /api/users/<name>`, `POST /api/users/<name>/password`, `DELETE /api/users/<name>/mfa`,
 //!   `GET /api/tokens`, `DELETE /api/tokens/<id>`;
 //! - the routes of the rules, which `waf` lists, those of the managed configuration, which `managed` lists, and those
-//!   of the state of the upstream groups, which `upstreams` lists (`GET /api/upstreams` and `GET
-//!   /api/upstreams/<name>`: viewer, a token may).
+//!   of the upstream groups, which `upstreams` lists (`GET /api/upstreams` and `GET /api/upstreams/<name>`: viewer, a
+//!   token may; `POST /api/upstreams/<name>/drain`, `.../weight` and `.../clear`: operator, a token may).
 //!
 //! A request has a session cookie or an API token (`Authorization: Bearer`), never both. A token may use the routes of
 //! a role (the rules, the managed configuration, the upstream groups and the audit), and none of the account or the

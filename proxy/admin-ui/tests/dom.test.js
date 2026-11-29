@@ -14,7 +14,7 @@ import { detectNotice } from '../js/managed/edit/bar.js';
 import { removalView, screens as managedScreens } from '../js/managed/managed.js';
 import { countsOf, defaultGroupView, diffRows } from '../js/managed/screen.js';
 import { valueTree } from '../js/managed/history.js';
-import { failsOf, readOf, screens as upstreamScreens, stateOf } from '../js/upstreams/state.js';
+import { drainLeaves, failsOf, parseWeight, readOf, screens as upstreamScreens, stateOf } from '../js/upstreams/state.js';
 import { parseRoute, start } from '../js/app.js';
 
 // `el` builds elements with the DOM of the page. A small stand-in is enough for what these tests look at: it keeps the
@@ -1462,26 +1462,34 @@ test('the groups that a generation of detection inspects are named, twenty of th
 // The state of the upstreams: what the proxy answers is shown as it is, with the configuration that it was read from.
 const SEAL = { config: FP, managed: OTHER, replaced: 2, uptime_ms: 5000 };
 const listOf = (upstreams, more = {}) => ({ reachable: true, older: false, proxy: { groups: upstreams.length, pages: 1, page: 0, ...SEAL, upstreams, ...more } });
-const entry = (index, more = {}) => ({ index, address: `10.0.0.${index + 1}:8080`, weight: 1, backup: false, max_fails: 3, fail_timeout_ms: 10000, usable: true, excluded_ms: 0, fails: 0, in_progress: 0, ...more });
+const entry = (index, more = {}) => ({ index, address: `10.0.0.${index + 1}:8080`, weight: 1, weight_override: null, backup: false, max_fails: 3, fail_timeout_ms: 10000, usable: true, drain: false, excluded_ms: 0, fails: 0, in_progress: 0, ...more });
 const groupOf = (name, entries, more = {}) => ({ reachable: true, older: false, proxy: { group: name, balance: 'least_conn', servers: entries.length, pages: 1, page: 0, ...SEAL, entries, ...more } });
 
-/** Mounts the screen of the state of the upstreams with the answers of the API by path; an `Error` is thrown. Gives what the tests look at. */
-function upstreamState(answers, route = { id: null, query: {} }) {
+/**
+ * Mounts the screen of the state of the upstreams for a user of `role` with the answers of the API by path (a change is
+ * answered by `POST <path>`, and by `done` when none is given); an `Error` is thrown. Gives what the tests look at: the
+ * paths that were read (`asked`), the changes that were sent (`sent`, as `[path, body]`), and the buttons by their words.
+ */
+function upstreamState(answers, route = { id: null, query: {} }, role = 'viewer') {
   const asked = [];
+  const sent = [];
   const navigated = [];
   const api = {
-    async call(method, path) {
-      asked.push(path);
-      if (answers[path] instanceof Error) throw answers[path];
-      return answers[path] ?? {};
+    async call(method, path, body) {
+      const key = method === 'GET' ? path : `${method} ${path}`;
+      if (method === 'GET') asked.push(path);
+      else sent.push([path, body]);
+      if (answers[key] instanceof Error) throw answers[key];
+      return answers[key] ?? (method === 'GET' ? {} : { result: 'done', replaced: 2 });
     },
   };
   const root = document.createElement('main');
   document.body.append(root);
-  const screen = upstreamScreens[0].mount({ api, describe: String, navigate: (hash) => navigated.push(hash) }, root, route);
+  const screen = upstreamScreens[0].mount({ user: { name: 'ann', role }, api, describe: String, navigate: (hash) => navigated.push(hash) }, root, route);
   const cells = () => root.querySelectorAll('[data-row]').map((line) => line.querySelectorAll('td').map((cell) => cell.textContent));
-  const button = (words) => root.querySelectorAll('button').find((item) => item.textContent === words);
-  return { root, screen, asked, navigated, cells, button };
+  const buttons = (words, within = root) => within.querySelectorAll('button').filter((item) => item.textContent === words);
+  const button = (words) => buttons(words)[0];
+  return { root, screen, asked, sent, navigated, cells, button, buttons };
 }
 
 test('the upstream status lists the upstreams, opens one to show its servers, and tells a server that is excluded, a backup and a limit of 0', async () => {
@@ -1614,6 +1622,9 @@ test('an excluded server says the seconds left rounded up, and the only server o
   assert.deepEqual(stateOf({ usable: false, excluded_ms: 1 }), { kind: 'excluded', seconds: 1 });
   assert.deepEqual(stateOf({ usable: false, excluded_ms: 10_000 }), { kind: 'excluded', seconds: 10 });
   assert.deepEqual(stateOf({ usable: false, excluded_ms: 0 }), { kind: 'excluded', seconds: 0 });
+  // A server that is drained is told so first, whatever else is true of it, with the time that failures keep it out when there is one.
+  assert.deepEqual(stateOf({ usable: false, drain: true, excluded_ms: 0 }), { kind: 'draining', seconds: 0 });
+  assert.deepEqual(stateOf({ usable: false, drain: true, excluded_ms: 1500 }), { kind: 'draining', seconds: 2 });
   assert.equal(stateOf({}), null);
   // A limit of 0 counts nothing, whatever the number of failures says.
   assert.deepEqual(failsOf({ max_fails: 0, fails: 0 }, 3), { kind: 'off' });
@@ -1621,4 +1632,132 @@ test('an excluded server says the seconds left rounded up, and the only server o
   assert.deepEqual(failsOf({ max_fails: 3, fails: 3 }, 1), { kind: 'count', fails: 3, limit: 3, alone: true });
   assert.deepEqual(failsOf({ max_fails: 3, fails: 3 }, 2), { kind: 'count', fails: 3, limit: 3, alone: false });
   assert.deepEqual(failsOf({ max_fails: 3 }, 1), { kind: 'none' });
+});
+
+// The changes of a server: an operator drains it, overrides its weight and clears its failure counts, naming the server
+// and the reloads of the configuration that the page was read from; a viewer is offered none of it.
+const appPath = '/api/upstreams/app?page=0';
+const operatorOf = (entries, answers = {}, more = {}) => upstreamState({ [appPath]: groupOf('app', entries, more), ...answers }, { id: 'app', query: {} }, 'operator');
+
+test('a viewer is offered no change of a server, and an operator is, with the state and the weight told as draining and as an override', async () => {
+  setLanguage('en');
+  const entries = [entry(0), entry(1, { usable: false, drain: true, excluded_ms: 11_200, fails: 3, weight: 2, weight_override: 5 }), entry(2, { fails: 1 })];
+  const viewer = upstreamState({ [appPath]: groupOf('app', entries) }, { id: 'app', query: {} });
+  await wait();
+  assert.deepEqual(viewer.cells()[1], ['1', '10.0.0.2:8080', '2 (override 5)', 'DrainingExcluded (12 s left)', '3 / 3', '0']);
+  assert.equal(viewer.root.querySelectorAll('input').length + viewer.root.querySelectorAll('button').filter((item) => ['Drain', 'Stop draining', 'Override', 'Clear failure counts'].includes(item.textContent)).length, 0);
+
+  const { root, buttons } = operatorOf(entries);
+  await wait();
+  assert.equal(root.querySelectorAll('input').length, 3);
+  assert.deepEqual([buttons('Drain').length, buttons('Stop draining').length, buttons('Override').length, buttons('Remove override').length], [2, 1, 3, 1]);
+  // The marks have something to clear where a failure is counted or the server is out: not on the first server.
+  assert.deepEqual(buttons('Clear failure counts').map((item) => item.disabled), [true, false, false]);
+  assert.equal(root.textContent.includes('All of them are cleared when the proxy restarts.'), true);
+});
+
+test('a drain asks first, names the server and the reloads of its page, and asks more strongly when no other server can be chosen', async () => {
+  setLanguage('en');
+  const { root, sent, asked, button, buttons } = operatorOf([entry(0), entry(1)]);
+  await wait();
+  press(button('Drain'));
+  assert.equal(root.querySelector('dialog').textContent.includes('502'), false);
+  press(buttons('Cancel', root.querySelector('dialog'))[0]);
+  await wait();
+  assert.deepEqual(sent, []);
+  press(button('Drain'));
+  press(buttons('Drain', root.querySelector('dialog'))[0]);
+  await wait();
+  await wait();
+  assert.deepEqual(sent, [['/api/upstreams/app/drain', { index: 0, address: '10.0.0.1:8080', replaced: 2, drain: true }]]);
+  // The page is read again, and the end is told above it.
+  assert.deepEqual(asked, [appPath, appPath]);
+  assert.equal(root.textContent.includes('10.0.0.1:8080 is now draining.'), true);
+
+  // The only server: draining it would leave the upstream with none, and the question says that every request then fails.
+  const solo = upstreamState({ '/api/upstreams/solo?page=0': groupOf('solo', [entry(0)]) }, { id: 'solo', query: {} }, 'operator');
+  await wait();
+  press(solo.button('Drain'));
+  assert.equal(solo.root.querySelector('dialog').textContent.includes('Every request to solo fails with 502'), true);
+  press(solo.buttons('Cancel', solo.root.querySelector('dialog'))[0]);
+  await wait();
+  assert.deepEqual(solo.sent, []);
+});
+
+test('draining is the last server that can be chosen only when no other server of the upstream can be, and a page that does not show them all cannot tell', () => {
+  const on = entry(0);
+  const out = entry(1, { usable: false, drain: true });
+  assert.equal(drainLeaves([on, entry(1)], on, 2), 'plain');
+  assert.equal(drainLeaves([on, out], on, 2), 'last');
+  assert.equal(drainLeaves([on], on, 1), 'last');
+  assert.equal(drainLeaves([on, out], on, 17), 'unseen');
+  assert.equal(drainLeaves([on, out], on, null), 'unseen');
+  // A server that is draining already is not asked about again.
+  assert.equal(drainLeaves([out, on], out, 2), 'plain');
+  // A server that failures keep out comes back by itself, but a drain does not: draining it leaves the upstream with none for good unless another server can be chosen.
+  const kept = entry(1, { usable: false, excluded_ms: 5000 });
+  assert.equal(drainLeaves([out, kept], kept, 2), 'last');
+  assert.equal(drainLeaves([kept, on], kept, 2), 'plain');
+});
+
+test('a weight override is a whole number from 1 to 100, asks first, and is removed by sending null with the key', async () => {
+  setLanguage('en');
+  assert.deepEqual(['1', '100', '0', '101', 'x'].map(parseWeight), [1, 100, null, null, null]);
+  const { root, sent, button, buttons } = operatorOf([entry(0, { weight_override: 5 }), entry(1)]);
+  await wait();
+  const input = () => root.querySelectorAll('input')[0];
+  for (const bad of ['0', '101', 'x']) {
+    input().value = bad;
+    press(button('Override'));
+    assert.equal(input().getAttribute('aria-invalid'), 'true', bad);
+    assert.equal(root.querySelector('dialog'), null, bad);
+  }
+  assert.equal(root.textContent.includes('Enter a whole number from 1 to 100.'), true);
+  assert.deepEqual(sent, []);
+  input().value = '100';
+  press(button('Override'));
+  assert.equal(root.querySelector('dialog').textContent.includes('changes from 5 to 100'), true);
+  press(buttons('Override', root.querySelector('dialog'))[0]);
+  await wait();
+  await wait();
+  assert.deepEqual(sent, [['/api/upstreams/app/weight', { index: 0, address: '10.0.0.1:8080', replaced: 2, weight: 100 }]]);
+
+  // Taking the override away asks nothing, and names the weight as null: a key that is left out would not be read as that.
+  press(button('Remove override'));
+  await wait();
+  await wait();
+  assert.equal(sent.length, 2);
+  assert.deepEqual(sent[1], ['/api/upstreams/app/weight', { index: 0, address: '10.0.0.1:8080', replaced: 2, weight: null }]);
+  assert.equal(Object.hasOwn(sent[1][1], 'weight'), true);
+});
+
+test('a change that was not made says nothing changed, and one whose end is not known says so; both read the page again', async () => {
+  setLanguage('en');
+  const nothing = ['Not changed', 'The table has been reloaded. Check it, then try again.'];
+  const unknown = ['Result unknown', 'it is not known whether the change took effect'];
+  const cases = [
+    [new ApiError('conflict', 409, 'configuration changed'), [...nothing, 'configuration changed']],
+    [new ApiError('conflict', 409, 'server changed'), [...nothing, 'server changed']],
+    [new ApiError('conflict', 409, 'the proxy does not know this operation'), nothing],
+    // A 503 that says that nothing was done: the proxy had no room for the order, or the audit log could not be written.
+    [new ApiError('unavailable', 503, 'the proxy is busy'), nothing],
+    [new ApiError('unavailable', 503, 'unavailable'), nothing],
+    // The order may have been taken: the proxy could not be reached, or did not answer, or no answer came at all.
+    [new ApiError('unavailable', 503, 'the result is not known'), unknown],
+    [new ApiError('unknown', 0, ''), unknown],
+  ];
+  for (const [error, texts] of cases) {
+    const { root, asked, sent, buttons } = operatorOf([entry(0, { fails: 1 })], { 'POST /api/upstreams/app/clear': error });
+    await wait();
+    press(buttons('Clear failure counts')[0]);
+    await wait();
+    await wait();
+    // The counts are cleared with no question: the one change that was sent names the server as the page showed it.
+    assert.deepEqual(sent, [['/api/upstreams/app/clear', { index: 0, address: '10.0.0.1:8080', replaced: 2 }]]);
+    assert.equal(root.querySelector('dialog'), null);
+    const said = root.textContent;
+    for (const text of texts) assert.equal(said.includes(text), true, `${error.sentence}: ${text}`);
+    assert.equal(said.includes('Result unknown'), texts === unknown, error.sentence);
+    assert.equal(asked.length, 2, error.sentence);
+  }
 });

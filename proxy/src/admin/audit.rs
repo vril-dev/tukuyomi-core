@@ -10,7 +10,10 @@
 //! `client` (the address of the client), `action`,
 //! `target` (the user, or the token, the action is about), `result`
 //! (`ok`, `denied` or `failed`) and `reason` (a fixed word), and, for a change of a user, `before` and `after` (only
-//! `after` for a user that was made), or for a switch of the rules the generation chosen before and the one asked for. The line of a command run on the host has no `id` and no `client`: it is not a
+//! `after` for a user that was made), or for a switch of the rules the generation chosen before and the one asked for;
+//! for an order on a server of an upstream group the `target` is `<group>/<place> <address>` and only `after` is
+//! there, the value that was asked for (`on`, `off`, a weight or `none`), not the value that the server had. The line
+//! of a command run on the host has no `id` and no `client`: it is not a
 //! request. No password, cookie or token is ever written.
 //!
 //! A change is audited before it is made. `write` fails when the line cannot be encoded or the file does not take
@@ -167,7 +170,8 @@ impl<'a> Event<'a> {
         self
     }
 
-    /// What a user that was made has (its role, as a word); there is no state before.
+    /// What a user that was made has (its role, as a word), or the value that an order on a server asks for; there is no
+    /// state before.
     pub fn after(mut self, after: &'a str) -> Event<'a> {
         self.after = Some(after);
         self

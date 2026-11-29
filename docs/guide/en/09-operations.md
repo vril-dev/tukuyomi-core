@@ -1,6 +1,6 @@
 # Chapter 9. Operations
 
-This chapter covers operating a running proxy: monitoring (`/readyz`, `/metrics`, notifications to systemd), configuration reloads by signals, stopping, version updates, and going back to the previous version. You check the results of these operations with log lines and metrics.
+This chapter covers operating a running proxy: monitoring (`/readyz`, `/metrics`, notifications to systemd), configuration reloads by signals, stopping, version updates, going back to the previous version, and taking an upstream server out of service. You check the results of these operations with log lines and metrics.
 
 ## 9.1 Monitoring
 
@@ -40,7 +40,7 @@ The `/metrics` values are held in the proxy's memory, so they start again from 0
 - **Inspector processes and rule generations**: `tukuyomi_inspector_up` (1 if the inspection kernels of all started engines are ready, 0 otherwise), `tukuyomi_inspector_restarts_total`, `tukuyomi_inspector_engine_up` and `tukuyomi_inspector_engine_restarts_total` for each engine, and `tukuyomi_rules_generation_info`, which shows the generation that is receiving requests
 - **Results of operations (the `result` label)**: `tukuyomi_rules_switches_total` (generation switches by SIGUSR1 and by the control socket), `tukuyomi_certificate_reloads_total` (SIGUSR2), `tukuyomi_config_reloads_total` (SIGHUP and `reload` on the control socket)
 - **Logs**: `tukuyomi_records_dropped_total`, `tukuyomi_record_write_errors_total`, `tukuyomi_record_file_errors_total`, `tukuyomi_records_refused_total`, `tukuyomi_records_healthy`, `tukuyomi_records_admitting`, `tukuyomi_records_unshipped_bytes` (see Chapter 7)
-- **Connections and upstreams**: `tukuyomi_connections_open`, `tukuyomi_tls_handshake_failures_total`, `tukuyomi_upstream_failures_total` (reset to 0 on a configuration reload), `tukuyomi_upstream_server_usable`, `tukuyomi_upstream_server_excluded`, and `tukuyomi_upstream_server_requests_in_progress` (one value for each server of each upstream, with the labels `group` and `server`), and others
+- **Connections and upstreams**: `tukuyomi_connections_open`, `tukuyomi_tls_handshake_failures_total`, `tukuyomi_upstream_failures_total` (reset to 0 on a configuration reload), `tukuyomi_upstream_server_usable`, `tukuyomi_upstream_server_draining`, `tukuyomi_upstream_server_excluded`, and `tukuyomi_upstream_server_requests_in_progress` (one value for each server of each upstream, with the labels `group` and `server`), and others
 
 For the names, types, and labels of all metrics, see "Metrics (`/metrics`)" in Appendix A (Operator Reference).
 
@@ -115,6 +115,7 @@ An address that overlaps one that is being listened on now (for example, `127.0.
 
 - Each rate limit table is carried over when its settings have not changed. A table that cannot be carried over is replaced with a new table that counts from 0, and the proxy writes a `reload: rate limit table started anew` line. For the conditions for carrying a table over, see Chapter 6 and "Host Policies (`host_policies`)" in Appendix A (Operator Reference).
 - An upstream server that is marked as failed (a server with `max_fails` of 1 or more) stays marked as failed, for the time that remains, if it is the same server as before: at the same address in the upstream of the same name, with the same `max_fails`, `fail_timeout_ms`, and `tls` (for `tls`, the same name to verify and a `ca_file` of the same content). It is used again after `fail_timeout_ms` has passed, or after the proxy is restarted. A server that is not carried over counts from 0. For each upstream that has servers that were in the old configuration and now count from 0, the proxy writes one `reload: upstream <name>: failure counts started anew, servers <number>` line. For the conditions, see "SIGHUP (Configuration Reload)" in Appendix A (Operator Reference).
+- Draining and weight overrides of an upstream server are carried over for the same server (at the same address in the upstream of the same name), whatever its other settings are. When a server that had one is gone, the proxy drops them and writes one `reload: upstream <name>: drain and weight overrides dropped, servers <number>` line for its upstream. They are lost when the proxy restarts (see section 9.5).
 - The number of requests in progress for each upstream server, which the `least_conn` method uses, is carried over for the same server (at the same address in the upstream of the same name) whatever its other settings are. A request that started before the reload lowers the number after the reload when it ends. For the details, see `upstreams` under "`forward`" in Appendix A (Operator Reference).
 - The proxy creates the failure total of each upstream (`tukuyomi_upstream_failures_total`), the idle connections to the upstreams, and the TLS sessions of the listeners anew. It does this even when the file content and the version are the same as before, and it closes the idle connections.
 - A reload leaves the rule generations alone: the running generation stays as it is, and the rules store is not read (SIGUSR1 is what switches generations). A reload does not start inspector processes either, so if an upstream in the new configuration uses an engine that is not running, the reload is refused (`reload: configuration refused: the engine of an upstream is not ready (upstream <name>)`). Start that engine with SIGUSR1 first (see Chapter 4).
@@ -211,7 +212,22 @@ The following changes made after the update are lost.
 
 The log directory is not restored, so the logs written after the update remain. For other notes, see "Going Back to the Previous Version" in Appendix A (Operator Reference).
 
-## 9.5 Operational Notes
+## 9.5 Taking an Upstream Server Out of Service
+
+To work on an upstream server (an update, a restart, or maintenance) without failing the requests that it is serving, drain it first. The proxy sends a draining server no new requests, and the requests in progress and the WebSocket tunnels on it continue. You do not edit or reload the configuration: an operator or above drains a server on the Upstream status screen or with the admin API (see "Upstream Status" and "Upstream status screen" in Appendix B (Admin Reference)).
+
+1. Open the upstream on the Upstream status screen, press "Drain" for the server, and confirm. The server's "State" becomes "Draining". If no other server of the upstream can be chosen, the confirmation says that every request to the upstream will fail with 502. In that case, make another server usable first, or cancel.
+2. Wait until the server's "Requests in progress" is 0. The screen does not refresh by itself, so press "Reload". `tukuyomi_upstream_server_requests_in_progress` in `/metrics` shows the same number. A request counts until its response body or its tunnel ends, so a server with a long WebSocket tunnel stays above 0 until the tunnel closes. The proxy does not cut a tunnel. Decide whether to wait for it or to stop the server anyway.
+3. Do the work on the server.
+4. Press "Stop draining". When the server's "State" is "Usable", it takes requests again. If failures were counted against the server while it was down, it may stay "Excluded" for up to `fail_timeout_ms`. Press "Clear failure counts" to make it usable at once.
+
+Draining and weight overrides are kept in the proxy's memory.
+
+- A configuration reload keeps them for a server that stays in the upstream, so you can apply a managed configuration version while a server is drained.
+- Restarting the proxy clears them. A server that was drained takes requests again as soon as the proxy starts, so drain it again if the work is not done.
+- To lower a server's share of the requests without taking it out, override its weight (1 to 100) on the same screen. "Remove override" returns it to the configured weight. An override is lost when the proxy restarts, so to keep a weight, write it in the configuration.
+
+## 9.6 Operational Notes
 
 To close the chapter, here are the points to watch in day-to-day operation.
 
@@ -220,4 +236,5 @@ To close the chapter, here are the points to watch in day-to-day operation.
 - **Rule generations**: a configuration reload does not switch them. Switch generations with SIGUSR1 or in the admin screens.
 - **Reloading only certificates and keys**: send SIGUSR2, not SIGHUP. SIGHUP reads the whole configuration file, so it can pick up a configuration that is only half written.
 - **Builds of the executables**: use the same build for the admin process, the proxy, and the records shipper.
+- **Taking a server out of service**: drain it first, and wait until its requests in progress reach 0 before you start the work. Draining and weight overrides are cleared when the proxy restarts.
 - **Backups and going back**: take a backup before an update, and restore it to go back to the previous version.

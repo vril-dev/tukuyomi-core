@@ -39,7 +39,7 @@ This book rearranges the English documentation in the tukuyomi core repository (
   (source: "Logs" and "Records Shipper" in docs/operations/operator-reference.md)
 - **Chapter 8. Certificates with ACME** — requirements, the first issue, and renewal
   (source: "ACME" and "ACME Sites" in docs/operations/operator-reference.md)
-- **Chapter 9. Operations** — monitoring, configuration reload, stopping, version updates, and going back
+- **Chapter 9. Operations** — monitoring, configuration reload, stopping, version updates, going back, and taking an upstream server out of service
   (source: "Signals", "Stopping", "Monitoring", and "Version Updates" in docs/operations/operator-reference.md)
 - **Appendix A. Operator Reference** — docs/operations/operator-reference.md, included when the book is built
 - **Appendix B. Admin Reference** — docs/operations/admin-reference.md, included when the book is built

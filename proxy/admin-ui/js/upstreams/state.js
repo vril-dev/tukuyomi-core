@@ -1,18 +1,26 @@
 // The screen of the state of the upstreams: for each upstream of the configuration that the proxy is running, how it
 // chooses a server, how many of its servers can be chosen now and how many requests are in progress; and, for one
-// upstream, each of its servers: its address, weight, whether it is usable or excluded, how many failures are counted
-// against its limit, and its requests in progress. The proxy gives the state and this screen only reads it, with
-// `GET /api/upstreams` and `GET /api/upstreams/<name>`, one page at a time (`#/upstream-state?page=1`,
-// `#/upstream-state/<name>?page=1`; a page is from 0, as the API counts). It reads when it is opened, when the page
-// changes and when the user presses Reload; nothing is polled. Each page is shown with the configuration that it was
-// read from, and the pages are not joined: a page that is read again replaces the table and the configuration together.
-// The names and the numbers of an answer are shown as text, as the API gives them. A screen is `{ id, title, least,
-// route, mount }`; `mount(ctx, root, route)` draws into `root` and gives back `{ stop, show }`. Nothing runs when the
-// module is loaded.
+// upstream, each of its servers: its address, weight (and the weight that overrides it), whether it is usable, draining
+// or excluded, how many failures are counted against its limit, and its requests in progress. The proxy gives the state
+// and this screen reads it, with `GET /api/upstreams` and `GET /api/upstreams/<name>`, one page at a time
+// (`#/upstream-state?page=1`, `#/upstream-state/<name>?page=1`; a page is from 0, as the API counts). It reads when it
+// is opened, when the page changes and when the user presses Reload; nothing is polled. Each page is shown with the
+// configuration that it was read from, and the pages are not joined: a page that is read again replaces the table and
+// the configuration together. The names and the numbers of an answer are shown as text, as the API gives them.
+//
+// An operator or an owner can also, for each server of the table, drain it and stop draining it, override its weight
+// and remove the override, and clear the marks of its failures (`POST /api/upstreams/<name>/drain`, `/weight` and
+// `/clear`). A request names the server as the page showed it (its number and address) and the number of reloads of the
+// configuration that the page was read from, so that the proxy refuses it when either has moved. A change that takes
+// servers out of use asks first, and one that leaves the upstream no server that can be chosen says that every request
+// to it then fails. After a change, whatever its end was, the same page is read again and the end is told above it. A
+// screen is `{ id, title, least, route, mount }`; `mount(ctx, root, route)` draws into `root` and gives back `{ stop,
+// show }`. Nothing runs when the module is loaded.
 
-import { badge, button, buttonClass, el, mount, notice } from '../dom.js';
+import { ApiError } from '../api.js';
+import { badge, button, buttonClass, el, mount, notice, result } from '../dom.js';
 import { formatNumber, lazy, t, w } from '../i18n.js';
-import { fingerprintView, hashOf, kv, pageHead, panel, panelWith, row, setBusy, timeView } from '../parts.js';
+import { canChange, confirmChange, fingerprintView, hashOf, kv, nextId, pageHead, panel, panelWith, restoreFocus, row, setBusy, textInput, timeView } from '../parts.js';
 import { Table } from '../table.js';
 
 /** The form of the name of an upstream, as the API takes it. */
@@ -20,6 +28,10 @@ const NAME = /^[A-Za-z0-9_-]{1,64}$/;
 /** The form of a page in the address: 0 to 63 in digits with no leading zero. The API takes that form too, and `07` as well. */
 const PAGE = /^(0|[1-9][0-9]?)$/;
 const LAST_PAGE = 63;
+/** The weight that a person types: 1 to 3 digits. The range is checked after. */
+const WEIGHT = /^[0-9]{1,3}$/;
+/** An IPv4 address with its port, the one form of address that is short enough to be kept whole in a table (a long IPv6 address may break). */
+const IPV4 = /^[0-9.]{7,15}:[0-9]{1,5}$/;
 
 /** The number that a field of an answer holds, or null when it is not a count. */
 function count(value) {
@@ -60,14 +72,46 @@ export function readOf(answer, rows) {
 }
 
 /**
- * The state of a server: `usable`, or `excluded` with the seconds left (rounded up, so that a time that is left is
- * never 0; 0 when the answer gives none); null when the answer says neither.
+ * The state of a server: `draining` (looked at first: a drained server is not used whatever else is true of it),
+ * `usable`, or `excluded`; null when the answer says none of them. A `draining` or `excluded` server has the seconds
+ * that failures keep it out (rounded up, so that a time that is left is never 0; 0 when there is none, or when the
+ * answer gives none).
  */
 export function stateOf(entry) {
+  const ms = count(entry.excluded_ms);
+  const seconds = ms === null ? 0 : Math.ceil(ms / 1000);
+  if (entry.drain === true) return { kind: 'draining', seconds };
   if (entry.usable === true) return { kind: 'usable', seconds: 0 };
   if (entry.usable !== false) return null;
-  const ms = count(entry.excluded_ms);
-  return { kind: 'excluded', seconds: ms === null ? 0 : Math.ceil(ms / 1000) };
+  return { kind: 'excluded', seconds };
+}
+
+/** The weight that overrides the one of the configuration, or null when the server has none. */
+function overrideOf(entry) {
+  const weight = count(entry.weight_override);
+  return weight !== null && weight >= 1 ? weight : null;
+}
+
+/** The weight that a text holds: a whole number from 1 to 100 in digits; null for anything else (0 is not an override: draining is how a server is made to take no requests). */
+export function parseWeight(value) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (!WEIGHT.test(text)) return null;
+  const weight = Number(text);
+  return weight >= 1 && weight <= 100 ? weight : null;
+}
+
+/**
+ * What draining `entry` does to its upstream, from the servers of the page that was read (`servers` is the number of
+ * servers of the upstream, null when the answer gave none): `last` when no other server can be chosen and the page holds
+ * every server, so that every request to the upstream would then fail with 502; `unseen` when no other server of the
+ * page can be chosen but the upstream has servers that the page does not show; `plain` otherwise, which includes a server
+ * that is draining already. A server that failures keep out counts like any other: it comes back when its time is over,
+ * but a drain does not, so draining it can leave the upstream with none for good.
+ */
+export function drainLeaves(entries, entry, servers) {
+  if (entry.drain === true) return 'plain';
+  if (entries.some((other) => other !== entry && other.usable === true)) return 'plain';
+  return servers !== null && entries.length === servers ? 'last' : 'unseen';
 }
 
 /**
@@ -81,6 +125,26 @@ export function failsOf(entry, servers) {
   if (limit === 0) return { kind: 'off' };
   if (limit === null || fails === null) return { kind: 'none' };
   return { kind: 'count', fails, limit, alone: servers === 1 && fails >= limit };
+}
+
+/** The sentences of a 503 that says that nothing was done: the audit log could not be written, or the proxy had no room for the order. */
+const NOTHING_DONE = new Set(['unavailable', 'the proxy is busy']);
+
+/**
+ * What the screen tells of the end of a change of a server, from the `{ body, error }` that the call gave and the
+ * words `done` for a change that the proxy said it made: that it was made; that nothing was changed, because the
+ * configuration or the server moved (409), or the audit log could not be written or the proxy had no room (503); that
+ * the upstream is gone (404); that the result is not known (no answer, an answer that does not say `done`, or a 503
+ * that does not say that nothing was done: the order may have been taken); or why it was refused. The change is a value,
+ * not a step, so the operation can be repeated whatever the end was.
+ */
+export function changeView(done, { body, error }, describe) {
+  const kind = error === null ? null : error instanceof ApiError ? error.kind : 'other';
+  if (kind === null && body?.result === 'done') return notice('ok', done);
+  if (kind === 'conflict' || (kind === 'unavailable' && NOTHING_DONE.has(error.sentence))) return result('warn', w('upstream_state.not_changed'), describe(error, { change: true }), w('upstream_state.reloaded'));
+  if (kind === null || kind === 'unknown' || kind === 'unavailable') return result('warn', w('word.lost'), w('upstream_state.lost'), w('upstream_state.lost_next'));
+  if (error.status === 404) return notice('warn', w('upstream_state.gone'));
+  return notice(kind === 'limited' ? 'warn' : 'bad', describe(error, { change: true }));
 }
 
 // What to show when there is no state to show: the tone and the words.
@@ -98,11 +162,22 @@ function groupLink(name) {
   return el('a', { class: 'tc-link tc-mono', href: hashOf('upstream-state', { id: name }) }, name);
 }
 
+/** The state of a server as badges: a drained server says so first, and the time that failures keep it out after it, when there is one. */
 function stateBadge(entry) {
   const state = stateOf(entry);
   if (state === null) return '—';
   if (state.kind === 'usable') return badge('ok', w('upstream_state.usable'));
-  return badge('warn', state.seconds > 0 ? lazy(() => t('upstream_state.excluded_left', { n: formatNumber(state.seconds) })) : w('upstream_state.excluded'));
+  const out = badge('warn', state.seconds > 0 ? lazy(() => t('upstream_state.excluded_left', { n: formatNumber(state.seconds) })) : w('upstream_state.excluded'));
+  if (state.kind === 'excluded') return out;
+  return el('span', { class: 'tc-badges' }, badge('warn', w('upstream_state.draining')), state.seconds > 0 ? out : null);
+}
+
+/** The weight of a server: the one of the configuration, and the one that overrides it when there is one (`2 (override 5)`). */
+function weightView(entry) {
+  const override = overrideOf(entry);
+  const weight = count(entry.weight);
+  if (override === null || weight === null) return numberView(entry.weight);
+  return el('span', { class: 'tc-nobreak' }, lazy(() => t('upstream_state.weight_override', { weight: formatNumber(weight), override: formatNumber(override) })));
 }
 
 /** The failures of a server against its limit, with a line that says so when the only server of an upstream is not excluded. */
@@ -147,11 +222,25 @@ class StateScreen {
     this.drawn = false;
     /** Gives the end of the read that an address started (see `step`), or is null. */
     this.arrived = null;
-    /** The number of servers of the upstream that is shown, for the line of the only server. */
-    this.servers = 0;
-    this.reload = button('', w('screen.reload'), () => this.load());
+    /** Whether the user may change the servers: the table has a column of operations only then. */
+    this.operator = canChange(ctx.user.role);
+    /** A change of a server is on its way: the buttons of the table are turned off. */
+    this.acting = false;
+    /**
+     * What the table of servers was read from: the upstream, how it chooses a server, its number of servers (null when
+     * the answer gave none), the rows of the page and the number of reloads of the configuration that the page was read
+     * from. A change names these, not what the address says now, for the address may have moved on while the page was
+     * being read again.
+     */
+    this.shown = { group: '', balance: '', servers: null, rows: [], replaced: null };
+    this.reload = button('', w('screen.reload'), () => {
+      mount(this.results);
+      this.load();
+    });
     this.intro = el('p', { class: 'tc-intro' }, w('upstream_state.intro'));
     this.stamp = el('p', { class: 'tc-muted tc-small' });
+    this.results = el('div', { class: 'tc-stack', 'aria-live': 'polite' });
+    this.layer = el('div');
     this.body = el('div', { class: 'tc-stack tc-stack--wide' });
     const empty = { title: w('upstream_state.past'), hint: w('upstream_state.past_hint') };
     // The rows are in the order that the proxy gives them, and the pages hold a part of the rows: neither sorting nor
@@ -179,6 +268,7 @@ class StateScreen {
       filter: false,
       dense: true,
       fold: true,
+      snug: true,
       columns: [
         { ...plain, key: 'index', label: w('upstream_state.col.no'), value: (item) => count(item.index), num: true, cell: (item) => String(count(item.index) ?? '—') },
         {
@@ -188,15 +278,16 @@ class StateScreen {
           value: (item) => text(item.address),
           mono: true,
           long: true,
-          cell: (item) => [text(item.address), item.backup === true ? [' ', badge('muted', w('edit.server.backup'))] : null],
+          cell: (item) => [IPV4.test(text(item.address)) ? el('span', { class: 'tc-nobreak' }, text(item.address)) : text(item.address), item.backup === true ? [' ', badge('muted', w('edit.server.backup'))] : null],
         },
-        { ...plain, key: 'weight', label: w('edit.server.weight'), value: (item) => count(item.weight), num: true, cell: (item) => numberView(item.weight) },
+        { ...plain, key: 'weight', label: w('edit.server.weight'), value: (item) => count(item.weight), num: true, cell: weightView },
         { ...plain, key: 'state', label: w('col.state'), value: (item) => text(stateOf(item)?.kind), cell: stateBadge },
-        { ...plain, key: 'fails', label: w('upstream_state.col.fails'), value: (item) => count(item.fails), cell: (item) => failsView(item, this.servers) },
+        { ...plain, key: 'fails', label: w('upstream_state.col.fails'), value: (item) => count(item.fails), cell: (item) => failsView(item, this.shown.servers) },
         { ...plain, key: 'in_progress', label: w('upstream_state.col.in_progress'), value: (item) => count(item.in_progress), num: true, cell: (item) => numberView(item.in_progress) },
+        ...(this.operator ? [{ ...plain, key: 'actions', label: w('col.actions'), value: () => '', filter: false, cell: (item) => this.actionsView(item) }] : []),
       ],
     });
-    mount(root, pageHead(w('nav.upstream_state'), this.reload), this.intro, this.stamp, this.body);
+    mount(root, pageHead(w('nav.upstream_state'), this.reload), this.intro, this.stamp, this.results, this.body, this.layer);
     this.show(route, true);
   }
 
@@ -212,6 +303,8 @@ class StateScreen {
     const moved = !first && route.id !== this.route.id;
     this.route = route;
     this.intro.hidden = route.id !== null;
+    // What a change told is about the page that it changed.
+    mount(this.results);
     this.load(moved);
   }
 
@@ -270,9 +363,10 @@ class StateScreen {
   }
 
   sync() {
-    setBusy(this.reload, this.loading);
-    this.reload.setAttribute('aria-busy', String(this.loading));
-    for (const table of [this.groupTable, this.serverTable]) table.update({ loading: this.loading });
+    const busy = this.loading || this.acting;
+    setBusy(this.reload, busy);
+    this.reload.setAttribute('aria-busy', String(busy));
+    for (const table of [this.groupTable, this.serverTable]) table.update({ loading: busy });
   }
 
   /** Shows what one read came to, the table and the configuration that it was read from together, or why there is none. */
@@ -307,14 +401,146 @@ class StateScreen {
   groupView(proxy) {
     const at = count(proxy.page) ?? this.page();
     const rows = objects(proxy.entries);
-    this.servers = count(proxy.servers) ?? 0;
+    this.shown = { group: this.route.id, balance: text(proxy.balance), servers: count(proxy.servers), rows, replaced: count(proxy.replaced) };
     this.serverTable.update({ rows, landOn: 'first', edges: this.edges(at, count(proxy.pages) ?? 1, proxy.servers) });
     return [
       panelWith(this.route.id, [backLink()], kv(row(w('edit.group.balance'), lazy(() => balanceName(proxy.balance))), row(w('edit.col.servers'), numberView(proxy.servers)))).node,
       this.serverTable.node,
       rows.some((item) => item.backup === true) ? el('p', { class: 'tc-muted tc-small' }, w('upstream_state.backup_note')) : null,
+      this.operator || rows.some((item) => item.drain === true || overrideOf(item) !== null) ? el('p', { class: 'tc-muted tc-small' }, w('upstream_state.restart_note')) : null,
       configPanel(proxy),
     ];
+  }
+
+  // ---- the changes of a server ----
+
+  /**
+   * The operations on one server for the column of operations, or null when the answer does not name the server well
+   * enough to ask for a change of it: drain it or stop draining it, override its weight (a number, 1 to 100, and a button)
+   * or remove the override, and clear the marks of its failures, which has something to do only while a failure is counted
+   * or the server is excluded. The buttons are turned off while a change or a reading is under way.
+   */
+  actionsView(entry) {
+    const shown = this.shown;
+    const index = count(entry.index);
+    if (index === null || typeof entry.address !== 'string' || entry.address === '' || shown.replaced === null) return null;
+    const target = { index, address: entry.address, replaced: shown.replaced };
+    const key = String(shown.rows.indexOf(entry));
+    const off = this.acting || this.loading;
+    const override = overrideOf(entry);
+    const marked = (count(entry.fails) ?? 0) > 0 || (count(entry.excluded_ms) ?? 0) > 0;
+    const address = entry.address;
+    const input = textInput({ class: 'tc-input tc-input--short', name: 'weight', inputmode: 'numeric', maxlength: '3', autocomplete: 'off', spellcheck: 'false', 'aria-label': w('upstream_state.weight_input', { address }) });
+    const error = el('span', { class: 'tc-error', id: nextId('weight-error') });
+    error.hidden = true;
+    const submit = () => {
+      const weight = parseWeight(input.value);
+      error.hidden = weight !== null;
+      if (weight === null) {
+        mount(error, w('upstream_state.weight_invalid'));
+        input.setAttribute('aria-invalid', 'true');
+        input.setAttribute('aria-describedby', error.getAttribute('id'));
+        input.focus();
+        return;
+      }
+      input.removeAttribute('aria-invalid');
+      input.removeAttribute('aria-describedby');
+      this.override(shown, entry, target, weight, key);
+    };
+    input.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter') return;
+      event.preventDefault();
+      submit();
+    });
+    const draining = entry.drain === true;
+    return el(
+      'div',
+      { class: 'tc-actions tc-actions--rows' },
+      el(
+        'div',
+        { class: 'tc-actions' },
+        draining
+          ? button('small', w('upstream_state.undrain'), () => this.send(shown.group, 'drain', { ...target, drain: false }, w('upstream_state.done.undrain', { address }), key), { disabled: off })
+          : button('small', w('upstream_state.drain'), () => this.drain(shown, entry, target, key), { disabled: off }),
+        button('small', w('upstream_state.clear'), () => this.send(shown.group, 'clear', target, w('upstream_state.done.clear', { address }), key), { disabled: off || !marked }),
+      ),
+      el(
+        'div',
+        { class: 'tc-actions' },
+        input,
+        button('small', w('upstream_state.weight_set'), submit, { disabled: off }),
+        override === null ? null : button('small', w('upstream_state.weight_clear'), () => this.send(shown.group, 'weight', { ...target, weight: null }, w('upstream_state.done.unweight', { address }), key), { disabled: off }),
+      ),
+      error,
+    );
+  }
+
+  /**
+   * Asks, then drains the server. The question is stronger when no other server could be chosen after it, or when the
+   * page cannot tell (it shows only a part of the upstream): then every request to the upstream would fail with 502.
+   */
+  async drain({ group, rows, servers }, entry, target, key) {
+    const leaves = drainLeaves(rows, entry, servers);
+    const yes = await confirmChange(this.layer, {
+      title: w('upstream_state.drain.title'),
+      lines: [
+        el('p', {}, w('upstream_state.drain.what', { address: target.address })),
+        leaves === 'last' ? notice('warn', w('upstream_state.drain.last', { name: group })) : null,
+        leaves === 'unseen' ? notice('warn', w('upstream_state.drain.unseen', { name: group })) : null,
+        el('p', { class: 'tc-muted tc-small' }, w('upstream_state.restart_note')),
+      ],
+      confirm: w('upstream_state.drain'),
+      tone: leaves === 'plain' ? 'primary' : 'danger',
+    });
+    if (!yes || !this.alive) return;
+    await this.send(group, 'drain', { ...target, drain: true }, w('upstream_state.done.drain', { address: target.address }), key);
+  }
+
+  /** Asks, then overrides the weight of the server with `weight` (already checked to be from 1 to 100). */
+  async override({ group, balance }, entry, target, weight, key) {
+    const now = overrideOf(entry) ?? count(entry.weight);
+    const configured = count(entry.weight);
+    const yes = await confirmChange(this.layer, {
+      title: w('upstream_state.weight.title'),
+      lines: [
+        el('p', {}, lazy(() => t('upstream_state.weight.what', { address: target.address, now: now === null ? '—' : formatNumber(now), next: formatNumber(weight) }))),
+        configured === null ? null : el('p', {}, lazy(() => t('upstream_state.weight.config', { weight: formatNumber(configured) }))),
+        balance === 'hash' ? el('p', {}, w('upstream_state.weight.hash')) : null,
+        el('p', { class: 'tc-muted tc-small' }, w('upstream_state.restart_note')),
+      ],
+      confirm: w('upstream_state.weight_set'),
+    });
+    if (!yes || !this.alive) return;
+    await this.send(group, 'weight', { ...target, weight }, lazy(() => t('upstream_state.done.weight', { address: target.address, n: formatNumber(weight) })), key);
+  }
+
+  /**
+   * Sends a change of one server of the upstream `group` (the one that the table was read for when the button was drawn,
+   * not the one that the address names by the time it is pressed), tells how it ended (`done` is what to say when the
+   * proxy made it), and reads the page again whatever the end was; then the focus goes back to where the user pressed.
+   */
+  async send(group, path, body, done, key) {
+    if (this.acting) return;
+    this.acting = true;
+    this.sync();
+    let outcome;
+    try {
+      outcome = { body: await this.ctx.api.call('POST', `/api/upstreams/${encodeURIComponent(group)}/${path}`, body), error: null };
+    } catch (error) {
+      outcome = { body: null, error };
+    }
+    this.acting = false;
+    if (!this.alive) return;
+    mount(this.results, changeView(done, outcome, this.ctx.describe));
+    await this.load();
+    if (this.alive) this.land(key);
+  }
+
+  /** Puts the focus back after a change: where a dialog was opened, else on the row that was changed, else on the heading. */
+  land(key) {
+    restoreFocus(this.root, this.root.querySelector('h1'));
+    const active = globalThis.document.activeElement;
+    if ((active === null || active === globalThis.document.body) && !this.serverTable.focusRow(key)) this.root.querySelector('h1')?.focus();
   }
 }
 

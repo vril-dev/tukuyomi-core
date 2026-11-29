@@ -7,9 +7,10 @@ use serde_json::Value;
 use tokio::io::AsyncWriteExt;
 use tukuyomi_kernel::Failure;
 
+use super::operate::Operation;
 use super::*;
 use crate::config::{self, ForwardConfig, Keep, PolicyConfig};
-use crate::forward::group::{GroupState, ServerState};
+use crate::forward::group::{Change, GroupState, ServerState, Weight};
 use crate::inbound::transport::tls::Tls;
 use crate::inspect::driver::State;
 use crate::log::recording;
@@ -719,9 +720,11 @@ fn server_state(index: usize) -> ServerState {
         index,
         address: "127.0.0.1:9000".parse().unwrap(),
         weight: 1,
+        weight_override: None,
         backup: false,
         max_fails: 1,
         fail_timeout_ms: 10_000,
+        drain: false,
         usable: true,
         excluded_ms: 0,
         fails: 0,
@@ -848,7 +851,7 @@ fn the_groups_and_the_servers_are_answered_by_page_with_the_counts_of_all_of_the
     assert_eq!(
         Answer::servers(0, &one, mark()).line(),
         format!(
-            "{{\"group\":\"main\",\"balance\":\"round_robin\",\"servers\":1,\"pages\":1,\"page\":0,\"config\":\"{0}\",\"managed\":null,\"replaced\":5,\"uptime_ms\":1234,\"entries\":[{{\"index\":0,\"address\":\"127.0.0.1:9000\",\"weight\":1,\"backup\":false,\"max_fails\":1,\"fail_timeout_ms\":10000,\"usable\":true,\"excluded_ms\":0,\"fails\":0,\"in_progress\":2}}]}}\n",
+            "{{\"group\":\"main\",\"balance\":\"round_robin\",\"servers\":1,\"pages\":1,\"page\":0,\"config\":\"{0}\",\"managed\":null,\"replaced\":5,\"uptime_ms\":1234,\"entries\":[{{\"index\":0,\"address\":\"127.0.0.1:9000\",\"weight\":1,\"weight_override\":null,\"backup\":false,\"max_fails\":1,\"fail_timeout_ms\":10000,\"drain\":false,\"usable\":true,\"excluded_ms\":0,\"fails\":0,\"in_progress\":2}}]}}\n",
             "ab".repeat(32)
         )
     );
@@ -892,9 +895,11 @@ fn a_page_with_every_field_at_its_greatest_value_is_no_longer_than_a_line_may_be
         index: usize::MAX,
         address: far,
         weight: i64::MAX,
+        weight_override: Some(i64::MAX),
         backup: false,
         max_fails: u32::MAX,
         fail_timeout_ms: u64::MAX,
+        drain: false,
         usable: false,
         excluded_ms: u64::MAX,
         fails: u32::MAX,
@@ -983,5 +988,191 @@ fn a_question_about_the_groups_goes_to_the_main_loop_and_is_answered_by_it_or_to
         );
         // They write no record line.
         assert!(lines.texts().is_empty());
+    });
+}
+
+/// The line of an order of `op` on the server at place 2 of the group `main`, which has the address `[::1]:9001`, as
+/// the 5th reading of the configuration left it, with `more` after the keys (each starts with a comma).
+fn operate_line(op: &str, more: &str) -> String {
+    format!(r#"{{"op":"{op}","group":"main","index":2,"address":"[::1]:9001","replaced":5{more}}}"#)
+}
+
+#[test]
+fn the_orders_on_a_server_have_their_keys_and_values_in_range_and_a_missing_weight_is_not_a_null_one()
+ {
+    let read = |line: &str| parse(line.as_bytes());
+    let operation = |change: Change| {
+        Ok(Ask::Operate(Operation {
+            group: GroupName::parse("main").unwrap(),
+            index: 2,
+            address: "[::1]:9001".parse().unwrap(),
+            replaced: 5,
+            change,
+        }))
+    };
+    assert_eq!(
+        read(&operate_line("drain", r#","drain":true"#)),
+        operation(Change::Drain(true))
+    );
+    assert_eq!(
+        read(&operate_line("drain", r#","drain":false"#)),
+        operation(Change::Drain(false))
+    );
+    assert_eq!(read(&operate_line("clear", "")), operation(Change::Clear));
+    // A weight is 1 to 100, and `null` takes it away.
+    for (text, weight) in [
+        ("1", Weight::new(1)),
+        ("100", Weight::new(100)),
+        ("null", None),
+    ] {
+        assert_eq!(
+            read(&operate_line("weight", &format!(",\"weight\":{text}"))),
+            operation(Change::Weight(weight)),
+            "{text}"
+        );
+    }
+    for text in ["0", "101", "256"] {
+        let line = operate_line("weight", &format!(",\"weight\":{text}"));
+        assert_eq!(read(&line), Err("bad weight"), "{text}");
+    }
+    // The place of a server is 0 to 63; as a page, a number with a sign or a fraction, or text, is not read.
+    let place = |index: &str| {
+        operate_line("clear", "").replace("\"index\":2", &format!("\"index\":{index}"))
+    };
+    assert!(matches!(read(&place("0")), Ok(Ask::Operate(_))));
+    assert!(matches!(read(&place("63")), Ok(Ask::Operate(_))));
+    assert_eq!(read(&place("64")), Err("bad index"));
+    for text in ["-1", "1.5", "\"1\""] {
+        assert_eq!(read(&place(text)), Err("malformed request"), "{text}");
+    }
+    let mut address = operate_line("clear", "");
+    address = address.replace("[::1]:9001", "localhost:80");
+    assert_eq!(read(&address), Err("bad address"));
+    assert_eq!(
+        read(&operate_line("clear", "").replace("main", "admin route")),
+        Err("bad group")
+    );
+    // When several values are wrong, the group is told first, then the place, the address and the weight.
+    let wrong = |group: &str, index: u32, address: &str, weight: u32| {
+        format!(
+            r#"{{"op":"weight","group":"{group}","index":{index},"address":"{address}","replaced":5,"weight":{weight}}}"#
+        )
+    };
+    assert_eq!(read(&wrong("a b", 64, "x", 0)), Err("bad group"));
+    assert_eq!(read(&wrong("main", 64, "x", 0)), Err("bad index"));
+    assert_eq!(read(&wrong("main", 2, "x", 0)), Err("bad address"));
+    assert_eq!(read(&wrong("main", 2, "[::1]:1", 0)), Err("bad weight"));
+    // Each op has all its keys and no others. A `weight` order without `weight` does not take the weight away.
+    for line in [
+        operate_line("weight", ""),
+        operate_line("drain", ""),
+        operate_line("drain", r#","weight":null"#),
+        // A `drain` of `null` is there, and is no `true` or `false`, and no other op has the key.
+        operate_line("drain", r#","drain":null"#),
+        operate_line("clear", r#","drain":null"#),
+        operate_line("weight", r#","drain":null,"weight":5"#),
+        operate_line("drain", r#","drain":true,"weight":5"#),
+        operate_line("weight", r#","drain":true"#),
+        operate_line("weight", r#","weight":5,"drain":true"#),
+        operate_line("clear", r#","drain":true"#),
+        operate_line("clear", r#","weight":null"#),
+        operate_line("clear", r#","x":1"#),
+        operate_line("clear", "").replace(r#","replaced":5"#, ""),
+        operate_line("clear", "").replace(r#","group":"main""#, ""),
+        operate_line("clear", "").replace(r#","index":2"#, ""),
+        operate_line("clear", "").replace(r#","address":"[::1]:9001""#, ""),
+        operate_line("clear", "").replace(r#","replaced":5"#, r#","replaced":-1"#),
+        operate_line("clear", r#","page":0"#),
+        operate_line("clear", r#","expect":"a""#),
+        r#"{"op":"status","index":2}"#.to_owned(),
+        r#"{"op":"upstreams","page":0,"replaced":5}"#.to_owned(),
+    ] {
+        assert_eq!(read(&line), Err("malformed request"), "{line}");
+    }
+    assert_eq!(read(r#"{"op":"restart","index":2}"#), Err("unknown op"));
+}
+
+#[test]
+fn an_operation_goes_to_the_main_loop_which_answers_and_records_it_and_one_nobody_waits_for_is_abandoned()
+ {
+    runtime().block_on(async {
+        let dir = scratch();
+        let path = dir.path().join("c.sock");
+        let (log, lines) = recording();
+        let (mut control, _changes) = serving(&path, Duration::from_secs(30), unused(), &log);
+        let line = |op: &str, more: &str| format!("{}\n", operate_line(op, more)).into_bytes();
+        let next = |order: Option<Order>| match order {
+            Some(Order::Operate(order)) => order,
+            _ => panic!("no order for a server"),
+        };
+
+        // Done: the order holds what the line said, and the answer has the number of readings.
+        let client = tokio::spawn(ask(path.clone(), line("drain", r#","drain":true"#)));
+        let order = next(control.orders.recv().await);
+        let operation = order.operation();
+        assert_eq!(
+            (
+                operation.group.as_str(),
+                operation.index,
+                operation.address,
+                operation.replaced
+            ),
+            ("main", 2, "[::1]:9001".parse().unwrap(), 5)
+        );
+        assert_eq!(operation.change, Change::Drain(true));
+        assert!(!order.abandoned());
+        order.finish(Operated::Done(5), &log);
+        assert_eq!(
+            client.await.unwrap(),
+            "{\"result\":\"done\",\"replaced\":5}\n"
+        );
+
+        // Refused, with the word of the reason.
+        let client = tokio::spawn(ask(path.clone(), line("weight", r#","weight":null"#)));
+        let order = next(control.orders.recv().await);
+        assert_eq!(order.operation().change, Change::Weight(None));
+        order.finish(Operated::Refused("server changed"), &log);
+        assert_eq!(
+            client.await.unwrap(),
+            "{\"result\":\"refused\",\"reason\":\"server changed\"}\n"
+        );
+        let client = tokio::spawn(ask(path.clone(), line("clear", "")));
+        next(control.orders.recv().await).finish(Operated::Refused("configuration changed"), &log);
+        assert_eq!(
+            client.await.unwrap(),
+            "{\"result\":\"refused\",\"reason\":\"configuration changed\"}\n"
+        );
+
+        // An order that is dropped without an answer is the stop.
+        let client = tokio::spawn(ask(path.clone(), line("weight", r#","weight":7"#)));
+        drop(next(control.orders.recv().await));
+        assert_eq!(
+            client.await.unwrap(),
+            "{\"result\":\"busy\",\"reason\":\"stopping\"}\n"
+        );
+
+        // An order that is not answered in time is told busy, and nobody waits for it any more: the main loop that
+        // takes it later sees that, and writes `dropped`.
+        let client = tokio::spawn(ask(path.clone(), line("clear", "")));
+        let order = next(control.orders.recv().await);
+        assert_eq!(
+            client.await.unwrap(),
+            "{\"result\":\"busy\",\"reason\":\"no answer\"}\n"
+        );
+        assert!(order.abandoned());
+        order.dropped(&log);
+
+        let place = "upstream main server 2 [::1]:9001";
+        assert_eq!(
+            lines.texts(),
+            [
+                format!("control: drain {place}: on (done)"),
+                format!("control: weight {place}: none (refused server changed)"),
+                format!("control: clear {place}: (refused configuration changed)"),
+                format!("control: weight {place}: 7 (busy stopping)"),
+                format!("control: clear {place}: (busy no answer)"),
+                format!("control: clear {place}: (dropped)"),
+            ]
+        );
     });
 }

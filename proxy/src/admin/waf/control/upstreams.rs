@@ -6,10 +6,11 @@
 //! An answer is taken only if it has every field it has to have and every value is in the range that the proxy gives
 //! it: the number of groups 1 to 64 and of servers 1 to 64, the number of pages 1 to 64, the page 0 to 63 (and the
 //! page that was asked for), at most 16 groups or 8 servers to a page, the index of a server below the number of
-//! servers, its weight 1 to 100, `max_fails` 0 to 100, `fail_timeout_ms` 1 ms to 3600 s, `excluded_ms` 0 to 3600 s, a
-//! name of the form of the name of a group (and the one that was asked for), a `balance` that is one of the three
-//! words, an address that is an IP address and a port, `config` 64 lowercase digits and `managed` such digits or
-//! `null`. A field that the client does not know is left out, so that a proxy that has more of them (for a later
+//! servers, its weight 1 to 100, `weight_override` 1 to 100 or `null`, `max_fails` 0 to 100, `drain` a boolean,
+//! `fail_timeout_ms` 1 ms to 3600 s, `excluded_ms` 0 to 3600 s, a name of the form of the name of a group (and the one
+//! that was asked for), a `balance` that is one of the three words, an address that is an IP address and a port,
+//! `config` 64 lowercase digits and `managed` such digits or `null`; `weight_override` and `drain` are there in every
+//! server. A field that the client does not know is left out, so that a proxy that has more of them (for a later
 //! version) is still read. A line that is not an answer is a refusal of the proxy when it is `{"result":"error",
 //! "reason":..}` with `malformed request` or `unknown op`, which is what a proxy that does not know the question says
 //! to a line that the client made right (`Asked::Older`; a proxy of an older version does not read the keys `page` and
@@ -92,9 +93,11 @@ pub struct ServerLine {
     pub index: u32,
     pub address: SocketAddr,
     pub weight: u32,
+    pub weight_override: Option<u32>,
     pub backup: bool,
     pub max_fails: u32,
     pub fail_timeout_ms: u64,
+    pub drain: bool,
     pub usable: bool,
     pub excluded_ms: u64,
     pub fails: u32,
@@ -152,9 +155,11 @@ impl ServersPage {
                 "index": server.index,
                 "address": server.address.to_string(),
                 "weight": server.weight,
+                "weight_override": server.weight_override,
                 "backup": server.backup,
                 "max_fails": server.max_fails,
                 "fail_timeout_ms": server.fail_timeout_ms,
+                "drain": server.drain,
                 "usable": server.usable,
                 "excluded_ms": server.excluded_ms,
                 "fails": server.fails,
@@ -207,9 +212,13 @@ struct ServerRow {
     index: u32,
     address: String,
     weight: u32,
+    /// 1 to 100, or `null` for none. The key is there in every answer.
+    #[serde(deserialize_with = "Option::deserialize")]
+    weight_override: Option<u32>,
     backup: bool,
     max_fails: u32,
     fail_timeout_ms: u64,
+    drain: bool,
     usable: bool,
     excluded_ms: u64,
     fails: u32,
@@ -305,6 +314,9 @@ fn servers_of(line: &[u8], group: &str, page: u8) -> Option<ServersPage> {
             ensure(
                 row.index < servers
                     && (1..=100).contains(&row.weight)
+                    && row
+                        .weight_override
+                        .is_none_or(|weight| (1..=100).contains(&weight))
                     && row.max_fails <= 100
                     && (1..=MAX_MS).contains(&row.fail_timeout_ms)
                     && row.excluded_ms <= MAX_MS,
@@ -313,9 +325,11 @@ fn servers_of(line: &[u8], group: &str, page: u8) -> Option<ServersPage> {
                 index: row.index,
                 address: row.address.parse().ok()?,
                 weight: row.weight,
+                weight_override: row.weight_override,
                 backup: row.backup,
                 max_fails: row.max_fails,
                 fail_timeout_ms: row.fail_timeout_ms,
+                drain: row.drain,
                 usable: row.usable,
                 excluded_ms: row.excluded_ms,
                 fails: row.fails,

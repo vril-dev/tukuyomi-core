@@ -59,7 +59,7 @@ At start, after reading the rule set generation, an inspector process restricts 
 
 The admin process runs separately from the proxy and provides the admin API and the admin screens built into the executable. It listens for plain HTTP connections on a loopback address, and is reached from outside through a TLS listener of the proxy.
 
-The admin process lists, imports, and chooses rule set generations, rolls back to the previous generation, saves and applies managed configuration versions, and so on. It sends requests to the running proxy over a Unix domain socket (the control socket). On this socket, the proxy responds to only three kinds of request: status queries, generation switches, and reloads with a specified version of the managed configuration.
+The admin process lists, imports, and chooses rule set generations, rolls back to the previous generation, saves and applies managed configuration versions, and so on. It sends requests to the running proxy over a Unix domain socket (the control socket). On this socket, the proxy responds to only these kinds of request: status queries, queries about the upstreams and their servers, generation switches, reloads with a specified version of the managed configuration, and operations on one upstream server (drain, weight, and clearing its failure counts). For the requests, see "Control Socket" in Appendix A (Operator Reference).
 
 The admin process also holds users, roles (`viewer`, `operator`, `owner`), sessions, API tokens, MFA (TOTP), and the audit log. Chapter 5 explains them in detail.
 

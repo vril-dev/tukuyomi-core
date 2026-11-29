@@ -1,6 +1,7 @@
 //! The control socket: how another process of this user (the admin process) asks the proxy for its state and for the
 //! state of its upstream groups, to switch an engine to the generation of rules that the rules store chooses for it,
-//! and to read the configuration again with a managed version. The path is `admin.control` of the configuration.
+//! to read the configuration again with a managed version, and to drain a server of an upstream group, set its weight
+//! or clear its failures. The path is `admin.control` of the configuration.
 //!
 //! The socket is bound after `prepare` and before the driver starts, so a path that cannot be used ends the start
 //! before the inspector runs. Its directory must be a real directory owned by this user without group or other bits:
@@ -59,7 +60,8 @@
 //! the configuration in force, and the servers of one of them, are doing (the way to the admin process is not one of
 //! the groups: it is left out, and its name has not the form of the name of a group, so it cannot be asked for). Both
 //! only read, write no record line and give the user of the socket no power that it has not got already: what they show
-//! of the groups and the servers is written in the configuration file, which the user can read. `page` is a whole
+//! of the groups and the servers is written in the configuration file, which the user can read (what `drain` and
+//! `weight_override` show is not, but it is what an operator of the admin process set). `page` is a whole
 //! number from 0 to 63 (more is `bad page`; a number with a sign or a fraction, or text, is not read as a number, and
 //! the line is `malformed request`), `group` has the form of the name of a group (`bad group`; a group that the
 //! configuration in force does not have is `unknown group`), and a line has the keys of its op and no others.
@@ -70,22 +72,64 @@
 //! the number of its servers, how many of them can be chosen now and how many requests they all have (a sum stops at
 //! the greatest number). `servers` gives the servers of the group, in the order of the group (that of its addresses
 //! once its names are looked up), 8 to a page: `{"group":..,"balance":..,"servers":..,"pages":..,"page":..,"config":..,
-//! "managed":..,"replaced":..,"uptime_ms":..,"entries":[{"index","address","weight","backup","max_fails",
-//! "fail_timeout_ms","usable","excluded_ms","fails","in_progress"}, ..]}`; what the fields of a server say is told at
-//! `forward::group` (`snapshot`). Each answer says which configuration it was read from, all of it from the one that is
-//! in force when the main loop answers: `config` and `managed` as in a status, `replaced` (the readings of the
-//! configuration file again that have replaced the configuration since the proxy started, as `config_reloads` of a
-//! status counts them: two readings of the same file give the same digits, and are told apart by it) and `uptime_ms`
-//! (it falls when the proxy is started again). The answer is at most `LINE_MAX` bytes when every number has its
-//! greatest value, every name its longest form and every address a scope. Both are answered before the listeners are
-//! bound, as a status is.
+//! "managed":..,"replaced":..,"uptime_ms":..,"entries":[{"index","address","weight","weight_override","backup",
+//! "max_fails","fail_timeout_ms","drain","usable","excluded_ms","fails","in_progress"}, ..]}`; what the fields of a
+//! server say is told at `forward::group` (`snapshot`): `weight` is the weight of the configuration and
+//! `weight_override` the one that an operator set (1 to 100, or `null`), `drain` is whether an operator drained the
+//! server, and `usable` is false for a drained server whatever else is so. Each answer says which configuration it was
+//! read from, all of it from the one that is in force when the main loop answers: `config` and `managed` as in a
+//! status, `replaced` (the readings of the configuration file again that have replaced the configuration since the
+//! proxy started, as `config_reloads` of a status counts them: two readings of the same file give the same digits, and
+//! are told apart by it) and `uptime_ms` (it falls when the proxy is started again). The answer is at most `LINE_MAX`
+//! bytes when every number has its greatest value, every name its longest form and every address a scope. Both are
+//! answered before the listeners are bound, as a status is.
+//! `{"op":"drain","group":"<name>","index":<n>,"address":"<address>","replaced":<n>,"drain":true|false}`,
+//! `{"op":"weight","group":..,"index":..,"address":..,"replaced":..,"weight":<1 to 100>|null}` and
+//! `{"op":"clear","group":..,"index":..,"address":..,"replaced":..}` act on one server of a group of the configuration
+//! in force. `drain` drains the server, so that it is chosen for no new request (a `backup` server too, and the only
+//! server of a group, whose requests are then answered 502; the requests that it has, the tunnels and the connections
+//! that wait are not cut), or takes the drain away; `weight` sets the weight that the choice goes by in place of the
+//! weight of the configuration, or with `null` takes it away, and the weighted round robin of the group begins again;
+//! `clear` clears the failures that count against the server and the time until which it is left out (nothing is to be
+//! done for a server with a `max_fails` of 0, and the answer is `done` all the same). The three do not touch one
+//! another's state. A line has all the keys of its op and no others, and a `weight` line without the key `weight` is
+//! `malformed request`: it is not read as one that takes the weight away (a `drain` of `null` is not read either).
+//! `group` has the form of the name of a group (`bad group`), `index` is a whole number from 0 to 63 (`bad index`; as
+//! `page`, a number with a sign or a fraction, or text, is `malformed request`), `address` is an IP address and a port
+//! (`bad address`), `weight` is a whole number from 1 to 100 or `null` (`bad weight`) and `replaced` is a whole number.
+//! The server is named by `group`, `index` (its place in the group, as `servers` shows it) and `address` (the form that
+//! `servers` shows, with an IPv4 address written as IPv6 as the IPv4 address), and the order is done only if `replaced`
+//! is the number of the readings of the configuration file again that have replaced the configuration so far, as the
+//! answers about the groups tell it, and the group has a server at that place with that address; if not, nothing is
+//! done and the answer is `{"result":"refused","reason":..}` with `configuration changed` (looked at first), `unknown
+//! group` or `server changed`. A proxy that is started again counts from 0, so an order that was made before then is
+//! done if the server at that place has that address. A done order is `{"result":"done","replaced":..}`. The orders
+//! come one after the other from the main loop, which takes the setup in force and does the order in a single step, so
+//! no reading of the configuration comes between the check and the change. The main loop does not do an order that
+//! nobody waits for any more (the connection gave up with `busy`, or went away): it writes `dropped` for it in the
+//! records and nothing is changed, so a client that was told `busy` does not find the order done later; but the answer
+//! may be sent and the wait may end in the same moment, and then the order is done and the client has `busy`. Each
+//! order sets an absolute value, so it may be read again and sent again. `{"result":"busy","reason":..}` is the answer
+//! when the order was not taken or its end was not waited for: `starting` (before the listeners are bound), `too many
+//! orders`, `stopping`, or `no answer` (the main loop did not answer within 2 s). What these orders do is kept by the
+//! proxy as long as it runs, through every reading of the configuration (see `forward::group`), and is gone when it
+//! stops. These orders give the user of the socket a power that the others do not: to make no server of a group chosen,
+//! so that the requests of the routes that go to it are answered 502, and to steer the requests of a group to the
+//! servers that the user likes, by a weight or a drain, whatever the configuration file says. With `managed`, the user
+//! already has a power near that: it can write `current` in the managed store and send SIGHUP, which puts in force a
+//! version whose groups have servers that cannot be used. Without `managed` it is new for a user who cannot write the
+//! configuration file. The inspector process runs as the same user, and its Landlock rules do not stop it from
+//! connecting to a Unix socket, so a process of it that knows the path can send these orders; it cannot read the
+//! configuration or list a directory to find the path, but a path that an example gives can be tried.
 //! A line that is not a request gets `{"result":"error","reason":..}` with `line too long`, `malformed request`,
-//! `unknown op`, `bad expect`, `bad engine`, `bad managed`, `bad page`, `bad group` or `unknown group`, and a status
-//! or a question about the groups that the main loop does not answer within 2 s gets `no answer`. Each answer to a
-//! switch order or a reload order is one line in the records
-//! (`control: switch ..`, `control: reload <64 digits>: <result> (<reason>)`), the busy answers of the connection
-//! itself included (the queue of orders is full, the wait is over, the order was dropped); an order that gets such an
-//! answer and then ends gets a second line when it ends.
+//! `unknown op`, `bad expect`, `bad engine`, `bad managed`, `bad page`, `bad group`, `bad index`, `bad address`, `bad
+//! weight` or `unknown group`, and a status or a question about the groups that the main loop does not answer within 2
+//! s gets `no answer`. Each answer to a switch order, a reload order or an operation on a server is one line in the
+//! records (`control: switch ..`, `control: reload <64 digits>: <result> (<reason>)`, `control: drain upstream <group>
+//! server <index> <address>: on|off (<result>[ <reason>])`, `control: weight upstream ..: <1 to 100>|none (..)`,
+//! `control: clear upstream ..: (..)`), the busy answers of the connection itself included (the queue of orders is
+//! full, the wait is over, the order was dropped); an order that gets such an answer and then ends gets a second line
+//! when it ends. A line that is an error before it is an order (`bad group` and the like) gets no record line.
 
 use std::fs;
 use std::future::poll_fn;
@@ -106,6 +150,7 @@ use tokio::time::{sleep, timeout};
 use tukuyomi_kernel::{Engine, Phase};
 
 use self::answer::{EngineLine, reload_line, switch_line};
+use self::operate::record_line;
 use self::order::{Ask, SwitchOrder, parse};
 use super::host;
 use super::start::Refusal;
@@ -117,10 +162,14 @@ use crate::log::Log;
 use crate::rules::bundle::Fingerprint;
 
 mod answer;
+mod operate;
 mod order;
 
 pub(super) use self::answer::{Answer, Figures, Mark, Outcome, Reloaded};
-// For the tests of `reload`, which make orders by the name of a group.
+pub(super) use self::operate::{OperateOrder, Operated};
+// For the tests of `reload`, which make orders by the name of a group and operations on its servers.
+#[cfg(test)]
+pub(super) use self::operate::Operation;
 #[cfg(test)]
 pub(super) use self::order::GroupName;
 pub(super) use self::order::{Order, ReloadOrder};
@@ -239,6 +288,11 @@ impl Shared {
             Ask::Servers(group, page) => {
                 (Order::Servers(group, page, reply), READ_WAIT, "no answer")
             }
+            Ask::Operate(operation) => (
+                Order::Operate(OperateOrder::new(operation, reply)),
+                READ_WAIT,
+                "no answer",
+            ),
             Ask::Switch(engine, expect) => (
                 Order::Switch(SwitchOrder {
                     engine: engine.unwrap_or(self.default_engine),
@@ -270,8 +324,9 @@ impl Shared {
         }
     }
 
-    /// The answer of a connection that could not get one from the main loop. A switch order and a reload order get
-    /// their record line as well; a status and the questions about the groups get `no answer`.
+    /// The answer of a connection that could not get one from the main loop. A switch order, a reload order and an
+    /// operation on a server get their record line as well; a status and the questions about the groups get
+    /// `no answer`.
     fn busy(&self, reason: &'static str, ask: Ask) -> Answer {
         match ask {
             Ask::Status | Ask::Upstreams(_) | Ask::Servers(..) => Answer::Error("no answer"),
@@ -294,6 +349,11 @@ impl Shared {
                 let reloaded = Reloaded::Busy(reason);
                 self.log.line(&reload_line(managed, &reloaded));
                 Answer::reload(reloaded, &self.setup.current())
+            }
+            Ask::Operate(operation) => {
+                let operated = Operated::Busy(reason);
+                self.log.line(&record_line(&operation, &operated.outcome()));
+                Answer::Operated(operated)
             }
         }
     }

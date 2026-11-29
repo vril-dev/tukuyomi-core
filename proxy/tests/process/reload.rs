@@ -39,7 +39,7 @@ fn kept() -> Knobs {
 }
 
 /// Changes the configuration file in `root` as `change` says.
-fn rewrite(root: &Path, change: impl FnOnce(&mut Value)) {
+pub(crate) fn rewrite(root: &Path, change: impl FnOnce(&mut Value)) {
     let path = root.join("config.json");
     let mut config: Value =
         serde_json::from_str(&fs::read_to_string(&path).expect("read the configuration"))

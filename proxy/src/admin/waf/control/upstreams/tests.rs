@@ -19,9 +19,9 @@ fn group_row(name: &str, balance: &str, servers: u32, usable: u32) -> String {
     )
 }
 
-/// A server row of the second server of a group of two, left out for 5 s.
+/// A server row of the second server of a group of two, left out for 5 s, drained, with a weight set.
 fn server_row() -> String {
-    "{\"index\":1,\"address\":\"[::1]:9001\",\"weight\":3,\"backup\":true,\"max_fails\":2,\"fail_timeout_ms\":10000,\"usable\":false,\"excluded_ms\":5000,\"fails\":2,\"in_progress\":0}".to_owned()
+    "{\"index\":1,\"address\":\"[::1]:9001\",\"weight\":3,\"weight_override\":5,\"backup\":true,\"max_fails\":2,\"fail_timeout_ms\":10000,\"drain\":true,\"usable\":false,\"excluded_ms\":5000,\"fails\":2,\"in_progress\":0}".to_owned()
 }
 
 fn groups_line() -> String {
@@ -126,11 +126,12 @@ fn the_groups_and_the_servers_are_asked_by_their_lines_and_read_without_the_fiel
         ),
         (false, 5000, 2, 10_000)
     );
+    assert_eq!((entry.drain, entry.weight_override), (true, Some(5)));
     assert_eq!(
         servers.json(),
         serde_json::from_str::<Value>(&servers_line()).unwrap()
     );
-    let richer = servers_line().replace("\"fails\":2,", "\"fails\":2,\"drain\":false,");
+    let richer = servers_line().replace("\"fails\":2,", "\"fails\":2,\"weight_total\":9,");
     assert_ne!(richer, servers_line());
     let Asked::Answer(again) = servers_of_reply(richer) else {
         panic!("a richer answer is not read");
@@ -191,7 +192,7 @@ fn a_line_with_a_value_out_of_its_range_or_a_field_missing_is_not_an_answer_and_
     // The servers: the greatest of each value is read, and so is the least.
     let entry = |index: u32, weight: u32, max_fails: u32, fail_ms: u64, excluded: u64| {
         format!(
-            "{{\"index\":{index},\"address\":\"127.0.0.1:1\",\"weight\":{weight},\"backup\":false,\"max_fails\":{max_fails},\"fail_timeout_ms\":{fail_ms},\"usable\":true,\"excluded_ms\":{excluded},\"fails\":0,\"in_progress\":0}}"
+            "{{\"index\":{index},\"address\":\"127.0.0.1:1\",\"weight\":{weight},\"weight_override\":null,\"backup\":false,\"max_fails\":{max_fails},\"fail_timeout_ms\":{fail_ms},\"drain\":false,\"usable\":true,\"excluded_ms\":{excluded},\"fails\":0,\"in_progress\":0}}"
         )
     };
     let page = |servers: u32, entries: Vec<String>| {
@@ -213,6 +214,14 @@ fn a_line_with_a_value_out_of_its_range_or_a_field_missing_is_not_an_answer_and_
         servers_of_reply(page(1, bottom)),
         Asked::Answer(_)
     ));
+    // A weight that was set is 1 to 100.
+    for set in ["1", "100"] {
+        let line = page(1, vec![entry(0, 1, 1, 1, 0)]).replace(
+            "\"weight_override\":null",
+            &format!("\"weight_override\":{set}"),
+        );
+        assert!(matches!(servers_of_reply(line), Asked::Answer(_)), "{set}");
+    }
     let nine: Vec<String> = (0..9).map(|n| entry(n, 1, 1, 1, 0)).collect();
     let one = page(1, vec![entry(0, 1, 1, 1, 0)]);
     let bad_servers = [
@@ -229,6 +238,12 @@ fn a_line_with_a_value_out_of_its_range_or_a_field_missing_is_not_an_answer_and_
         one.replace("\"hash\"", "\"loud\""),
         one.replace("127.0.0.1:1", "localhost:1"),
         one.replace("\"fails\":0", "\"fails\":-1"),
+        one.replace("\"weight_override\":null", "\"weight_override\":0"),
+        one.replace("\"weight_override\":null", "\"weight_override\":101"),
+        // `weight_override` and `drain` are in every server.
+        one.replace("\"weight_override\":null,", ""),
+        one.replace("\"drain\":false,", ""),
+        one.replace("\"drain\":false", "\"drain\":null"),
     ];
     for line in bad_servers {
         assert_eq!(servers_of_reply(line.clone()), Asked::Unreachable, "{line}");

@@ -579,3 +579,208 @@ fn the_way_to_the_admin_process_and_a_group_that_is_not_there_have_no_state() {
     assert!(upstreams.state_of(ADMIN_GROUP, now).is_none());
     assert!(upstreams.state_of("other", now).is_none());
 }
+
+/// The address of the server that `server(i, ..)` makes.
+fn addr(i: usize) -> SocketAddr {
+    format!("127.0.0.1:{}", 9000 + i).parse().unwrap()
+}
+
+/// Does `change` to the server at `index` of the group `main`, which is there.
+fn operate(upstreams: &Upstreams, index: usize, change: Change) {
+    upstreams
+        .operate("main", index, addr(index), change)
+        .unwrap();
+}
+
+#[test]
+fn a_drained_server_is_chosen_for_no_request_also_the_only_one_or_a_backup_and_comes_back_with_the_drain_taken_away()
+ {
+    let (upstreams, at) = build(vec![
+        server(0, 1, false),
+        server(1, 1, false),
+        server(2, 1, true),
+    ]);
+    let group = upstreams.group(0);
+    operate(&upstreams, 0, Change::Drain(true));
+    assert_eq!(chosen(group, at(1), 4), [1, 1, 1, 1]);
+    // It is shown drained and not usable, and it is not left out for that.
+    let first = &state_at(&upstreams, at(1)).servers[0];
+    assert_eq!(
+        (first.drain, first.usable, first.excluded_ms),
+        (true, false, 0)
+    );
+    assert_eq!(state_at(&upstreams, at(1)).usable(), 2);
+    // Both primaries drained: the backup serves. The backup drained too: nothing is chosen.
+    operate(&upstreams, 1, Change::Drain(true));
+    assert_eq!(chosen(group, at(1), 3), [2, 2, 2]);
+    operate(&upstreams, 2, Change::Drain(true));
+    assert_eq!(group.pick(Tried::default(), at(1), None), None);
+    // The drain taken away: the server is chosen again, and a drained backup stays unused while a primary can serve.
+    operate(&upstreams, 0, Change::Drain(false));
+    assert_eq!(chosen(group, at(1), 2), [0, 0]);
+    assert!(!state_at(&upstreams, at(1)).servers[0].drain);
+
+    // The only server of a group is drained too: the group has none to give.
+    let (upstreams, at) = build(vec![server(0, 1, false)]);
+    operate(&upstreams, 0, Change::Drain(true));
+    assert_eq!(upstreams.group(0).pick(Tried::default(), at(1), None), None);
+    operate(&upstreams, 0, Change::Drain(false));
+    assert_eq!(
+        upstreams.group(0).pick(Tried::default(), at(1), None),
+        Some(0)
+    );
+}
+
+#[test]
+fn a_weight_that_an_operator_sets_takes_the_place_of_the_configured_one_and_the_turn_begins_again()
+{
+    assert_eq!(
+        [0, 1, 100, 101].map(|number| Weight::new(number).map(Weight::get)),
+        [None, Some(1), Some(100), None]
+    );
+    let set = |weight: u64| Change::Weight(Weight::new(weight));
+
+    // Two servers of the weights 1 and 1, one choice made, then the first is set to 3: the choices go as those of a
+    // new group with the weights 3 and 1, whatever the choice before left in the numbers.
+    let (upstreams, at) = build(vec![server(0, 1, false), server(1, 1, false)]);
+    let group = upstreams.group(0);
+    assert_eq!(chosen(group, at(1), 1), [0]);
+    operate(&upstreams, 0, set(3));
+    let mut weighted = vec![server(0, 1, false), server(1, 1, false)];
+    weighted[0].weight = 3;
+    let (fresh, _) = build(weighted);
+    assert_eq!(chosen(group, at(1), 8), chosen(fresh.group(0), at(1), 8));
+    // The state shows both weights; the weight of the configuration is the same as it was.
+    let first = &state_at(&upstreams, at(1)).servers[0];
+    assert_eq!((first.weight, first.weight_override), (1, Some(3)));
+    // Taken away, the weight of the configuration is the one: the same shares as before.
+    operate(&upstreams, 0, Change::Weight(None));
+    assert_eq!(state_at(&upstreams, at(1)).servers[0].weight_override, None);
+    let shares = chosen(group, at(1), 8);
+    assert_eq!(shares.iter().filter(|&&index| index == 0).count(), 4);
+
+    // The fewest requests for the weight reads the weight that was set: 2 requests for 3 are fewer than 1 for 1.
+    let (upstreams, at) = balanced(
+        vec![server(0, 1, false), server(1, 1, false)],
+        Balance::LeastConn,
+    );
+    let group = upstreams.group(0);
+    let _held = [
+        group.server(0).count_request(),
+        group.server(0).count_request(),
+        group.server(1).count_request(),
+    ];
+    assert_eq!(group.pick(Tried::default(), at(1), None), Some(1));
+    operate(&upstreams, 0, set(3));
+    assert_eq!(group.pick(Tried::default(), at(1), None), Some(0));
+}
+
+#[test]
+fn clearing_the_failures_makes_a_server_that_was_left_out_chosen_at_once_and_leaves_the_drain_and_the_weight()
+ {
+    let (upstreams, at) = build(vec![server(0, 2, false), server(1, 2, false)]);
+    let group = upstreams.group(0);
+    group.fail(0, at(0));
+    group.fail(0, at(1));
+    assert_eq!(chosen(group, at(2), 4), [1, 1, 1, 1]);
+    operate(&upstreams, 0, Change::Weight(Weight::new(5)));
+    operate(&upstreams, 0, Change::Drain(true));
+    operate(&upstreams, 0, Change::Clear);
+    // It is drained still, and the weight that was set is still set; the failures are gone.
+    let first = &state_at(&upstreams, at(3)).servers[0];
+    assert_eq!(
+        (
+            first.drain,
+            first.weight_override,
+            first.excluded_ms,
+            first.fails
+        ),
+        (true, Some(5), 0, 0)
+    );
+    operate(&upstreams, 0, Change::Drain(false));
+    assert!(chosen(group, at(3), 4).contains(&0));
+    // It needs `max_fails` new failures to be left out again.
+    group.fail(0, at(4));
+    assert!(chosen(group, at(5), 4).contains(&0));
+    group.fail(0, at(6));
+    assert_eq!(chosen(group, at(7), 4), [1, 1, 1, 1]);
+    // A server that counts no failures has none to clear, and the order is done all the same.
+    let (upstreams, _) = build(vec![server(0, 0, false), server(1, 1, false)]);
+    operate(&upstreams, 0, Change::Clear);
+}
+
+#[test]
+fn a_server_is_found_by_its_group_its_place_and_its_address_and_not_otherwise() {
+    let mut servers = vec![server(0, 1, false), server(1, 1, false)];
+    // An IPv4 address that the configuration writes as IPv6 is the IPv4 address, as the state shows it.
+    servers[0].address = "[::ffff:127.0.0.1]:9000".parse().unwrap();
+    let (upstreams, _) = build(servers);
+    assert_eq!(upstreams.operate("main", 0, addr(0), Change::Clear), Ok(()));
+    assert_eq!(
+        upstreams.operate("other", 0, addr(0), Change::Clear),
+        Err(Missing::Group)
+    );
+    assert_eq!(
+        upstreams.operate(ADMIN_GROUP, 0, addr(0), Change::Clear),
+        Err(Missing::Group)
+    );
+    // The place past the last server, the address of the other server, and an address written another way.
+    for (index, address) in [
+        (2, addr(2)),
+        (0, addr(1)),
+        (0, "[::ffff:127.0.0.1]:9000".parse().unwrap()),
+    ] {
+        assert_eq!(
+            upstreams.operate("main", index, address, Change::Drain(true)),
+            Err(Missing::Server),
+            "{index} {address}"
+        );
+    }
+    // Nothing was done by those.
+    assert_eq!(state_at(&upstreams, Instant::now()).usable(), 2);
+}
+
+#[test]
+fn a_drain_and_a_weight_go_on_when_the_configuration_is_read_again_and_are_dropped_with_the_server()
+{
+    let servers = || {
+        vec![
+            server(0, 1, false),
+            server(1, 1, false),
+            server(2, 1, false),
+        ]
+    };
+    let (earlier, at) = build(servers());
+    operate(&earlier, 0, Change::Drain(true));
+    operate(&earlier, 1, Change::Weight(Weight::new(4)));
+    // The limits of the first server change, so its failures start anew, and its drain goes on.
+    let mut changed = servers();
+    changed[0].max_fails = 2;
+    let later = reread(&earlier, changed);
+    let state = state_at(&later, at(1));
+    assert_eq!(
+        (state.servers[0].drain, state.servers[1].weight_override),
+        (true, Some(4))
+    );
+    assert_eq!(state.servers[1].weight, 1);
+    assert_eq!(later.dropped(&earlier).count(), 0);
+    // The groups share them: a change through the new one is a change of the old one, which still serves requests.
+    operate(&later, 0, Change::Drain(false));
+    assert!(!state_at(&earlier, at(1)).servers[0].drain);
+    operate(&later, 0, Change::Drain(true));
+
+    // The first server is gone: its drain is dropped, and the weight of the second goes on.
+    let fewer = reread(&later, vec![server(1, 1, false), server(2, 1, false)]);
+    assert_eq!(fewer.dropped(&later).collect::<Vec<_>>(), [("main", 1)]);
+    assert_eq!(state_at(&fewer, at(1)).servers[0].weight_override, Some(4));
+    // It comes back with a rollback: nothing is put back on it.
+    let back = reread(&fewer, servers());
+    assert_eq!(back.dropped(&fewer).count(), 0);
+    assert!(!state_at(&back, at(1)).servers[0].drain);
+    // A group that the new configuration does not have is dropped whole: both servers that had something.
+    let mut renamed = ForwardConfig::of(&[]);
+    renamed.groups[0].name = "other".to_owned();
+    renamed.groups[0].servers = servers();
+    let elsewhere = Upstreams::following(&renamed, &config(), &later);
+    assert_eq!(elsewhere.dropped(&later).collect::<Vec<_>>(), [("main", 2)]);
+}

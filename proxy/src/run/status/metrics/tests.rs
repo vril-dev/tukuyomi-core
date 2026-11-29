@@ -98,7 +98,7 @@ fn every_family_has_its_help_and_type_once_and_its_samples_follow_them() {
             samples += 1;
         }
     }
-    assert_eq!(families.len(), 32);
+    assert_eq!(families.len(), 33);
     assert!(samples >= 29, "{samples}");
 
     for line in [
@@ -202,9 +202,11 @@ fn server_state(index: usize, usable: bool, excluded_ms: u64, in_progress: u64) 
         index,
         address: "127.0.0.1:9000".parse().unwrap(),
         weight: 1,
+        weight_override: None,
         backup: false,
         max_fails: 1,
         fail_timeout_ms: 10_000,
+        drain: false,
         usable,
         excluded_ms,
         fails: 1,
@@ -216,6 +218,11 @@ fn server_state(index: usize, usable: bool, excluded_ms: u64, in_progress: u64) 
 fn the_gauges_of_the_servers_have_a_sample_for_each_server_under_the_group_and_its_place_in_it() {
     let counters = Counters::start();
     let mut seen = scrape(&counters, Vec::new());
+    // The third server is drained, so it cannot be chosen, and it is not left out for that.
+    let drained = ServerState {
+        drain: true,
+        ..server_state(2, false, 0, 0)
+    };
     seen.upstream_servers = vec![
         GroupState {
             name: "main",
@@ -223,6 +230,7 @@ fn the_gauges_of_the_servers_have_a_sample_for_each_server_under_the_group_and_i
             servers: vec![
                 server_state(0, true, 0, 3),
                 server_state(1, false, 5_000, 0),
+                drained,
             ],
         },
         // The only server of a group is not left out, and the state says so: no sample says otherwise.
@@ -236,15 +244,23 @@ fn the_gauges_of_the_servers_have_a_sample_for_each_server_under_the_group_and_i
     for line in [
         "# TYPE tukuyomi_upstream_server_usable gauge",
         "# TYPE tukuyomi_upstream_server_excluded gauge",
+        "# TYPE tukuyomi_upstream_server_draining gauge",
         "# TYPE tukuyomi_upstream_server_requests_in_progress gauge",
         "tukuyomi_upstream_server_usable{group=\"main\",server=\"0\"} 1",
         "tukuyomi_upstream_server_usable{group=\"main\",server=\"1\"} 0",
+        "tukuyomi_upstream_server_usable{group=\"main\",server=\"2\"} 0",
         "tukuyomi_upstream_server_usable{group=\"solo\",server=\"0\"} 1",
         "tukuyomi_upstream_server_excluded{group=\"main\",server=\"0\"} 0",
         "tukuyomi_upstream_server_excluded{group=\"main\",server=\"1\"} 1",
+        "tukuyomi_upstream_server_excluded{group=\"main\",server=\"2\"} 0",
         "tukuyomi_upstream_server_excluded{group=\"solo\",server=\"0\"} 0",
+        "tukuyomi_upstream_server_draining{group=\"main\",server=\"0\"} 0",
+        "tukuyomi_upstream_server_draining{group=\"main\",server=\"1\"} 0",
+        "tukuyomi_upstream_server_draining{group=\"main\",server=\"2\"} 1",
+        "tukuyomi_upstream_server_draining{group=\"solo\",server=\"0\"} 0",
         "tukuyomi_upstream_server_requests_in_progress{group=\"main\",server=\"0\"} 3",
         "tukuyomi_upstream_server_requests_in_progress{group=\"main\",server=\"1\"} 0",
+        "tukuyomi_upstream_server_requests_in_progress{group=\"main\",server=\"2\"} 0",
         "tukuyomi_upstream_server_requests_in_progress{group=\"solo\",server=\"0\"} 0",
     ] {
         assert!(text.lines().any(|have| have == line), "{line} in {text}");

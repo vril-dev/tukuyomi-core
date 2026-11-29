@@ -24,6 +24,13 @@
 //! A server also counts the requests that it has (`Server::count_request`): from when it is chosen for a request until
 //! the answer to that request is over (see `origin`).
 //!
+//! An operator acts on a running group through `Upstreams::operate` (see `operate`): a server that is drained is
+//! chosen for no new request, however many servers its group has (the only server of a group, too, which is then
+//! never chosen) and whether or not it is a `backup` server, and the requests that it has go on; the weight that an
+//! operator sets takes the place of the weight of the configuration in every choice, and the group begins its weighted
+//! round robin again; and the failures that count against a server can be cleared, so that a server that is left out
+//! is chosen again at once. The state of the groups tells whether a server is drained and which weight is set.
+//!
 //! A group also counts all the failures of its servers from the start of the proxy (`Group::failures`), also those of
 //! a server with a `max_fails` of 0, for `/metrics`.
 //!
@@ -37,7 +44,9 @@
 //! counts for both and the server is left out for as long as it was. Any other server counts from nothing, and
 //! `Upstreams::anew` tells how many of the servers that were there before do. The requests that a server has are
 //! shared whatever else is the same or not, so a request that began under the old configuration is counted down in
-//! the new one when it ends. The failures of the group
+//! the new one when it ends, and so are the drain and the weight of an operator: a server that is drained or has a
+//! weight set goes on so, whatever else changed in its settings, and `Upstreams::dropped` tells the groups that had a
+//! server like that which the new configuration does not have. The failures of the group
 //! (`Group::failures`), the turn of the choice, the waiting connections and the way to the admin process begin again
 //! with each reading.
 //!
@@ -74,10 +83,12 @@ use crate::forward::select::{Key, Method, Turn};
 use crate::route::{RequestHost, Table};
 
 mod lasting;
+mod operate;
 mod server;
 mod snapshot;
 
 pub(in crate::forward) use self::lasting::InUse;
+pub use self::operate::{Change, Missing, Weight};
 pub use self::server::Server;
 pub use self::snapshot::{GroupState, ServerState};
 
@@ -230,6 +241,17 @@ impl Upstreams {
         })
     }
 
+    /// The groups of `earlier`, the groups that these replace, that had servers that are drained or have a weight that
+    /// was set, which the servers of this configuration are not the same as (see `counterpart`), with how many such
+    /// servers each had, in the order of `earlier`. A group that this configuration does not have is one of them. What
+    /// those servers had is not kept.
+    pub fn dropped<'a>(&'a self, earlier: &'a Upstreams) -> impl Iterator<Item = (&'a str, usize)> {
+        earlier.groups.iter().filter_map(move |old| {
+            let dropped = old.dropped(self.named(old.name()));
+            (dropped > 0).then_some((&**old.name(), dropped))
+        })
+    }
+
     /// The group at `index`, for the tests.
     #[cfg(test)]
     pub(crate) fn group(&self, index: usize) -> &Group {
@@ -372,6 +394,20 @@ impl Group {
             .count()
     }
 
+    /// How many servers of this group that are drained or have a weight that was set are not the same as one of `new`,
+    /// the group that replaces it (none: there is no such group).
+    fn dropped(&self, new: Option<&Group>) -> usize {
+        self.servers
+            .iter()
+            .enumerate()
+            .filter(|&(index, server)| {
+                server.operated()
+                    && new
+                        .is_none_or(|new| counterpart(&self.servers, index, &new.servers).is_none())
+            })
+            .count()
+    }
+
     /// The number of servers: a request tries each of them once at most.
     pub(super) fn len(&self) -> usize {
         self.servers.len()
@@ -386,9 +422,11 @@ impl Group {
         u64::try_from(at.saturating_duration_since(self.born).as_millis()).unwrap_or(u64::MAX)
     }
 
-    /// Whether the server can be used at `now`. The only server of a group always can.
+    /// Whether the server can be used at `now`: it is not drained, and it is not left out for its failures, which the
+    /// only server of a group never is.
     fn usable(&self, index: usize, now: u64) -> bool {
-        self.servers.len() == 1 || self.servers[index].up(now)
+        let server = &self.servers[index];
+        !server.drained() && (self.servers.len() == 1 || server.up(now))
     }
 
     /// The key of a request from `client` with these `fields`, as the group takes it, if it is a `hash` group and the

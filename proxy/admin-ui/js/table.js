@@ -89,9 +89,10 @@ export class Table {
    * were given); `empty` is `{ title, hint?, action? }` for a list with no rows; `sort` is the starting `{ key, direction }`;
    * `dense` draws the cells closer, for a table of many columns. `fold` is for a table that does not fit beside the menu
    * on a screen narrower than 1280px: there each row is one box, as on a narrow screen, and on a wider one each long
-   * value keeps less room, so that the table fits.
+   * value keeps less room, so that the table fits. `snug` is for a table of `fold` that holds values which are read whole
+   * (`tc-nobreak`): from 1280px its cells have less room on each side, so that those values and the other columns fit.
    */
-  constructor({ caption, columns, rowKey, empty, filter = true, size = PAGE_SIZE, sort = null, dense = false, fold = false }) {
+  constructor({ caption, columns, rowKey, empty, filter = true, size = PAGE_SIZE, sort = null, dense = false, fold = false, snug = false }) {
     this.columns = columns;
     this.rowKey = rowKey;
     this.empty = empty;
@@ -121,7 +122,7 @@ export class Table {
     this.body = el('tbody');
     this.table = el(
       'table',
-      { class: ['tc-table', dense ? 'tc-table--dense' : '', fold ? 'tc-table--fold' : ''].filter(Boolean).join(' ') },
+      { class: ['tc-table', dense ? 'tc-table--dense' : '', fold ? 'tc-table--fold' : '', snug ? 'tc-table--snug' : ''].filter(Boolean).join(' ') },
       el('caption', {}, caption),
       el('thead', {}, el('tr', {}, columns.map((column) => this.header(column)))),
       this.body,

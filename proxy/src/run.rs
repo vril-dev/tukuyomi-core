@@ -69,7 +69,10 @@
 //! the same `max_fails`, `fail_timeout_ms` and TLS (see `forward::group`); otherwise it counts from nothing, and a line
 //! for the group says how many of the servers that were there before do. The number of requests that a server has
 //! (for `balance` `least_conn`) goes on whatever else changes, so a request that began under the old configuration is
-//! counted down in the new one when it ends.
+//! counted down in the new one when it ends. So do the drain and the weight that an operator set for a server, through
+//! the control socket: they go on for the server that is the same in the new configuration, whatever else changes in
+//! its settings, and a line for each group says how many servers that had one are not in the new configuration (they
+//! are dropped, and a server of that address that comes back later does not have them).
 //! The listeners can be added, removed and put in another order. A listener whose address
 //! is still in the file keeps its socket, wherever it is now, so nobody is refused at it; the listener of a new address
 //! is bound before anything is replaced, all of them or none; the listener of an address that is gone is closed, which

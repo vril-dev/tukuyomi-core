@@ -13,6 +13,7 @@ use std::time::Instant;
 
 use serde_json::{Value, json};
 
+use crate::reload::rewrite;
 use crate::rules::rules;
 use crate::support::*;
 use crate::upstreams::two_servers;
@@ -368,6 +369,105 @@ fn a_server_that_was_stopped_is_left_out_for_the_questions_about_the_groups_and_
         json!({"result": "error", "reason": "bad page"})
     );
     finish(proxy, 4);
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
+fn a_drained_server_gets_no_new_request_and_gets_them_again_when_the_drain_is_taken_away() {
+    let status_port = free_port();
+    let knobs = Knobs {
+        upstreams: 2,
+        forward: two_servers,
+        ..Knobs::quick()
+    };
+    let proxy = Proxy::start_with("ctl_drain", knobs, |root| {
+        add_admin(root, Some(status_port));
+    });
+    let root = proxy.root().to_path_buf();
+    let servers = |root: &Path| ask(root, "{\"op\":\"servers\",\"group\":\"main\",\"page\":0}\n");
+    // The first server of the group is `others[0]`, the second the upstream of the proxy.
+    let before = servers(&root);
+    let drain = |index: usize, replaced: u64, drain: bool| {
+        let line = json!({
+            "op": "drain",
+            "group": "main",
+            "index": index,
+            "address": before["entries"][index]["address"],
+            "replaced": replaced,
+            "drain": drain,
+        });
+        ask(&root, &format!("{line}\n"))
+    };
+    // An order that has seen another number of readings of the configuration is refused, and changes nothing.
+    assert_eq!(
+        drain(0, 1, true),
+        json!({"result": "refused", "reason": "configuration changed"})
+    );
+    assert_eq!(drain(0, 0, true), json!({"result": "done", "replaced": 0}));
+    // Every new request goes to the second server.
+    for path in ["/one", "/two", "/three", "/four"] {
+        assert_eq!(exchange(proxy.port, &get(path)).status(), 200, "{path}");
+    }
+    assert_eq!(
+        (
+            proxy.others[0].requests().len(),
+            proxy.upstream.requests().len()
+        ),
+        (0, 4)
+    );
+    // The state and the metrics tell it: drained, so it cannot be chosen, and it is not left out for that.
+    let drained = servers(&root);
+    let first = &drained["entries"][0];
+    assert_eq!(
+        (
+            &first["drain"],
+            &first["usable"],
+            &first["excluded_ms"],
+            &first["weight_override"]
+        ),
+        (&json!(true), &json!(false), &json!(0), &Value::Null)
+    );
+    let page = metrics(status_port);
+    for line in [
+        "tukuyomi_upstream_server_draining{group=\"main\",server=\"0\"} 1",
+        "tukuyomi_upstream_server_draining{group=\"main\",server=\"1\"} 0",
+        "tukuyomi_upstream_server_usable{group=\"main\",server=\"0\"} 0",
+        "tukuyomi_upstream_server_usable{group=\"main\",server=\"1\"} 1",
+        "tukuyomi_upstream_server_excluded{group=\"main\",server=\"0\"} 0",
+    ] {
+        assert!(has_line(&page, line), "{line} in {page}");
+    }
+    // With the drain taken away both get requests again.
+    assert_eq!(drain(0, 0, false), json!({"result": "done", "replaced": 0}));
+    for path in ["/five", "/six", "/seven", "/eight"] {
+        assert_eq!(exchange(proxy.port, &get(path)).status(), 200, "{path}");
+    }
+    assert_eq!(
+        (
+            proxy.others[0].requests().len(),
+            proxy.upstream.requests().len()
+        ),
+        (2, 6)
+    );
+    let page = metrics(status_port);
+    assert!(has_line(
+        &page,
+        "tukuyomi_upstream_server_draining{group=\"main\",server=\"0\"} 0"
+    ));
+    // A drain is dropped with its server when the file is read again without it, and a line says so.
+    assert_eq!(drain(0, 0, true), json!({"result": "done", "replaced": 0}));
+    rewrite(&root, |config| {
+        let servers = &mut config["forward"]["upstreams"]["main"]["servers"];
+        servers.as_array_mut().expect("the servers").remove(0);
+    });
+    proxy.signal("HUP");
+    proxy.records.wait_lines("the dropped drain", 1, |l| {
+        l == "reload: upstream main: drain and weight overrides dropped, servers 1"
+    });
+    proxy.records.wait_lines("the replacement", 1, |l| {
+        l.starts_with("reload: configuration replaced ")
+    });
+    finish(proxy, 6);
 }
 
 #[test]

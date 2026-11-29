@@ -286,7 +286,7 @@ pub fn run(path: &Path, log: &Log) -> Exit {
         audit.clone(),
         log.clone(),
     );
-    let upstreams = Upstreams::from_config(&loaded, &admin);
+    let upstreams = Upstreams::from_config(&loaded, &admin, audit.clone());
     let Some(app) = App::new(
         &admin,
         store,

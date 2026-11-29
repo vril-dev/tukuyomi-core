@@ -1,18 +1,21 @@
-//! A server of a group, what it counts of its failures to be left out, and how many requests it has.
+//! A server of a group, what it counts of its failures to be left out, how many requests it has, and what an operator
+//! has done to it.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use super::lasting::{InUse, Lasting};
+use super::operate::Weight;
 use crate::config::ServerConfig;
 use crate::forward::pool::Pool;
 use crate::forward::tls::Secure;
 
 /// A server of a group: where it is, its weight, how it counts, its view of the pool of the group, how it is spoken
-/// to if the group has `tls`, what has failed, and how many requests it has. What has failed is shared with the same
-/// server of the group that this one replaces, and of the group that replaces this one, if it counts and is spoken to
-/// as they are; how many requests it has is shared with it whatever the two are like (see `follow`).
+/// to if the group has `tls`, what has failed, how many requests it has, and whether an operator drained it or set its
+/// weight. What has failed is shared with the same server of the group that this one replaces, and of the group that
+/// replaces this one, if it counts and is spoken to as they are; how many requests it has, whether it is drained and
+/// the weight an operator set are shared with it whatever the two are like (see `follow`).
 pub struct Server {
     address: SocketAddr,
     weight: i64,
@@ -60,7 +63,8 @@ impl Server {
     }
 
     /// Goes on with what `earlier` keeps. The requests that it has are counted together whatever the two servers are
-    /// like, for a request is the same request whatever their `max_fails`, `fail_timeout` and TLS are. The failures
+    /// like, for a request is the same request whatever their `max_fails`, `fail_timeout` and TLS are; so are the drain
+    /// and the weight of an operator, which are about the server and not about how it counts. The failures
     /// that it counts are counted together only if this server counts and is spoken to as it is: the same `max_fails`
     /// and `fail_timeout`, and either neither has TLS or both check for the same name against authorities that are
     /// the same bytes. The failures in the window and the time until which a server is left out are counted with
@@ -90,9 +94,41 @@ impl Server {
         self.address
     }
 
-    /// The weight of the server in the choice among the servers of its group, as the configuration gives it.
-    pub(super) fn weight(&self) -> i64 {
+    /// The weight of the server as the configuration gives it.
+    pub(super) fn configured_weight(&self) -> i64 {
         self.weight
+    }
+
+    /// The weight that an operator set for the server, if one did.
+    pub(super) fn weight_override(&self) -> Option<Weight> {
+        self.lasting.weight()
+    }
+
+    /// The weight of the server in the choice among the servers of its group: the one an operator set, or else the one
+    /// the configuration gives.
+    pub(super) fn weight(&self) -> i64 {
+        self.lasting
+            .weight()
+            .map_or(self.weight, |weight| i64::from(weight.get()))
+    }
+
+    /// Whether an operator drained the server: it is chosen for no new request.
+    pub(super) fn drained(&self) -> bool {
+        self.lasting.drained()
+    }
+
+    pub(super) fn set_drained(&self, drained: bool) {
+        self.lasting.set_drained(drained);
+    }
+
+    /// Sets the weight of an operator, or takes it away (`None`). Whether the weight is another than it was.
+    pub(super) fn set_weight_override(&self, weight: Option<Weight>) -> bool {
+        self.lasting.set_weight(weight)
+    }
+
+    /// Whether an operator did something to the server that is kept: it is drained, or has a weight that was set.
+    pub(super) fn operated(&self) -> bool {
+        self.drained() || self.weight_override().is_some()
     }
 
     /// The failures within `fail_timeout` that leave the server out, as the configuration gives it; 0: it counts none.
@@ -145,6 +181,15 @@ impl Server {
                 .down_until
                 .store(now.saturating_add(self.fail_timeout_ms), Ordering::Relaxed);
         }
+    }
+
+    /// Forgets the failures that count against the server and the time until which it is left out, so that it is
+    /// chosen again and needs `max_fails` new failures to be left out. The server of the group that this one replaces,
+    /// and of the group that replaces this one, if they count as it does, forget them too: they are the same numbers.
+    pub(super) fn clear_failures(&self) {
+        self.passive.down_until.store(0, Ordering::Relaxed);
+        self.passive.fails.store(0, Ordering::Relaxed);
+        self.passive.window.store(0, Ordering::Relaxed);
     }
 
     pub(super) fn up(&self, now: u64) -> bool {

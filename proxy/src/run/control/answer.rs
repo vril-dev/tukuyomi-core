@@ -3,6 +3,7 @@
 
 use serde::Serialize;
 
+use super::operate::Operated;
 use crate::forward::group::{GroupState, ServerState};
 use crate::inbound::conn::Setup;
 use crate::rules::bundle::{Fingerprint, hex};
@@ -119,9 +120,11 @@ pub(in crate::run) struct ServerLine {
     index: usize,
     address: String,
     weight: i64,
+    weight_override: Option<i64>,
     backup: bool,
     max_fails: u32,
     fail_timeout_ms: u64,
+    drain: bool,
     usable: bool,
     excluded_ms: u64,
     fails: u32,
@@ -134,9 +137,11 @@ impl From<&ServerState> for ServerLine {
             index: server.index,
             address: server.address.to_string(),
             weight: server.weight,
+            weight_override: server.weight_override,
             backup: server.backup,
             max_fails: server.max_fails,
             fail_timeout_ms: server.fail_timeout_ms,
+            drain: server.drain,
             usable: server.usable,
             excluded_ms: server.excluded_ms,
             fails: server.fails,
@@ -200,6 +205,8 @@ pub(in crate::run) enum Answer {
     },
     Upstreams(GroupsPage),
     Servers(ServersPage),
+    /// The answer to an operation on a server.
+    Operated(Operated),
     Error(&'static str),
 }
 
@@ -286,8 +293,9 @@ impl Answer {
     }
 
     /// The line of JSON with its line feed. Every value but the sentence of a refused reload order is a fixed word, a
-    /// boolean, a number or hexadecimal digits, so the lines of a status, a switch and an error are written as they
-    /// are, with nothing to escape; the answers to a reload order and to the groups are written by the JSON writer.
+    /// boolean, a number or hexadecimal digits, so the lines of a status, a switch, an operation and an error are
+    /// written as they are, with nothing to escape; the answers to a reload order and to the groups are written by the
+    /// JSON writer.
     pub(in crate::run) fn line(&self) -> String {
         match self {
             Answer::Status {
@@ -364,6 +372,7 @@ impl Answer {
             }
             Answer::Upstreams(page) => written(page),
             Answer::Servers(page) => written(page),
+            Answer::Operated(operated) => operated.line(),
             Answer::Error(reason) => format!("{{\"result\":\"error\",\"reason\":\"{reason}\"}}\n"),
         }
     }

@@ -187,7 +187,8 @@ impl Reloader {
 
     /// Binds the addresses of the listeners of `parts` that `acceptor` has not, builds the setup of `parts` and makes
     /// it the current one, with the rate limit and the failure counts of the servers of the old setup going on if they
-    /// can. The listeners of `acceptor` are put in the order of the file in the same step, so a connection that is
+    /// can, and the drains and the weights that an operator set for them (a line for each group that loses some). The
+    /// listeners of `acceptor` are put in the order of the file in the same step, so a connection that is
     /// accepted from then on is numbered by the listeners of the setup it takes. The listeners of the addresses that
     /// are gone are closed, and the old setup is retired. The hold on the version of `parts` takes the place of the one
     /// of the old setup, which goes before the line that says the configuration is replaced. A refusal drops `parts`
@@ -264,6 +265,12 @@ impl Reloader {
         for (group, servers) in setup.upstreams.anew(&earlier.upstreams) {
             shared.log.line(&format!(
                 "reload: upstream {group}: failure counts started anew, servers {servers}"
+            ));
+        }
+        // A line for each group that had servers that were drained or had a weight set, which the new setup does not have.
+        for (group, servers) in setup.upstreams.dropped(&earlier.upstreams) {
+            shared.log.line(&format!(
+                "reload: upstream {group}: drain and weight overrides dropped, servers {servers}"
             ));
         }
         acceptor.arrange(&listening, bound);

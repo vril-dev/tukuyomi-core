@@ -183,6 +183,9 @@ code, pre { font-family: var(--font-mono); font-size: 13px; line-height: 20px; }
 }
 .tc-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
 .tc-actions--apart { margin-inline-start: auto; }
+/* The operations of a row of a table: a line of buttons, and a line with a number and the buttons that go with it, one
+   under the other. */
+.tc-actions--rows { display: grid; justify-items: start; gap: var(--space-2); }
 .tc-link { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
 
 /* Field */
@@ -206,6 +209,8 @@ code, pre { font-family: var(--font-mono); font-size: 13px; line-height: 20px; }
   font: 400 15px/22px var(--font-sans);
 }
 .tc-select--auto { width: auto; }
+/* A number of up to three digits, as high as a small button, for a row of a table. */
+.tc-input--short { width: 5rem; min-height: 28px; padding: 0 var(--space-2); font-size: 13px; line-height: 20px; }
 textarea.tc-input { min-height: 6rem; padding: var(--space-2) var(--space-3); resize: vertical; }
 /* A file input is hidden but takes the focus; the name of its field, drawn as a button, opens it, and shows its focus
    (any focus: the page puts it there after an error) and its error. The rules of the focus ring and of the error name
@@ -356,6 +361,12 @@ textarea.tc-input { min-height: 6rem; padding: var(--space-2) var(--space-3); re
 /* A table that does not fit beside the menu on a screen narrower than 1280px (`fold`): there each row is one box, in
    the same way as on a narrow screen (below), and on a wider one each long value keeps less room, so that it fits. */
 .tc-table--fold td.tc-long { min-width: 7rem; }
+/* A value that is read whole (an IPv4 address with its port, a weight with its override) is not broken in the table that
+   `fold` keeps as a table, from 1280px: the table gives its column the room. In a box (below) it breaks as other values do. */
+@media (min-width: 1280px) {
+  .tc-table--fold .tc-nobreak { white-space: nowrap; }
+  .tc-table--snug th, .tc-table--snug td { padding-inline: var(--space-2); }
+}
 @media (max-width: 1279px) {
   .tc-table--fold, .tc-table--fold tbody, .tc-table--fold tr, .tc-table--fold td { display: block; }
   .tc-table--fold thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }

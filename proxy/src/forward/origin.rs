@@ -222,7 +222,7 @@ impl Body for OriginBody {
 /// 502.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OriginError {
-    /// No server of the group could be tried: each one is left out.
+    /// No server of the group could be tried: each one is left out or drained.
     Unavailable,
     /// The connection to the upstream was refused or reset, could not be reached, or was not made in time.
     Connect,

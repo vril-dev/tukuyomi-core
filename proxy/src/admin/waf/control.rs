@@ -39,7 +39,10 @@
 //!
 //! The questions about the upstream groups of the proxy, `upstreams` and `servers`, are asked and read in `upstreams`,
 //! which puts them in `Control` as well; they are asked as a status is, and what they tell of a proxy that is not
-//! there, has no place or does not know them is told there.
+//! there, has no place or does not know them is told there. The orders that drain a server, set its weight or clear its
+//! failures are sent and read in `operate`, which puts them in `Control` too; they are sent once (a proxy that has no
+//! place for one is tried again once), and what they tell of a proxy that is not there, has no place, does not know
+//! them or does not say how they ended is told there.
 
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -57,8 +60,10 @@ use crate::managed::apply::{self, Answered, Look};
 use crate::rules::bundle::{Fingerprint, hex};
 use crate::rules::store::{ENGINES, index};
 
+mod operate;
 mod upstreams;
 
+pub use self::operate::{Ordered, Refusal, Target};
 pub use self::upstreams::{Asked, GroupLine, GroupsPage, Mark, ServerLine, ServersPage};
 
 /// The longest line of an answer in bytes, its line feed included.
