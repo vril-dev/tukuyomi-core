@@ -1,6 +1,6 @@
 # Chapter 9. Operations
 
-This chapter covers operating a running proxy: monitoring (`/readyz`, `/metrics`, notifications to systemd), configuration reloads by signals, stopping, version updates, going back to the previous version, taking an upstream server out of service, servers that fail the health check, and keeping a client on the same server. You check the results of these operations with log lines and metrics.
+This chapter covers operating a running proxy: monitoring (`/readyz`, `/metrics`, notifications to systemd), configuration reloads by signals, stopping, version updates, going back to the previous version, taking an upstream server out of service, servers that fail the health check, keeping a client on the same server, and sending a small share of requests to a new version. You check the results of these operations with log lines and metrics.
 
 ## 9.1 Monitoring
 
@@ -258,7 +258,45 @@ When an upstream has the `sticky` setting, the proxy sets a cookie on the respon
 - **Changes and restarts**: if you rename the upstream or change `cookie`, the cookies that clients hold stop working, and the next response sets a new one. The same happens to all cookies when the proxy restarts. A reload does not change them (see section 9.2).
 - **TLS**: the cookie has `Secure` when the request came in on a TLS listener. With `same_site` set to `none`, the proxy sets no cookie on a plain listener, because browsers drop a `SameSite=None` cookie that has no `Secure`.
 
-## 9.8 Operational Notes
+## 9.8 Sending a Small Share of Requests to a New Version
+
+To try a new version of the application on a small share of the requests, write its server in the same upstream as the servers of the current version, with a small `weight`, and raise the weight step by step (a canary). This needs no setting key of its own. The proxy sends each server a share of the requests that follows its weight: the share of a server is its weight divided by the sum of the weights of the servers that can be chosen now. Because the new server is in the same upstream, the engine that inspects the requests and the bypass routes are the same whichever server a request goes to. For how each `balance` uses the weights, see `upstreams` under "`forward`" in Appendix A (Operator Reference).
+
+With one current server of weight 19, the share of the new server is as follows.
+
+| `weight` of the new server | Share of the new server |
+|---|---|
+| 1 | 5% |
+| 2 | about 9.5% |
+| 5 | about 21% |
+| 19 | 50% |
+
+These are the shares that the weights give with `round_robin` (the default) and, over many keys, with `hash`. With `least_conn`, the proxy compares the requests in progress divided by the weight, so the weights alone do not fix the share.
+
+1. **Add the new server with a small weight.** Write the new server in the `servers` of the upstream, with every setting key of a server. Write `backup` as `false`, and `max_fails` as 1 or more, because failures are not counted when it is 0 and the server is then never excluded for them.
+
+   ```json
+   "servers": [
+     {"address": "192.0.2.11:8080", "weight": 19, "max_fails": 3, "fail_timeout_ms": 10000, "backup": false},
+     {"address": "192.0.2.12:8080", "weight": 1, "max_fails": 3, "fail_timeout_ms": 10000, "backup": false}
+   ]
+   ```
+
+   Apply the change. Without `managed`, edit the configuration file, reload with `systemctl reload`, and check the `reload: configuration replaced` line in the log (see section 9.2). With the managed configuration, edit the upstream on the Upstreams screen and press "Save and apply" (see Chapter 5). If the upstream has a health check, a server that was added takes requests before its first check (see section 9.6). If the upstream had only one server, the failures that were counted for it before can exclude it as soon as the second server is added, and then the new server takes every request for up to `fail_timeout_ms`. Check the Upstream status screen right after you apply.
+2. **Watch the new server.** Open the upstream on the Upstream status screen. The "State" of the new server is "Usable", and "Weight" and "Requests in progress" show its load. `/metrics` has `tukuyomi_upstream_server_usable`, `tukuyomi_upstream_server_excluded`, `tukuyomi_upstream_server_unhealthy`, and `tukuyomi_upstream_server_requests_in_progress` for it, with its number in "No." as the `server` label. A server that shows "Excluded" or "Unhealthy" gets no requests, and its share goes to the other servers. The proxy does not count a status code that the server returns, 500 for example, as a failure, so it does not take the server out of use for it. To see the errors, count the lines of the request log by `server` and `status` (see section 7.2). `server` is the address of the last server that the proxy tried to connect to for the request.
+3. **Raise the share.** An operator or above types a weight (1 to 100) for the new server on the same screen, presses "Override", and confirms (or uses the admin API; see "Upstream Status" in Appendix B (Admin Reference)). It takes effect at once, with no reload, and "Weight" shows it as `1 (override 5)`. Raise it step by step, and watch the new server each time. The override stays through reloads. When the proxy restarts, it is gone, and the new server goes back to the `weight` in the configuration.
+4. **Finish.** To leave only the new server in the upstream, do the following.
+   1. Drain each current server, and wait until its "Requests in progress" is 0 (see section 9.5). The new server then takes every new request.
+   2. In the configuration, delete the current servers, write the `weight` that the new server keeps, and apply it. A reload that takes a server out of the configuration drops its drain.
+   3. Press "Remove override" for the new server. An override stays in effect also when you change the `weight` in the configuration, until you remove it or the proxy restarts. If the override and the `weight` are the same, removing it does not change the share.
+5. **To go back,** drain the new server (see section 9.5). The proxy sends it no new requests at once, and the requests in progress on it continue. A weight cannot be below 1, so a drain is how you bring its share to 0. When its "Requests in progress" is 0, delete it from the configuration and apply.
+
+To keep a client on the same server every time, use `hash` or `sticky` in the upstream.
+
+- **`hash`**: with `client_ip`, `header`, or `cookie` as the key, a key goes to the same server while the servers that can be chosen stay the same. Raising the weight of the new server moves keys to it only, and the keys that it already has stay with it, so a client does not move back and forth between a current server and the new server as you raise the weight. When the new server cannot be chosen (it is drained, unhealthy, or excluded), its keys go to the other servers until it can be chosen again. A request that is passed on to the next server after a failure is chosen by weight, and not by the key. With `header` and `cookie`, a client can choose which server it goes to by the value that it sends (see `hash` under `upstreams` in Appendix A).
+- **`sticky`**: a client whose cookie names a server that can be chosen goes to that server, whatever the weights are (see section 9.7). A change of weight does not move a client that has a cookie, and the weights decide only where a client without a cookie goes. The clients of a server that you drain go to another server, and stay there when the server can be chosen again.
+
+## 9.9 Operational Notes
 
 To close the chapter, here are the points to watch in day-to-day operation.
 
@@ -270,4 +308,5 @@ To close the chapter, here are the points to watch in day-to-day operation.
 - **Taking a server out of service**: drain it first, and wait until its requests in progress reach 0 before you start the work. Draining and weight overrides are cleared when the proxy restarts.
 - **Servers that fail the health check**: a server that the Upstream status screen shows as "Unhealthy" is not chosen until its checks succeed again. If every server of an upstream fails, requests to it fail with 502 (see section 9.6).
 - **Keeping a client on the same server**: drain a server as usual, and its clients move to other servers. Restarting the proxy makes every cookie stop working, and clients get a new one on their next response (see section 9.7).
+- **Sending a small share of requests to a new version**: a weight override stays in effect when you change the `weight` in the configuration, so remove it when the rollout is over. The proxy does not take a server out of use for the status codes that it returns, so watch them in the request log (see section 9.8).
 - **Backups and going back**: take a backup before an update, and restore it to go back to the previous version.

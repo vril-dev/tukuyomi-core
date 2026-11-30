@@ -739,6 +739,22 @@ An upstream's `sticky` is a cookie that brings a client back to the server that 
   - `two upstream groups have the same sticky cookie`
 - An earlier build that does not know `sticky` rejects a configuration file or a version that has it, as having an unknown setting key. Be careful when you go back to an earlier build: remove it first. The records shipper also reads the configuration file, so before you write `sticky` in the configuration file, replace the records shipper with the same build as the proxy (see "Starting the Records Shipper" below).
 
+Sending a small share of an upstream's requests to a server of a new version (a canary) needs no setting key of its own:
+
+- Write the server of the new version in `servers` of the upstream that has the servers of the current version, with a `weight` that is small beside theirs, and apply the configuration.
+- The share of the new server is its weight divided by the sum of the weights of the servers that can be chosen now. A weight override counts in place of the `weight`, and a `backup` server counts only while no server that is not `backup` can be chosen. With a current server of weight 19 and the new server of weight 1, the new server gets about 1 request in 20 (5%). While a current server is drained, unhealthy, or excluded, the share of the new server is greater.
+- How closely the share follows the weights depends on `balance`.
+  - With `round_robin` (and with no `balance`), the servers are chosen in turn in proportion to their weights.
+  - With `hash`, a server has a share of the keys in proportion to its weight. It is a share of the keys and not of the requests: the requests of one key go to one server.
+  - With `least_conn`, the server with the fewest requests in progress for its weight is chosen, so the weights alone do not fix the share: it also depends on how many requests are in progress on each server.
+- To send the same client to the same server, use `hash` or `sticky`.
+  - With `hash`, a key goes to the same server while the servers that can be chosen stay the same. When the new server cannot be chosen, its keys go to the other servers, and they come back when it can be chosen again. A request that is passed on to the next server after a failure is chosen by weight, and not by the key (see above). Raising the weight of the new server moves keys to it only, and the keys that it already has stay with it, because the score of a server does not depend on the weights of the other servers.
+  - With `sticky`, a request whose cookie fits goes to the server that the cookie names, whatever the weights are, while that server can be chosen. The weights decide only where a client without such a cookie goes, and a change of weight does not move a client that has one.
+- To change the share while the proxy runs, override the weight of the new server (see "Control Socket" below). The override stays through reloads, also when the `weight` of the configuration changes, until it is removed or the proxy restarts. To stop sending requests to the new server, drain it, because a weight cannot be below 1. A reload that takes the server out of the configuration drops its drain and its weight override.
+- The failures of the new server are counted, and it is excluded after `max_fails` failures within `fail_timeout_ms`, as any other server of the upstream is (not with a `max_fails` of 0). The health check of the upstream checks it too, and an unhealthy server is not chosen. A server that was added is healthy until its first check, so it can take requests before it.
+- A status code that the new server returns (500, for example) is not a failure (see above), so the proxy does not take the server out of use for answering with errors. The request log has `upstream`, `server`, and `status` for each request (see "Request Log (`request`)" under "Logs" below), and counting its lines by `server` shows how the new server is doing.
+- The new server is in the same upstream, which has one `engine`, so the generation of that engine (its mode and its bypass routes included) inspects a request in the same way whichever server it goes to.
+
 A route is `{"host"?, "path"?, "path_regex"?, "priority"?, "upstream", "access"?, "rewrite"?, "stream"?, "max_body"?, "records"?}`.
 
 | Setting key | Meaning |
