@@ -188,14 +188,17 @@ function groupLink(name) {
   return el('a', { class: 'tc-link tc-mono', href: hashOf('upstream-state', { id: name }) }, name);
 }
 
-/** The line below the badges of a server that fails its health check: how long ago it was last checked and the status code of that check, when the answer gives them; null when it gives no time. */
+/**
+ * The line below the badges of a server that fails its health check: how long ago it was last checked and the status code
+ * of that check, when the answer gives them; null when it gives no time. The line is two phrases, and it breaks between
+ * them and not inside one (`tc-phrase`); the `wbr` is the place where it may break when the language has no space there.
+ */
 function unhealthyLine(health) {
   if (health.seconds === null) return null;
-  const words =
-    health.status === null
-      ? lazy(() => t('upstream_state.unhealthy_checked', { n: formatNumber(health.seconds) }))
-      : lazy(() => t('upstream_state.unhealthy_status', { n: formatNumber(health.seconds), status: health.status }));
-  return el('div', { class: 'tc-muted tc-small' }, words);
+  const phrase = (words) => el('span', { class: 'tc-phrase' }, words);
+  const checked = phrase(lazy(() => t('upstream_state.unhealthy_checked', { n: formatNumber(health.seconds) })));
+  if (health.status === null) return el('div', { class: 'tc-muted tc-small' }, checked);
+  return el('div', { class: 'tc-muted tc-small' }, checked, w('upstream_state.unhealthy_join'), el('wbr'), phrase(lazy(() => t('upstream_state.unhealthy_status', { status: health.status }))));
 }
 
 /**

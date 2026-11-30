@@ -361,6 +361,9 @@ textarea.tc-input { min-height: 6rem; padding: var(--space-2) var(--space-3); re
 /* A table that does not fit beside the menu on a screen narrower than 1280px (`fold`): there each row is one box, in
    the same way as on a narrow screen (below), and on a wider one each long value keeps less room, so that it fits. */
 .tc-table--fold td.tc-long { min-width: 7rem; }
+/* A phrase of a line that wraps between its phrases (the line below the badges of a server that fails its health check)
+   is not broken inside, at any width: the table gives its column the room, and in a box the phrase is short enough. */
+.tc-phrase { white-space: nowrap; }
 /* A value that is read whole (an IPv4 address with its port, a weight with its override) is not broken in the table that
    `fold` keeps as a table, from 1280px: the table gives its column the room. In a box (below) it breaks as other values do. */
 @media (min-width: 1280px) {

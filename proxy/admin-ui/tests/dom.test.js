@@ -1623,6 +1623,16 @@ test('a server of an upstream with a health check says that it fails the check, 
       'Draining',
     ],
   );
+  // The line below the badges is two phrases that are not broken inside; the rest of what the cell says is not one.
+  const phrases = () => root.querySelectorAll('[data-row]').map((line) => line.querySelectorAll('[class="tc-phrase"]').map((item) => item.textContent));
+  const checked12 = ['Last health check 12 s ago', 'status 500'];
+  assert.deepEqual(phrases(), [[], [], checked12, ['Last health check 5 s ago'], checked12, checked12, []]);
+  setLanguage('ja');
+  retranslate();
+  assert.deepEqual(phrases()[2], ['最後のヘルスチェックは 12 秒前', 'ステータスコード 500']);
+  assert.equal(cells()[2][3], '異常（ヘルスチェック）最後のヘルスチェックは 12 秒前、ステータスコード 500');
+  setLanguage('en');
+  retranslate();
   assert.equal(root.textContent.includes('An unhealthy server is chosen again after its health check succeeds'), true);
   // An upstream with no health check shows the states that it had, and no note about the check.
   const plain = upstreamState({ '/api/upstreams/web?page=0': groupOf('web', [entry(0), entry(1, { usable: false, excluded_ms: 1000 })]) }, { id: 'web', query: {} });
