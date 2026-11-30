@@ -1399,6 +1399,74 @@ test('the screen of the upstream groups turns on the health check of a group, as
   forgetDraft();
 });
 
+test('the screen of the upstream groups turns on the sticky sessions of a group, writes what was typed and chosen, and tells a refusal at the field that holds it', async () => {
+  const version = { sites: [], upstreams: groupOfOne, routes: [], default_upstream: '' };
+  let refusal = { at: 'upstreams.app.sticky.cookie', sentence: 'two upstream groups have the same sticky cookie' };
+  const { root, screen, sent, pressed, control, errorOf } = await editScreen('upstreams', version, () => refusal);
+  const type = (input, value) => {
+    input.value = value;
+    input.dispatch('input');
+  };
+  const hidden = (input) => {
+    for (let node = input; node !== null; node = node.parent) if (node.hidden) return true;
+    return false;
+  };
+  pressed('Edit');
+  // The panel is drawn again for a refusal, so the choices are looked up each time.
+  const choiceOf = (label) => root.querySelectorAll('label').find((item) => item.textContent.startsWith(label)).querySelector('input');
+  const use = () => choiceOf('Use sticky sessions');
+  const labels = ['Cookie name', 'Cookie lifetime (ms)', 'Cookie path', 'Cookie domain', 'SameSite'];
+  assert.equal(use().checked, false);
+  for (const label of labels) assert.equal(hidden(control(label)), true, label);
+  assert.equal(Object.hasOwn(heldDraft().build().version.upstreams.app, 'sticky'), false);
+  use().checked = true;
+  use().dispatch('change');
+  for (const label of labels) assert.equal(hidden(control(label)), false, label);
+  // Every key is optional: what is left empty is not written, and the cookie is `HttpOnly` unless the choice is taken off.
+  assert.deepEqual(heldDraft().build().version.upstreams.app.sticky, {});
+  assert.equal(choiceOf('HttpOnly').checked, true);
+  type(control('Cookie name'), 'pin_app');
+  type(control('Cookie lifetime (ms)'), '2592000000');
+  control('SameSite').value = 'strict';
+  control('SameSite').dispatch('change');
+  choiceOf('HttpOnly').checked = false;
+  choiceOf('HttpOnly').dispatch('change');
+  const written = { cookie: 'pin_app', ttl_ms: 2592000000, same_site: 'strict', http_only: false };
+  assert.deepEqual(heldDraft().build().version.upstreams.app.sticky, written);
+  pressed('Close');
+  pressed('Check');
+  await wait();
+  await wait();
+  assert.deepEqual(sent[1].version.upstreams.app.sticky, written);
+  // The refusal opens the group at the field, and writing the field takes it away.
+  const refused = control('Cookie name');
+  assert.equal(refused.getAttribute('aria-invalid'), 'true');
+  assert.equal(errorOf(refused), 'two upstream groups have the same sticky cookie');
+  assert.equal(document.activeElement, refused);
+  type(refused, 'pin_app2');
+  assert.equal(refused.getAttribute('aria-invalid'), null);
+  // A refusal about the lifetime is told at its field too.
+  refusal = { at: 'upstreams.app.sticky.ttl_ms', sentence: 'an upstream sticky ttl_ms is not whole seconds from 1 s to 30 days' };
+  pressed('Close');
+  pressed('Check');
+  await wait();
+  await wait();
+  assert.equal(control('Cookie lifetime (ms)').getAttribute('aria-invalid'), 'true');
+  // Turned off, the group has no sticky sessions and nothing is told about them; what was typed is there when they are turned on again.
+  use().checked = false;
+  use().dispatch('change');
+  assert.equal(hidden(control('Cookie name')), true);
+  assert.equal(Object.hasOwn(heldDraft().build().version.upstreams.app, 'sticky'), false);
+  assert.equal(heldDraft().faults.length, 0);
+  assert.equal(heldDraft().changed, false);
+  use().checked = true;
+  use().dispatch('change');
+  assert.equal(control('Cookie name').value, 'pin_app2');
+  assert.deepEqual(heldDraft().build().version.upstreams.app.sticky, { ...written, cookie: 'pin_app2' });
+  screen.stop();
+  forgetDraft();
+});
+
 test('the confirmation of a saving names the groups whose engine changes, counts the groups by engine, and says which are inspected by a generation that only detects', async () => {
   const version = { sites: [], upstreams: groupOfOne, routes: [], default_upstream: '' };
   const status = statusOf({ chosen: { coraza: FP, modsecurity: OTHER }, running: { coraza: FP, modsecurity: OTHER } });

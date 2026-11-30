@@ -11,13 +11,12 @@
 
 use std::net::{IpAddr, SocketAddr};
 
-use http::header::{COOKIE, HeaderMap};
+use http::header::HeaderMap;
 use sha2::{Digest, Sha256};
 
-use super::Turn;
+use super::{Turn, cookie};
 use crate::config::{HashKey, ServerConfig};
 use crate::forward::group::canonical;
-use crate::inbound::head::trim_ows;
 
 /// The longest key. A request with a longer one, and one with an empty key, has none.
 const MAX_KEY: usize = 1024;
@@ -44,19 +43,9 @@ pub(in crate::forward) struct Hash {
 
 impl Hash {
     pub(super) fn new(policy: &HashKey, servers: &[ServerConfig]) -> Hash {
-        let places = servers
-            .iter()
-            .enumerate()
-            .map(|(index, server)| {
-                let address = canonical(server.address);
-                let same = |other: &&ServerConfig| canonical(other.address) == address;
-                let nth = servers.iter().take(index).filter(same).count();
-                place(address, nth)
-            })
-            .collect();
         Hash {
             policy: policy.clone(),
-            places,
+            places: places(servers),
         }
     }
 
@@ -95,6 +84,20 @@ impl Hash {
     }
 }
 
+/// The place of each of `servers`, the servers of a group, in their order.
+pub(in crate::forward) fn places(servers: &[ServerConfig]) -> Vec<Place> {
+    servers
+        .iter()
+        .enumerate()
+        .map(|(index, server)| {
+            let address = canonical(server.address);
+            let same = |other: &&ServerConfig| canonical(other.address) == address;
+            let nth = servers.iter().take(index).filter(same).count();
+            place(address, nth)
+        })
+        .collect()
+}
+
 /// The place of a server at `address`, which is the `nth` of the servers of its group at that address.
 pub(in crate::forward) fn place(address: SocketAddr, nth: usize) -> Place {
     let mut place = [0; 1 + 16 + 2 + 4];
@@ -123,21 +126,6 @@ fn client_key(client: IpAddr) -> Key {
             Key::of(&[a, b, c, d, e, f, g, h])
         }
     }
-}
-
-/// The value of the first cookie called `name` of all the `Cookie` fields (an HTTP/1.1 request may have several lines,
-/// an HTTP/2 request one for each crumb), without the blanks around it. Cookie names are case sensitive.
-fn cookie<'a>(fields: &'a HeaderMap, name: &str) -> Option<&'a [u8]> {
-    fields
-        .get_all(COOKIE)
-        .iter()
-        .flat_map(|line| line.as_bytes().split(|&b| b == b';'))
-        .filter_map(|pair| {
-            let pair = trim_ows(pair);
-            let (crumb, rest) = pair.split_at(pair.iter().position(|&b| b == b'=')?);
-            (crumb == name.as_bytes()).then(|| trim_ows(rest.get(1..).unwrap_or_default()))
-        })
-        .next()
 }
 
 /// A number from 0 to 1, both left out, of the 52 high bits of `bits`: (`x` + 0.5) / 2^52. 52 bits and not 53, so that

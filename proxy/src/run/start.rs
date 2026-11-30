@@ -21,6 +21,7 @@ use crate::config::{
     self, AdminConfig, AdminWay, ForwardConfig, Keep, KernelSettings, PolicyConfig, ProxyConfig,
     Records, StatusConfig, StoreConfig, addresses,
 };
+use crate::forward::group::Secret;
 use crate::forward::resolve;
 use crate::forward::tls::{self, Authorities, Fault, Trust};
 use crate::inbound::challenge::Challenge;
@@ -148,6 +149,10 @@ pub fn start(log: &Log) -> u8 {
         log.line("start: no random number is available for the request numbers");
         return EXIT_FAILED;
     };
+    let Some(sticky) = Secret::random() else {
+        log.line("start: no random number is available for the key of the sticky cookies");
+        return EXIT_FAILED;
+    };
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -166,6 +171,7 @@ pub fn start(log: &Log) -> u8 {
         starts,
         switcher,
         ids,
+        sticky,
         status,
         admin,
         policy,

@@ -11,7 +11,7 @@ import { w } from '../../i18n.js';
 import { emptyField } from '../../parts.js';
 import { isJob, sameJob } from '../job.js';
 import { notReached, same } from './changes.js';
-import { NAME, accessOf, builtAccess, builtHealth, builtHostPolicy, builtRate, builtServer, builtSite, builtTls, fault, groupOf, hostPolicyOf, hostPolicyText, linesOf, newGroup, newHostPolicy, newServer, newSite, plain, rateOf, readableHealth, readableHostPolicy, readableSite, siteOf, siteText, snapshot, withBalance } from './items.js';
+import { NAME, accessOf, builtAccess, builtHealth, builtHostPolicy, builtRate, builtServer, builtSite, builtSticky, builtTls, fault, groupOf, hostPolicyOf, hostPolicyText, linesOf, newGroup, newHostPolicy, newServer, newSite, plain, rateOf, readableHealth, readableHostPolicy, readableSite, readableSticky, siteOf, siteText, snapshot, withBalance } from './items.js';
 import { builtRoute, makeForm, newRoute, readableRoute, routeChanged, routeLine, routeOf } from './route-items.js';
 
 // An edit of a draft with changes that comes this long after the last request keeps the session alive: an edit is use.
@@ -23,7 +23,7 @@ const TOUCH_MS = 30_000;
  */
 export function readableVersion(version) {
   const text = (raw, key) => !Object.hasOwn(raw, key) || typeof raw[key] === 'string';
-  const group = (raw) => plain(raw) && Array.isArray(raw.servers) && raw.servers.every(plain) && (!Object.hasOwn(raw, 'tls') || plain(raw.tls)) && ['engine', 'balance', 'hash_policy', 'hash_key'].every((key) => text(raw, key)) && readableHealth(raw.health);
+  const group = (raw) => plain(raw) && Array.isArray(raw.servers) && raw.servers.every(plain) && (!Object.hasOwn(raw, 'tls') || plain(raw.tls)) && ['engine', 'balance', 'hash_policy', 'hash_key'].every((key) => text(raw, key)) && readableHealth(raw.health) && readableSticky(raw.sticky);
   const optional = (key) => !Object.hasOwn(version, key) || plain(version[key]);
   return (
     plain(version) &&
@@ -522,6 +522,9 @@ export class Draft {
       const health = builtHealth(group, faults);
       if (health === undefined) delete built.health;
       else built.health = health;
+      const sticky = builtSticky(group, faults);
+      if (sticky === undefined) delete built.sticky;
+      else built.sticky = sticky;
       const tls = builtTls(group, faults);
       if (tls === undefined) {
         delete built.tls;

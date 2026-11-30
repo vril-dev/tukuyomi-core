@@ -11,7 +11,7 @@ use std::time::Duration;
 use tokio::sync::{Semaphore, watch};
 
 use crate::config::{ForwardConfig, Keep, PolicyConfig, ProxyConfig};
-use crate::forward::group::Upstreams;
+use crate::forward::group::{Secret, Upstreams};
 use crate::inbound::challenge::Challenge;
 use crate::inbound::session::RequestIds;
 use crate::inbound::transport::tls::Tls;
@@ -25,7 +25,9 @@ use crate::policy::{Scope, Scopes};
 /// What every connection shares for as long as the process runs: the byte budget of held bodies and of the kernel's
 /// copies, the gate of each engine (the inspection permits, as many as the kernel's waiting queue, and the routes of
 /// the generation that serves), the way to the driver, the numbers of the requests, the counters that `/metrics`
-/// shows, the logger, and the setup that the connections that start now take.
+/// shows, the logger, the setup that the connections that start now take, and the key that signs the cookies of the
+/// upstream groups with `sticky` (the same for every setup, so that the cookies stay good when the configuration is
+/// read again).
 pub struct Shared {
     pub budget: Arc<Semaphore>,
     pub gates: Gates,
@@ -34,6 +36,7 @@ pub struct Shared {
     pub ids: RequestIds,
     pub counters: Counters,
     pub setup: SharedSetup,
+    pub sticky: Secret,
 }
 
 /// What a configuration makes for the connections: the configuration, the SHA-256 of its file, the time the lookup of
@@ -69,11 +72,12 @@ pub struct Setup {
 
 impl Setup {
     /// The setup of `cfg`, which is read from a file whose SHA-256 is `sha256`, with the upstream groups of `forward`,
-    /// and the country database and the scopes of `policy`. `earlier` is the setup that this one replaces, if there is
-    /// one. Each table of the rate limits goes on counting the clients of the one it follows in the scopes of
-    /// `earlier`, if the two have the same `keys`, `rate` and `burst` (see `policy::Scopes`), and each server of the
-    /// upstream groups goes on counting the failures of the same server in the upstream groups of `earlier`, if it
-    /// counts and is spoken to as it was (see `forward::group`).
+    /// and the country database and the scopes of `policy`. `sticky` is the key that signs the cookies of the groups
+    /// with `sticky`: the one of the start of the proxy, whichever setup it is. `earlier` is the setup that this one
+    /// replaces, if there is one. Each table of the rate limits goes on counting the clients of the one it follows in
+    /// the scopes of `earlier`, if the two have the same `keys`, `rate` and `burst` (see `policy::Scopes`), and each
+    /// server of the upstream groups goes on counting the failures of the same server in the upstream groups of
+    /// `earlier`, if it counts and is spoken to as it was (see `forward::group`).
     // One argument for each part of what the configuration file gives; a struct of them would only repeat their names.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -84,12 +88,13 @@ impl Setup {
         challenge: Option<Challenge>,
         mut policy: PolicyConfig,
         keep: Keep,
+        sticky: &Secret,
         earlier: Option<&Setup>,
     ) -> Setup {
         Setup {
             upstreams: match earlier {
-                Some(earlier) => Upstreams::following(forward, &cfg, &earlier.upstreams),
-                None => Upstreams::new(forward, &cfg),
+                Some(earlier) => Upstreams::following(forward, &cfg, sticky, &earlier.upstreams),
+                None => Upstreams::new(forward, &cfg, sticky),
             },
             cfg,
             sha256,

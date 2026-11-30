@@ -46,6 +46,7 @@ fn settings(groups: &[(&str, Vec<Address>)], wait_ms: u64) -> ForwardSettings {
                 engine: Engine::Coraza,
                 balance: Balance::RoundRobin,
                 health: None,
+                sticky: None,
             })
             .collect(),
         routes: Table::default(),

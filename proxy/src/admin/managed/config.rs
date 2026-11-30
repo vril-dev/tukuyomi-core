@@ -112,6 +112,7 @@ static TOP: Shown = Object(&[
                     ("hash_policy", Plain),
                     ("hash_key", Plain),
                     ("health", Plain),
+                    ("sticky", Plain),
                 ])),
             ),
             ("routes", Plain),

@@ -1,7 +1,8 @@
 // The words of how a request is sent on, in Japanese and in English, with the sentences of the API that a check and a
 // saving can give about them: the path of a route as a regular expression and its priority, how an upstream chooses
-// one of its servers (the method and, for a hash, its key), and how it checks them (its health check). `i18n.js` puts
-// them in the dictionaries. This file imports nothing.
+// one of its servers (the method and, for a hash, its key), how it checks them (its health check), and how it keeps a
+// client on the server that answered (its sticky sessions). `i18n.js` puts them in the dictionaries. This file imports
+// nothing.
 
 export const ja = {
   'edit.col.regex': '正規表現',
@@ -43,6 +44,24 @@ export const ja = {
   'edit.health.from_hint': '任意です。レスポンスのステータスコードが、この値から上限の値まで（両端を含む。100〜599）のときに、ヘルスチェックの成功とみなします。上限と合わせて入力してください。どちらも空欄のときは 200〜399 です。',
   'edit.health.to': '成功とみなすステータスコード（上限）',
   'edit.health.to_hint': '任意です。下限と合わせて入力してください。どちらも空欄のときは 200〜399 です。',
+  'edit.sticky.use': 'スティッキーセッションを使う',
+  'edit.sticky.use_hint': 'プロキシは、リクエストに応答したサーバーを示すクッキーを設定します。そのクッキーを持つ次のリクエストは、そのサーバーを選べる間は、同じサーバーに送ります。クッキーの値には署名が付き、サーバーのアドレスは含まれません。リクエストを TLS のリスナーで受けたときは、クッキーに Secure 属性を付けます。無効にしている間も、下の値は下書きに残ります。',
+  'edit.sticky.cookie': 'クッキーの名前',
+  'edit.sticky.cookie_hint': '任意です。クッキーの名前として使える文字（英数字といくつかの記号）で、1〜64 文字で入力してください。空欄のときは、tky_lb_ の後ろにアップストリームの名前を付けた名前です。名前の英数字はそのまま残し（英字は小文字にします）、ほかの文字は _ にします。末尾の _ は除き、64 文字までに切ります。ほかのアップストリームと同じ名前は使えません。',
+  'edit.sticky.ttl': 'クッキーの有効期間（ミリ秒）',
+  'edit.sticky.ttl_hint': '任意です。ブラウザーがクッキーを保持する時間です。1000〜2592000000（30 日）の、1000 の倍数を入力してください。空欄のときは 86400000（1 日）です。',
+  'edit.sticky.path': 'クッキーのパス',
+  'edit.sticky.path_hint': '任意です。/ で始まるパスを入力してください。256 文字までの ASCII 文字（空白を除く）で、; と , は使えません。空欄のときは / です。',
+  'edit.sticky.domain': 'クッキーのドメイン',
+  'edit.sticky.domain_hint': '任意です。小文字のホスト名を入力してください（ポートは書けません）。空欄のときは Domain 属性を付けないので、ブラウザーは、リクエストのホストにだけクッキーを送ります。',
+  'edit.sticky.same_site': 'SameSite',
+  'edit.sticky.same_site_default': 'デフォルト（Lax）',
+  'edit.sticky.same_site_hint': '任意です。ほかのサイトからのリクエストに、ブラウザーがクッキーを付けるかどうかを決めます。Secure 属性のない SameSite=None のクッキーは、ブラウザーが捨てます。そのため、None を選んだときは、プロキシは TLS のリスナーでだけクッキーを設定します。',
+  'edit.sticky.lax': 'Lax',
+  'edit.sticky.strict': 'Strict',
+  'edit.sticky.none': 'None',
+  'edit.sticky.http_only': 'HttpOnly',
+  'edit.sticky.http_only_hint': 'デフォルトでは選択されています。選択している間、ページのスクリプトからクッキーを読めません。',
 
   'a route has both a path and a path regex': 'ルートに、パスとパスの正規表現を同時に指定することはできません。',
   'a route path regex is not 1 to 255 bytes': 'パスの正規表現は 1〜255 バイトの範囲で入力してください。',
@@ -71,6 +90,12 @@ export const ja = {
   'an upstream health fails is out of range': '異常とみなす失敗回数は、1〜100 の範囲で入力してください。',
   'an upstream health passes is out of range': '正常に戻す成功回数は、1〜100 の範囲で入力してください。',
   'an upstream health status is not a range of 100 to 599': '成功とみなすステータスコードは、100〜599 の範囲で、下限が上限以下になるように入力してください。',
+  'an upstream sticky cookie is not a name of 1 to 64 token characters': 'クッキーの名前は、クッキーの名前として使える文字（英数字といくつかの記号）で、1〜64 文字で入力してください。',
+  'an upstream sticky ttl_ms is not whole seconds from 1 s to 30 days': 'クッキーの有効期間は、1000〜2592000000 ミリ秒（30 日）の範囲で、1000 の倍数を入力してください。',
+  'an upstream sticky path is malformed': 'クッキーのパスの形式が正しくありません。/ で始まる 256 文字までの ASCII 文字で、空白、; と , を含まないことを確認してください。',
+  'an upstream sticky domain is malformed': 'クッキーのドメインの形式が正しくありません。小文字のホスト名だけを入力してください（ポートは書けません）。',
+  'an upstream sticky same_site is not lax, strict or none': 'SameSite は、Lax、Strict、None のどれかを選んでください。',
+  'two upstream groups have the same sticky cookie': 'クッキーの名前が、ほかのアップストリームと同じです。どちらかの名前を変えてください。名前を空欄にしているときは、アップストリームの名前から決まる名前が同じになっていないか確認してください（たとえば api-v1 と api_v1）。',
 };
 
 export const en = {
@@ -113,6 +138,24 @@ export const en = {
   'edit.health.from_hint': 'Optional. A check succeeds when the status code of the response is from this value up to the highest success status code, both included (100 to 599). Fill in both fields or neither. If both are empty, 200 to 399.',
   'edit.health.to': 'Highest success status code',
   'edit.health.to_hint': 'Optional. Fill in this and the lowest status code, or neither. If both are empty, 200 to 399.',
+  'edit.sticky.use': 'Use sticky sessions',
+  'edit.sticky.use_hint': 'The proxy sets a cookie that names the server that answered, and sends a later request that carries the cookie to the same server while that server can be chosen. The value of the cookie is signed and does not show the address of the server. The proxy adds Secure to the cookie when the request came in on a TLS listener. The values below stay in the draft while this is off.',
+  'edit.sticky.cookie': 'Cookie name',
+  'edit.sticky.cookie_hint': 'Optional. Use 1 to 64 characters that a cookie name can have (letters, digits, and some symbols). If empty, the name is "tky_lb_" followed by the name of the upstream, with digits kept, letters in lowercase, and other characters as "_". A trailing "_" is dropped and the name is cut to 64 characters. Two upstreams cannot use the same name.',
+  'edit.sticky.ttl': 'Cookie lifetime (ms)',
+  'edit.sticky.ttl_hint': 'Optional. How long the browser keeps the cookie. A multiple of 1000 from 1000 to 2592000000 (30 days); if empty, 86400000 (1 day).',
+  'edit.sticky.path': 'Cookie path',
+  'edit.sticky.path_hint': 'Optional. A path that starts with "/", with up to 256 visible ASCII characters, and without ";" or ",". If empty, "/".',
+  'edit.sticky.domain': 'Cookie domain',
+  'edit.sticky.domain_hint': 'Optional. A lowercase host name; a port cannot be written. If empty, the cookie has no Domain attribute, and the browser sends it only to the host of the request.',
+  'edit.sticky.same_site': 'SameSite',
+  'edit.sticky.same_site_default': 'Default (Lax)',
+  'edit.sticky.same_site_hint': 'Optional. Whether the browser sends the cookie with requests that come from another site. Browsers drop a SameSite=None cookie that has no Secure, so with None the proxy sets the cookie only on a TLS listener.',
+  'edit.sticky.lax': 'Lax',
+  'edit.sticky.strict': 'Strict',
+  'edit.sticky.none': 'None',
+  'edit.sticky.http_only': 'HttpOnly',
+  'edit.sticky.http_only_hint': 'Selected by default. While it is selected, a script in the page cannot read the cookie.',
 
   'a route has both a path and a path regex': 'A route cannot have both a path and a regular expression for the path.',
   'a route path regex is not 1 to 255 bytes': 'The regular expression for the path must be 1 to 255 bytes.',
@@ -141,4 +184,10 @@ export const en = {
   'an upstream health fails is out of range': 'The number of failures that mark a server unhealthy must be from 1 to 100.',
   'an upstream health passes is out of range': 'The number of successes that mark a server healthy must be from 1 to 100.',
   'an upstream health status is not a range of 100 to 599': 'The status codes that count as a success must be a range within 100 to 599, with the lowest code first.',
+  'an upstream sticky cookie is not a name of 1 to 64 token characters': 'The cookie name must be 1 to 64 characters that a cookie name can have (letters, digits, and some symbols).',
+  'an upstream sticky ttl_ms is not whole seconds from 1 s to 30 days': 'The cookie lifetime must be a multiple of 1000 ms, from 1000 to 2592000000 ms (30 days).',
+  'an upstream sticky path is malformed': 'The cookie path is not in the correct format. Check that it starts with /, has at most 256 visible ASCII characters, and has no ";" or ",".',
+  'an upstream sticky domain is malformed': 'The cookie domain is not in the correct format. Enter a lowercase host name only; a port cannot be written.',
+  'an upstream sticky same_site is not lax, strict or none': 'SameSite must be Lax, Strict, or None.',
+  'two upstream groups have the same sticky cookie': 'Another upstream uses the same cookie name. Change the name of one of them. If the name is empty, check that the names that come from the upstream names are not the same (for example, "api-v1" and "api_v1").',
 };

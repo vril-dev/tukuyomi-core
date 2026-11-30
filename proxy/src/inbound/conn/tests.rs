@@ -18,6 +18,7 @@ use tukuyomi_kernel::{Engine, Matched, Reason, Verdict};
 
 use super::*;
 use crate::config::{ForwardConfig, Keep, PolicyConfig, ProxyConfig, RouteConfig};
+use crate::forward::group::Secret;
 use crate::inbound::challenge::Challenge;
 use crate::inbound::http1::run as run_session;
 use crate::inbound::session::{RequestIds, serve, serve_on};
@@ -265,8 +266,10 @@ impl Rig {
                 None,
                 PolicyConfig::default(),
                 Keep::BestEffort,
+                &Secret::fixed(),
                 None,
             )),
+            sticky: Secret::fixed(),
         });
         let ctx = Arc::new(Ctx {
             setup: shared.setup.current(),
@@ -310,6 +313,7 @@ impl Rig {
             ids,
             counters,
             setup: current,
+            sticky,
         } = shared;
         // The shared state held the setup too; with it gone, the context holds the setup alone.
         drop(current);
@@ -324,6 +328,7 @@ impl Rig {
             ids,
             counters,
             setup: SharedSetup::new(setup),
+            sticky,
         });
         self.ctx = Arc::new(Ctx {
             setup: shared.setup.current(),

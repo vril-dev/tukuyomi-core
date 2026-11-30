@@ -10,6 +10,7 @@ const SERVER_FIELD = /^upstreams\.([A-Za-z0-9_-]{1,64})\.servers\[([0-9]{1,3})\]
 const TLS_FIELD = /^upstreams\.([A-Za-z0-9_-]{1,64})\.tls\.(ca|server_name)$/;
 const BALANCE_FIELD = /^upstreams\.([A-Za-z0-9_-]{1,64})\.(balance|hash_policy|hash_key)$/;
 const HEALTH_FIELD = /^upstreams\.([A-Za-z0-9_-]{1,64})\.health\.(path|host|interval_ms|timeout_ms|fails|passes|status)$/;
+const STICKY_FIELD = /^upstreams\.([A-Za-z0-9_-]{1,64})\.sticky\.(cookie|ttl_ms|path|domain|same_site)$/;
 const SERVERS = /^upstreams\.([A-Za-z0-9_-]{1,64})\.servers$/;
 export const ENGINE_FIELD = /^upstreams\.([A-Za-z0-9_-]{1,64})\.engine$/;
 const GROUP = /^upstreams\.([A-Za-z0-9_-]{1,64})$/;
@@ -42,6 +43,15 @@ const HEALTH_FIELDS = new Map([
   ['fails', 'health_fails'],
   ['passes', 'health_passes'],
   ['status', 'health_from'],
+]);
+
+// What a key of the sticky sessions of a group stands for, as the field of its panel. A `Map`, for the same reason as above.
+const STICKY_FIELDS = new Map([
+  ['cookie', 'sticky_cookie'],
+  ['ttl_ms', 'sticky_ttl_ms'],
+  ['path', 'sticky_path'],
+  ['domain', 'sticky_domain'],
+  ['same_site', 'sticky_same_site'],
 ]);
 
 // What a key under a site stands for, as the field of its panel. A `Map`, for the same reason as above.
@@ -152,6 +162,8 @@ export function locate(at, map) {
   if (match !== null) return placeOfGroup(map, match[1], match[2]);
   match = HEALTH_FIELD.exec(at);
   if (match !== null) return placeOfGroup(map, match[1], HEALTH_FIELDS.get(match[2]));
+  match = STICKY_FIELD.exec(at);
+  if (match !== null) return placeOfGroup(map, match[1], STICKY_FIELDS.get(match[2]));
   match = ENGINE_FIELD.exec(at);
   if (match !== null) return placeOfGroup(map, match[1], 'engine');
   match = SERVERS.exec(at);

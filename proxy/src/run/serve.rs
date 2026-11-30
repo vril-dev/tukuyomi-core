@@ -20,7 +20,7 @@ use super::{EXIT_FAILED, control};
 use crate::config::{
     AdminConfig, ForwardConfig, Keep, PolicyConfig, ProxyConfig, StatusConfig, addresses,
 };
-use crate::forward::group::Probes;
+use crate::forward::group::{Probes, Secret};
 use crate::inbound::challenge::Challenge;
 use crate::inbound::conn::{Ctx, Setup, Shared, SharedSetup};
 use crate::inbound::session::{self, RequestIds};
@@ -46,6 +46,7 @@ pub(super) async fn run(
     starts: Vec<Start>,
     mut switcher: Switcher,
     ids: RequestIds,
+    sticky: Secret,
     status: Option<StatusConfig>,
     admin: Option<AdminConfig>,
     policy: PolicyConfig,
@@ -138,10 +139,12 @@ pub(super) async fn run(
                 challenge,
                 policy,
                 keep,
+                &sticky,
                 None,
             )
             .with_managed(managed),
         ),
+        sticky,
     });
     let mut reloader = Reloader::new(path, fixed, hold, state.clone());
     let readiness = Arc::new(Readiness::new());

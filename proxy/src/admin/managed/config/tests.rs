@@ -67,6 +67,7 @@ fn the_values_of_the_main_file_are_shown_without_its_paths() {
             "hash_policy": "header",
             "hash_key": "X-User",
             "health": {"path": "/healthz", "interval_ms": 2000},
+            "sticky": {"ttl_ms": 60000, "same_site": "none"},
         })
     );
     assert_eq!(unmanaged["kernel"]["default_engine"], json!("coraza"));
@@ -99,6 +100,7 @@ fn fixture_without_managed(fixture: &crate::managed::store::tests::Fixture) {
             "engine": "coraza",
             "balance": "hash", "hash_policy": "header", "hash_key": "X-User",
             "health": {"path": "/healthz", "interval_ms": 2000},
+            "sticky": {"ttl_ms": 60000, "same_site": "none"},
         }});
         m["kernel"]["default_engine"] = json!("coraza");
         m["forward"]["routes"] = json!([]);

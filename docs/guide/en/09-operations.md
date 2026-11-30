@@ -1,6 +1,6 @@
 # Chapter 9. Operations
 
-This chapter covers operating a running proxy: monitoring (`/readyz`, `/metrics`, notifications to systemd), configuration reloads by signals, stopping, version updates, going back to the previous version, and taking an upstream server out of service, and servers that fail the health check. You check the results of these operations with log lines and metrics.
+This chapter covers operating a running proxy: monitoring (`/readyz`, `/metrics`, notifications to systemd), configuration reloads by signals, stopping, version updates, going back to the previous version, taking an upstream server out of service, servers that fail the health check, and keeping a client on the same server. You check the results of these operations with log lines and metrics.
 
 ## 9.1 Monitoring
 
@@ -117,6 +117,7 @@ An address that overlaps one that is being listened on now (for example, `127.0.
 - An upstream server that is marked as failed (a server with `max_fails` of 1 or more) stays marked as failed, for the time that remains, if it is the same server as before: at the same address in the upstream of the same name, with the same `max_fails`, `fail_timeout_ms`, and `tls` (for `tls`, the same name to verify and a `ca_file` of the same content). It is used again after `fail_timeout_ms` has passed, or after the proxy is restarted. A server that is not carried over counts from 0. For each upstream that has servers that were in the old configuration and now count from 0, the proxy writes one `reload: upstream <name>: failure counts started anew, servers <number>` line. For the conditions, see "SIGHUP (Configuration Reload)" in Appendix A (Operator Reference).
 - Draining and weight overrides of an upstream server are carried over for the same server (at the same address in the upstream of the same name), whatever its other settings are. When a server that had one is gone, the proxy drops them and writes one `reload: upstream <name>: drain and weight overrides dropped, servers <number>` line for its upstream. They are lost when the proxy restarts (see section 9.5).
 - The state of the health check of an upstream server (whether it is unhealthy, and the result of the last check) is carried over for the same server (at the same address in the upstream of the same name) when the `health` setting and the `tls` of the upstream are the same as before (for `tls`, the same name to verify and a `ca_file` of the same content). Otherwise the servers of the upstream are healthy and not checked yet again, and, if a server of the upstream was unhealthy, the proxy writes one `reload: upstream <name>: health state started anew, servers <number>` line. For the conditions, see "SIGHUP (Configuration Reload)" in Appendix A (Operator Reference).
+- The key that signs the cookies of sticky sessions is made when the proxy starts and does not change on a reload, so the cookies that clients hold keep working for the same server (at the same address in the upstream of the same name), as long as its `cookie` stays the same. Restarting the proxy makes a new key, and the cookies that clients hold then stop working (see section 9.7).
 - The number of requests in progress for each upstream server, which the `least_conn` method uses, is carried over for the same server (at the same address in the upstream of the same name) whatever its other settings are. A request that started before the reload lowers the number after the reload when it ends. For the details, see `upstreams` under "`forward`" in Appendix A (Operator Reference).
 - The proxy creates the failure total of each upstream (`tukuyomi_upstream_failures_total`), the idle connections to the upstreams, and the TLS sessions of the listeners anew. It does this even when the file content and the version are the same as before, and it closes the idle connections.
 - A reload leaves the rule generations alone: the running generation stays as it is, and the rules store is not read (SIGUSR1 is what switches generations). A reload does not start inspector processes either, so if an upstream in the new configuration uses an engine that is not running, the reload is refused (`reload: configuration refused: the engine of an upstream is not ready (upstream <name>)`). Start that engine with SIGUSR1 first (see Chapter 4).
@@ -222,6 +223,8 @@ To work on an upstream server (an update, a restart, or maintenance) without fai
 3. Do the work on the server.
 4. Press "Stop draining". When the server's "State" is "Usable", it takes requests again. If failures were counted against the server while it was down, it may stay "Excluded" for up to `fail_timeout_ms`. Press "Clear failure counts" to make it usable at once. If the upstream has a health check, the server may also show "Unhealthy" until its check succeeds again. Clearing failure counts does not change that (see section 9.6).
 
+If the upstream has sticky sessions, a request whose cookie names the draining server goes to another server, and the response sets a cookie that names the other server. The later requests of the client then go to that server while it can be chosen (see section 9.7).
+
 Draining and weight overrides are kept in the proxy's memory.
 
 - A configuration reload keeps them for a server that stays in the upstream, so you can apply a managed configuration version while a server is drained.
@@ -244,7 +247,18 @@ If every server of an upstream is unhealthy, every request to the upstream fails
 
 To keep a server that goes up and down from coming and going, raise `passes`. A server is chosen again only after its checks succeed that many times in a row, so a server that keeps failing and recovering stays out until it has been stable for about `passes` times `interval_ms`.
 
-## 9.7 Operational Notes
+## 9.7 Keeping a Client on the Same Server
+
+When an upstream has the `sticky` setting, the proxy sets a cookie on the responses of its servers, and sends a later request that carries the cookie to the server that answered before. Use it when the servers of an upstream keep a session in their own memory, so that a client has to come back to the same server. With the managed configuration, the Upstreams screen edits the setting (see "Admin Screens" in Appendix B (Admin Reference)). For the settings and the cookie, see `upstreams` under "`forward`" in Appendix A (Operator Reference).
+
+- **What the cookie holds**: the server that answered and the time the cookie expires, signed by the proxy. The value does not show the address of the server. The proxy treats a cookie as absent when it was changed, has expired, was set by another upstream, or names a server that is not in the upstream.
+- **Which server answers**: when the cookie names a server that can be chosen now, the request goes to that server. Otherwise the server is chosen in the way the upstream uses (`balance`), and the response sets a cookie that names the server that answered. A server that is draining, unhealthy, or excluded cannot be chosen, so a request whose cookie names such a server goes to another server, and the response sets a cookie that names the new server. A cookie that names a backup server is not used while a server that is not a backup can be chosen.
+- **When the cookie is set**: when the request had no usable cookie, when the cookie names another server than the one that answered, when less than half of `ttl_ms` is left, and when the cookie expires later than `ttl_ms` from now (after you shorten `ttl_ms`). A response that the proxy makes itself, such as a 502, a 503, or a block, does not set it.
+- **Cookies of the same name**: two upstreams that have `sticky` cannot use the same cookie name, and the configuration is refused. When you leave `cookie` out, the name comes from the name of the upstream, so check upstreams whose names differ only in characters that become "_" (for example, `api-v1` and `api_v1`).
+- **Changes and restarts**: if you rename the upstream or change `cookie`, the cookies that clients hold stop working, and the next response sets a new one. The same happens to all cookies when the proxy restarts. A reload does not change them (see section 9.2).
+- **TLS**: the cookie has `Secure` when the request came in on a TLS listener. With `same_site` set to `none`, the proxy sets no cookie on a plain listener, because browsers drop a `SameSite=None` cookie that has no `Secure`.
+
+## 9.8 Operational Notes
 
 To close the chapter, here are the points to watch in day-to-day operation.
 
@@ -255,4 +269,5 @@ To close the chapter, here are the points to watch in day-to-day operation.
 - **Builds of the executables**: use the same build for the admin process, the proxy, and the records shipper.
 - **Taking a server out of service**: drain it first, and wait until its requests in progress reach 0 before you start the work. Draining and weight overrides are cleared when the proxy restarts.
 - **Servers that fail the health check**: a server that the Upstream status screen shows as "Unhealthy" is not chosen until its checks succeed again. If every server of an upstream fails, requests to it fail with 502 (see section 9.6).
+- **Keeping a client on the same server**: drain a server as usual, and its clients move to other servers. Restarting the proxy makes every cookie stop working, and clients get a new one on their next response (see section 9.7).
 - **Backups and going back**: take a backup before an update, and restore it to go back to the previous version.

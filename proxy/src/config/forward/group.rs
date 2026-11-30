@@ -1,5 +1,6 @@
 //! The groups of `upstreams` as they are written, and what is checked of them: the name of a group, the address of a
-//! server, the `tls` of a group, and its `engine` (its `balance` and its `health` are checked in their own files).
+//! server, the `tls` of a group, and its `engine` (its `balance`, its `health` and its `sticky` are checked in their
+//! own files).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -14,6 +15,7 @@ use serde_json::Value;
 use tukuyomi_kernel::Engine;
 
 use super::health::RawHealth;
+use super::sticky::RawSticky;
 use super::{Address, At, GroupConfig, ServerConfig};
 use crate::config::{
     ConfigError, KernelSettings, MAX_STORE_DIR, Object, clean_abs, ensure, millis, same,
@@ -45,6 +47,8 @@ pub(super) struct RawGroup<T> {
     pub(super) hash_key: Option<String>,
     #[serde(default, deserialize_with = "crate::config::present")]
     pub(super) health: Option<Object<RawHealth>>,
+    #[serde(default, deserialize_with = "crate::config::present")]
+    pub(super) sticky: Option<Object<RawSticky>>,
 }
 
 /// The `tls` of a group that names the file of its authorities by its path.

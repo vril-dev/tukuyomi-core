@@ -739,3 +739,155 @@ fn a_health_is_refused_with_a_sentence_for_each_key_and_the_first_wrong_key_coun
         "configuration has an unknown key"
     );
 }
+
+#[test]
+fn a_group_has_the_sticky_it_writes_and_what_it_leaves_out_is_the_default() {
+    let sticky_of = |sticky: Value| {
+        load(with_balance(json!({"sticky": sticky})))
+            .unwrap()
+            .groups[0]
+            .sticky
+            .clone()
+    };
+    assert_eq!(
+        load(with_balance(json!({}))).unwrap().groups[0].sticky,
+        None
+    );
+    // `{}` is the sticky with every default: the cookie of the group `g`, for a day, in every path, for the host alone.
+    assert_eq!(
+        sticky_of(json!({})),
+        Some(Sticky {
+            cookie: "tky_lb_g".to_owned(),
+            ttl: Duration::from_secs(86_400),
+            path: "/".to_owned(),
+            domain: None,
+            same_site: SameSite::Lax,
+            http_only: true,
+        })
+    );
+    assert_eq!(
+        sticky_of(json!({
+            "cookie": "SID", "ttl_ms": 2_592_000_000u64, "path": "/shop", "domain": "app.test",
+            "same_site": "none", "http_only": false,
+        })),
+        Some(Sticky {
+            cookie: "SID".to_owned(),
+            ttl: Duration::from_secs(30 * 86_400),
+            path: "/shop".to_owned(),
+            domain: Some("app.test".to_owned()),
+            same_site: SameSite::None,
+            http_only: false,
+        })
+    );
+    // The cookie that a group has by default is made of its name: lowercase, every other character `_`, none of them at
+    // the end, and at most 64 characters.
+    let named = |name: &str| {
+        let group = json!({"servers": [server("192.0.2.1:80")], "sticky": {}});
+        let forward = json!({
+            "resolve_timeout_ms": 1000, "upstreams": {name: group}, "routes": [], "default_upstream": name,
+        });
+        load(forward).unwrap().groups[0]
+            .sticky
+            .clone()
+            .unwrap()
+            .cookie
+    };
+    assert_eq!(named("Api-v1"), "tky_lb_api_v1");
+    assert_eq!(named("api_v1_"), "tky_lb_api_v1");
+    assert_eq!(named("-"), "tky_lb");
+    assert_eq!(named(&"a".repeat(64)), format!("tky_lb_{}", "a".repeat(57)));
+    // A name that is cut at 64 may end in `_`, which is left.
+    assert_eq!(
+        named(&format!("{}-{}", "a".repeat(56), "b")),
+        format!("tky_lb_{}_", "a".repeat(56))
+    );
+}
+
+#[test]
+fn a_sticky_is_refused_with_a_sentence_for_each_key_and_the_first_wrong_key_counts() {
+    let refused = |sticky: Value| refusal(load(with_balance(json!({"sticky": sticky}))));
+    let ok = |sticky: Value| load(with_balance(json!({"sticky": sticky}))).is_ok();
+    // A name of 1 to 64 token characters.
+    let bad_cookie = "an upstream sticky cookie is not a name of 1 to 64 token characters";
+    for cookie in ["", "a b", &"a".repeat(65)] {
+        assert_eq!(refused(json!({"cookie": cookie})), bad_cookie, "{cookie:?}");
+    }
+    assert!(ok(json!({"cookie": "a"})) && ok(json!({"cookie": "a".repeat(64)})));
+    // Whole seconds from 1 s to 30 days.
+    let bad_ttl = "an upstream sticky ttl_ms is not whole seconds from 1 s to 30 days";
+    for ttl in [999u64, 1500, 2_592_001_000] {
+        assert_eq!(refused(json!({"ttl_ms": ttl})), bad_ttl, "{ttl}");
+    }
+    assert!(ok(json!({"ttl_ms": 1000})) && ok(json!({"ttl_ms": 2_592_000_000u64})));
+    // A path that starts with `/` of at most 256 visible characters, with no `;` and no `,`.
+    let bad_path = "an upstream sticky path is malformed";
+    for path in ["a", "/a;b", "/a,b", &format!("/{}", "a".repeat(256))] {
+        assert_eq!(refused(json!({"path": path})), bad_path, "{path:?}");
+    }
+    assert!(ok(json!({"path": "/"})) && ok(json!({"path": format!("/{}", "a".repeat(255))})));
+    // A name as the host of a route is written, with no port and no wildcard.
+    let bad_domain = "an upstream sticky domain is malformed";
+    for domain in ["App.test", "app.test:80", "*.app.test"] {
+        assert_eq!(refused(json!({"domain": domain})), bad_domain, "{domain:?}");
+    }
+    assert!(ok(json!({"domain": "app.test"})));
+    let bad_site = "an upstream sticky same_site is not lax, strict or none";
+    for site in ["", "Lax", "weak"] {
+        assert_eq!(refused(json!({"same_site": site})), bad_site, "{site:?}");
+    }
+    for site in ["lax", "strict", "none"] {
+        assert!(ok(json!({"same_site": site})), "{site:?}");
+    }
+    // Two keys are wrong: the first in the order of the keys is the one that counts.
+    assert_eq!(
+        refused(json!({"same_site": "x", "domain": "A", "path": "x", "ttl_ms": 1, "cookie": ""})),
+        bad_cookie
+    );
+    assert_eq!(
+        refused(json!({"same_site": "x", "domain": "A", "path": "x"})),
+        bad_path
+    );
+    // A value of the wrong type, `null` for a key or for the object, and an unknown key are not read as these.
+    for sticky in [
+        json!(null),
+        json!([]),
+        json!({"cookie": null}),
+        json!({"ttl_ms": "1000"}),
+        json!({"http_only": "yes"}),
+    ] {
+        assert_eq!(
+            refused(sticky.clone()),
+            "configuration has a value of the wrong type",
+            "{sticky}"
+        );
+    }
+    assert_eq!(
+        refused(json!({"secure": true})),
+        "configuration has an unknown key"
+    );
+}
+
+#[test]
+fn no_two_groups_have_the_same_cookie_whether_it_is_written_or_made_of_the_name() {
+    let group = |sticky: Value| json!({"servers": [server("192.0.2.1:80")], "sticky": sticky});
+    let object = |groups: Value| {
+        json!({
+            "resolve_timeout_ms": 1000, "upstreams": groups, "routes": [], "default_upstream": "",
+        })
+    };
+    let same = "two upstream groups have the same sticky cookie";
+    // Written alike, and made alike: `api-v1` and `api_v1` have the same default cookie.
+    for groups in [
+        json!({"a": group(json!({"cookie": "sid"})), "b": group(json!({"cookie": "sid"}))}),
+        json!({"api-v1": group(json!({})), "api_v1": group(json!({}))}),
+        json!({"app": group(json!({})), "b": group(json!({"cookie": "tky_lb_app"}))}),
+    ] {
+        assert_eq!(refusal(load(object(groups.clone()))), same, "{groups}");
+    }
+    // A group without `sticky` has no cookie, and the cookies that differ do not clash.
+    let fine = json!({
+        "a": group(json!({})), "b": group(json!({"cookie": "sid"})),
+        "c": json!({"servers": [server("192.0.2.2:80")]}), "d": json!({"servers": [server("192.0.2.3:80")]}),
+    });
+    assert!(load(object(fine)).is_ok());
+}

@@ -10,7 +10,7 @@ use tukuyomi_kernel::Failure;
 use super::operate::Operation;
 use super::*;
 use crate::config::{self, ForwardConfig, Keep, PolicyConfig};
-use crate::forward::group::{Change, GroupState, HealthState, ServerState, Weight};
+use crate::forward::group::{Change, GroupState, HealthState, Secret, ServerState, Weight};
 use crate::inbound::transport::tls::Tls;
 use crate::inspect::driver::State;
 use crate::log::recording;
@@ -103,6 +103,7 @@ fn setup(managed: Option<[u8; 32]>, resolve_timeout: Duration) -> Setup {
         None,
         PolicyConfig::default(),
         Keep::BestEffort,
+        &Secret::fixed(),
         None,
     )
     .with_managed(managed)

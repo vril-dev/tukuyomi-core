@@ -553,3 +553,80 @@ fn a_file_that_names_an_engine_that_does_not_run_is_refused_until_sigusr1_starts
     });
     proxy.finish(0);
 }
+
+/// One group of two servers, the first upstream and the second, with `sticky`.
+fn sticky_servers(addresses: &[SocketAddr]) -> Value {
+    json!({
+        "resolve_timeout_ms": RESOLVE_TIMEOUT_MS,
+        "upstreams": {"main": {
+            "servers": [server(addresses[0]), server(addresses[1])],
+            "sticky": {},
+        }},
+        "routes": [],
+        "default_upstream": "main",
+    })
+}
+
+/// A GET of `path` with this `Cookie` line.
+fn get_with(port: u16, path: &str, cookie: &str) -> Reply {
+    let request = format!("GET {path} HTTP/1.1\r\nHost: example.test\r\nCookie: {cookie}\r\n\r\n");
+    exchange(port, request.as_bytes())
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
+fn a_cookie_of_a_group_with_sticky_names_its_server_also_after_the_file_is_read_again() {
+    let knobs = Knobs {
+        upstreams: 2,
+        forward: sticky_servers,
+        ..Knobs::quick()
+    };
+    let (proxy, _) = start("reload_sticky", knobs);
+    let counts = |proxy: &Proxy| {
+        (
+            proxy.upstream.requests().len(),
+            proxy.others[0].requests().len(),
+        )
+    };
+    // The servers take turns: the first request goes to the first upstream and the second to the other, which sets the
+    // cookie that names the other.
+    let (first, second) = (
+        exchange(proxy.port, &get("/one")),
+        exchange(proxy.port, &get("/two")),
+    );
+    assert_eq!((first.status(), second.status()), (200, 200));
+    assert_eq!(counts(&proxy), (1, 1));
+    let sets = second.message().values("set-cookie").len();
+    assert_eq!(sets, 1, "answer: {:?}", second.text());
+    let line = second.message().values("set-cookie")[0].to_owned();
+    assert!(line.starts_with("tky_lb_main=v1."), "{line}");
+    let cookie = line.split(';').next().unwrap().to_owned();
+    // The cookie is followed, and nothing new is set while it has its time.
+    for path in ["/a", "/b", "/c"] {
+        let reply = get_with(proxy.port, path, &cookie);
+        assert_eq!(reply.status(), 200, "{path}");
+        assert!(reply.message().values("set-cookie").is_empty(), "{path}");
+    }
+    assert_eq!(counts(&proxy), (1, 4));
+
+    // The file is read again. The group begins its turns again, which go to the first upstream first, so a cookie that
+    // was no longer good would go there; this one is, because the key is the one of the start of the process.
+    let file = fs::read(proxy.root().join("config.json")).expect("read the configuration");
+    proxy.signal("HUP");
+    let digest = hex(&sha256(&file));
+    proxy.records.wait_lines("the replacement", 1, |l| {
+        l == format!("reload: configuration replaced {digest}")
+    });
+    let reply = get_with(proxy.port, "/after", &cookie);
+    assert_eq!(reply.status(), 200);
+    assert!(reply.message().values("set-cookie").is_empty());
+    assert_eq!(counts(&proxy), (1, 5));
+    // A cookie that was changed is no cookie: the request goes by turn and the answer sets a cookie.
+    let swapped = if cookie.ends_with('A') { 'B' } else { 'A' };
+    let changed = format!("{}{swapped}", &cookie[..cookie.len() - 1]);
+    let reply = get_with(proxy.port, "/changed", &changed);
+    assert_eq!(reply.status(), 200);
+    assert_eq!(reply.message().values("set-cookie").len(), 1);
+    assert_eq!(counts(&proxy), (2, 5));
+    proxy.finish(2);
+}

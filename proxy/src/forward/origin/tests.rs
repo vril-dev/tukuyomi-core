@@ -18,6 +18,7 @@ use super::head::{check_head, check_switch};
 use super::*;
 use crate::config::{ForwardConfig, Keep, PolicyConfig, ProxyConfig};
 use crate::forward::connect::connect_error;
+use crate::forward::group::Secret;
 use crate::inbound::conn::{Setup, Shared, SharedSetup};
 use crate::inbound::session::RequestIds;
 use crate::inbound::transport::tls::Tls;
@@ -95,8 +96,10 @@ pub(in crate::forward) fn ctx_of(forward: &ForwardConfig, cfg: ProxyConfig) -> C
             None,
             PolicyConfig::default(),
             Keep::BestEffort,
+            &Secret::fixed(),
             None,
         )),
+        sticky: Secret::fixed(),
     });
     Ctx {
         setup: shared.setup.current(),
@@ -1101,7 +1104,7 @@ async fn stalled() -> (SocketAddr, (TcpListener, Vec<TcpStream>)) {
 /// The servers that the group gives over four choices, none tried.
 fn gives(group: &Group) -> Vec<usize> {
     (0..4)
-        .filter_map(|_| group.pick(Tried::default(), Instant::now(), None))
+        .filter_map(|_| group.pick(Tried::default(), Instant::now(), None, None))
         .collect()
 }
 
@@ -1584,5 +1587,148 @@ fn the_count_of_a_handshake_stays_until_the_tunnel_is_over_is_given_up_or_never_
         drop(far_end);
         tunnel.run(&mut client, Bytes::new(), &ctx.setup.cfg).await;
         assert_eq!(has(&ctx, 0), 0);
+    });
+}
+
+// ---- the cookie of a group with `sticky` ----
+
+/// The `sticky` of a group, with the cookie `sid`.
+fn sticky() -> crate::config::Sticky {
+    crate::config::Sticky {
+        cookie: "sid".to_owned(),
+        ttl: Duration::from_secs(3600),
+        path: "/".to_owned(),
+        domain: None,
+        same_site: crate::config::SameSite::Lax,
+        http_only: true,
+    }
+}
+
+/// A server that answers each connection with `reply`.
+async fn serving(reply: &'static [u8]) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((sock, _)) = listener.accept().await {
+            tokio::spawn(answering(sock, reply.to_vec(), false));
+        }
+    });
+    addr
+}
+
+/// A GET to the first group of `ctx` with this `Cookie` line, if there is one.
+async fn visit(ctx: &Ctx, cookie: Option<&str>) -> Dispatched {
+    let mut pairs = vec![("Host", "h.test")];
+    pairs.extend(cookie.map(|line| ("Cookie", line)));
+    let request = request(ctx, "GET", &pairs, b"");
+    let group = ctx.setup.upstreams.group(0);
+    forward(request, group, &Rewrite::default(), ctx, far()).await
+}
+
+/// The `Set-Cookie` lines of a response head.
+fn set_cookies(headers: &HeaderMap) -> Vec<&str> {
+    headers
+        .get_all("set-cookie")
+        .iter()
+        .map(|line| line.to_str().unwrap())
+        .collect()
+}
+
+/// The `Cookie` line that answers the `Set-Cookie` that sets `sid` in a response head.
+fn cookie_line(headers: &HeaderMap) -> String {
+    let line = set_cookies(headers)
+        .into_iter()
+        .find(|line| line.starts_with("sid="))
+        .expect("a cookie is set");
+    line.split(';').next().unwrap().to_owned()
+}
+
+/// The server that the first try of a request with this `Cookie` line goes to in the first group of `ctx`, if the
+/// cookie fits. A group that has not chosen yet begins with server 0, so a cookie that names server 1 is told from
+/// a request that has no cookie.
+fn goes_to(ctx: &Ctx, line: &str) -> Option<usize> {
+    let mut sent = HeaderMap::new();
+    sent.insert("cookie", HeaderValue::from_str(line).unwrap());
+    let group = ctx.setup.upstreams.group(0);
+    let pinned = group.pinned(&sent)?;
+    group.pick(Tried::default(), Instant::now(), None, Some(&pinned))
+}
+
+#[test]
+fn the_answer_of_a_sticky_group_names_the_server_that_answered_and_sets_the_cookie_only_when_it_is_due()
+ {
+    const REPLY: &[u8] = b"HTTP/1.1 200 OK\r\nSet-Cookie: sid=evil; Path=/\r\nset-cookie: other=1\r\nSet-Cookie:  sid =evil2\r\nContent-Length: 2\r\n\r\nok";
+    run(async {
+        let dead = nobody().await;
+        let live = serving(REPLY).await;
+        let mut settings = ForwardConfig::of(&[dead, live]);
+        settings.groups[0].sticky = Some(sticky());
+        let ctx = ctx_of(&settings, config());
+        // A group of the same servers that has not met a failure: the cookie names the same server there, and its
+        // servers can both be chosen.
+        let fresh = ctx_of(&settings, config());
+
+        // The first server refuses the connection and the second answers: the cookie names the second. The cookies
+        // of the upstream with that name are gone, the others stay, and the cookie of the group comes last.
+        let first = visit(&ctx, None).await;
+        assert_eq!(first.server, Some(live));
+        let headers = first.result.unwrap().headers().clone();
+        let pair = cookie_line(&headers);
+        assert_eq!(goes_to(&fresh, &pair), Some(1));
+        let all = set_cookies(&headers);
+        assert_eq!(all.len(), 2, "{all:?}");
+        assert_eq!(all[0], "other=1");
+        assert!(all[1].ends_with("; Path=/; Max-Age=3600; HttpOnly; SameSite=Lax"));
+
+        // The cookie fits and has its time: nothing is set, and the cookies of the upstream with the name are gone.
+        let second = visit(&ctx, Some(&pair)).await;
+        assert_eq!(second.server, Some(live));
+        assert_eq!(set_cookies(second.result.unwrap().headers()), ["other=1"]);
+
+        // The cookie names the server that is left out now: the answer names the server that answers.
+        let mut asked = HeaderMap::new();
+        ctx.setup
+            .upstreams
+            .group(0)
+            .stick(&mut asked, 0, None, false);
+        let third = visit(&ctx, Some(&cookie_line(&asked))).await;
+        assert_eq!(third.server, Some(live));
+        let headers = third.result.unwrap().headers().clone();
+        assert_eq!(goes_to(&fresh, &cookie_line(&headers)), Some(1));
+        assert_eq!(set_cookies(&headers).len(), 2);
+    });
+}
+
+#[test]
+fn the_cookie_is_set_on_the_answer_to_a_head_request_a_304_and_the_101_of_a_handshake_and_is_secure_with_tls()
+ {
+    const HEAD: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n";
+    const NOT_MODIFIED: &[u8] = b"HTTP/1.1 304 Not Modified\r\n\r\n";
+    const SWITCH: &[u8] =
+        b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n";
+    run(async {
+        for (method, reply, status, websocket) in [
+            ("HEAD", HEAD, 200, false),
+            ("GET", NOT_MODIFIED, 304, false),
+            ("GET", SWITCH, 101, true),
+        ] {
+            let live = serving(reply).await;
+            let mut settings = ForwardConfig::of(&[live]);
+            settings.groups[0].sticky = Some(sticky());
+            let ctx = ctx_of(&settings, config());
+            for https in [false, true] {
+                let mut request = bare(&ctx, method);
+                request.websocket = websocket;
+                request.https = https;
+                let group = ctx.setup.upstreams.group(0);
+                let sent = forward(request, group, &Rewrite::default(), &ctx, far()).await;
+                let response = sent.result.unwrap();
+                assert_eq!(response.status(), status, "{method} {status}");
+                let all = set_cookies(response.headers());
+                assert_eq!(all.len(), 1, "{status} {all:?}");
+                assert!(all[0].starts_with("sid=v1."), "{status} {all:?}");
+                assert_eq!(all[0].ends_with("; Secure"), https, "{status} {all:?}");
+            }
+        }
     });
 }

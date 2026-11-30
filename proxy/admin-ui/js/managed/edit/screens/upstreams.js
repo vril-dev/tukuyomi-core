@@ -1,8 +1,9 @@
 // The screen of the upstream groups: the default group, the list of the groups, and one panel below the list that edits
 // the group that is open (its servers, how a server is chosen, the engine that inspects what goes to it, TLS with the
-// file of its authorities, and the health check of its servers). What is typed goes to the draft, and nothing is saved
-// here: the band above the form checks and saves it. The list is drawn again with every change and the panel is not, so
-// that what is typed and the focus stay. Nothing runs when the module is loaded.
+// file of its authorities, the health check of its servers, and the sticky sessions that keep a client on one of them).
+// What is typed goes to the draft, and nothing is saved here: the band above the form checks and saves it. The list is
+// drawn again with every change and the panel is not, so that what is typed and the focus stay. Nothing runs when the
+// module is loaded.
 
 import { badge, button, el, mount, notice } from '../../../dom.js';
 import { lazy, t, w } from '../../../i18n.js';
@@ -12,7 +13,7 @@ import { mountScreen } from '../../screen.js';
 import { EditScreen } from '../bar.js';
 import { caKey } from '../draft.js';
 import { Rows, fileBox, numberBox, selectBox, textBox } from '../form.js';
-import { HEALTH_FIELDS, keyHasName } from '../items.js';
+import { HEALTH_FIELDS, STICKY_FIELDS, keyHasName } from '../items.js';
 import { pemProblem, pickPem } from '../pem.js';
 
 /** The marks of a group in the list: the tone of the badge, its words and the same words as text. */
@@ -33,6 +34,13 @@ const HASH_POLICIES = [
   { value: 'client_ip', words: () => w('edit.hash.client_ip'), text: () => t('edit.hash.client_ip') },
   { value: 'header', words: () => w('edit.hash.header'), text: () => t('edit.hash.header') },
   { value: 'cookie', words: () => w('edit.hash.cookie'), text: () => t('edit.hash.cookie') },
+];
+
+/** The values of `SameSite` of a cookie: the word that a version holds and its words. */
+const SAME_SITES = [
+  { value: 'lax', words: () => w('edit.sticky.lax') },
+  { value: 'strict', words: () => w('edit.sticky.strict') },
+  { value: 'none', words: () => w('edit.sticky.none') },
 ];
 
 /** The options of a choice among `kinds`, after `before`; a word that a version holds and that is none of them stays, so that the choice does not read as another. */
@@ -256,6 +264,7 @@ class UpstreamsScreen extends EditScreen {
         el('div', { class: 'tc-actions' }, button('small', w('edit.server.add'), () => this.addServer(draft, group))),
         this.tlsPart(draft, group),
         this.healthPart(draft, group),
+        this.stickyPart(draft, group),
         this.removeBox,
       ).node,
     );
@@ -425,6 +434,40 @@ class UpstreamsScreen extends EditScreen {
     for (const [field, one] of Object.entries(boxes)) this.placeField(group.cid, field, one);
     mount(box, el('div', { class: 'tc-fields' }, Object.values(boxes).map((one) => one.node)));
     return el('div', { class: 'tc-stack' }, choice(w('edit.health.use'), use, w('edit.health.use_hint')), box);
+  }
+
+  /**
+   * The part of a panel for the sticky sessions of `group`: the name, the lifetime, the path and the domain of the cookie
+   * that names the server that answered, its `SameSite`, and whether a script of the page can read it. Turned off, what it
+   * holds stays in the draft.
+   */
+  stickyPart(draft, group) {
+    const box = el('div', { class: 'tc-stack' });
+    box.hidden = !group.sticky;
+    const use = checkbox((checked) => {
+      draft.write(group, 'sticky', checked);
+      box.hidden = !checked;
+      if (checked) return;
+      // What is hidden cannot be corrected.
+      for (const field of STICKY_FIELDS) draft.clearFault(group.cid, field);
+    });
+    use.checked = group.sticky;
+    const text = (field, label, hint) => textBox(label, group[field], { hint, onInput: (value) => draft.write(group, field, value) });
+    const boxes = {
+      sticky_cookie: text('sticky_cookie', w('edit.sticky.cookie'), w('edit.sticky.cookie_hint')),
+      sticky_ttl_ms: numberBox(w('edit.sticky.ttl'), group.sticky_ttl_ms, { required: false, hint: w('edit.sticky.ttl_hint'), onInput: (value) => draft.write(group, 'sticky_ttl_ms', value) }),
+      sticky_path: text('sticky_path', w('edit.sticky.path'), w('edit.sticky.path_hint')),
+      sticky_domain: text('sticky_domain', w('edit.sticky.domain'), w('edit.sticky.domain_hint')),
+      sticky_same_site: selectBox(w('edit.sticky.same_site'), choices(SAME_SITES, group.sticky_same_site, [{ value: '', label: w('edit.sticky.same_site_default') }]), group.sticky_same_site, {
+        hint: w('edit.sticky.same_site_hint'),
+        onChange: (value) => draft.write(group, 'sticky_same_site', value),
+      }),
+    };
+    for (const [field, one] of Object.entries(boxes)) this.placeField(group.cid, field, one);
+    const httpOnly = checkbox((checked) => draft.write(group, 'sticky_http_only', checked));
+    httpOnly.checked = group.sticky_http_only;
+    mount(box, el('div', { class: 'tc-fields' }, Object.values(boxes).map((one) => one.node)), choice(w('edit.sticky.http_only'), httpOnly, w('edit.sticky.http_only_hint')));
+    return el('div', { class: 'tc-stack' }, choice(w('edit.sticky.use'), use, w('edit.sticky.use_hint')), box);
   }
 
   /** What is known of the file of the authorities of a group: the name and the size of one chosen here, and its fingerprint; never what is in it. */

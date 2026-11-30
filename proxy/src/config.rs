@@ -7,8 +7,8 @@
 //! its `path_regex`, its `priority`, its `access`, its `rewrite`, its `stream` and its `max_body`; `access` and
 //! `rewrite` have no key that must be present, see `rewrite`, and a `stream` has all three; an upstream group may
 //! leave out its `tls` (which may leave out its `server_name`), its `engine`, its `balance`, its `hash_policy` and
-//! `hash_key` (which it has only with a `balance` of `hash`), and its `health` (which has to have a `path` and may
-//! leave out the rest); a listener may leave out its `tls`
+//! `hash_key` (which it has only with a `balance` of `hash`), its `health` (which has to have a `path` and may
+//! leave out the rest), and its `sticky` (which may leave out every key); a listener may leave out its `tls`
 //! and its `redirect`, and the `tls`
 //! of a listener may leave out its `http2`, and a certificate of a listener may leave out its `acme`; the file
 //! may leave out `acme`, which it must have when a certificate has one, see `acme`, and `status`, which
@@ -102,7 +102,7 @@ pub use acme::AcmeConfig;
 pub use admin::{AdminConfig, AdminRoute, AdminStoreConfig, Mfa};
 pub use forward::{
     Address, AdminWay, Balance, ForwardConfig, ForwardSettings, GroupConfig, HashKey, Health,
-    RouteConfig, ServerConfig, Stream,
+    RouteConfig, SameSite, ServerConfig, Sticky, Stream,
 };
 pub(crate) use forward::{
     At, Groups, MAX_NAME, MAX_SERVERS, RawRoute, RawTls, StoredTls, located, name_ok,

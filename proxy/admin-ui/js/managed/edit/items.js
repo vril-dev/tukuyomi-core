@@ -1,8 +1,8 @@
 // The items of a draft of the managed configuration and how each goes to and from a version: the groups of upstreams with
-// their servers and their health check, the access control, the rate limit, the sites and the host policies. An item
-// holds the text that was typed and a number of its own (`cid`) that never leaves the page; what is built from it starts
-// from the object that it was read from, so a key that no form holds stays as it was. Nothing runs when the module is
-// loaded.
+// their servers, their health check and their sticky sessions, the access control, the rate limit, the sites and the host
+// policies. An item holds the text that was typed and a number of its own (`cid`) that never leaves the page; what is
+// built from it starts from the object that it was read from, so a key that no form holds stays as it was. Nothing runs
+// when the module is loaded.
 
 import { w } from '../../i18n.js';
 import { emptyField } from '../../parts.js';
@@ -25,6 +25,8 @@ const SERVER_NUMBERS = [
 // The keys of the health check of a group that are numbers, and the fields of a group that hold it: the range of the status codes is two fields.
 const HEALTH_NUMBERS = ['interval_ms', 'timeout_ms', 'fails', 'passes'];
 export const HEALTH_FIELDS = ['health_path', 'health_host', 'health_interval_ms', 'health_timeout_ms', 'health_fails', 'health_passes', 'health_from', 'health_to'];
+// The fields of a group that hold its sticky sessions: the last is a choice that is on unless the version turns it off.
+export const STICKY_FIELDS = ['sticky_cookie', 'sticky_ttl_ms', 'sticky_path', 'sticky_domain', 'sticky_same_site', 'sticky_http_only'];
 const RATE_NUMBERS = [
   ['rate', U32, 9],
   ['burst', U32, 9],
@@ -131,10 +133,15 @@ function healthTexts(group) {
   return group.health ? HEALTH_FIELDS.map((field) => group[field]) : null;
 }
 
-/** What a group holds as text, to tell whether it has changed since the draft was made: of its hash, only what its method uses, and of its health check, only what it uses. */
+/** The fields of the sticky sessions of `group`, or null for a group that has none: what is typed while they are turned off stays in the draft and does not count. */
+function stickyTexts(group) {
+  return group.sticky ? STICKY_FIELDS.map((field) => group[field]) : null;
+}
+
+/** What a group holds as text, to tell whether it has changed since the draft was made: of its hash, only what its method uses, and of its health check and its sticky sessions, only what they use. */
 export function snapshot(group) {
   const servers = group.servers.map((server) => [server.address, server.weight, server.max_fails, server.fail_timeout_ms, server.backup]);
-  return JSON.stringify([group.name, group.tls, group.ca, group.server_name, group.engine, group.balance, hashOf(group), servers, healthTexts(group)]);
+  return JSON.stringify([group.name, group.tls, group.ca, group.server_name, group.engine, group.balance, hashOf(group), servers, healthTexts(group), stickyTexts(group)]);
 }
 
 /**
@@ -158,6 +165,7 @@ export function groupOf(name, raw) {
   const health = Object.hasOwn(raw, 'health') ? raw.health : {};
   // The range of the status codes is two fields, which stay empty for a version that leaves the range out.
   const status = Array.isArray(health.status) ? health.status : [];
+  const sticky = Object.hasOwn(raw, 'sticky') ? raw.sticky : {};
   const group = {
     cid: nextCid(),
     fresh: false,
@@ -182,6 +190,14 @@ export function groupOf(name, raw) {
     health_passes: String(health.passes ?? ''),
     health_from: String(status[0] ?? ''),
     health_to: String(status[1] ?? ''),
+    // The fields of the sticky sessions are held whether they are turned on or not. The cookie is `HttpOnly` unless the version says it is not.
+    sticky: Object.hasOwn(raw, 'sticky'),
+    sticky_cookie: typeof sticky.cookie === 'string' ? sticky.cookie : '',
+    sticky_ttl_ms: String(sticky.ttl_ms ?? ''),
+    sticky_path: typeof sticky.path === 'string' ? sticky.path : '',
+    sticky_domain: typeof sticky.domain === 'string' ? sticky.domain : '',
+    sticky_same_site: typeof sticky.same_site === 'string' ? sticky.same_site : '',
+    sticky_http_only: sticky.http_only !== false,
     raw,
   };
   group.origin = snapshot(group);
@@ -210,6 +226,13 @@ export function newGroup() {
     health_passes: '',
     health_from: '',
     health_to: '',
+    sticky: false,
+    sticky_cookie: '',
+    sticky_ttl_ms: '',
+    sticky_path: '',
+    sticky_domain: '',
+    sticky_same_site: '',
+    sticky_http_only: true,
     raw: {},
   };
 }
@@ -261,6 +284,34 @@ export function readableHealth(raw) {
   const number = (key) => !Object.hasOwn(raw, key) || typeof raw[key] === 'number';
   const range = !Object.hasOwn(raw, 'status') || (Array.isArray(raw.status) && raw.status.length === 2 && raw.status.every((value) => typeof value === 'number'));
   return text('path') && text('host') && HEALTH_NUMBERS.every(number) && range;
+}
+
+/**
+ * The `sticky` of a group, or undefined when the group has no sticky sessions. Every key is optional: one that is left
+ * empty is not written, and `{}` is the sticky sessions with every default. `http_only` is on by default, so it is not
+ * written when it is on unless the version wrote it (as the weighted round robin is for `balance`). The lifetime is
+ * written in milliseconds, and its largest value has more digits than a number of the kind `u32` is written with.
+ */
+export function builtSticky(group, faults) {
+  if (!group.sticky) return undefined;
+  const built = { ...group.raw.sticky };
+  withText(built, 'cookie', group.sticky_cookie);
+  withText(built, 'path', group.sticky_path);
+  withText(built, 'domain', group.sticky_domain);
+  withText(built, 'same_site', group.sticky_same_site);
+  if (group.sticky_ttl_ms.trim() === '') delete built.ttl_ms;
+  else built.ttl_ms = numberOf(group.sticky_ttl_ms, WIDE, 15, (words) => faults.push(fault('upstreams', group.cid, group.cid, 'sticky_ttl_ms', words)));
+  if (group.sticky_http_only && group.raw.sticky?.http_only !== true) delete built.http_only;
+  else built.http_only = group.sticky_http_only;
+  return built;
+}
+
+/** Whether the `sticky` of a group of a version (`raw`, or undefined) has the form that its fields are made from: an object whose cookie, path, domain and `same_site` are text, whose lifetime is a number and whose `http_only` is a boolean. */
+export function readableSticky(raw) {
+  if (raw === undefined) return true;
+  if (!plain(raw)) return false;
+  const kind = (key, type) => !Object.hasOwn(raw, key) || typeof raw[key] === type;
+  return ['cookie', 'path', 'domain', 'same_site'].every((key) => kind(key, 'string')) && kind('ttl_ms', 'number') && kind('http_only', 'boolean');
 }
 
 // ---- the access control and the rate limit ----

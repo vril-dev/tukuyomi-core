@@ -12,8 +12,10 @@
 //! is reached over TLS at every server, and a group without it never is (see `tls`); as a waiting connection is
 //! taken only for the server it is connected to, a plain connection is never used where TLS is wanted, nor the other
 //! way round. The server a request goes to is chosen among the servers that can be used and that the request has not
-//! tried yet, as the `balance` of the group says for the first try (by weight, by the fewest requests in use for the
-//! weight, or by the key of the request), and by weight for the next ones (see `select`).
+//! tried yet: for the first try, the server that the cookie of the request names if the group has `sticky` and that
+//! server is one that can be chosen, and otherwise as the `balance` of the group says (by weight, by the fewest
+//! requests in use for the weight, or by the key of the request); by weight for the next ones (see `select`). The
+//! answer of a group with `sticky` carries the cookie that names the server that answered (`Group::stick`).
 //!
 //! A server counts the failures of its requests (`Group::fail`; what a failure is, is said at `origin`). When
 //! `max_fails` of them come within `fail_timeout`, counted from the first, the server is left out for
@@ -40,6 +42,11 @@
 //!
 //! A group also counts all the failures of its servers from the start of the proxy (`Group::failures`), also those of
 //! a server with a `max_fails` of 0, for `/metrics`.
+//!
+//! A server is named in a cookie by an identity that the name of its group and its place among the servers of the group
+//! at its address make, under a key that is made when the proxy starts, so the cookie of a client is the same under the
+//! new configuration as under the old one (`Upstreams::following` takes the same key), and fits as long as the name of
+//! the group, the address of the server and the cookie of the group are the same.
 //!
 //! When the configuration is read again, a server goes on counting its failures (`Upstreams::following`). A group of
 //! the new configuration is the group of the old one that has its name, and a server is the server of that group at
@@ -89,7 +96,7 @@ use crate::config::{
 use crate::forward::client_ip::Access;
 use crate::forward::pool::Pool;
 use crate::forward::rewrite::Rewrite;
-use crate::forward::select::{Key, Method, Turn};
+use crate::forward::select::{Key, Method, Pinned, Sticky, Turn, unix_secs};
 use crate::route::{RequestHost, Table};
 
 mod health;
@@ -103,6 +110,7 @@ pub(in crate::forward) use self::lasting::InUse;
 pub use self::operate::{Change, Missing, Weight};
 pub use self::server::Server;
 pub use self::snapshot::{GroupState, HealthState, ServerState};
+pub use crate::forward::select::Secret;
 
 /// The name of the group of the way to the admin process: not the name of a group of the configuration, which is made
 /// of letters, digits, `-` and `_`.
@@ -144,17 +152,23 @@ pub struct Route<'a> {
 }
 
 impl Upstreams {
-    /// The groups, with a pool for each group as `proxy` says. `cfg` has been checked.
-    pub fn new(cfg: &ForwardConfig, proxy: &ProxyConfig) -> Upstreams {
-        Upstreams::with(cfg, proxy, Instant::now())
+    /// The groups, with a pool for each group as `proxy` says, and the cookies of the groups with `sticky` signed with
+    /// `secret`. `cfg` has been checked.
+    pub fn new(cfg: &ForwardConfig, proxy: &ProxyConfig, secret: &Secret) -> Upstreams {
+        Upstreams::with(cfg, proxy, secret, Instant::now())
     }
 
     /// The groups of `cfg`, whose servers go on counting the failures of the servers of `earlier`, the groups that
     /// they replace, as far as `Server::follow` allows (see the module documentation). The requests that a server has
-    /// are shared whatever else is the same or not. The times are counted from the start of `earlier`. `cfg` has
-    /// been checked.
-    pub fn following(cfg: &ForwardConfig, proxy: &ProxyConfig, earlier: &Upstreams) -> Upstreams {
-        let mut upstreams = Upstreams::with(cfg, proxy, earlier.born);
+    /// are shared whatever else is the same or not. The times are counted from the start of `earlier`. `secret` is the
+    /// one that `earlier` was made with. `cfg` has been checked.
+    pub fn following(
+        cfg: &ForwardConfig,
+        proxy: &ProxyConfig,
+        secret: &Secret,
+        earlier: &Upstreams,
+    ) -> Upstreams {
+        let mut upstreams = Upstreams::with(cfg, proxy, secret, earlier.born);
         for group in &mut upstreams.groups {
             if let Some(old) = earlier.named(group.name()) {
                 group.follow(old);
@@ -163,12 +177,18 @@ impl Upstreams {
         upstreams
     }
 
-    fn with(cfg: &ForwardConfig, proxy: &ProxyConfig, born: Instant) -> Upstreams {
+    fn with(cfg: &ForwardConfig, proxy: &ProxyConfig, secret: &Secret, born: Instant) -> Upstreams {
         Upstreams {
             groups: cfg
                 .groups
                 .iter()
-                .map(|group| Group::new(group, proxy, born))
+                .map(|group| {
+                    let sticky = group
+                        .sticky
+                        .as_ref()
+                        .map(|sticky| Sticky::new(sticky, &group.name, &group.servers, secret));
+                    Group::new(group, proxy, born, sticky)
+                })
                 .collect(),
             routes: cfg.routes.clone(),
             default: cfg.default.map(RouteConfig::plain),
@@ -342,6 +362,8 @@ pub struct Group {
     born: Instant,
     /// The failures of all the servers, counted since the start.
     failures: AtomicU64,
+    /// The cookie that names the server of an answer, if the group has `sticky`.
+    sticky: Option<Sticky>,
 }
 
 impl Admin {
@@ -360,18 +382,19 @@ impl Admin {
             engine: way.engine,
             balance: Balance::RoundRobin,
             health: None,
+            sticky: None,
         };
         Admin {
             host: way.host.clone(),
             access: way.access.clone(),
-            group: Group::new(&group, proxy, born),
+            group: Group::new(&group, proxy, born, None),
             rewrite: Rewrite::default(),
         }
     }
 }
 
 impl Group {
-    fn new(cfg: &GroupConfig, proxy: &ProxyConfig, born: Instant) -> Group {
+    fn new(cfg: &GroupConfig, proxy: &ProxyConfig, born: Instant, sticky: Option<Sticky>) -> Group {
         let pool = Pool::new(proxy);
         Group {
             name: Arc::from(cfg.name.as_str()),
@@ -390,6 +413,7 @@ impl Group {
             health: cfg.health.clone(),
             born,
             failures: AtomicU64::new(0),
+            sticky,
         }
     }
 
@@ -481,14 +505,45 @@ impl Group {
         self.method.key(client, fields)
     }
 
+    /// The server that the cookie of a request with these `fields`, as the client sent them, names, if the group has
+    /// `sticky` and the request has a cookie that fits.
+    pub(super) fn pinned(&self, fields: &HeaderMap) -> Option<Pinned> {
+        self.sticky.as_ref()?.read(fields, unix_secs())
+    }
+
+    /// Makes the head of the answer of the server at `index`, whose `fields` are those of the upstream, carry the
+    /// cookie of the group if it has `sticky` (see `select`). `pinned` is what `pinned` gave for the request, and
+    /// `https` tells that the listener ended TLS.
+    pub(super) fn stick(
+        &self,
+        fields: &mut HeaderMap,
+        index: usize,
+        pinned: Option<&Pinned>,
+        https: bool,
+    ) {
+        if let Some(sticky) = &self.sticky {
+            sticky.stick(fields, index, pinned, https, unix_secs());
+        }
+    }
+
     /// The server to try next, among those that can be used at `now` and are not in `tried`, the `backup` servers only
-    /// when no other can be chosen. The first try is made as the `balance` of the group says, with `key` the key of
-    /// the request for a `hash` group; the later ones are chosen by weight.
-    pub(super) fn pick(&self, tried: Tried, now: Instant, key: Option<&Key>) -> Option<usize> {
+    /// when no other can be chosen. The first try is made on the server that the cookie of the request names (`pinned`)
+    /// if it is one of those, and otherwise as the `balance` of the group says, with `key` the key of the request for a
+    /// `hash` group; the later ones are chosen by weight.
+    pub(super) fn pick(
+        &self,
+        tried: Tried,
+        now: Instant,
+        key: Option<&Key>,
+        pinned: Option<&Pinned>,
+    ) -> Option<usize> {
         let now = self.since(now);
         let may = |index: usize| !tried.has(index) && self.usable(index, now);
         let weight = |index: usize| self.servers[index].weight();
         if tried.is_empty() {
+            if let Some(index) = pinned.and_then(|pinned| pinned.pick(&self.turn, may)) {
+                return Some(index);
+            }
             let in_use = |index: usize| self.servers[index].in_use();
             self.method.first(&self.turn, may, weight, in_use, key)
         } else {

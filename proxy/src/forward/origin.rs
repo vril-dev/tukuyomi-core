@@ -23,13 +23,17 @@
 //!
 //! The server is chosen by the group (see `group`); for a group with `balance` `hash` by a key that is made of the
 //! address that stands for the client (`Forward::client`), or of a field or a cookie of the request as it came, before
-//! the edits of the route are made, so that no edit changes which server a client goes to. The request is counted
-//! against the server from its choice on (`Server::count_request`), and the count goes with the answer: it is taken
-//! off when the body of the answer has ended or is dropped, when the try fails, and, for the 101 of a handshake, when
-//! the tunnel is over (`Switch`). The connection to it is the newest one that waits for that server
-//! in the pool of the group and is ready, or a new one (see `connect`; over TLS if the group has `tls`). It goes back
-//! to the pool when the body of the answer has been read to its end and nothing in the exchange ended it; a body that
-//! is dropped before its end ends the connection.
+//! the edits of the route are made, so that no edit changes which server a client goes to. For a group with `sticky`
+//! the first try goes to the server that the cookie of the request names, which is read from the fields as the client
+//! sent them too, if that server can be chosen. The head of the answer of a group with `sticky` is made to carry the
+//! cookie that names the server that answered, after the edits of the route are made to it, so that no edit takes the
+//! cookie away; so does the 101 of a handshake, and the answer to a HEAD request and a 304. An answer that the proxy
+//! makes itself has none. The request is counted against the server from its choice on (`Server::count_request`), and
+//! the count goes with the answer: it is taken off when the body of the answer has ended or is dropped, when the try
+//! fails, and, for the 101 of a handshake, when the tunnel is over (`Switch`). The connection to it is the newest one
+//! that waits for that server in the pool of the group and is ready, or a new one (see `connect`; over TLS if the group
+//! has `tls`). It goes back to the pool when the body of the answer has been read to its end and nothing in the
+//! exchange ended it; a body that is dropped before its end ends the connection.
 //! A pooled connection that fails before any byte of an answer was read may have been closed by the server while it
 //! waited: a request that does no harm when it is sent twice (GET, HEAD, OPTIONS, PUT, DELETE, TRACE) is then sent
 //! once more on a new connection to the same server, and any other is not. A request whose body is read from the
@@ -373,8 +377,10 @@ pub async fn forward(
         websocket,
         id,
     } = f;
-    // The key comes from the fields as the client sent them: `forwarded_fields` and the edits of the route change them.
+    // The key and the cookie come from the fields as the client sent them: `forwarded_fields` and the edits of the
+    // route change them.
     let key = group.key(client, &fields);
+    let pinned = group.pinned(&fields);
     let trusted = client_ip::trusts(&cfg.trusted_proxies, peer.ip());
     let made = forwarded_fields(
         fields,
@@ -425,7 +431,7 @@ pub async fn forward(
             error = OriginError::Late;
             break;
         }
-        let Some(index) = group.pick(tried, Instant::now(), key.as_ref()) else {
+        let Some(index) = group.pick(tried, Instant::now(), key.as_ref(), pinned.as_ref()) else {
             break;
         };
         tried.add(index);
@@ -436,6 +442,7 @@ pub async fn forward(
         match attempt(chosen, cfg, &request, payload, head_request, websocket, by).await {
             Ok(mut response) => {
                 rewrite.respond(response.headers_mut());
+                group.stick(response.headers_mut(), index, pinned.as_ref(), https);
                 response.body_mut().count(in_use);
                 return Dispatched {
                     server,

@@ -200,6 +200,63 @@ test('the health check of a group is built back as it was read, a number or a ho
   forgetDraft();
 });
 
+test('the sticky sessions of a group are built back as it was read, a key left empty is not written, http_only is written only when it is off or the version wrote it, and what is typed while they are off stays', () => {
+  const version = sampleVersion();
+  const server = { address: '127.0.0.1:9000', weight: 1, max_fails: 1, fail_timeout_ms: 10000, backup: false };
+  version.upstreams.plain = { servers: [server] };
+  version.upstreams.bare = { servers: [server], sticky: {} };
+  version.upstreams.full = { servers: [server], sticky: { cookie: 'pin_a', ttl_ms: 2592000000, path: '/app', domain: 'app.example', same_site: 'none', http_only: false } };
+  version.upstreams.on = { servers: [server], sticky: { http_only: true } };
+  const draft = draftOf(version);
+  // `{}`, a lifetime of ten digits and both values of `http_only` come back as they were read.
+  assert.deepEqual(draft.build().version, version);
+  assert.equal(draft.changed, false);
+  const [plain, bare, full, on] = ['plain', 'bare', 'full', 'on'].map((name) => groupNamed(draft, name));
+  const built = (name) => draft.build().version.upstreams[name];
+  assert.deepEqual([plain.sticky, bare.sticky, full.sticky], [false, true, true]);
+  assert.deepEqual([plain.sticky_http_only, full.sticky_http_only, on.sticky_http_only], [true, false, true]);
+  // A group with no sticky sessions gets them by turning them on: every key is optional, and the lifetime is checked at its field.
+  draft.write(plain, 'sticky', true);
+  assert.deepEqual(built('plain'), { servers: [server], sticky: {} });
+  draft.write(plain, 'sticky_cookie', ' pin_p ');
+  draft.write(plain, 'sticky_same_site', 'strict');
+  draft.write(plain, 'sticky_http_only', false);
+  assert.deepEqual(built('plain').sticky, { cookie: 'pin_p', same_site: 'strict', http_only: false });
+  draft.write(plain, 'sticky_http_only', true);
+  assert.deepEqual(built('plain').sticky, { cookie: 'pin_p', same_site: 'strict' });
+  draft.write(plain, 'sticky_ttl_ms', '1000x');
+  assert.deepEqual(draft.build().faults.map((one) => [one.cid, one.field]), [[plain.cid, 'sticky_ttl_ms']]);
+  draft.write(plain, 'sticky_ttl_ms', '2592000000');
+  assert.equal(built('plain').sticky.ttl_ms, 2592000000);
+  // What was left empty is not written, and one that was written is taken away when it is emptied; `http_only` that the version wrote stays.
+  draft.write(full, 'sticky_domain', ' ');
+  draft.write(full, 'sticky_ttl_ms', '');
+  draft.write(full, 'sticky_same_site', '');
+  assert.deepEqual(built('full').sticky, { cookie: 'pin_a', path: '/app', http_only: false });
+  assert.equal(draft.groupChanged(full), true);
+  draft.write(full, 'sticky_domain', 'app.example');
+  draft.write(full, 'sticky_ttl_ms', '2592000000');
+  draft.write(full, 'sticky_same_site', 'none');
+  assert.deepEqual(built('full'), version.upstreams.full);
+  assert.equal(draft.groupChanged(full), false);
+  assert.deepEqual(built('on').sticky, { http_only: true });
+  // Turned off, the group has no `sticky` and keeps what was typed; turned on again, it is as it was.
+  draft.write(full, 'sticky', false);
+  assert.equal(Object.hasOwn(built('full'), 'sticky'), false);
+  assert.equal(draft.groupChanged(full), true);
+  draft.write(full, 'sticky', true);
+  assert.deepEqual(built('full'), version.upstreams.full);
+  assert.equal(draft.groupChanged(full), false);
+  // A key of the version that no field holds stays as it was, and a word of `same_site` that is none of the three is kept for the check to refuse.
+  const kept = draftOf({ ...version, upstreams: { plain: { servers: [server], sticky: { cookie: 'a', later: 1, same_site: 'other' } } } });
+  assert.deepEqual(kept.build().version.upstreams.plain.sticky, { cookie: 'a', later: 1, same_site: 'other' });
+  // A version whose sticky sessions are not in the form of its fields is not edited.
+  const odd = (sticky) => readableVersion({ ...version, upstreams: { plain: { servers: [server], sticky } } });
+  assert.equal(odd({ cookie: 'a', ttl_ms: 1000, http_only: false }), true);
+  for (const sticky of [null, 'x', [], { cookie: 7 }, { ttl_ms: '1000' }, { path: null }, { same_site: 1 }, { http_only: 'yes' }]) assert.equal(odd(sticky), false, JSON.stringify(sticky));
+  forgetDraft();
+});
+
 test('a draft from a version and a new base leave the sites and the routes as the draft carried them', () => {
   const source = sampleVersion();
   source.routes.push({ path: '/other/', upstream: 'api' });
@@ -312,6 +369,12 @@ test('a place in a refusal is found in the request as it was sent', () => {
   }
   assert.equal(locate('upstreams.api.health', map), null);
   assert.equal(locate('upstreams.api.health.other', map), null);
+  // A refusal about the sticky sessions is told at the field that holds the key; `http_only` has no refusal of its own.
+  for (const key of ['cookie', 'ttl_ms', 'path', 'domain', 'same_site']) {
+    assert.deepEqual(locate(`upstreams.api.sticky.${key}`, map), { screen: 'upstreams', panel: api.cid, cid: api.cid, field: `sticky_${key}` }, key);
+  }
+  assert.equal(locate('upstreams.api.sticky', map), null);
+  assert.equal(locate('upstreams.api.sticky.http_only', map), null);
   assert.deepEqual(locate('rate_limit.keys', map), { screen: 'policy', panel: null, cid: 'rate', field: 'keys' });
   assert.deepEqual(locate('files[0]', map), { screen: 'upstreams', panel: app.cid, cid: app.cid, field: 'ca' });
   assert.equal(locate('files[1]', map), null);
@@ -328,6 +391,7 @@ test('a place in a refusal is found in the request as it was sent', () => {
   assert.equal(locate('upstreams.__proto__.engine', map), null);
   assert.equal(locate('upstreams.__proto__.hash_key', map), null);
   assert.equal(locate('upstreams.__proto__.health.path', map), null);
+  assert.equal(locate('upstreams.__proto__.sticky.cookie', map), null);
   assert.equal(locate('upstreams.nothing.health.path', map), null);
   assert.equal(locate('upstreams.nothing.engine', map), null);
   // A line that was taken away after the request does not shift what the answer means.

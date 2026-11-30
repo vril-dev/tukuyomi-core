@@ -286,6 +286,7 @@ where
             engine: group.engine,
             balance: group.balance,
             health: group.health,
+            sticky: group.sticky,
         });
     }
     Ok(Completed {

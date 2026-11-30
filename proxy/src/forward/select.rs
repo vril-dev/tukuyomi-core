@@ -1,8 +1,9 @@
 //! The choice among the servers of a group.
 //!
-//! The first server of a request is chosen as the `balance` of the group says (`Method`): by the weighted round robin,
-//! as the server with the fewest requests in use for its weight (`least`), or as the server that the key of the
-//! request chooses (`hash`). A request that goes on to another server after a failure is given one by the weighted
+//! The first server of a request is the server that its cookie names, if the group has `sticky` and that server can be
+//! chosen (`sticky`). Otherwise it is chosen as the `balance` of the group says (`Method`): by the weighted round
+//! robin, as the server with the fewest requests in use for its weight (`least`), or as the server that the key of
+//! the request chooses (`hash`). A request that goes on to another server after a failure is given one by the weighted
 //! round robin, whatever the `balance` is: so is a request that a `hash` group has no key for.
 //!
 //! The weighted choice is the smooth weighted round robin: every server that may be chosen gets its weight added to a
@@ -16,14 +17,19 @@ use std::net::IpAddr;
 use std::sync::{Mutex, PoisonError};
 
 use http::HeaderMap;
+use http::header::COOKIE;
 
 use crate::config::{Balance, MAX_SERVERS, ServerConfig};
+use crate::inbound::head::trim_ows;
 
 mod hash;
 mod least;
+mod sticky;
 
 use self::hash::Hash;
 pub(super) use self::hash::{Key, Place, place};
+pub use self::sticky::Secret;
+pub(super) use self::sticky::{Pinned, Sticky, unix_secs};
 
 // A `Tier` has a bit for each server of a group.
 const _: () = assert!(MAX_SERVERS <= u64::BITS as usize);
@@ -79,6 +85,21 @@ impl Method {
             (Method::RoundRobin | Method::Hash(_), _) => turn.pick(may, weight),
         }
     }
+}
+
+/// The value of the first cookie called `name` of all the `Cookie` fields (an HTTP/1.1 request may have several lines,
+/// an HTTP/2 request one for each crumb), without the blanks around it. Cookie names are case sensitive.
+fn cookie<'a>(fields: &'a HeaderMap, name: &str) -> Option<&'a [u8]> {
+    fields
+        .get_all(COOKIE)
+        .iter()
+        .flat_map(|line| line.as_bytes().split(|&b| b == b';'))
+        .filter_map(|pair| {
+            let pair = trim_ows(pair);
+            let (crumb, rest) = pair.split_at(pair.iter().position(|&b| b == b'=')?);
+            (crumb == name.as_bytes()).then(|| trim_ows(rest.get(1..).unwrap_or_default()))
+        })
+        .next()
 }
 
 /// The servers that a choice is made among, by their places in the group: the servers that are not `backup` and that

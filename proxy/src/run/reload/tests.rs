@@ -13,7 +13,7 @@ use crate::config::{
     self, AdminWay, Balance, ForwardConfig, GroupConfig, Keep, PolicyConfig, ServerConfig,
 };
 use crate::forward::client_ip::Access;
-use crate::forward::group::Change;
+use crate::forward::group::{Change, Secret};
 use crate::inbound::conn::SharedSetup;
 use crate::inbound::session::RequestIds;
 use crate::inbound::transport::tls::Tls;
@@ -83,6 +83,7 @@ fn shared() -> Shared {
             engine: Engine::Coraza,
             balance: Balance::RoundRobin,
             health: None,
+            sticky: None,
         })
         .collect();
     forward.admin = Some(AdminWay {
@@ -107,8 +108,10 @@ fn shared() -> Shared {
             None,
             PolicyConfig::default(),
             Keep::BestEffort,
+            &Secret::fixed(),
             None,
         )),
+        sticky: Secret::fixed(),
     }
 }
 

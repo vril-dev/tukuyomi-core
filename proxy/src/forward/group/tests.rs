@@ -3,7 +3,7 @@ use std::time::Duration;
 use tukuyomi_kernel::Engine;
 
 use super::*;
-use crate::config::HashKey;
+use crate::config::{HashKey, SameSite, Sticky as Settings};
 use crate::forward::origin::tests::config;
 
 const FAIL_TIMEOUT: Duration = Duration::from_secs(10);
@@ -22,7 +22,7 @@ fn server(i: usize, max_fails: u32, backup: bool) -> ServerConfig {
 fn build(servers: Vec<ServerConfig>) -> (Upstreams, impl Fn(u64) -> Instant) {
     let mut forward = ForwardConfig::of(&[]);
     forward.groups[0].servers = servers;
-    let upstreams = Upstreams::new(&forward, &config());
+    let upstreams = Upstreams::new(&forward, &config(), &Secret::fixed());
     let start = Instant::now();
     (upstreams, move |ms| start + Duration::from_millis(ms))
 }
@@ -30,7 +30,7 @@ fn build(servers: Vec<ServerConfig>) -> (Upstreams, impl Fn(u64) -> Instant) {
 /// The servers that `pick` gives over `n` choices, none tried.
 fn chosen(group: &Group, now: Instant, n: usize) -> Vec<usize> {
     (0..n)
-        .filter_map(|_| group.pick(Tried::default(), now, None))
+        .filter_map(|_| group.pick(Tried::default(), now, None, None))
         .collect()
 }
 
@@ -96,7 +96,7 @@ fn a_server_that_was_tried_is_not_given_again_and_a_backup_serves_when_the_other
     let group = upstreams.group(0);
     let mut tried = Tried::default();
     let mut order = Vec::new();
-    while let Some(i) = group.pick(tried, at(1), None) {
+    while let Some(i) = group.pick(tried, at(1), None, None) {
         tried.add(i);
         order.push(i);
     }
@@ -108,8 +108,12 @@ fn a_server_that_was_tried_is_not_given_again_and_a_backup_serves_when_the_other
     group.fail(1, at(2));
     assert_eq!(chosen(group, at(3), 3), [2, 2, 2]);
     group.fail(2, at(3));
-    assert_eq!(group.pick(Tried::default(), at(4), None), None);
-    assert!(group.pick(Tried::default(), at(10_004), None).is_some());
+    assert_eq!(group.pick(Tried::default(), at(4), None, None), None);
+    assert!(
+        group
+            .pick(Tried::default(), at(10_004), None, None)
+            .is_some()
+    );
 }
 
 use http::{HeaderMap, Uri};
@@ -136,7 +140,7 @@ fn a_target_read_in_more_than_one_way_takes_no_route_with_a_path_and_so_no_edit(
     };
     let rule = Rule::forward(None, Some("/api/")).unwrap();
     forward.routes = Table::new(vec![(rule, route)]).unwrap();
-    let upstreams = Upstreams::new(&forward, &config());
+    let upstreams = Upstreams::new(&forward, &config(), &Secret::fixed());
     // The default route holds for what the route with the path does not, and it edits nothing.
     let sent = |target: &str| {
         let route = upstreams.find(None, target.as_bytes()).unwrap();
@@ -173,7 +177,7 @@ fn the_upstreams_are_guarded_only_when_some_route_has_an_access_list() {
             })
             .collect();
         forward.routes = Table::new(entries).unwrap();
-        Upstreams::new(&forward, &config()).guarded()
+        Upstreams::new(&forward, &config(), &Secret::fixed()).guarded()
     };
     assert!(!guarded(&[]));
     assert!(!guarded(&[(&[], &[]), (&[], &[])]));
@@ -190,7 +194,7 @@ fn the_way_to_the_admin_process_is_taken_by_the_name_of_its_host_alone() {
         server: "127.0.0.1:9180".parse().unwrap(),
         engine: Engine::Coraza,
     });
-    let upstreams = Upstreams::new(&forward, &config());
+    let upstreams = Upstreams::new(&forward, &config(), &Secret::fixed());
     let way = |host: &[u8]| {
         upstreams
             .admin(Some(host))
@@ -216,7 +220,7 @@ fn the_way_to_the_admin_process_is_taken_by_the_name_of_its_host_alone() {
     }
     assert!(upstreams.admin(None).is_none());
     // A configuration without the way has none.
-    let plain = Upstreams::new(&ForwardConfig::of(&[]), &config());
+    let plain = Upstreams::new(&ForwardConfig::of(&[]), &config(), &Secret::fixed());
     assert!(plain.admin(Some(b"admin.example")).is_none());
 }
 
@@ -224,7 +228,7 @@ fn the_way_to_the_admin_process_is_taken_by_the_name_of_its_host_alone() {
 fn reread(earlier: &Upstreams, servers: Vec<ServerConfig>) -> Upstreams {
     let mut forward = ForwardConfig::of(&[]);
     forward.groups[0].servers = servers;
-    Upstreams::following(&forward, &config(), earlier)
+    Upstreams::following(&forward, &config(), &Secret::fixed(), earlier)
 }
 
 #[test]
@@ -286,7 +290,7 @@ fn a_server_counts_from_nothing_when_its_limits_change_or_it_is_in_a_group_with_
     let mut renamed = ForwardConfig::of(&[]);
     renamed.groups[0].name = "other".to_owned();
     renamed.groups[0].servers = vec![server(0, 1, false), server(1, 1, false)];
-    let later = Upstreams::following(&renamed, &config(), &earlier);
+    let later = Upstreams::following(&renamed, &config(), &Secret::fixed(), &earlier);
     assert!(chosen(later.group(0), at(1), 4).contains(&0));
     assert_eq!(later.anew(&earlier).count(), 0);
 }
@@ -322,8 +326,8 @@ fn a_server_counts_from_nothing_when_it_is_spoken_to_in_another_way() {
             forward.groups[0].tls = Some(Client::new(tls::config(settings).unwrap(), names));
         }
         match earlier {
-            Some(earlier) => Upstreams::following(&forward, &config(), earlier),
-            None => Upstreams::new(&forward, &config()),
+            Some(earlier) => Upstreams::following(&forward, &config(), &Secret::fixed(), earlier),
+            None => Upstreams::new(&forward, &config(), &Secret::fixed()),
         }
     };
 
@@ -379,7 +383,7 @@ fn balanced(servers: Vec<ServerConfig>, balance: Balance) -> (Upstreams, impl Fn
     let mut forward = ForwardConfig::of(&[]);
     forward.groups[0].servers = servers;
     forward.groups[0].balance = balance;
-    let upstreams = Upstreams::new(&forward, &config());
+    let upstreams = Upstreams::new(&forward, &config(), &Secret::fixed());
     let start = Instant::now();
     (upstreams, move |ms| start + Duration::from_millis(ms))
 }
@@ -403,11 +407,11 @@ fn the_balance_chooses_the_first_server_of_a_request_and_the_next_ones_go_by_wei
     let (upstreams, at) = balanced(servers(), Balance::LeastConn);
     let group = upstreams.group(0);
     let _busy = [0, 1, 1].map(|server| group.server(server).count_request());
-    assert_eq!(group.pick(Tried::default(), at(1), None), Some(2));
+    assert_eq!(group.pick(Tried::default(), at(1), None, None), Some(2));
     let mut tried = Tried::default();
     tried.add(2);
     let next: Vec<usize> = (0..4)
-        .filter_map(|_| group.pick(tried, at(1), None))
+        .filter_map(|_| group.pick(tried, at(1), None, None))
         .collect();
     assert_eq!(shares(&next), [2, 2, 0]);
 
@@ -417,29 +421,39 @@ fn the_balance_chooses_the_first_server_of_a_request_and_the_next_ones_go_by_wei
     let group = upstreams.group(0);
     let client = "203.0.113.9".parse().unwrap();
     let key = group.key(client, &HeaderMap::new()).unwrap();
-    let home = group.pick(Tried::default(), at(1), Some(&key)).unwrap();
+    let home = group
+        .pick(Tried::default(), at(1), Some(&key), None)
+        .unwrap();
     for _ in 0..4 {
-        assert_eq!(group.pick(Tried::default(), at(1), Some(&key)), Some(home));
+        assert_eq!(
+            group.pick(Tried::default(), at(1), Some(&key), None),
+            Some(home)
+        );
     }
     let mut tried = Tried::default();
     tried.add(home);
     let next: Vec<usize> = (0..4)
-        .filter_map(|_| group.pick(tried, at(1), Some(&key)))
+        .filter_map(|_| group.pick(tried, at(1), Some(&key), None))
         .collect();
     assert_eq!(next.iter().filter(|&&server| server == home).count(), 0);
     assert_eq!(next.iter().filter(|&&server| server == next[0]).count(), 2);
     let none: Vec<usize> = (0..6)
-        .filter_map(|_| group.pick(Tried::default(), at(1), None))
+        .filter_map(|_| group.pick(Tried::default(), at(1), None, None))
         .collect();
     assert_eq!(shares(&none), [2, 2, 2]);
 
     // The server of the key is left out: the key goes to another server, and back when it comes back.
     group.fail(home, at(2));
-    let moved = group.pick(Tried::default(), at(3), Some(&key)).unwrap();
+    let moved = group
+        .pick(Tried::default(), at(3), Some(&key), None)
+        .unwrap();
     assert_ne!(moved, home);
-    assert_eq!(group.pick(Tried::default(), at(4), Some(&key)), Some(moved));
     assert_eq!(
-        group.pick(Tried::default(), at(10_003), Some(&key)),
+        group.pick(Tried::default(), at(4), Some(&key), None),
+        Some(moved)
+    );
+    assert_eq!(
+        group.pick(Tried::default(), at(10_003), Some(&key), None),
         Some(home)
     );
 }
@@ -571,7 +585,7 @@ fn the_way_to_the_admin_process_and_a_group_that_is_not_there_have_no_state() {
         server: "127.0.0.1:9180".parse().unwrap(),
         engine: Engine::Coraza,
     });
-    let upstreams = Upstreams::new(&forward, &config());
+    let upstreams = Upstreams::new(&forward, &config(), &Secret::fixed());
     let now = Instant::now();
     assert_eq!(upstreams.group_count(), 1);
     let names: Vec<&str> = upstreams.states(now).map(|group| group.name).collect();
@@ -614,7 +628,7 @@ fn a_drained_server_is_chosen_for_no_request_also_the_only_one_or_a_backup_and_c
     operate(&upstreams, 1, Change::Drain(true));
     assert_eq!(chosen(group, at(1), 3), [2, 2, 2]);
     operate(&upstreams, 2, Change::Drain(true));
-    assert_eq!(group.pick(Tried::default(), at(1), None), None);
+    assert_eq!(group.pick(Tried::default(), at(1), None, None), None);
     // The drain taken away: the server is chosen again, and a drained backup stays unused while a primary can serve.
     operate(&upstreams, 0, Change::Drain(false));
     assert_eq!(chosen(group, at(1), 2), [0, 0]);
@@ -623,10 +637,13 @@ fn a_drained_server_is_chosen_for_no_request_also_the_only_one_or_a_backup_and_c
     // The only server of a group is drained too: the group has none to give.
     let (upstreams, at) = build(vec![server(0, 1, false)]);
     operate(&upstreams, 0, Change::Drain(true));
-    assert_eq!(upstreams.group(0).pick(Tried::default(), at(1), None), None);
+    assert_eq!(
+        upstreams.group(0).pick(Tried::default(), at(1), None, None),
+        None
+    );
     operate(&upstreams, 0, Change::Drain(false));
     assert_eq!(
-        upstreams.group(0).pick(Tried::default(), at(1), None),
+        upstreams.group(0).pick(Tried::default(), at(1), None, None),
         Some(0)
     );
 }
@@ -670,9 +687,9 @@ fn a_weight_that_an_operator_sets_takes_the_place_of_the_configured_one_and_the_
         group.server(0).count_request(),
         group.server(1).count_request(),
     ];
-    assert_eq!(group.pick(Tried::default(), at(1), None), Some(1));
+    assert_eq!(group.pick(Tried::default(), at(1), None, None), Some(1));
     operate(&upstreams, 0, set(3));
-    assert_eq!(group.pick(Tried::default(), at(1), None), Some(0));
+    assert_eq!(group.pick(Tried::default(), at(1), None, None), Some(0));
 }
 
 #[test]
@@ -781,7 +798,7 @@ fn a_drain_and_a_weight_go_on_when_the_configuration_is_read_again_and_are_dropp
     let mut renamed = ForwardConfig::of(&[]);
     renamed.groups[0].name = "other".to_owned();
     renamed.groups[0].servers = servers();
-    let elsewhere = Upstreams::following(&renamed, &config(), &later);
+    let elsewhere = Upstreams::following(&renamed, &config(), &Secret::fixed(), &later);
     assert_eq!(elsewhere.dropped(&later).collect::<Vec<_>>(), [("main", 2)]);
 }
 
@@ -822,8 +839,8 @@ fn checked(
     forward.groups[0].servers = servers;
     forward.groups[0].health = health;
     match earlier {
-        Some(earlier) => Upstreams::following(&forward, &config(), earlier),
-        None => Upstreams::new(&forward, &config()),
+        Some(earlier) => Upstreams::following(&forward, &config(), &Secret::fixed(), earlier),
+        None => Upstreams::new(&forward, &config(), &Secret::fixed()),
     }
 }
 
@@ -864,7 +881,7 @@ fn a_server_that_the_checks_found_unhealthy_is_chosen_for_no_request_also_the_on
     record(1, 503);
     assert_eq!(chosen(group, now, 3), [2, 2, 2]);
     record(2, 500);
-    assert_eq!(group.pick(Tried::default(), now, None), None);
+    assert_eq!(group.pick(Tried::default(), now, None, None), None);
     // A server is healthy again by the checks alone.
     record(0, 200);
     assert_eq!(chosen(group, now, 2), [0, 0]);
@@ -875,9 +892,9 @@ fn a_server_that_the_checks_found_unhealthy_is_chosen_for_no_request_also_the_on
     for _ in 0..3 {
         only.fail(0, now);
     }
-    assert_eq!(only.pick(Tried::default(), now, None), Some(0));
+    assert_eq!(only.pick(Tried::default(), now, None, None), Some(0));
     only.server(0).active().record(answered(500), &health, 5);
-    assert_eq!(only.pick(Tried::default(), now, None), None);
+    assert_eq!(only.pick(Tried::default(), now, None, None), None);
     assert_eq!(upstreams.state_of("main", now).unwrap().usable(), 0);
 
     // A group without checks has no `health` in its state.
@@ -968,8 +985,8 @@ fn what_the_checks_found_does_not_go_on_for_a_server_that_is_spoken_to_in_anothe
             forward.groups[0].tls = Some(Client::new(tls::config(settings).unwrap(), names));
         }
         match earlier {
-            Some(earlier) => Upstreams::following(&forward, &config(), earlier),
-            None => Upstreams::new(&forward, &config()),
+            Some(earlier) => Upstreams::following(&forward, &config(), &Secret::fixed(), earlier),
+            None => Upstreams::new(&forward, &config(), &Secret::fixed()),
         }
     };
     let earlier = group(Some(by("app.test")), None);
@@ -991,4 +1008,169 @@ fn what_the_checks_found_does_not_go_on_for_a_server_that_is_spoken_to_in_anothe
             "{what}"
         );
     }
+}
+
+/// The configuration whose group `main` has these servers and `sticky` with the cookie `sid`.
+fn sticky_forward(servers: Vec<ServerConfig>) -> ForwardConfig {
+    let mut forward = ForwardConfig::of(&[]);
+    forward.groups[0].servers = servers;
+    forward.groups[0].sticky = Some(Settings {
+        cookie: "sid".to_owned(),
+        ttl: Duration::from_secs(3600),
+        path: "/".to_owned(),
+        domain: None,
+        same_site: SameSite::Lax,
+        http_only: true,
+    });
+    forward
+}
+
+/// The fields of a request that comes with the cookie that the group `main` of `upstreams` sets for the server at
+/// `index`.
+fn cookied(upstreams: &Upstreams, index: usize) -> HeaderMap {
+    let mut answer = HeaderMap::new();
+    upstreams.group(0).stick(&mut answer, index, None, false);
+    let line = answer
+        .get(http::header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    let mut request = HeaderMap::new();
+    request.insert(
+        http::header::COOKIE,
+        line.split(';').next().unwrap().parse().unwrap(),
+    );
+    request
+}
+
+#[test]
+fn the_server_that_the_cookie_names_is_chosen_first_while_it_can_be_chosen() {
+    let servers = || {
+        vec![
+            server(0, 1, false),
+            server(1, 1, false),
+            server(2, 1, false),
+            server(3, 1, true),
+        ]
+    };
+    let upstreams = Upstreams::new(&sticky_forward(servers()), &config(), &Secret::fixed());
+    let group = upstreams.group(0);
+    let start = Instant::now();
+    let at = |ms: u64| start + Duration::from_millis(ms);
+    let first = |ms: u64, fields: &HeaderMap| {
+        group.pick(
+            Tried::default(),
+            at(ms),
+            None,
+            group.pinned(fields).as_ref(),
+        )
+    };
+    // The cookie of server 1 is followed again and again, where the weighted round robin would go round.
+    let named = cookied(&upstreams, 1);
+    for ms in 1..=6 {
+        assert_eq!(first(ms, &named), Some(1));
+    }
+    // A request with no cookie, or one that does not fit, is chosen by the balance of the group.
+    let none: Vec<_> = (0..6)
+        .filter_map(|ms| first(ms, &HeaderMap::new()))
+        .collect();
+    assert_eq!(shares(&none), [2, 2, 2]);
+    // A server that is drained, left out or found unhealthy is not chosen, and is again when it can be.
+    operate(&upstreams, 1, Change::Drain(true));
+    let moved = first(7, &named).unwrap();
+    assert_ne!(moved, 1);
+    // The answer of the server that was chosen instead names that server.
+    let mut answer = HeaderMap::new();
+    group.stick(&mut answer, moved, group.pinned(&named).as_ref(), false);
+    assert_eq!(answer.get_all(http::header::SET_COOKIE).iter().count(), 1);
+    operate(&upstreams, 1, Change::Drain(false));
+    assert_eq!(first(8, &named), Some(1));
+    group.fail(1, at(9));
+    assert_ne!(first(10, &named), Some(1));
+    assert_eq!(first(10_009, &named), Some(1));
+    group
+        .server(1)
+        .active()
+        .record(answered(500), &watched(1, 1), 10_010);
+    assert_ne!(first(10_010, &named), Some(1));
+    group
+        .server(1)
+        .active()
+        .record(answered(200), &watched(1, 1), 10_011);
+    assert_eq!(first(10_011, &named), Some(1));
+    // A `backup` server that the cookie names is not used while another server can be chosen, and is when none can.
+    let backup = cookied(&upstreams, 3);
+    assert_ne!(first(10_011, &backup), Some(3));
+    for index in 0..3 {
+        operate(&upstreams, index, Change::Drain(true));
+    }
+    assert_eq!(first(10_012, &backup), Some(3));
+    // Only the first try follows the cookie: after a failure on server 0 the next one is chosen by weight, which in a
+    // group that has not chosen yet is the first of the servers left.
+    let upstreams = Upstreams::new(&sticky_forward(servers()), &config(), &Secret::fixed());
+    let group = upstreams.group(0);
+    let pinned = group.pinned(&cookied(&upstreams, 2));
+    assert_eq!(
+        group.pick(Tried::default(), at(1), None, pinned.as_ref()),
+        Some(2)
+    );
+    let mut tried = Tried::default();
+    tried.add(0);
+    assert_eq!(group.pick(tried, at(1), None, pinned.as_ref()), Some(1));
+}
+
+#[test]
+fn a_cookie_names_the_same_server_when_the_configuration_is_read_again_and_not_after_a_restart_or_a_rename()
+ {
+    let servers = || vec![server(0, 1, false), server(1, 1, false)];
+    let forward = sticky_forward(servers());
+    let earlier = Upstreams::new(&forward, &config(), &Secret::fixed());
+    let request = cookied(&earlier, 1);
+    // The server that the first try of the request goes to, if its cookie fits. A group that has not chosen yet would
+    // begin with server 0, so a cookie that names server 1 is told from a request that has no cookie.
+    let named = |upstreams: &Upstreams| {
+        let group = upstreams.group(0);
+        let pinned = group.pinned(&request)?;
+        group.pick(Tried::default(), Instant::now(), None, Some(&pinned))
+    };
+    assert_eq!(named(&earlier), Some(1));
+    // The same key: the groups of the new reading take the cookies of the old ones, and so do servers in another order.
+    let later = Upstreams::following(&forward, &config(), &Secret::fixed(), &earlier);
+    assert_eq!(named(&later), Some(1));
+    let mut reordered = sticky_forward(servers());
+    reordered.groups[0].servers.reverse();
+    assert_eq!(
+        named(&Upstreams::following(
+            &reordered,
+            &config(),
+            &Secret::fixed(),
+            &earlier
+        )),
+        Some(0)
+    );
+    // Another start of the proxy has another key, and another name of the group makes another identity.
+    assert_eq!(
+        named(&Upstreams::new(&forward, &config(), &Secret::other())),
+        None
+    );
+    let mut renamed = sticky_forward(servers());
+    renamed.groups[0].name = "other".to_owned();
+    assert_eq!(
+        named(&Upstreams::new(&renamed, &config(), &Secret::fixed())),
+        None
+    );
+    // A cookie that is shorter than it was made for a time is set again at once.
+    let mut shorter = sticky_forward(servers());
+    shorter.groups[0].sticky.as_mut().unwrap().ttl = Duration::from_secs(60);
+    let shorter = Upstreams::following(&shorter, &config(), &Secret::fixed(), &earlier);
+    let mut answer = HeaderMap::new();
+    let pinned = shorter.group(0).pinned(&request);
+    shorter
+        .group(0)
+        .stick(&mut answer, 1, pinned.as_ref(), false);
+    assert_eq!(answer.get_all(http::header::SET_COOKIE).iter().count(), 1);
+    let mut answer = HeaderMap::new();
+    let pinned = later.group(0).pinned(&request);
+    later.group(0).stick(&mut answer, 1, pinned.as_ref(), false);
+    assert_eq!(answer.get_all(http::header::SET_COOKIE).iter().count(), 0);
 }

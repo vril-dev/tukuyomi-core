@@ -259,6 +259,7 @@ impl Reloader {
             parts.challenge,
             parts.policy,
             keep,
+            &shared.sticky,
             Some(&earlier),
         )
         .with_managed(parts.managed);

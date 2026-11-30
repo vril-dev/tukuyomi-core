@@ -801,3 +801,55 @@ fn a_refusal_about_the_health_of_a_group_is_about_that_key_of_its_health() {
         assert_eq!(refused(health), (sentence, at(place)), "{sentence}");
     }
 }
+
+#[test]
+fn a_refusal_about_the_sticky_of_a_group_is_about_that_key_of_its_sticky() {
+    let fixture = Fixture::new();
+    let built = with_admin(&fixture);
+    let base = fixture.plain_version(b"chain", b"key");
+    let refused = |sticky: Value| {
+        let mut version = base.clone();
+        version["upstreams"]["app"]["sticky"] = sticky;
+        objection(&built, &version)
+    };
+    for (sticky, sentence, place) in [
+        (
+            json!({"cookie": "a b"}),
+            "an upstream sticky cookie is not a name of 1 to 64 token characters",
+            "upstreams.app.sticky.cookie",
+        ),
+        (
+            json!({"ttl_ms": 1500}),
+            "an upstream sticky ttl_ms is not whole seconds from 1 s to 30 days",
+            "upstreams.app.sticky.ttl_ms",
+        ),
+        (
+            json!({"path": "a"}),
+            "an upstream sticky path is malformed",
+            "upstreams.app.sticky.path",
+        ),
+        (
+            json!({"domain": "app.test:80"}),
+            "an upstream sticky domain is malformed",
+            "upstreams.app.sticky.domain",
+        ),
+        (
+            json!({"same_site": "weak"}),
+            "an upstream sticky same_site is not lax, strict or none",
+            "upstreams.app.sticky.same_site",
+        ),
+    ] {
+        assert_eq!(refused(sticky), (sentence, at(place)), "{sentence}");
+    }
+    // The later of two groups with the same cookie is the one that is refused.
+    let mut version = base.clone();
+    version["upstreams"]["app"]["sticky"] = json!({"cookie": "sid"});
+    version["upstreams"]["other"] = version["upstreams"]["app"].clone();
+    assert_eq!(
+        objection(&built, &version),
+        (
+            "two upstream groups have the same sticky cookie",
+            at("upstreams.other.sticky.cookie")
+        )
+    );
+}
