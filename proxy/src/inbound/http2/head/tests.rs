@@ -1,5 +1,6 @@
 use http::Request;
 use http::header::TRANSFER_ENCODING;
+use hyper::ext::Protocol;
 
 use super::*;
 use crate::inbound::represent::represent;
@@ -167,6 +168,77 @@ fn the_chunked_field_made_for_a_body_without_a_length_is_not_shown_to_the_inspec
     let rep = represent(&head, Some(3), false).unwrap();
     assert_eq!(names(&rep), ["Host", "Content-Type", "Content-Length"]);
     assert!(rep.fields.get(TRANSFER_ENCODING).is_none());
+}
+
+/// The head of an extended CONNECT as h2 and hyper give it: the method and the `:protocol`.
+fn connect(protocol: &str, fields: &[(&str, &str)]) -> Result<Head, Reject> {
+    let mut parts = parts("CONNECT", "https://a.example/chat?room=1", fields);
+    parts.extensions.insert(Protocol::from(protocol));
+    build(&parts, true, &LIM)
+}
+
+#[test]
+fn an_extended_connect_for_a_websocket_is_the_handshake_of_http_1_1_and_any_other_protocol_is_refused()
+ {
+    // The case of `websocket` does not matter. The key and the accept of the client are left out, the cookies are one
+    // line, and the other fields are copied.
+    for protocol in ["websocket", "WebSocket"] {
+        let head = connect(
+            protocol,
+            &[
+                ("origin", "https://a.example"),
+                ("sec-websocket-version", "13"),
+                ("sec-websocket-protocol", "chat"),
+                ("sec-websocket-key", "from-the-client"),
+                ("sec-websocket-accept", "from-the-client"),
+                ("cookie", "a=1"),
+                ("cookie", "b=2"),
+            ],
+        )
+        .unwrap_or_else(|e| panic!("{protocol}: {e:?}"));
+        assert_eq!(
+            (head.method(), head.target()),
+            (&b"GET"[..], &b"/chat?room=1"[..])
+        );
+        assert_eq!(
+            (head.proto(), host_of(&head).as_str()),
+            (&b"HTTP/2.0"[..], "a.example")
+        );
+        assert!(head.websocket() && head.upgrade());
+        let lines: Vec<(String, String)> = head
+            .fields()
+            .map(|(name, value)| {
+                (
+                    String::from_utf8_lossy(name).to_ascii_lowercase(),
+                    String::from_utf8_lossy(value).into_owned(),
+                )
+            })
+            .collect();
+        let names: Vec<&str> = lines.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "host",
+                "upgrade",
+                "connection",
+                "origin",
+                "sec-websocket-version",
+                "sec-websocket-protocol",
+                "cookie"
+            ]
+        );
+        assert_eq!(lines[1].1, "websocket");
+        assert_eq!(lines[2].1, "Upgrade");
+        assert_eq!(lines[6].1, "a=1; b=2");
+    }
+    // Any other `:protocol` is 400, and so is an empty one.
+    for protocol in ["websocket2", "web", "h2c", ""] {
+        assert_eq!(
+            connect(protocol, &[]).unwrap_err(),
+            Reject::BadRequest,
+            "{protocol:?}"
+        );
+    }
 }
 
 #[test]

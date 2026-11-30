@@ -4,6 +4,11 @@
 //! checks those bytes with the rules of every other request (so `CONNECT`, which has no `:path`, and `OPTIONS *` are
 //! refused there). The head is written like this:
 //! - The request line has the method and the path with its query (`:path`) and nothing else; `:scheme` is dropped.
+//!   An extended CONNECT (RFC 8441) whose `:protocol` is `websocket` (ASCII case ignored, as the token of `Upgrade` is)
+//!   is written as the `GET` of the handshake of a WebSocket of HTTP/1.1: `Upgrade: websocket` and `Connection:
+//!   Upgrade` follow the `Host` line, so the rules see the same head as for the handshake of a connection of HTTP/1.1.
+//!   The `sec-websocket-key` and `sec-websocket-accept` fields are left out: a client of HTTP/2 sends neither, and the
+//!   proxy makes the key of the upstream itself (see `forward::origin`). Any other `:protocol` is refused with 400.
 //! - The `Host` line comes first. It is the `:authority` if the stream has one, and then a `host` field has to be the
 //!   same name (ASCII case ignored) or be absent; a stream with no `:authority` needs exactly one `host` field. Two
 //!   `host` fields, a `host` that is not the `:authority`, no name at all, and an `:authority` with a user
@@ -21,9 +26,10 @@
 //! The target that the upstream is sent is the one of the head, in origin-form: the `uri` of the request that h2
 //! made has the scheme and the name in front of the path.
 
-use http::header::{CONTENT_LENGTH, COOKIE, HOST};
+use http::header::{CONTENT_LENGTH, COOKIE, HOST, SEC_WEBSOCKET_ACCEPT, SEC_WEBSOCKET_KEY};
 use http::request::Parts;
-use http::{HeaderName, Uri};
+use http::{HeaderName, Method, Uri};
+use hyper::ext::Protocol;
 
 use crate::inbound::head::{self, Head, Limits, Reject};
 
@@ -35,16 +41,26 @@ pub(super) fn build(parts: &Parts, no_body: bool, limits: &Limits) -> Result<Hea
         .path_and_query()
         .ok_or(Reject::BadRequest)?
         .as_str();
+    let websocket = websocket(parts)?;
     let mut out = Vec::with_capacity(512);
-    out.extend_from_slice(parts.method.as_str().as_bytes());
+    out.extend_from_slice(if websocket {
+        &b"GET"[..]
+    } else {
+        parts.method.as_str().as_bytes()
+    });
     out.push(b' ');
     out.extend_from_slice(target.as_bytes());
     out.extend_from_slice(b" HTTP/1.1\r\nHost: ");
     out.extend_from_slice(host(parts)?);
     out.extend_from_slice(b"\r\n");
+    if websocket {
+        out.extend_from_slice(b"Upgrade: websocket\r\nConnection: Upgrade\r\n");
+    }
     let mut length = false;
     for name in parts.headers.keys() {
-        if name == HOST {
+        if name == HOST
+            || (websocket && (name == SEC_WEBSOCKET_KEY || name == SEC_WEBSOCKET_ACCEPT))
+        {
             continue;
         }
         if name == COOKIE {
@@ -72,6 +88,21 @@ pub(super) fn build(parts: &Parts, no_body: bool, limits: &Limits) -> Result<Hea
     match head::parse(&out, limits)? {
         Some(head) => Ok(head.into_http2()),
         None => Err(Reject::BadRequest),
+    }
+}
+
+/// Whether the stream is an extended CONNECT for a WebSocket: the method is CONNECT and the `:protocol` is `websocket`
+/// (ASCII case ignored). A CONNECT with any other `:protocol` is refused. A stream that is not a CONNECT, or has no
+/// `:protocol`, is not one, and the rules of the head decide on it.
+fn websocket(parts: &Parts) -> Result<bool, Reject> {
+    match (&parts.method, parts.extensions.get::<Protocol>()) {
+        (&Method::CONNECT, Some(protocol))
+            if protocol.as_str().eq_ignore_ascii_case("websocket") =>
+        {
+            Ok(true)
+        }
+        (&Method::CONNECT, Some(_)) => Err(Reject::BadRequest),
+        _ => Ok(false),
     }
 }
 

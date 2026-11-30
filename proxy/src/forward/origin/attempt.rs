@@ -16,6 +16,7 @@ use hyper::client::conn::http1::SendRequest;
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
+use super::handshake::Handshake;
 use super::head::{check_head, check_switch, lasts};
 use super::{OriginBody, OriginError, Sent, Stage, reached};
 use crate::config::ProxyConfig;
@@ -126,18 +127,20 @@ async fn await_head(
     .await
 }
 
-/// Sends `request` on the connection and returns the checked head of the answer; `head` bounds that (see
-/// `await_head`). The connection is closed if this fails. It goes back to `pool` at the end of the body of the answer
-/// if nothing in the head ends it. If the request is the handshake of a WebSocket (`websocket`) and the answer is a
-/// 101, the connection is kept in the answer for a tunnel instead. If the rest of the body is read from the client
-/// as it is sent, the server answers only after it has read all of it, so the connection has no limit on its
+/// Sends `request` on the connection and returns the checked head of the answer; `head` bounds that (see `await_head`).
+/// The connection is closed if this fails. It goes back to `pool` at the end of the body of the answer if nothing in
+/// the head ends it. If the request is the handshake of a WebSocket (`websocket`) and the answer is a 101, the
+/// connection is kept in the answer for a tunnel instead. A handshake that the proxy wrote for an extended CONNECT gets
+/// no other 2xx answer through: hyper makes a tunnel of any 2xx answer to a CONNECT, so the 101 that is checked and
+/// made a 200 is the only one that goes on, and any other 2xx is `Invalid`. If the rest of the body is read from the
+/// client as it is sent, the server answers only after it has read all of it, so the connection has no limit on its
 /// silence until the head is here, and is held to `response_idle` from then on.
 async fn exchange(
     mut lease: Lease,
     request: Request<Sent>,
     head: Stage,
     head_request: bool,
-    websocket: bool,
+    websocket: Option<&Handshake>,
     pool: &Pool,
     cfg: &ProxyConfig,
 ) -> Result<Response<OriginBody>, OriginError> {
@@ -173,20 +176,25 @@ async fn exchange(
     if lease.gauge.over() {
         return Err(OriginError::Invalid);
     }
-    if websocket && response.status() == StatusCode::SWITCHING_PROTOCOLS {
-        // The handle is taken before the head is checked, which drops the extensions.
-        let on = hyper::upgrade::on(&mut response);
-        let (mut parts, body) = response.into_parts();
-        check_switch(&mut parts)?;
-        let body = OriginBody {
-            body,
-            lease: None,
-            pool: pool.clone(),
-            reuse: false,
-            switch: Some(Switch::new(on, lease)),
-            in_use: None,
-        };
-        return Ok(Response::from_parts(parts, body));
+    if let Some(handshake) = websocket {
+        if response.status() == StatusCode::SWITCHING_PROTOCOLS {
+            // The handle is taken before the head is checked, which drops the extensions.
+            let on = hyper::upgrade::on(&mut response);
+            let (mut parts, body) = response.into_parts();
+            check_switch(&mut parts, handshake)?;
+            let body = OriginBody {
+                body,
+                lease: None,
+                pool: pool.clone(),
+                reuse: false,
+                switch: Some(Switch::new(on, lease)),
+                in_use: None,
+            };
+            return Ok(Response::from_parts(parts, body));
+        }
+        if matches!(handshake, Handshake::Connect(_)) && response.status().is_success() {
+            return Err(OriginError::Invalid);
+        }
     }
     let (mut parts, body) = response.into_parts();
     let reuse = lasts(&parts, head_request);
@@ -278,7 +286,7 @@ pub(super) async fn attempt(
     request: &impl Fn() -> Request<Sent>,
     payload: Payload,
     head_request: bool,
-    websocket: bool,
+    websocket: Option<&Handshake>,
     by: Instant,
 ) -> Result<Response<OriginBody>, Failed> {
     let pool = server.pool();

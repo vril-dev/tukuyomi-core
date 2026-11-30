@@ -207,7 +207,8 @@ impl Head {
     }
 
     /// There is an `Upgrade` line. The head is the last one of its connection: whatever the client sends behind it
-    /// is not a request, whether the upstream switches protocols or not.
+    /// is not a request, whether the upstream switches protocols or not. In the head of a stream (`http2`) the line
+    /// is one that the proxy wrote for an extended CONNECT: HTTP/2 refuses an `Upgrade` field of a client.
     pub fn upgrade(&self) -> bool {
         self.upgrade
     }

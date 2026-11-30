@@ -12,6 +12,12 @@
 //! the end of a message does not wait for the next one in a stream that holds written bytes back, as a TLS stream
 //! does.
 //!
+//! On an HTTP/2 connection the handshake is an extended CONNECT, which `origin` sends as the handshake of HTTP/1.1 and
+//! answers with a 200 for the 101 (see `origin`). The client side of the copy is then the `Upgraded` that hyper gives
+//! once the 200 has been sent, with nothing read ahead (`rest` is empty), and the tunnel runs as a task of the
+//! connection (see `http2::drive`), which aborts it when the connection ends: the end is then `stop`, whatever ended
+//! the connection. The times of the tunnel run from the 200.
+//!
 //! Each direction is copied through a buffer of 8 KiB, and the tunnel holds the share of the byte budget that these
 //! two buffers take for as long as it lives. It ends when:
 //! - both directions have ended, each by the end of the stream it reads (`closed`);
@@ -21,10 +27,10 @@
 //! - one direction has ended and the other has not within `idle` of it, however much it still moves (`idle`): a
 //!   client that stays silent, or sends a little now and then, cannot keep the tunnel and its share of the budget
 //!   after the upstream has gone, and the upstream cannot after the client has;
-//! - `total` has passed since the 101 (`total`);
+//! - `total` has passed since the 101, or the 200 on HTTP/2 (`total`);
 //! - a read or a write fails otherwise, or the upstream connection cannot be taken over (`error`);
 //! - the proxy is stopped: the stop does not end a tunnel, the end of the time that the connections get to finish
-//!   aborts it like any other (`stop`).
+//!   aborts it like any other (`stop`); on HTTP/2 the end of the connection for any other reason aborts it too.
 //!
 //! The end is one record of the type `tunnel`, written when the tunnel is dropped, whatever became of it: it has the
 //! record from the moment it is made, so a tunnel that is dropped before it ran (the 101 could not be given:
@@ -190,6 +196,11 @@ impl Tunnel {
             until: now.checked_add(stream.total).unwrap_or(now),
             _hold: hold,
         }
+    }
+
+    /// The times of the tunnel, which the route gave it.
+    pub fn stream(&self) -> &Stream {
+        &self.stream
     }
 
     /// The tunnel is given up before it ran: the 101 did not get to the client. Its record says `error`.

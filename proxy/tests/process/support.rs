@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use aws_lc_rs::digest::{Context, SHA1_FOR_LEGACY_USE_ONLY};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use serde_json::{Value, json};
@@ -558,6 +559,8 @@ pub(crate) struct Seen {
     requests: Mutex<Vec<Vec<u8>>>,
     /// The status of the empty answer that every request gets; 0: the ordinary answer.
     status: AtomicU16,
+    /// The answer to the handshake of a WebSocket has an accept that is not that of its key.
+    wrong_accept: AtomicBool,
 }
 
 /// A loopback listener on a port of its own that answers every request with `upstream_reply`. It counts every
@@ -609,6 +612,11 @@ impl Upstream {
         self.seen.status.store(status, Ordering::SeqCst);
     }
 
+    /// Answers the handshake of a WebSocket from now on with an accept that is not that of its key.
+    pub(crate) fn answer_wrong_accept(&self) {
+        self.seen.wrong_accept.store(true, Ordering::SeqCst);
+    }
+
     /// Closes the listener (the port then refuses connections) once every connection that was waiting to be
     /// accepted has been accepted and counted, and waits for the connection threads. Safe to call twice.
     pub(crate) fn stop(&mut self) {
@@ -657,14 +665,52 @@ fn accept_loop(
     handlers
 }
 
-/// The answer to the handshake of a WebSocket.
-const SWITCHING: &str = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n";
+/// What a server of RFC 6455 answers the key of a handshake with.
+fn accept_of(key: &str) -> String {
+    let mut context = Context::new(&SHA1_FOR_LEGACY_USE_ONLY);
+    context.update(key.as_bytes());
+    context.update(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+    b64(context.finish().as_ref())
+}
 
-/// Switches to the WebSocket protocol, as far as the tests need it: the upstream says 101 and then sends back every
-/// byte it reads, those that came with the handshake first, until the other side ends the connection.
-fn echo(sock: &mut TcpStream, request: &[u8]) {
+/// `data` in the standard base64 with padding.
+pub(crate) fn b64(data: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in data.chunks(3) {
+        let bits = chunk.iter().enumerate().fold(0u32, |bits, (at, byte)| {
+            bits | u32::from(*byte) << (16 - 8 * at)
+        });
+        for at in 0..4 {
+            if at <= chunk.len() {
+                out.push(char::from(ALPHABET[(bits >> (18 - 6 * at)) as usize & 63]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// Switches to the WebSocket protocol, as far as the tests need it: the upstream says 101, with the accept of the key
+/// of the handshake (`wrong`: with another), and then sends back every byte it reads, those that came with the
+/// handshake first, until the other side ends the connection.
+fn echo(sock: &mut TcpStream, request: &[u8], wrong: bool) {
     let mut behind = request[find(request, b"\r\n\r\n").map_or(0, |end| end + 4)..].to_vec();
-    if sock.write_all(SWITCHING.as_bytes()).is_err() {
+    let key = Message::parse(request)
+        .values("sec-websocket-key")
+        .first()
+        .map(ToString::to_string)
+        .unwrap_or_default();
+    let accept = if wrong {
+        "d3Jvbmc=".to_owned()
+    } else {
+        accept_of(&key)
+    };
+    let reply = format!(
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+    );
+    if sock.write_all(reply.as_bytes()).is_err() {
         return;
     }
     let mut chunk = [0u8; 4096];
@@ -690,7 +736,11 @@ fn serve_upstream(mut sock: TcpStream, seen: &Seen, keeps: bool) {
     while let Some(request) = read_request(&mut sock) {
         lock(&seen.requests).push(request.clone());
         if Message::parse(&request).values("upgrade") == ["websocket"] {
-            echo(&mut sock, &request);
+            echo(
+                &mut sock,
+                &request,
+                seen.wrong_accept.load(Ordering::SeqCst),
+            );
             return;
         }
         let status = seen.status.load(Ordering::SeqCst);

@@ -1,5 +1,6 @@
 //! Base64 (RFC 4648): the URL-safe alphabet without padding, which the JWS and the request for a certificate use, and
-//! the standard one with padding, which PEM uses and the files uploaded to the admin API are coded in.
+//! the standard one with padding, which PEM uses, the files uploaded to the admin API are coded in, and the key of the
+//! handshake of a WebSocket is written in.
 
 use zeroize::Zeroizing;
 
@@ -35,6 +36,11 @@ fn encode(bytes: &[u8], alphabet: &[u8; 64], pad: bool) -> String {
 /// `bytes` in the URL-safe alphabet without padding.
 pub fn url(bytes: &[u8]) -> String {
     encode(bytes, URL, false)
+}
+
+/// `bytes` in the standard alphabet with padding.
+pub fn standard(bytes: &[u8]) -> String {
+    encode(bytes, STANDARD, true)
 }
 
 /// The value of a character of the standard alphabet.

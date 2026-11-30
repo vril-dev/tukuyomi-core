@@ -31,8 +31,11 @@
 //! edits of that route (see `rewrite`). If the route has a `stream` that lets a WebSocket through
 //! and the request is the handshake of one, the share of the byte budget that a tunnel holds is taken first (and the
 //! request is answered with 503 if it cannot be had, before anything is sent), and if the upstream answers with 101 the
-//! response comes with the tunnel (see `tunnel`). Any other response on a route with a `stream` comes marked as one
-//! that may take long. A request under a rule that skips the inspection takes no inspection permit, no byte of the
+//! response comes with the tunnel (see `tunnel`). On an HTTP/2 connection the handshake is an extended CONNECT (see
+//! `http2::head`), which has no tunnel without such a route: it is answered with 400, for hyper makes a tunnel of any
+//! 2xx answer to a CONNECT. Any other response on a route with a `stream` comes marked as one
+//! that may take long, but not the answer to an extended CONNECT that is not a 101: that is an ordinary short one. A
+//! request under a rule that skips the inspection takes no inspection permit, no byte of the
 //! kernel's copy and no place in the driver's channel, so it goes on also when the inspection is full or the inspector
 //! is down. What is inspected and what is forwarded is the same request, in the form that `represent` builds it: the
 //! decoded body, without its `Content-Encoding`, with its decoded length, or, for a body that goes on past the
@@ -78,7 +81,7 @@ use self::fault::{PEER_CLOSED, upstream_stop};
 use crate::config::Stream;
 use crate::forward::client_ip::{self, Cidr, Country};
 use crate::forward::group::Route;
-use crate::forward::origin::{self, Forward, OriginBody};
+use crate::forward::origin::{self, Forward, OriginBody, Websocket};
 use crate::forward::tunnel::{self, Record, Tunnel};
 use crate::inbound::answer::{
     Abort, Keeping, Noted, Out, Passed, Reply, Sizes, Stop, Via, answer, answer_after, text,
@@ -390,6 +393,12 @@ impl Conn {
         }
         // A tunnel holds its share of the budget from before the handshake is sent.
         let websocket = self.websocket(&route);
+        // The head of a stream has an `Upgrade` line only when `http2::head` wrote it for an extended CONNECT, which
+        // is not sent as an ordinary request: that would be answered with a 2xx, which hyper makes a tunnel of.
+        let connect = self.head.http2() && self.head.upgrade();
+        if connect && websocket.is_none() {
+            return Err(Reply::rejected(400, "websocket not allowed for the route").into());
+        }
         let hold = websocket.map(|_| self.take(tunnel::HOLD)).transpose()?;
         let forward = Forward {
             method: parts.method,
@@ -400,7 +409,13 @@ impl Conn {
             peer: self.peer,
             client: self.client.ip(),
             https: matches!(self.scheme, Scheme::Https(_)),
-            websocket: websocket.is_some(),
+            websocket: websocket.map(|_| {
+                if connect {
+                    Websocket::Connect
+                } else {
+                    Websocket::Upgrade
+                }
+            }),
             id: self.request.clone(),
         };
         let sent = origin::forward(
@@ -422,8 +437,13 @@ impl Conn {
             }
             _ => None,
         };
-        // A tunnel has its own times; any other response on a route with a `stream` may take long.
-        let stream = route.stream.copied().filter(|_| tunnel.is_none());
+        // A tunnel has its own times; any other response on a route with a `stream` may take long, but the answer to an
+        // extended CONNECT that is not a 101 (a 401 or a 403, say) is an ordinary short one: the connection of the
+        // stream, which a browser puts other requests on, is not wound down for it.
+        let stream = route
+            .stream
+            .copied()
+            .filter(|_| tunnel.is_none() && !connect);
         if let Some(stream) = &stream {
             response.body_mut().stream(stream.idle);
         }
@@ -450,7 +470,7 @@ impl Conn {
     }
 
     /// The `stream` of the route if the request is the handshake of a WebSocket and the route lets one through. After
-    /// the stop has begun no tunnel starts: the handshake goes on as any request does.
+    /// the stop has begun no tunnel starts: the handshake of HTTP/1.1 goes on as any request does.
     fn websocket<'a>(&self, route: &Route<'a>) -> Option<&'a Stream> {
         route.stream.filter(|stream| {
             stream.websocket && self.head.websocket() && !self.ctx.shared.ingress.is_closed()

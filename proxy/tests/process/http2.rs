@@ -1,23 +1,29 @@
 //! HTTP/2 on a listener that ends TLS, in a real process.
 //!
 //! The certificates are made like those of `tls`. The client is the HTTP/2 client of hyper on a TLS connection that
-//! offers `h2`, in a runtime of the test's own.
+//! offers `h2`, in a runtime of the test's own. It opens a WebSocket with an extended CONNECT, as a browser does on a
+//! connection that it has to the host already.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use http::Request;
 use http_body_util::{BodyExt, Full};
 use hyper::client::conn::http2::{self, SendRequest};
+use hyper::ext::Protocol;
+use hyper::upgrade::Upgraded;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use rustls::ClientConfig;
 use rustls::crypto::aws_lc_rs::default_provider;
 use rustls::pki_types::ServerName;
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::runtime::{Builder, Runtime};
+use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
 
 use crate::support::*;
@@ -110,6 +116,54 @@ impl Client {
             body.collect().await.expect("the body");
             (parts.status.as_u16(), parts.headers)
         })
+    }
+
+    /// Sends an extended CONNECT for a WebSocket at `path`: the status and the fields of the response, and, if the
+    /// status is a 2xx, the client's side of the tunnel.
+    fn open_websocket(&mut self, path: &str) -> (u16, http::HeaderMap, Option<TokioIo<Upgraded>>) {
+        let request = Request::connect(format!("https://www.a.example{path}"))
+            .extension(Protocol::from_static("websocket"))
+            .header("sec-websocket-version", "13")
+            .body(Full::new(Bytes::new()))
+            .unwrap();
+        let send = &mut self.send;
+        self.runtime.block_on(async {
+            send.ready().await.expect("the connection takes a request");
+            let response = send.send_request(request).await.expect("a response");
+            let (status, fields) = (response.status().as_u16(), response.headers().clone());
+            let tunnel = if response.status().is_success() {
+                let upgraded = hyper::upgrade::on(response).await;
+                Some(TokioIo::new(
+                    upgraded.expect("the client's side of the tunnel"),
+                ))
+            } else {
+                None
+            };
+            (status, fields, tunnel)
+        })
+    }
+
+    /// Writes `bytes` to the tunnel and reads as many bytes back.
+    fn echo(&mut self, tunnel: &mut TokioIo<Upgraded>, bytes: &[u8]) -> Vec<u8> {
+        self.runtime.block_on(async {
+            tunnel
+                .write_all(bytes)
+                .await
+                .expect("a write to the tunnel");
+            let mut back = vec![0u8; bytes.len()];
+            timeout(30 * SEC, tunnel.read_exact(&mut back))
+                .await
+                .expect("an echo came")
+                .expect("a read from the tunnel");
+            back
+        })
+    }
+
+    /// Ends the client's side of the tunnel, which the proxy takes as the end of the stream.
+    fn end(&mut self, tunnel: &mut TokioIo<Upgraded>) {
+        self.runtime
+            .block_on(tunnel.shutdown())
+            .expect("the end of the tunnel");
     }
 
     fn get(&mut self, path: &str) -> (u16, Vec<u8>) {
@@ -210,5 +264,119 @@ fn a_long_upload_over_h2_is_inspected_cut_and_streams_to_the_upstream_whole() {
             && l["body"] == big.len()
             && l["inspected"] == 16384
     });
+    proxy.finish(1);
+}
+
+/// Sets `lingering_timeout_ms` of the configuration in `root`.
+fn set_lingering(root: &Path, ms: u64) {
+    let path = root.join("config.json");
+    let mut config: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    config["proxy"]["lingering_timeout_ms"] = json!(ms);
+    fs::write(&path, config.to_string()).unwrap();
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
+fn an_extended_connect_opens_a_websocket_and_its_tunnel_goes_on_past_the_idle_times_of_the_connection()
+ {
+    let mut pki = Pki::new("h2_websocket");
+    let files = pki.issue("a", &["a.example", "*.a.example"]);
+    let port = free_port();
+    // With no other stream open, the connection would be wound down after 300 ms and dropped 300 ms later.
+    let knobs = Knobs {
+        forward: crate::websocket::open_route,
+        keepalive_timeout_ms: 300,
+        ..Knobs::quick()
+    };
+    let proxy = Proxy::start_with("h2_websocket", knobs, |root| {
+        add_listener(root, port, &files);
+        set_lingering(root, 300);
+    });
+    let mut client = Client::connect(&pki, port);
+    let (status, fields, tunnel) = client.open_websocket("/chat");
+    assert_eq!(status, 200);
+    for name in [
+        "connection",
+        "upgrade",
+        "sec-websocket-accept",
+        "content-length",
+    ] {
+        assert!(fields.get(name).is_none(), "{name}");
+    }
+    let mut tunnel = tunnel.expect("a tunnel");
+
+    // A round trip every 100 ms for 1.5 s, which is two and a half times what the connection waits for a stream.
+    let began = Instant::now();
+    let mut bytes = 0u64;
+    while began.elapsed() < Duration::from_millis(1_500) {
+        assert_eq!(client.echo(&mut tunnel, b"tick"), b"tick");
+        bytes += 4;
+        std::thread::sleep(100 * MS);
+    }
+
+    // The client ends its side, the upstream ends its own, and the proxy writes one line for the tunnel.
+    client.end(&mut tunnel);
+    proxy.records.conn("the record of the tunnel", |l| {
+        l["type"] == "tunnel"
+            && l["end"] == "closed"
+            && l["upstream"] == "main"
+            && l["to_upstream"] == bytes
+            && l["from_upstream"] == bytes
+    });
+    // The record of the request is what the client was given, for the GET that the handshake was sent as.
+    proxy.records.conn("the record of the request", |l| {
+        is_answer(l, "forwarded", 200, "forwarded") && l["method"] == "GET" && l["proto"] == "h2"
+    });
+    drop(tunnel);
+    drop(client);
+
+    // The upstream was sent a handshake of HTTP/1.1 with a key of the proxy's own.
+    let requests = proxy.upstream.requests();
+    assert_eq!(requests.len(), 1);
+    let seen = Message::parse(&requests[0]);
+    assert_eq!(seen.start, "GET /chat HTTP/1.1");
+    assert_eq!(seen.values("connection"), ["upgrade"]);
+    assert_eq!(seen.values("upgrade"), ["websocket"]);
+    assert_eq!(seen.values("sec-websocket-version"), ["13"]);
+    assert_eq!(
+        seen.values("sec-websocket-key").first().map(|k| k.len()),
+        Some(24)
+    );
+    proxy.finish(1);
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
+fn an_extended_connect_is_400_on_a_route_that_has_no_websocket_and_502_when_the_accept_is_not_that_of_its_key()
+ {
+    let mut pki = Pki::new("h2_websocket_refused");
+    let files = pki.issue("a", &["a.example", "*.a.example"]);
+
+    // The default route has no `stream`: no tunnel, and the upstream is not asked.
+    let port = free_port();
+    let proxy = Proxy::start_with("h2_websocket_off", Knobs::quick(), |root| {
+        add_listener(root, port, &files);
+    });
+    let mut client = Client::connect(&pki, port);
+    let (status, _, tunnel) = client.open_websocket("/chat");
+    assert_eq!((status, tunnel.is_none()), (400, true));
+    drop(client);
+    assert_eq!(proxy.upstream.connections(), 0);
+    proxy.finish(0);
+
+    // A route that lets a WebSocket through, and an upstream that answers with another accept.
+    let port = free_port();
+    let knobs = Knobs {
+        forward: crate::websocket::open_route,
+        ..Knobs::quick()
+    };
+    let proxy = Proxy::start_with("h2_websocket_accept", knobs, |root| {
+        add_listener(root, port, &files);
+    });
+    proxy.upstream.answer_wrong_accept();
+    let mut client = Client::connect(&pki, port);
+    let (status, _, tunnel) = client.open_websocket("/chat");
+    assert_eq!((status, tunnel.is_none()), (502, true));
+    drop(client);
     proxy.finish(1);
 }

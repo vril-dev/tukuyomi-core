@@ -6,6 +6,7 @@ use std::sync::Mutex as StdMutex;
 use std::sync::atomic::AtomicUsize;
 use std::time::{Duration, Instant as StdInstant};
 
+use aws_lc_rs::digest::{Context, SHA1_FOR_LEGACY_USE_ONLY};
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -15,6 +16,7 @@ use tokio::time::{sleep, timeout};
 use tukuyomi_kernel::{Engine, Verdict};
 
 use super::*;
+use crate::acme::base64;
 use crate::config::{
     AcmeConfig, AdminWay, CertificateAcme, CertificateConfig, ForwardConfig, ListenerConfig,
     MinVersion, ProxyProtocolConfig, RateLimitConfig, RouteConfig, TlsConfig,
@@ -521,7 +523,7 @@ fn a_403_of_the_route_keeps_the_connection_if_the_request_had_no_body_and_ends_i
 
 pub(in crate::inbound) const ALLOW: Outcome = Outcome::Verdict(Verdict::Allow);
 
-fn stream(idle_ms: u64, total_ms: u64, websocket: bool) -> Stream {
+pub(in crate::inbound) fn stream(idle_ms: u64, total_ms: u64, websocket: bool) -> Stream {
     Stream {
         idle: Duration::from_millis(idle_ms),
         total: Duration::from_millis(total_ms),
@@ -530,7 +532,7 @@ fn stream(idle_ms: u64, total_ms: u64, websocket: bool) -> Stream {
 }
 
 /// One group with the server at `upstream`. The route `/ws/` has the `stream`; the default route has none.
-fn streaming(upstream: SocketAddr, stream: Stream) -> ForwardConfig {
+pub(in crate::inbound) fn streaming(upstream: SocketAddr, stream: Stream) -> ForwardConfig {
     let mut forward = ForwardConfig::of(&[upstream]);
     let route = RouteConfig {
         stream: Some(stream),
@@ -682,12 +684,17 @@ async fn echo(sock: TcpStream, seen: Arc<StdMutex<Vec<u8>>>) {
 
 /// The same, `wait` after the handshake was read.
 async fn echo_after(mut sock: TcpStream, seen: Arc<StdMutex<Vec<u8>>>, wait: Duration) {
-    let (head, mut behind) = read_request(&mut sock).await;
+    let (head, behind) = read_request(&mut sock).await;
     seen.lock().unwrap().extend_from_slice(&head);
     sleep(wait).await;
     if sock.write_all(SWITCHING).await.is_err() {
         return;
     }
+    send_back(sock, behind).await;
+}
+
+/// Sends back every byte that `sock` gives, those in `behind` first, until the other side ends the stream.
+async fn send_back(mut sock: TcpStream, mut behind: Vec<u8>) {
     let mut buf = [0u8; 4096];
     loop {
         if !behind.is_empty() && sock.write_all(&std::mem::take(&mut behind)).await.is_err() {
@@ -698,6 +705,45 @@ async fn echo_after(mut sock: TcpStream, seen: Arc<StdMutex<Vec<u8>>>, wait: Dur
             _ => return,
         }
     }
+}
+
+/// The accept that a server of RFC 6455 answers a handshake with: that of the key in `head`.
+fn accept_for(head: &[u8]) -> String {
+    let text = String::from_utf8_lossy(head);
+    let key = text
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("sec-websocket-key")
+                .then(|| value.trim().to_owned())
+        })
+        .unwrap_or_default();
+    let mut context = Context::new(&SHA1_FOR_LEGACY_USE_ONLY);
+    context.update(key.as_bytes());
+    context.update(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+    base64::standard(context.finish().as_ref())
+}
+
+/// Does the handshake of a WebSocket as a server does, with the accept of the key it got, and then sends back every
+/// byte it reads. A request that is not a handshake gets `OK`.
+pub(in crate::inbound) async fn accepting(mut sock: TcpStream, seen: Arc<StdMutex<Vec<u8>>>) {
+    let (head, behind) = read_request(&mut sock).await;
+    seen.lock().unwrap().extend_from_slice(&head);
+    if !String::from_utf8_lossy(&head)
+        .to_ascii_lowercase()
+        .contains("\r\nupgrade: websocket\r\n")
+    {
+        let _ = sock.write_all(OK).await;
+        return;
+    }
+    let reply = format!(
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\nSec-WebSocket-Protocol: chat\r\n\r\n",
+        accept_for(&head)
+    );
+    if sock.write_all(reply.as_bytes()).await.is_err() {
+        return;
+    }
+    send_back(sock, behind).await;
 }
 
 /// Answers the handshake with 101 and then says nothing.

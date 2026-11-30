@@ -3,10 +3,13 @@
 
 use std::net::IpAddr;
 
-use http::header::{CONNECTION, HOST, InvalidHeaderName, UPGRADE};
+use http::header::{
+    CONNECTION, HOST, InvalidHeaderName, SEC_WEBSOCKET_ACCEPT, SEC_WEBSOCKET_KEY, UPGRADE,
+};
 use http::{HeaderMap, HeaderName, HeaderValue};
 
 use super::OriginError;
+use super::handshake::Handshake;
 use crate::inbound::head::trim_ows;
 
 static X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
@@ -97,15 +100,16 @@ fn forwarded_proto(fields: &HeaderMap, https: bool) -> HeaderValue {
 /// The fields the upstream gets, in this order: the names listed in `Connection` are collected from the fields as
 /// they were inspected; the hop-by-hop fields and the listed names are removed; if the peer is not `trusted`, so
 /// are the fields by which it says who the client is; then the forwarding fields are put in, and `Connection:
-/// upgrade` with `Upgrade: websocket` for a handshake, or `Connection: close` if `close`. Every `X-Request-ID` field
-/// is removed, whoever the peer is, and one with `id` is put in. All other fields stay as they were inspected.
-/// `https` is whether the listener ended TLS.
+/// upgrade` with `Upgrade: websocket` for a handshake, or `Connection: close` if `close`. A handshake that the proxy
+/// writes (`Handshake::Connect`) has the key of the proxy in `Sec-WebSocket-Key` in place of any other, and no
+/// `Sec-WebSocket-Accept`. Every `X-Request-ID` field is removed, whoever the peer is, and one with `id` is put in. All
+/// other fields stay as they were inspected. `https` is whether the listener ended TLS.
 pub(super) fn forwarded_fields(
     mut fields: HeaderMap,
     peer: IpAddr,
     trusted: bool,
     close: bool,
-    websocket: bool,
+    websocket: Option<&Handshake>,
     https: bool,
     id: &str,
 ) -> Result<HeaderMap, OriginError> {
@@ -144,9 +148,13 @@ pub(super) fn forwarded_fields(
         X_REQUEST_ID.clone(),
         HeaderValue::from_str(id).map_err(|_| OriginError::Send)?,
     );
-    if websocket {
+    if let Some(handshake) = websocket {
         fields.insert(CONNECTION, HeaderValue::from_static("upgrade"));
         fields.insert(UPGRADE, HeaderValue::from_static("websocket"));
+        if let Handshake::Connect(key) = handshake {
+            fields.insert(SEC_WEBSOCKET_KEY, key.value());
+            fields.remove(SEC_WEBSOCKET_ACCEPT);
+        }
     } else if close {
         fields.insert(CONNECTION, HeaderValue::from_static("close"));
     }

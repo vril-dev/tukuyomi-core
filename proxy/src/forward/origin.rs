@@ -77,7 +77,9 @@
 //! answer that is refused, except to a handshake of a WebSocket: if its `Upgrade` is one line that is `websocket`
 //! and its `Connection` lists `upgrade`, the head goes on with those two fields as fixed values and without a
 //! length, and the connection to the upstream is not kept in the pool but handed over for a tunnel (`Switch`, see
-//! `tunnel`); any other 101 is refused. Any other answer to the handshake is an answer like that to any request.
+//! `tunnel`); any other 101 is refused. Any other answer to the handshake is an answer like that to any request,
+//! but for a handshake that the proxy wrote for an extended CONNECT of HTTP/2 (see `handshake`): its 101 must have
+//! the accept of the key of the proxy, and goes to the client as a 200, and any other 2xx answer is refused.
 //!
 //! Every wait before the head of the answer ends at an absolute instant that is never extended, and a stage whose
 //! end has already been reached does not start (see `Stage`). Informational responses are read over and not passed
@@ -101,6 +103,7 @@ use tokio::time::Instant;
 
 use self::attempt::{Payload, attempt, failure_of_server, idempotent, may_go_on};
 use self::fields::forwarded_fields;
+use self::handshake::Handshake;
 use crate::forward::client_ip;
 use crate::forward::group::{Group, InUse, Tried};
 use crate::forward::pool::{Lease, Pool};
@@ -112,19 +115,21 @@ use crate::inspect::driver::BodyHold;
 
 mod attempt;
 mod fields;
+mod handshake;
 mod head;
 mod probe;
 
 pub use self::attempt::Dispatched;
 pub(super) use self::attempt::head_cap;
 pub(super) use self::fields::{CLIENT_CLAIMS, REQUEST_HOP, RESPONSE_HOP};
+pub use self::handshake::Websocket;
 pub(super) use self::probe::{Ask, probe};
 
 /// An allowed request, as it is forwarded. `body` is the body, or its first bytes if it goes on in `upload`, which is
 /// read from the client as the upstream takes it. `peer` is the address of the connection the request came on, and
 /// `client` the address that stands for the client: the peer, or what a trusted peer says (see `client_ip`). `https`
-/// is true when the listener ended TLS. `websocket` is true for the handshake of a WebSocket that the route lets
-/// through. `id` is the number of the request, which the upstream gets in `X-Request-ID`.
+/// is true when the listener ended TLS. `websocket` is how the request asks for a WebSocket, if it does and the route
+/// lets one through. `id` is the number of the request, which the upstream gets in `X-Request-ID`.
 pub struct Forward {
     pub method: Method,
     pub uri: Uri,
@@ -134,7 +139,7 @@ pub struct Forward {
     pub peer: SocketAddr,
     pub client: IpAddr,
     pub https: bool,
-    pub websocket: bool,
+    pub websocket: Option<Websocket>,
     pub id: String,
 }
 
@@ -383,12 +388,22 @@ pub async fn forward(
     let key = group.key(client, &fields);
     let pinned = group.pinned(&fields);
     let trusted = client_ip::trusts(&cfg.trusted_proxies, peer.ip());
+    // The key of a handshake that the proxy writes is made once, here, so that each try sends the same.
+    let handshake = match websocket.map(Handshake::new).transpose() {
+        Ok(handshake) => handshake,
+        Err(error) => {
+            return Dispatched {
+                server: None,
+                result: Err(error),
+            };
+        }
+    };
     let made = forwarded_fields(
         fields,
         peer.ip(),
         trusted,
         cfg.upstream_keepalive == 0,
-        websocket,
+        handshake.as_ref(),
         https,
         &id,
     )
@@ -440,7 +455,17 @@ pub async fn forward(
         // Dropped with the iteration if the try fails; the answer takes it if there is one.
         let in_use = chosen.count_request();
         server = Some(chosen.address());
-        match attempt(chosen, cfg, &request, payload, head_request, websocket, by).await {
+        match attempt(
+            chosen,
+            cfg,
+            &request,
+            payload,
+            head_request,
+            handshake.as_ref(),
+            by,
+        )
+        .await
+        {
             Ok(mut response) => {
                 rewrite.respond(response.headers_mut());
                 group.stick(response.headers_mut(), index, pinned.as_ref(), https);
