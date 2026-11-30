@@ -145,7 +145,8 @@ fn a_header_of_version_2_that_is_not_accepted_is_refused() {
 }
 
 #[test]
-fn a_header_of_version_2_has_4096_bytes_at_most_and_its_length_is_held_to_that_before_it_is_read() {
+fn a_header_of_version_2_has_4096_bytes_at_most_and_its_length_is_compared_with_that_before_it_is_read()
+ {
     // 16 and 4080: the whole header is 4096 bytes, the most.
     let mut block = block4([192, 0, 2, 7], 80);
     block.resize(4080, 0);

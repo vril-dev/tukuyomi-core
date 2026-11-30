@@ -337,9 +337,9 @@ pub(super) struct Keeping {
 /// is recorded under, its method, `Host` and path if its head passed the check, the upstream it went to, if it got as
 /// far as that, the size of its body, if it has one, and the generation whose rules gave a verdict, with that verdict
 /// and the rules that matched the request, if any did, and how the record is kept. The record shows the generation, the
-/// mode and the rules; the counters read the verdict. Only numbers, fixed texts, the name of a group from the configuration,
-/// addresses in their canonical forms and the request's own text as the record writes it (see `log::record`), so
-/// nothing the peer sent gets in as it is.
+/// mode and the rules; the counters read the verdict. Only numbers, fixed texts, the name of a group from the
+/// configuration, addresses in their canonical forms and the request's own text as the record writes it (see
+/// `log::record`), so nothing the peer sent gets in as it is.
 pub(super) struct Noted {
     pub(super) id: String,
     pub(super) reply: Reply,

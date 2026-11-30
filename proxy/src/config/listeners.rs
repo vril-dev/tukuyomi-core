@@ -14,7 +14,7 @@
 //! connections that come from `trusted_cidrs`, which are the networks of the load balancers in front of it, and each
 //! of them has to start with a PROXY protocol header: the client is the address that the header names (see
 //! `inbound::transport::proxy_protocol`). `trusted_cidrs` is 1 to 256 networks in the form `Cidr::parse` takes, and
-//! none is `/0` (`0.0.0.0/0`, `::/0`). That refusal guards against a slip of the pen and is not a limit: two networks
+//! none is `/0` (`0.0.0.0/0`, `::/0`). That refusal guards against a typing mistake and is not a limit: two networks
 //! that are half of the addresses each are as wide, and they are not refused.
 //!
 //! `tls` is `{"min_version", "certificates"}`: `min_version` is `"1.2"` or `"1.3"`, and there are 1 to 16

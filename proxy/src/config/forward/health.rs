@@ -7,10 +7,10 @@
 //! and an optional port as the host of a route is written, without a wildcard; left out, the check names the server
 //! (see `forward::group::health`). `interval_ms` is the time between the starts of two checks of a server, 1000 ms to
 //! 3600 s and 5000 ms if it is left out, and `timeout_ms` the time a check may take, 1 ms up to `interval_ms` and 2000
-//! ms (or `interval_ms`, if that is less) if it is left out, so that a server is checked once at a time. `fails` is how many checks in a row have to fail
-//! for the server to be found unhealthy, and `passes` how many in a row have to pass for it to be found healthy again,
-//! each 1 to 100 and 1 if it is left out. `status` is `[from, to]`, the statuses that a passing check answers with,
-//! each 100 to 599 and `from` not above `to`; left out, it is `[200, 399]`.
+//! ms (or `interval_ms`, if that is less) if it is left out, so that a server is checked once at a time. `fails` is how
+//! many checks in a row have to fail for the server to be found unhealthy, and `passes` how many in a row have to pass
+//! for it to be found healthy again, each 1 to 100 and 1 if it is left out. `status` is `[from, to]`, the statuses that
+//! a passing check answers with, each 100 to 599 and `from` not above `to`; left out, it is `[200, 399]`.
 
 use std::ops::RangeInclusive;
 use std::time::Duration;

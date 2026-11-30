@@ -98,7 +98,8 @@
 //! weight of the configuration, or with `null` takes it away, and the weighted round robin of the group begins again;
 //! `clear` clears the failures that count against the server and the time until which it is left out (nothing is to be
 //! done for a server with a `max_fails` of 0, and the answer is `done` all the same). The three do not touch one
-//! another's state, nor what the checks found of the server (an unhealthy server is not chosen again by `clear`). A line has all the keys of its op and no others, and a `weight` line without the key `weight` is
+//! another's state, nor what the checks found of the server (an unhealthy server is not chosen again by `clear`). A
+//! line has all the keys of its op and no others, and a `weight` line without the key `weight` is
 //! `malformed request`: it is not read as one that takes the weight away (a `drain` of `null` is not read either).
 //! `group` has the form of the name of a group (`bad group`), `index` is a whole number from 0 to 63 (`bad index`; as
 //! `page`, a number with a sign or a fraction, or text, is `malformed request`), `address` is an IP address and a port

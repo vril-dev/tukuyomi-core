@@ -207,7 +207,7 @@ fn proxy_protocol_trusts_one_to_256_networks_and_none_of_them_is_every_address()
             "{object}"
         );
     }
-    // The refusal guards against a slip of the pen: two networks that make up every address are not refused.
+    // The refusal guards against a typing mistake: two networks that make up every address are not refused.
     assert!(checked(&proxied(&trusting(r#""0.0.0.0/1","128.0.0.0/1""#))).is_ok());
 }
 

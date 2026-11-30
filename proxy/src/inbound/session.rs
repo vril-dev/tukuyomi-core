@@ -21,8 +21,8 @@
 //! given to the connection or was cut off, and has a number (`RequestIds`) that the record and the response (in an
 //! `X-Request-ID` field) share. That includes the answer to a first head that was refused, the answers of a listener
 //! that redirects, and the answer to a stream whose head could not be made. The counters that `/metrics` shows (see
-//! `log::counters`) are added when the answer is noted, before its record is queued. The record has the address of the client that the
-//! inspection was told (see `conn`); a record that is written before a request has been read has the
+//! `log::counters`) are added when the answer is noted, before its record is queued. The record has the address of the
+//! client that the inspection was told (see `conn`); a record that is written before a request has been read has the
 //! address of the peer, and no method, `Host` or path, which are written only when the head of the request passed
 //! the head check. A request that was sent to an upstream has the group and the server in its record, and one that
 //! was judged by the rules has the generation and the mode of the rules and the rules that matched it. A connection

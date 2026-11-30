@@ -6,9 +6,9 @@
 //! two forms need them. It reads 12 bytes first. A header of version 2 opens with a signature of 12 bytes, and the
 //! shortest header of version 1 (`PROXY UNKNOWN` and its CRLF) has 15, so the 12 bytes are inside either header and
 //! tell which of the two it is. Version 2 goes on with 4 bytes (the version and the command, the family and the
-//! transport, the length of what follows). They are checked, and the length is held to the most, before the bytes
-//! that it counts are read, exactly as many as it says. Version 1 goes on one byte at a time up to the LF, for the
-//! line has no length: it is 107 bytes at most, its CRLF included.
+//! transport, the length of what follows). They are checked, and the length is compared with the limit of 4096 bytes
+//! for the whole header, before the bytes that it counts are read, exactly as many as it says. Version 1 goes on one
+//! byte at a time up to the LF, for the line has no length: it is 107 bytes at most, its CRLF included.
 //!
 //! A header of version 2 has the version 2 and the command LOCAL or PROXY. A header that names no source (LOCAL,
 //! whatever its family says; PROXY with the family UNSPEC; `PROXY UNKNOWN` of version 1) leaves the peer of the
@@ -60,7 +60,7 @@ pub enum Failure {
 /// Reads the header at the start of `stream`, and not a byte after it. The address that the header names as the
 /// source is `Some`, with the IP address as `to_canonical` makes it and the port as the header gives it; `None` is a
 /// header that names none, so the peer of the connection is the client. The time that the header has is the caller's:
-/// a read that is left off leaves the stream in no state that is of use, and the caller ends the connection.
+/// a read that is cancelled leaves the stream unusable, and the caller ends the connection.
 pub async fn read<R>(stream: &mut R) -> Result<Option<SocketAddr>, Failure>
 where
     R: AsyncRead + Unpin,
@@ -99,7 +99,7 @@ where
     if version_command != V2_LOCAL && version_command != V2_PROXY {
         return Err(Failure::Invalid);
     }
-    // The length is held to the most before the bytes it counts are read.
+    // The length is compared with the limit before the bytes it counts are read.
     let length = usize::from(u16::from_be_bytes([high, low]));
     if V2_OPEN + length > V2_MAX {
         return Err(Failure::Invalid);

@@ -1,15 +1,15 @@
 //! The orders of the client of the control socket that act on one server of an upstream group of the proxy: `drain`,
-//! `weight` and `clear` (`run::control` has the lines and what the answers say). An order names the server by its group,
-//! its place in the group and its address, and the number of readings of the configuration file again that had replaced
-//! the configuration in the answer that the client read the server from; it sets an absolute value, so that it may be
-//! sent again. It is sent once, but for one case: a proxy that takes the connection and closes it without reading the
-//! line has no place for it (it serves 4 connections at once), nothing was done, and the order is sent again once, after
-//! 250 ms. Any other end is not asked again, for the order may have been done.
+//! `weight` and `clear` (`run::control` has the lines and what the answers say). An order names the server by its
+//! group, its place in the group and its address, and the number of readings of the configuration file again that had
+//! replaced the configuration in the answer that the client read the server from; it sets an absolute value, so that it
+//! may be sent again. It is sent once, but for one case: a proxy that takes the connection and closes it without
+//! reading the line has no place for it (it serves 4 connections at once), nothing was done, and the order is sent
+//! again once, after 250 ms. Any other end is not asked again, for the order may have been done.
 //!
-//! A line is an answer of the proxy when it is `{"result":"done","replaced":..}`, `{"result":"refused","reason":..}` with
-//! `configuration changed`, `server changed` or `unknown group`, or `{"result":"busy","reason":..}` with `starting`,
-//! `too many orders`, `stopping` or `no answer` (the proxy gave up waiting for its main loop, and does not do the
-//! order after that). `{"result":"error","reason":..}` with `malformed request` or `unknown op` is what a proxy
+//! A line is an answer of the proxy when it is `{"result":"done","replaced":..}`, `{"result":"refused","reason":..}`
+//! with `configuration changed`, `server changed` or `unknown group`, or `{"result":"busy","reason":..}` with
+//! `starting`, `too many orders`, `stopping` or `no answer` (the proxy gave up waiting for its main loop, and does not
+//! do the order after that). `{"result":"error","reason":..}` with `malformed request` or `unknown op` is what a proxy
 //! that does not know the order says to a line that the client made right (`Ordered::Older`: a proxy of an older
 //! version does not read the keys of the orders, and says `malformed request` before it looks at the op). A line that
 //! is any other, a connection that cannot be made, and no line in time are `Ordered::Unknown`: what became of the order

@@ -11,11 +11,11 @@
 //!
 //! A check that fails is one that the server fails: it is not reached, it cannot be spoken to over TLS, the request
 //! cannot be sent, the head of the answer does not come, is cut off or is not one (`connect`, `send`, `head`,
-//! `invalid`), it does not answer in time (`timeout`), or its status is not one of a pass (`status`). A check that the
-//! proxy itself cannot make (no descriptor or port is left) counts for nothing, passed or failed, and leaves what the
-//! last check found as it was: it is no word about the server, and counting it would find every server of the proxy
-//! unhealthy at once. A check does not count as a request: it has no part in the requests that a server has, in the
-//! failures that leave it out, or in `Group::failures`.
+//! `invalid`; a status outside 100 to 599 is a head that is not one), it does not answer in time (`timeout`), or its
+//! status is not one of a pass (`status`). A check that the proxy itself cannot make (no descriptor or port is left)
+//! counts for nothing, passed or failed, and leaves what the last check found as it was: it is no word about the
+//! server, and counting it would find every server of the proxy unhealthy at once. A check does not count as a request:
+//! it has no part in the requests that a server has, in the failures that leave it out, or in `Group::failures`.
 //!
 //! The checks are made at once, as many as `ALL_AT_ONCE` in all and `GROUP_AT_ONCE` in one group, and a check may take
 //! `timeout` from the time it is let begin. The first check of a server is made after a time between 0 and `interval`
@@ -124,6 +124,12 @@ pub(super) fn judge(
     statuses: &RangeInclusive<u16>,
 ) -> Option<Checked> {
     match made {
+        // hyper reads a status up to 999, and the state of a group shows a status of 100 to 599 and no other (see
+        // `admin::waf::control`): a status outside them is a head that is not one, as `check_head` finds for a request.
+        Ok(status) if !(100..=599).contains(&status) => Some(Checked {
+            reason: Reason::Invalid,
+            status: None,
+        }),
         Ok(status) => Some(Checked {
             reason: if statuses.contains(&status) {
                 Reason::Ok
@@ -270,13 +276,17 @@ fn target(
 
 /// The `Host` of the checks of a server: the one the group writes, else, for a group that speaks TLS, the name that
 /// the server is checked for, else the address of the server with its port.
-fn ask(server: &Server, health: &Health) -> Option<Ask> {
-    let host = match (&health.host, server.secure()) {
+fn host(server: &Server, health: &Health) -> String {
+    match (&health.host, server.secure()) {
         (Some(host), _) => host.clone(),
         (None, Some(secure)) => secure.host(),
         (None, None) => canonical(server.address()).to_string(),
-    };
-    Ask::new(&health.path, &host)
+    }
+}
+
+/// What the checks of a server ask for.
+fn ask(server: &Server, health: &Health) -> Option<Ask> {
+    Ask::new(&health.path, &host(server, health))
 }
 
 /// The time after the start of the tasks at which the server at `index` of `group` is first checked: from 0 up to
@@ -332,11 +342,11 @@ impl Group {
 }
 
 /// The task of one server: waits for its first check, and then makes a check of it when `health.interval` has gone
-/// by since the start of the one before, the start being the moment that one was let begin. A check begins when the group has a place for it and then all the groups do (taken in
-/// that order: a group with many checks due at once holds only places of its own meanwhile, and the other groups are
-/// not kept from the places they have), and its time is counted from then. A check that does not count (see `judge`)
-/// leaves the server as it was. The task does not look anything up by an index that can fail without ending: a setup
-/// that has not the server ends it, which cannot be.
+/// by since the start of the one before, the start being the moment that one was let begin. A check begins when the
+/// group has a place for it and then all the groups do (taken in that order: a group with many checks due at once holds
+/// only places of its own meanwhile, and the other groups are not kept from the places they have), and its time is
+/// counted from then. A check that does not count (see `judge`) leaves the server as it was. The task does not look
+/// anything up by an index that can fail without ending: a setup that has not the server ends it, which cannot be.
 async fn watch(
     setup: Arc<Setup>,
     at: (usize, usize),

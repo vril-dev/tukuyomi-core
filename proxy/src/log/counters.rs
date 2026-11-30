@@ -251,7 +251,8 @@ pub struct Counters {
     pub uninspectable: Family<10>,
     /// The requests turned away before their route was looked for, by what turned them away.
     pub policy_refusals: Family<2>,
-    /// The connections of a listener with `proxy_protocol` that were closed before they had a request, by why.
+    /// The connections of a listener with `proxy_protocol` that were closed before they had a request, by the reason
+    /// they were closed.
     pub proxy_protocol_refusals: Family<4>,
     /// The switches to another generation of the rules, by how they ended.
     pub switches: Family<3>,

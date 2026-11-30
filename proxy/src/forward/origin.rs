@@ -16,10 +16,11 @@
 //! it is exactly `http` or `https`, and otherwise it is the scheme of the listener the request came in on; its other
 //! claims (see `CLIENT_CLAIMS`) pass as they are. From any other peer all of those claims are dropped,
 //! `X-Forwarded-For` is the address of the peer alone and `X-Forwarded-Proto` is the scheme of the listener: `https`
-//! on a listener that ends TLS, `http` on any other. `X-Forwarded-Host` is the `Host` of the request whoever the peer is, as the client wrote it: a route that
-//! sets another `Host` does so after that. `X-Request-ID` is the number of the request, whoever the peer is: every
-//! such field that the client sent is removed, and one with the number that the record of the request has is put in.
-//! The response to the client gets the same field with the same number in its place (see `session`).
+//! on a listener that ends TLS, `http` on any other. `X-Forwarded-Host` is the `Host` of the request whoever the peer
+//! is, as the client wrote it: a route that sets another `Host` does so after that. `X-Request-ID` is the number of the
+//! request, whoever the peer is: every such field that the client sent is removed, and one with the number that the
+//! record of the request has is put in. The response to the client gets the same field with the same number in its
+//! place (see `session`).
 //!
 //! The server is chosen by the group (see `group`); for a group with `balance` `hash` by a key that is made of the
 //! address that stands for the client (`Forward::client`), or of a field or a cookie of the request as it came, before

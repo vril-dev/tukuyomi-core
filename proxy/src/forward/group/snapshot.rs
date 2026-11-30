@@ -4,8 +4,8 @@
 //! A group is read once (`Group::state`), at a time `now`, into plain values: the choice of the group, and for each
 //! server in the order of the group (the order of its addresses once the names are looked up) the figures of its
 //! settings, whether an operator drained it or set its weight, whether it can be used, how long it is left out, how
-//! many failures it counts, what the checks of its group have found of it, and how many requests it has. What a server counts is decided here, in one place, from what
-//! `Server` keeps (see `Server::counted`):
+//! many failures it counts, what the checks of its group have found of it, and how many requests it has. What a server
+//! counts is decided here, in one place, from what `Server` keeps (see `Server::counted`):
 //!
 //! - `weight` is the weight of the configuration, and `weight_override` the one an operator set, if one did; the
 //!   choice goes by the second where there is one.

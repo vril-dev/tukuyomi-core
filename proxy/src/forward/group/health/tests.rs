@@ -4,12 +4,17 @@ use std::sync::Mutex;
 use std::sync::atomic::AtomicU16;
 use std::time::Duration;
 
+use rustls::crypto::aws_lc_rs::default_provider;
+use rustls::pki_types::ServerName;
+use rustls::{ClientConfig, RootCertStore, version};
 use tokio::net::TcpListener;
 use tokio::time::sleep;
 
 use super::*;
 use crate::config::ForwardConfig;
 use crate::forward::origin::tests::{Seen, config, ctx_of, next_request, put, run};
+use crate::forward::select::Secret;
+use crate::forward::tls::{Client, Trust, dns_name};
 
 fn health(fails: u32, passes: u32) -> Health {
     Health {
@@ -169,6 +174,112 @@ fn pass_with(status: u16) -> Checked {
         reason: Reason::Ok,
         status: Some(status),
     }
+}
+
+#[test]
+fn a_status_that_hyper_reads_but_that_is_not_100_to_599_is_an_invalid_head_with_no_status() {
+    let statuses = 200..=299;
+    // 599 is a status, and a failure of `status` here; 600 is the first that is not, and 999 the last that hyper reads.
+    assert_eq!(
+        judge(Ok(599), &statuses),
+        Some(Checked {
+            reason: Reason::Status,
+            status: Some(599)
+        })
+    );
+    for status in [600, 999] {
+        assert_eq!(
+            judge(Ok(status), &statuses),
+            Some(Checked {
+                reason: Reason::Invalid,
+                status: None
+            }),
+            "{status}"
+        );
+    }
+}
+
+#[test]
+fn a_server_that_was_checked_before_the_configuration_was_read_again_is_checked_an_interval_after_its_last_check()
+ {
+    let health = health(1, 1);
+    let addresses = [
+        SocketAddr::from(([127, 0, 0, 1], 9000)),
+        SocketAddr::from(([127, 0, 0, 1], 9001)),
+    ];
+    let mut forward = ForwardConfig::of(&addresses);
+    forward.groups[0].health = Some(health.clone());
+    let earlier = Upstreams::new(&forward, &config(), &Secret::fixed());
+    earlier
+        .group(0)
+        .server(0)
+        .active()
+        .record(pass(), &health, 7);
+    // The later groups begin after the earlier ones: their times are those of the earlier start, not of their own.
+    std::thread::sleep(Duration::from_millis(2));
+    let later = Upstreams::following(&forward, &config(), &Secret::fixed(), &earlier);
+    let group = later.group(0);
+    assert_eq!(
+        group.first_check(0, group.server(0), &health),
+        earlier.group(0).born + Duration::from_millis(7) + health.interval
+    );
+    // A server that was not checked has the time of `delay`: from now up to an interval from now.
+    let before = Instant::now();
+    let first = group.first_check(1, group.server(1), &health);
+    assert!(first >= before && first < Instant::now() + health.interval);
+}
+
+#[test]
+fn a_check_names_the_host_the_group_writes_else_the_name_the_server_is_checked_for_else_its_address()
+ {
+    let address = |text: &str| text.parse::<SocketAddr>().unwrap();
+    let hosts = |forward: &ForwardConfig, health: &Health| {
+        let upstreams = Upstreams::new(forward, &config(), &Secret::fixed());
+        let group = upstreams.group(0);
+        (0..group.servers.len())
+            .map(|index| host(group.server(index), health))
+            .collect::<Vec<_>>()
+    };
+    // Without TLS and without a `host`: the address of the server with its port, an IPv6 address in brackets.
+    let plain = ForwardConfig::of(&[address("127.0.0.1:9000"), address("[2001:db8::1]:9001")]);
+    assert_eq!(
+        hosts(&plain, &health(1, 1)),
+        ["127.0.0.1:9000", "[2001:db8::1]:9001"]
+    );
+    // The `host` of the group, whichever the server is.
+    let mut written = health(1, 1);
+    written.host = Some("app.example:8080".to_owned());
+    assert_eq!(
+        hosts(&plain, &written),
+        ["app.example:8080", "app.example:8080"]
+    );
+    // With TLS: the name that the server is checked for, with no port; an IPv6 address in brackets, as a `Host` has it.
+    let mut secured = ForwardConfig::of(&[
+        address("127.0.0.1:9000"),
+        address("127.0.0.1:9001"),
+        address("127.0.0.1:9002"),
+    ]);
+    let ip = |text: &str| ServerName::IpAddress(text.parse::<std::net::IpAddr>().unwrap().into());
+    let client = ClientConfig::builder_with_provider(Arc::new(default_provider()))
+        .with_protocol_versions(&[&version::TLS13])
+        .unwrap()
+        .with_root_certificates(RootCertStore::empty())
+        .with_no_client_auth();
+    let trust = Trust {
+        config: Arc::new(client),
+        sha256: [0; 32],
+    };
+    let names = vec![
+        dns_name("app.test").unwrap(),
+        ip("192.0.2.1"),
+        ip("2001:db8::1"),
+    ];
+    secured.groups[0].tls = Some(Client::new(trust, names));
+    assert_eq!(
+        hosts(&secured, &health(1, 1)),
+        ["app.test", "192.0.2.1", "[2001:db8::1]"]
+    );
+    assert_eq!(hosts(&secured, &written), ["app.example:8080"; 3]);
 }
 
 #[test]

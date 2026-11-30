@@ -397,8 +397,9 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
     持ち越したサーバーは、正常か異常かがそのまま続き、次のヘルスチェックは最後のヘルスチェックから `interval_ms` 後です。
     それ以外のサーバー（アップストリームの `health` が違う、`health` を外した、`tls` が変わった、新しく追加した）は、正常で未確認として始めます。
     最初のヘルスチェックは、リロードから 0〜`interval_ms` の間に行います。
-    ヘルスチェックの状態を持ち越さなかったアップストリームのうち、異常と判定していたサーバーがあったものについて、`reload: upstream <name>: health state started anew, servers <number>` の行を 1 つずつ出します。
+    新しい設定にもあるアップストリームのうち、ヘルスチェックの状態を持ち越さず、異常と判定していたサーバーがあったものについて、`reload: upstream <name>: health state started anew, servers <number>` の行を 1 つずつ出します。
     `<number>` は、そのようなサーバーの数です。前の設定に無かったサーバーは入れません。
+    新しい設定に無いアップストリームについては、この行を出しません。
     前の設定のためのヘルスチェックはリロードで終わり、新しい設定のためのヘルスチェックが始まります。
     拒否したリロードは、ヘルスチェックをそのままにします。
   - `sticky` のあるアップストリームのクッキーに署名する鍵（下の「`forward`」の `sticky`）は、プロキシが起動するときに作り、リロードでは変えません。
@@ -810,6 +811,7 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
 - ロードバランサーが、プロキシへの接続の送信元にクライアントのアドレスをそのまま使う設定だと、`trusted_cidrs` でロードバランサーとクライアントを見分けられません。
   AWS の Network Load Balancer では、インスタンス型のターゲットで client IP preservation が既定で on です。
   これを off にして、プロキシから見た相手がロードバランサーになるようにします。
+  TCP と TLS のターゲットグループでは、on と off を切り替えられます。
 - `/0`（`0.0.0.0/0` と `::/0`）のネットワークは受け付けません。これは書き間違いを防ぐだけの検査です。
   合わせてすべてのアドレスになる 2 つのネットワーク（`0.0.0.0/1` と `128.0.0.0/1` など）は受け付けますが、`/0` と同じ広さです。
 
@@ -852,6 +854,12 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
 | `proxy protocol header not finished in time` | `timeout` | 時間内にヘッダーがそろわなかった |
 | `connection closed before the proxy protocol header` | `closed` | ヘッダーがそろう前に、相手が接続を閉じた、または接続が失敗した |
 
+- ロードバランサーのヘルスチェックが、ヘッダー（LOCAL、またはファミリーが UNSPEC の PROXY）だけを送って接続を閉じたときは、ヘッダーを断りません。
+  ヘッダーは受け付けますが、その後ろに何も来ないためです。
+  平文のリスナーでは、`reason` が `closed before the head was complete` の `connection` のログが 1 行出ます。
+  `tls` のあるリスナーでは、`reason` が `tls handshake failed` の `connection` のログが 1 行出て、`tukuyomi_tls_handshake_failures_total` に数えます。
+  どちらも `tukuyomi_proxy_protocol_refusals_total` には数えません。
+  ヘルスチェックの間隔ごとに起きるので、数もログも間隔ごとに増えます。
 - リクエストのログに、ロードバランサーのアドレスは残りません。
 - `proxy_protocol` を持てるのは、`proxy.listeners` のリスナーだけです。
   監視用のリスナー（`status`）と管理プロセスのリスナーは、ヘッダーを読みません。
@@ -1064,7 +1072,7 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
   200 未満のステータスのうち、ヘルスチェックが受け取れるのは 101 だけです。100 と 102〜199 の応答は読み飛ばし、そのあとの応答のステータスで判定するので、`status` を `[100, 199]` にすると、成功するのは 101 のときだけです。
   次のどれかのときは失敗です。
   - `connect`: サーバーに届かない、または TLS のハンドシェイクに失敗した
-  - `send`: リクエストを送れない
+  - `send`: リクエストを送れない、またはサーバーが接続を受けたあと、何も答えずに閉じた・リセットした
   - `head`: 応答のヘッダー部が来ない、または途中で切れた
   - `invalid`: ヘッダー部が正しくない
   - `timeout`: `timeout_ms` を過ぎた
@@ -1129,6 +1137,9 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
     鍵は、プロキシが起動するときに作る 32 バイトの乱数です。作れなければ、プロキシは起動しません。
     リロード（SIGHUP、制御ソケットの `reload`、バージョンの反映）では鍵を変えないので、同じサーバーについては、クライアントのクッキーはリロードの後も使えます。
     再起動すると鍵が新しくなり、前のクッキーは使われず、次の応答で新しいクッキーを設定します。
+    鍵はプロキシのプロセスごとに作るので、ほかのプロキシが付けたクッキーも合いません。
+    ロードバランサーの後ろにプロキシを 2 台以上並べると、クッキーは台をまたいで使えず、リクエストを受けた台が、クッキーが無いものとして自分のクッキーを付け直します。
+    クライアントがサーバーに留まるのは、ロードバランサーがそのクライアントをいつも同じ台に送るときだけです。
 - 名前の合うクッキーを付けたリクエストは、そのクッキーが指すサーバーを選べるなら、まずそのサーバーへ送ります。
   選べるとは、drain しておらず、除外しておらず、異常と判定しておらず、`backup` のサーバーなら `backup` でないサーバーが選べないときのことです。
   選べなければ、`balance` に従って選びます。
@@ -1141,7 +1152,8 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
   - リクエストに合うクッキーが無かったとき、または、クッキーが答えたサーバーと別のサーバーを指しているとき（失敗の後に回したときは、回した先のサーバーが答えたサーバーです）。
   - クッキーの残りが `ttl_ms` の半分より短いとき、または、期限が今から `ttl_ms` より先にあるとき（`ttl_ms` を短くしたとき）。このときは、今から `ttl_ms` の時間で付け直します。
 - 上のどちらにも当たらないとき（クッキーが答えたサーバーを指していて、残りの期間も十分なとき）は、`Set-Cookie` を付けません。
-  付けるときは、`HEAD` への応答、304、WebSocket のハンドシェイクへの 101 にも付けます。プロキシ自身が作る応答（404、502、503、拒否した応答など）には付けません。
+  上の条件は、`HEAD` への応答、304、WebSocket のハンドシェイクへの 101 でも同じです。条件に当たるときだけ付けます。
+  プロキシ自身が作る応答（404、502、503、拒否した応答など）には付けません。
   ルートによる応答の書き換えを済ませた後に付けるので、ルートの書き換えで消えることはありません。
 - `sticky` のあるアップストリームでは、サーバーの応答の `Set-Cookie` のうち、`sticky` のクッキーと同じ名前のものは、プロキシがクッキーを設定するかどうかにかかわらず、どの応答からも取り除きます（名前は最初の `=` の前の部分で、大文字と小文字を区別します）。
   同じ名前のクッキーが 2 つ設定されないようにし、サーバーがクライアントの行き先を選べないようにするためです。
@@ -3167,7 +3179,7 @@ ACME のチャレンジと管理画面のルートには効きません。
 | 文 | 場合 |
 |---|---|
 | `start: ...` | 起動の各段階（`start: managed version <version>`、起動するエンジンごとの `start: rules generation <fingerprint>`・`start: rules engine <name>`・`start: rules mode block`（か `detect`）・`start: rules routes <count>`（デフォルトのエンジンが先）、検知のみの世代を選択しているエンジンへ向くアップストリームごとの `start: upstream <name>: engine <engine>, mode detect`、`start: rules store refused: <reason>`、`start: rules generation refused: <reason>`、`start: tls certificate not issued yet (<place>)`、`start: the kernel is ready`、`start: listening`、`start: record file refused: <reason>`、`start: control socket refused: <reason>` など） |
-| `reload: ...` | SIGHUP・SIGUSR1・SIGUSR2 と、制御ソケットの `reload` の依頼を受けたこと（`reload: SIGHUP`、`reload: control reload <version>` など）。設定のリロードの各段階と結果（`reload: configuration replaced <sha256>`、`managed` のある設定では `reload: configuration replaced <sha256> managed <version>`、`reload: configuration refused: <reason>`、`reload: tls certificate not issued yet (<place>)`、`reload: rate limit table started anew`、`reload: rate limit table of host policy <name> started anew`、0 から数え直すサーバーがあるアップストリームごとの `reload: upstream <name>: failure counts started anew, servers <number>`、drain か重みの上書きがあったサーバーが新しい設定に無いアップストリームごとの `reload: upstream <name>: drain and weight overrides dropped, servers <number>`、ヘルスチェックで異常と判定していたサーバーが、リロードの後は異常でなくなるアップストリームごとの `reload: upstream <name>: health state started anew, servers <number>`、検知のみの世代を選択しているエンジンへ向くアップストリームごとの `reload: upstream <name>: engine <engine>, mode detect` など。上の「SIGHUP（設定のリロード）」）。切り替え（SIGUSR1 と制御ソケット。エンジンごとに、始めるときに `reload: starting generation <fingerprint>`・`reload: rules engine <name>`・`reload: rules mode block`（か `detect`）・`reload: rules routes <count>`、準備ができたときに `reload: generation <fingerprint> is ready, switched`、前の世代を停止したときに `reload: generation <fingerprint> retired, engine <engine>, clean true`（か `false`）、すでに稼働している世代のときに `reload: generation <fingerprint> is already running`、起動に失敗したときに `reload: generation <fingerprint> failed to start: <reason>`、切り替えの途中のときに `reload: a switch is in progress, ignored`、拒否したときに `reload: rules store refused: <reason>`）と、証明書の入れ替えの結果 |
+| `reload: ...` | SIGHUP・SIGUSR1・SIGUSR2 と、制御ソケットの `reload` の依頼を受けたこと（`reload: SIGHUP`、`reload: control reload <version>` など）。設定のリロードの各段階と結果（`reload: configuration replaced <sha256>`、`managed` のある設定では `reload: configuration replaced <sha256> managed <version>`、`reload: configuration refused: <reason>`、`reload: tls certificate not issued yet (<place>)`、`reload: rate limit table started anew`、`reload: rate limit table of host policy <name> started anew`、0 から数え直すサーバーがあるアップストリームごとの `reload: upstream <name>: failure counts started anew, servers <number>`、drain か重みの上書きがあったサーバーが新しい設定に無いアップストリームごとの `reload: upstream <name>: drain and weight overrides dropped, servers <number>`、ヘルスチェックで異常と判定していたサーバーが、リロードの後は異常でなくなる、新しい設定にもあるアップストリームごとの `reload: upstream <name>: health state started anew, servers <number>`、検知のみの世代を選択しているエンジンへ向くアップストリームごとの `reload: upstream <name>: engine <engine>, mode detect` など。上の「SIGHUP（設定のリロード）」）。切り替え（SIGUSR1 と制御ソケット。エンジンごとに、始めるときに `reload: starting generation <fingerprint>`・`reload: rules engine <name>`・`reload: rules mode block`（か `detect`）・`reload: rules routes <count>`、準備ができたときに `reload: generation <fingerprint> is ready, switched`、前の世代を停止したときに `reload: generation <fingerprint> retired, engine <engine>, clean true`（か `false`）、すでに稼働している世代のときに `reload: generation <fingerprint> is already running`、起動に失敗したときに `reload: generation <fingerprint> failed to start: <reason>`、切り替えの途中のときに `reload: a switch is in progress, ignored`、拒否したときに `reload: rules store refused: <reason>`）と、証明書の入れ替えの結果 |
 | `control: switch ...`、`control: reload ...`、`control: drain ...`、`control: weight ...`、`control: clear ...` | 制御ソケットの切り替え、リロード、drain、重み、消去の依頼への応答（`control: reload <version>: <result> (<reason>)`、`control: drain upstream <name> server <index> <address>: on (<result>[ <reason>])` など。上の「制御ソケット」） |
 | `driver: inspector incarnation changed, engine <engine>, inc <count>, restarts <count>` | 検査プロセスが再起動した場合 |
 | `driver: stop, engine <engine>, records <count>, held <count>, waiting <count>` | 停止の始めに、起動しているエンジンごとに 1 つ出ます（上の「停止」） |
