@@ -17,7 +17,7 @@ use tukuyomi_kernel::{Engine, Verdict};
 use super::*;
 use crate::config::{
     AcmeConfig, AdminWay, CertificateAcme, CertificateConfig, ForwardConfig, ListenerConfig,
-    MinVersion, RateLimitConfig, RouteConfig, TlsConfig,
+    MinVersion, ProxyProtocolConfig, RateLimitConfig, RouteConfig, TlsConfig,
 };
 use crate::forward::client_ip::{Access, Cidr};
 use crate::inbound::challenge::Challenge;
@@ -1188,10 +1188,12 @@ async fn over_tls(
         ListenerConfig {
             address: "127.0.0.1:2".parse().unwrap(),
             kind: ListenerKind::Plain,
+            proxy_protocol: None,
         },
         ListenerConfig {
             address: "127.0.0.1:3".parse().unwrap(),
             kind: ListenerKind::Redirect { https_port },
+            proxy_protocol: None,
         },
     ];
     let tls = Tls::load(&listeners, &Files).unwrap();
@@ -1397,6 +1399,78 @@ fn a_client_that_is_silent_or_does_not_speak_tls_is_closed_with_one_line_in_the_
     });
 }
 
+// ---- a listener that takes the connections of a load balancer ----
+
+/// A rig whose one plain listener takes the connections of the networks `trusted` and reads the header of the PROXY
+/// protocol from them. The inspection blocks every request that it is asked about.
+async fn behind_balancer(cfg: ProxyConfig, trusted: &[&str]) -> Rig {
+    let listener = ListenerConfig {
+        address: "127.0.0.1:1".parse().unwrap(),
+        kind: ListenerKind::Plain,
+        proxy_protocol: Some(ProxyProtocolConfig {
+            trusted_cidrs: trusted
+                .iter()
+                .map(|net| Cidr::parse(net).unwrap())
+                .collect(),
+        }),
+    };
+    let cfg = ProxyConfig {
+        listeners: vec![listener],
+        ..cfg
+    };
+    Rig::with(cfg, Mode::Answer(BLOCK), &routed_to_h_test()).await
+}
+
+#[test]
+fn a_trusted_peer_is_served_as_the_client_its_header_names_and_any_other_peer_is_closed_unread() {
+    run(async {
+        let rig = behind_balancer(config(), &["10.0.0.0/8"]).await;
+        let header = b"PROXY TCP4 203.0.113.9 192.0.2.1 5555 443\r\n";
+        // The last address of the network, and the first one past it.
+        for (peer, trusted) in [("10.255.255.255:4000", true), ("11.0.0.0:4000", false)] {
+            let (client, task) = rig.connect_from(peer.parse().unwrap(), 0).await;
+            put(&client, &[&header[..], &get_for("/x", "h.test")].concat()).await;
+            let answer = read_all(&client).await;
+            timeout(30 * SEC, task).await.unwrap().unwrap();
+            // A peer that is trusted gets its request answered (the inspection blocks it), another gets nothing.
+            if trusted {
+                assert_eq!(parse_response(&answer).status, 403, "{peer}");
+            } else {
+                assert!(answer.is_empty(), "{peer}");
+            }
+        }
+        let counters = &rig.ctx.shared.counters;
+        assert_eq!(
+            counters.proxy_protocol_refusals.samples(),
+            [
+                ("untrusted", 1),
+                ("invalid", 0),
+                ("timeout", 0),
+                ("closed", 0)
+            ]
+        );
+        let lines = rig.lines.clone();
+        let seen = rig.finish(tokio::spawn(async {})).await;
+        // The inspection was told the address of the header, with its port.
+        let told: Vec<SocketAddr> = seen.iter().map(|seen| seen.client).collect();
+        assert_eq!(told, vec!["203.0.113.9:5555".parse().unwrap()]);
+        // The refused connection has one line, under the address that it came from and not under the header.
+        let lines = lines.take();
+        let refused: Vec<&serde_json::Value> = lines
+            .iter()
+            .filter(|l| l["reason"] == "proxy protocol from an untrusted address")
+            .collect();
+        assert_eq!(refused.len(), 1, "{lines:?}");
+        assert!(
+            refused[0]["type"] == "connection"
+                && refused[0]["class"] == "closed"
+                && refused[0]["status"] == 0
+                && refused[0]["client"] == "11.0.0.0",
+            "{refused:?}"
+        );
+    });
+}
+
 /// The routes of a redirect test: only the subdomains of `a.example` have a route.
 fn subdomains_only() -> ForwardConfig {
     let mut forward = ForwardConfig::of(&["127.0.0.1:2".parse().unwrap()]);
@@ -1520,6 +1594,7 @@ fn challenge_in(dir: &Path) -> Challenge {
             }],
             http2: None,
         }),
+        proxy_protocol: None,
     }];
     Challenge::new(Some(&acme), &listeners, None, &[]).unwrap()
 }

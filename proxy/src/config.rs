@@ -8,8 +8,8 @@
 //! `rewrite` have no key that must be present, see `rewrite`, and a `stream` has all three; an upstream group may
 //! leave out its `tls` (which may leave out its `server_name`), its `engine`, its `balance`, its `hash_policy` and
 //! `hash_key` (which it has only with a `balance` of `hash`), its `health` (which has to have a `path` and may
-//! leave out the rest), and its `sticky` (which may leave out every key); a listener may leave out its `tls`
-//! and its `redirect`, and the `tls`
+//! leave out the rest), and its `sticky` (which may leave out every key); a listener may leave out its `tls`,
+//! its `redirect` and its `proxy_protocol`, and the `tls`
 //! of a listener may leave out its `http2`, and a certificate of a listener may leave out its `acme`; the file
 //! may leave out `acme`, which it must have when a certificate has one, see `acme`, and `status`, which
 //! has the one key `listen`, see `status`, and `records`, `access`, `rate_limit`, `host_policies`, `geo` and `admin`,
@@ -110,7 +110,7 @@ pub(crate) use forward::{
 pub use kernel::KernelSettings;
 pub use listeners::{
     CertificateAcme, CertificateConfig, Http2Config, ListenerConfig, ListenerKind, MinVersion,
-    TlsConfig, addresses,
+    ProxyProtocolConfig, TlsConfig, addresses,
 };
 pub(crate) use listeners::{RawCertificateAcme, certificate_acme, host_ok_for_tls};
 pub use places::ManagedConfig;

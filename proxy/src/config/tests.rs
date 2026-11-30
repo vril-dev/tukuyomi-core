@@ -109,6 +109,7 @@ fn the_base_document_loads_with_every_value_converted() {
         [ListenerConfig {
             address: "127.0.0.1:8080".parse().unwrap(),
             kind: ListenerKind::Plain,
+            proxy_protocol: None,
         }]
     );
     assert_eq!(proxy.max_buffered_bytes, 8 << 20);

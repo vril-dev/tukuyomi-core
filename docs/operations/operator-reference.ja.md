@@ -329,7 +329,7 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 - 切り替えても拒否しても、`tukuyomi_config_reloads_total` に数えます（`replaced`、`refused`）。
   制御ソケットの `reload` で始めたリロードも、同じように数えます。
 - 動作中に変更できるのは、次のものです。
-  - `proxy` の設定キーと、リスナー（追加、削除、並べ替え、TLS と証明書、`http2`、`redirect`）。
+  - `proxy` の設定キーと、リスナー（追加、削除、並べ替え、TLS と証明書、`http2`、`redirect`、`proxy_protocol`）。
     `proxy` の設定キーのうち、下の変更できない設定キーは除きます。
   - `forward`（アップストリームとルート）。
     `managed` のある設定では、バージョンのサイト、アップストリーム、ルート、デフォルトのアップストリームがこれに当たります。
@@ -693,7 +693,7 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 |---|---|
 | `drive_slice_ms` | 検査のドライバーが、仕事のあるエンジンの検査カーネルを 1 回に動かす時間。仕事の無いエンジンの検査カーネルは、最短のステップ（1 ms）で動かします。新しいリクエストは動かす回と回の間に受け付けます。ほかのリクエストがあるとき、新しいリクエストが待つ最長の時間の目安は、この時間に仕事のあるエンジンの数を掛けた時間です。推奨値は 1 です |
 | `ready_wait_ms` | 検査カーネルの準備を待つ時間（起動、世代の切り替え、`rules import` の事前検証） |
-| `head_read_ms` | リクエストのヘッダー部を読み終える時間。接続の最初のヘッダー部は `accept` から数えます（TLS のハンドシェイクを含みます）。2 つ目以降のヘッダー部は、その最初のバイトから数えます。HTTP/2 のヘッダーブロックは、`HEADERS` フレームの最初のバイトから数えます |
+| `head_read_ms` | リクエストのヘッダー部を読み終える時間。接続の最初のヘッダー部は `accept` から数えます（TLS のハンドシェイクと、`proxy_protocol` のあるリスナーの PROXY protocol のヘッダーを含みます）。2 つ目以降のヘッダー部は、その最初のバイトから数えます。HTTP/2 のヘッダーブロックは、`HEADERS` フレームの最初のバイトから数えます |
 | `body_read_ms` | ボディの先頭（`inspect_body` まで、またはボディ全体）を読み終える時間。ヘッダー部の終わりから数えます。それより長いボディの残りでは、読み込みと読み込みの間がこの時間を超えると切断します |
 | `inspect_wait_ms` | リクエストが検査の結果を待つ時間 |
 | `upstream_connect_ms` | アップストリームへの接続を作る時間（TLS のハンドシェイクを含みます） |
@@ -711,7 +711,7 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 
 ### `proxy.listeners`
 
-1 つのリスナーは `{"address", "tls"?, "redirect"?}` です。
+1 つのリスナーは `{"address", "tls"?, "redirect"?, "proxy_protocol"?}` です。
 
 - `address`: IP リテラルとポート（IPv6 は `[..]:port`）です。ポート 0 は受け付けません。
 - `tls` も `redirect` も無いとき: 通常のリスナーです。HTTP で受け付け、アップストリームへ転送します。
@@ -719,6 +719,9 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 - `redirect` があるとき: すべてのリクエストに、https へのリダイレクト（308）か 404 で応答し、何も転送しません。
   全体の `access` と `rate_limit`、ホストごとの設定に拒否されたクライアントには、403 か 429 で応答します（下の「アクセス制御とレート制限」）。
 - `tls` と `redirect` は一緒に書けません。
+- `proxy_protocol` があるとき: ロードバランサーの接続だけを受け付けるリスナーです。
+  ロードバランサーは、接続ごとの先頭に PROXY protocol のヘッダーを付けます（下の「PROXY protocol（`proxy_protocol`）」）。
+  通常のリスナー、`tls`、`redirect` のどれとも一緒に書けます。
 - リスナーどうしには、次の決まりがあります。
   - 通常のリスナーか `tls` のリスナーが、少なくとも 1 つ必要です。
   - `redirect` のリスナーがあるなら、`tls` のリスナーも必要です。
@@ -787,6 +790,85 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
   この判定は、ACME のチャレンジの後、リダイレクトの前に行います。
   管理画面のルート（`admin.route`）のホストは、これらの判定をせずにリダイレクトします。
 - ACME のチャレンジのリクエストには、リダイレクトより先に応答します（下の「ACME」）。
+
+#### PROXY protocol（`proxy_protocol`）
+
+`proxy_protocol` は `{"trusted_cidrs"}` です。
+TCP のロードバランサー（AWS の Network Load Balancer など）が接続を送る先のリスナーに使います。
+ロードバランサーは、作る接続ごとの先頭に PROXY protocol のヘッダーを書きます。
+プロキシは、そのヘッダーの送信元のアドレスをクライアントのアドレスにします（下の「クライアントのアドレス」）。
+
+```json
+{"address": "10.0.1.10:443", "tls": {..}, "proxy_protocol": {"trusted_cidrs": ["10.0.0.0/20"]}}
+```
+
+最初に、次の点に注意してください。
+
+- `trusted_cidrs` に入るホストは、どれでも好きなアドレスをクライアントとして名乗れます。
+  プロキシは、ヘッダーの送信元のアドレスの中身を確かめません（未指定のアドレスやマルチキャストのアドレスも受け付けます）。
+  クライアントのアドレスは、`access`、`rate_limit`、ログ、アップストリームへ送る `X-Forwarded-For` に使います。
+  書くのはロードバランサーのネットワークだけにして、それより広くしないでください。
+- ロードバランサーが、プロキシへの接続の送信元にクライアントのアドレスをそのまま使う設定だと、`trusted_cidrs` でロードバランサーとクライアントを見分けられません。
+  AWS の Network Load Balancer では、インスタンス型のターゲットで client IP preservation が既定で on です。
+  これを off にして、プロキシから見た相手がロードバランサーになるようにします。
+- `/0`（`0.0.0.0/0` と `::/0`）のネットワークは受け付けません。
+  これは書き間違いを防ぐだけの検査です。
+  合わせてすべてのアドレスになる 2 つのネットワーク（`0.0.0.0/1` と `128.0.0.0/1` など）は受け付けますが、`/0` と同じ広さです。
+
+| 設定キー | 範囲 | 意味 |
+|---|---|---|
+| `trusted_cidrs` | 1〜256 個 | ロードバランサーの接続が来るネットワーク。1 つずつ `trusted_proxies` と同じ形（ホスト部が 0 の `address/prefix`）で書きます。必ず書き、空の一覧は受け付けません |
+
+リスナーは次のように動きます。
+
+- ヘッダーは必須です。
+  プロキシは、ヘッダーがあるかどうかを推測しません。
+  信頼する相手の接続でも、先頭がヘッダーでなければ閉じます。
+  このリスナーに届いた平文の HTTP のリクエストや TLS のハンドシェイクも、閉じます。
+- `trusted_cidrs` に入らない相手の接続は、何も読まずに閉じます。
+  相手が何を送っても、応答しません。
+- バージョン 1（`PROXY TCP4 ...` か `PROXY TCP6 ...` の 1 行のテキスト）と、バージョン 2（バイナリ）を受け付けます。
+  - TCP の IPv4 と IPv6 では、ヘッダーの送信元のアドレスとポートがクライアントです。
+    IPv4-mapped の IPv6 アドレスは、IPv4 のアドレスとして扱います。
+    ヘッダーの宛先は使いません。
+  - バージョン 2 のコマンド LOCAL（ヘルスチェックなど、ロードバランサー自身が作った接続）、コマンド PROXY でファミリーが UNSPEC（アドレスなし）のもの、バージョン 1 の `PROXY UNKNOWN` は、アドレスを持ちません。
+    接続してきた相手をクライアントとします。
+  - コマンドが PROXY で、ファミリーが UDP か Unix ソケットのヘッダーは、閉じます。
+    バージョンが 1 と 2 以外のものと、コマンドが LOCAL と PROXY 以外のものも、閉じます。
+    コマンドが LOCAL のヘッダーは、ファミリーが何でも受け付けます。
+  - バージョン 2 のアドレスの後ろにある TLV は、読み込んで使いません。
+    チェックサム（タイプ `0x03`）も確かめません。
+  - バージョン 2 のヘッダーは 4096 バイトまで、バージョン 1 のヘッダーは CRLF を含めて 107 バイトまでです。
+    それより長いヘッダーと、形式が正確でないヘッダーは閉じます（バージョン 1 は、語の間の空白がちょうど 1 つで、数に先頭の 0 や符号が無く、アドレスにゾーンが無いものです）。
+- プロキシが読むのはヘッダーだけで、その後ろは読みません。
+  後ろは、クライアントの HTTP か TLS のハンドシェイクです。
+  ヘッダーは 1 つだけ読みます。
+  2 つ目のヘッダーは、その入力の一部です。リクエストとして 400 になるか、ハンドシェイクに失敗します。
+- ヘッダーは、最初のヘッダー部の時間（`head_read_ms`）の中で読みます。時間は `accept` から数えます。
+  ヘッダーに使った時間の分だけ、TLS のハンドシェイクと最初のヘッダー部が使える時間は短くなります。
+- ヘッダーのために閉じた接続には、`connection` のログが 1 行出ます。
+  `client` は接続してきた相手のアドレスです。ヘッダーの中身はログに書きません。
+  この接続は `tukuyomi_proxy_protocol_refusals_total` にも数えます（下の「メトリクス（`/metrics`）」）。
+  ログの `reason` は次のとおりです。
+
+| ログの `reason` | メトリクスの `reason` | 場合 |
+|---|---|---|
+| `proxy protocol from an untrusted address` | `untrusted` | 相手が `trusted_cidrs` に入らない |
+| `proxy protocol header is malformed` | `invalid` | 相手が最初に送ったものが、受け付けるヘッダーでない |
+| `proxy protocol header not finished in time` | `timeout` | 時間内にヘッダーがそろわなかった |
+| `connection closed before the proxy protocol header` | `closed` | ヘッダーがそろう前に、相手が接続を閉じた、または接続が失敗した |
+
+- リクエストのログに、ロードバランサーのアドレスは残りません。
+- `proxy_protocol` を持てるのは、`proxy.listeners` のリスナーだけです。
+  監視用のリスナー（`status`）と管理プロセスのリスナーは、ヘッダーを読みません。
+- AWS の Network Load Balancer のヘルスチェックのヘッダーが、LOCAL なのか、ファミリーが UNSPEC の PROXY なのかは、確かめていません。
+  AWS が文書にしておらず、実際のロードバランサーでは試していないためです。
+  プロキシは、どちらも受け付けます。
+- 設定のリロード（SIGHUP）で `proxy_protocol` を変えると、切り替えた後に受け付けた接続から効きます（上の「SIGHUP（設定のリロード）」）。
+  ヘッダーが必須なので、プロキシを変えてからロードバランサーを変えるまでの間は、ロードバランサーの接続が閉じられます。
+  この間を作らないために、新しいポートに `proxy_protocol` のあるリスナーを足し、ロードバランサーの向き先を新しいポートに変えてから、古いリスナーを外します。
+- `proxy_protocol` のある通常のリスナーとリダイレクトのリスナーでは、ACME のチャレンジのための認証局の接続も、ロードバランサーを通って届く必要があります。
+  ヘッダーの無い接続と、信頼しない相手の接続は閉じます（下の「ACME」）。
 
 ### `forward`
 
@@ -1292,6 +1374,11 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 - 信頼しない相手からのリクエストでは、相手がクライアントです。
   その `X-Forwarded-For` などの申告は捨てます。
 - 信頼する相手でも、`X-Forwarded-For` の行が無いリクエストでは、その相手がクライアントです。
+- `proxy_protocol` のあるリスナーでは、相手は PROXY protocol のヘッダーの送信元のアドレスです。
+  ヘッダーにアドレスが無いときは、接続してきた相手です。
+  上の規則は、この相手に対して適用します。
+  `trusted_proxies` もこの相手に対して判定し、アップストリームが受け取る `X-Forwarded-For` の最後の項目もこの相手です。
+  CDN とヘッダーを送るロードバランサーの後ろにいるクライアントでは、`trusted_proxies` に CDN のネットワークを書くと、CDN の `X-Forwarded-For` を読みます。
 - こうして決めたクライアントのアドレスを、検査、全体の `access`、`rate_limit`、国の判定、ルートの `access`、`balance` が `hash` で `hash_policy` が `client_ip` のアップストリームのキー、ログに使います。
 
 アップストリームへ送るリクエストには、次のヘッダーを付けます。
@@ -3015,7 +3102,7 @@ ACME のチャレンジと管理画面のルートには効きません。
 | `listener` | 受けたリスナーの番号（設定の `listeners` の順で、0 から） |
 | `proto` | `h1` か `h2` |
 | `tls` | TLS のリスナーか |
-| `client` | 上の「クライアントのアドレス」で決めたアドレス。ヘッダー部を読む前の応答では、接続の相手のアドレス |
+| `client` | 上の「クライアントのアドレス」で決めたアドレス。ヘッダー部を読む前の応答では、接続の相手のアドレス（`proxy_protocol` のあるリスナーでは、PROXY protocol のヘッダーの送信元のアドレス。ヘッダーにアドレスが無いときは、接続してきた相手のアドレス） |
 | `method`、`host`、`path` | リクエストのメソッド、`Host`（HTTP/2 では `:authority`）、リクエストターゲットの `?` より前（受けたまま）。ヘッダー部の検証に通らなかったリクエストにはありません |
 | `cut` | 上限で切った項目の名前の一覧（例: `["path"]`） |
 | `class` | 下の表 |
@@ -3065,7 +3152,7 @@ ACME のチャレンジと管理画面のルートには効きません。
 
 | `type` | 項目 | 場合 |
 |---|---|---|
-| `connection` | `conn`、`listener`、`client`、`class`、`status`、`reason`、`ms`、`streams` | 応答を書かずに終わった接続（リクエストの前に閉じた、2 つ目からのヘッダー部を拒否した、TLS のハンドシェイクに失敗したなど）と、HTTP/2 の接続の終わり（`streams` は受けたストリームの数） |
+| `connection` | `conn`、`listener`、`client`、`class`、`status`、`reason`、`ms`、`streams` | 応答を書かずに終わった接続（リクエストの前に閉じた、2 つ目からのヘッダー部を拒否した、TLS のハンドシェイクに失敗した、PROXY protocol のヘッダーを受け付けなかったなど）と、HTTP/2 の接続の終わり（`streams` は受けたストリームの数） |
 | `tunnel` | `id`（トンネルを開いたリクエストの ID）、`conn`、`client`、`upstream`、`server`、`end`、`ms`、`to_upstream`、`from_upstream` | WebSocket のトンネルが終わった場合（動く前に終わったときも出ます）。`end` は `closed`（両方の向きが終わった）、`idle`、`total`、`error`、`stop`（停止で打ち切った）のどれか。バイト数はハンドシェイクの後に各向きで読んだ量 |
 | `line` | `line` | 下の表の文。512 バイトまでで、長い文は切ります。制御文字は空白にします |
 | `audit` | （[管理リファレンス](admin-reference.ja.md) を参照） | 管理プロセスの監査ログ。管理プロセスだけが出します。プロキシのログファイルには入りません |
@@ -3465,6 +3552,7 @@ DB に接続したとき、ログ送信プロセスはテーブルを探し、�
 | `tukuyomi_waf_rule_hits_total` | `counter` | `decision`（`block`、`detect`） | ルールがブロックしたリクエストと、検知のみのモードでルールに一致したリクエスト |
 | `tukuyomi_uninspectable_total` | `counter` | `reason` | 検査できなかったリクエスト（`invalid`、`queue_full`、`unavailable`、`wait_deadline`、`verdict_deadline`、`inspector_lost`、`protocol`、`inspector_error`、`not_created`、`cancelled`） |
 | `tukuyomi_policy_refusals_total` | `counter` | `policy`（`access`、`rate_limit`） | アクセス制御とレート制限で拒否したリクエスト（全体の設定とホストごとの設定の、アクセス制御の 403 とレート制限の 429）。ルートの `access` と `admin.route.access` の 403 は数えません |
+| `tukuyomi_proxy_protocol_refusals_total` | `counter` | `reason`（`untrusted`、`invalid`、`timeout`、`closed`） | `proxy_protocol` のあるリスナーで、リクエストの前に閉じた接続。相手が `trusted_cidrs` に入らない、ヘッダーを受け付けない、時間内にヘッダーがそろわない、ヘッダーがそろう前に接続が閉じた、のどれかです（上の「PROXY protocol（`proxy_protocol`）」）。リスナーごとには分けません |
 | `tukuyomi_rate_limit_keys` | `gauge` | | レート制限が今数えているクライアントの数。全体とホストごとの設定のすべてのテーブルの合計（`keys` のうち使っている分）。レート制限が無ければ 0 |
 | `tukuyomi_rate_limit_evicted_total` | `counter` | | カウントが残っているのに、場所を空けるためにテーブルから外したクライアントの数。すべてのテーブルの合計で、設定のリロードでテーブルが切り替わっても減りません。レート制限が無ければ 0 |
 | `tukuyomi_connections_accepted_total` | `counter` | | 受け付けた接続 |
@@ -3520,6 +3608,7 @@ DB に接続したとき、ログ送信プロセスはテーブルを探し、�
 
 - CA は証明書のホストのポート 80 に平文の HTTP で接続してチャレンジを取得するので、ポート 80 で待ち受ける通常のリスナーかリダイレクトのリスナーが必要です。
   - プロキシはポートの番号を検証しません。
+  - そのリスナーに `proxy_protocol` があるときは、CA の接続もロードバランサーを通って届く必要があります（上の「PROXY protocol（`proxy_protocol`）」）。
   - TLS のリスナーはチャレンジに応答しません。
 - 通常のリスナーとリダイレクトのリスナーは、管理画面のルート、ポリシー（全体の設定とホストごとの設定）、ルート、ルートの `access`、検査、転送、リダイレクトのどれよりも先に、次の形のリクエストに応答します。
   - メソッドが `GET` か `HEAD` です。

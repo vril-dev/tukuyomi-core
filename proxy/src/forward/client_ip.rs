@@ -77,6 +77,11 @@ impl Cidr {
         let (v6, bits) = key(ip);
         v6 == self.v6 && (bits ^ self.net) & mask(self.bits) == 0
     }
+
+    /// Whether the network is every address of its family: its prefix length is 0.
+    pub fn is_everything(&self) -> bool {
+        self.bits == 0
+    }
 }
 
 /// Whether `ip` is in one of the networks.

@@ -225,6 +225,7 @@ pub(in crate::inbound) fn listener(
                 .collect(),
             http2: None,
         }),
+        proxy_protocol: None,
     }
 }
 
@@ -267,6 +268,7 @@ fn a_host_is_found_exactly_or_by_one_label_in_front_of_a_wildcard_and_the_exact_
             ],
             http2: None,
         }),
+        proxy_protocol: None,
     }]);
     let names = Names::of(table.list_of(0).expect("a TLS listener").1);
     assert_eq!(names.find("www.a.example"), Some(1));
@@ -858,6 +860,7 @@ fn every_tls_listener_chooses_from_the_way_to_the_admin_process_and_the_sites() 
                 certificates: Vec::new(),
                 http2: None,
             }),
+            proxy_protocol: None,
         };
         let listeners = [bare("127.0.0.1:1"), bare("127.0.0.1:2")];
         let load = |sites: &[crate::managed::Site], route: &CertificateConfig| {

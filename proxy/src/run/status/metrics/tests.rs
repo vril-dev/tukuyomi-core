@@ -5,7 +5,7 @@ use tukuyomi_kernel::{Engine, Reason};
 use super::*;
 use crate::forward::group::HealthState;
 use crate::inspect::driver::State;
-use crate::log::counters::{Policy, ReloadResult, RuleHit};
+use crate::log::counters::{Policy, ProxyProtocolRefusal, ReloadResult, RuleHit};
 use crate::log::ship::Unshipped;
 use crate::rules::bundle::{Fingerprint, Mode};
 
@@ -74,6 +74,7 @@ fn every_family_has_its_help_and_type_once_and_its_samples_follow_them() {
     counters.add_rule_hit(RuleHit::Block);
     counters.add_uninspectable(Reason::InspectorLost);
     counters.add_policy_refusal(Policy::Access);
+    counters.add_proxy_protocol_refusal(ProxyProtocolRefusal::Invalid);
     counters.add_config_reload(ReloadResult::Refused);
     counters.accepted.add();
     counters.records_refused.add();
@@ -99,8 +100,8 @@ fn every_family_has_its_help_and_type_once_and_its_samples_follow_them() {
             samples += 1;
         }
     }
-    assert_eq!(families.len(), 34);
-    assert!(samples >= 29, "{samples}");
+    assert_eq!(families.len(), 35);
+    assert!(samples >= 33, "{samples}");
 
     for line in [
         "tukuyomi_requests_total{class=\"forwarded\"} 1",
@@ -110,6 +111,8 @@ fn every_family_has_its_help_and_type_once_and_its_samples_follow_them() {
         "tukuyomi_uninspectable_total{reason=\"inspector_lost\"} 1",
         "tukuyomi_policy_refusals_total{policy=\"access\"} 1",
         "tukuyomi_policy_refusals_total{policy=\"rate_limit\"} 0",
+        "tukuyomi_proxy_protocol_refusals_total{reason=\"untrusted\"} 0",
+        "tukuyomi_proxy_protocol_refusals_total{reason=\"invalid\"} 1",
         "tukuyomi_config_reloads_total{result=\"replaced\"} 0",
         "tukuyomi_config_reloads_total{result=\"refused\"} 1",
         "tukuyomi_rate_limit_keys 12",

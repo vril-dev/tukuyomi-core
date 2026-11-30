@@ -179,6 +179,12 @@ pub(super) fn render(scrape: &Scrape<'_>) -> String {
         "policy",
         &counters.policy_refusals.samples(),
     );
+    page.labelled(
+        "tukuyomi_proxy_protocol_refusals_total",
+        "Connections of a listener with proxy_protocol that were closed before they had a request, by why.",
+        "reason",
+        &counters.proxy_protocol_refusals.samples(),
+    );
     page.single(
         "tukuyomi_rate_limit_keys",
         "gauge",

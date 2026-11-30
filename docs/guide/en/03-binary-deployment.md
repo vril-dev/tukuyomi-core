@@ -10,6 +10,7 @@ This chapter covers the following:
 - The checks before start
 - `systemctl reload`, and how to send signals
 - How the inspector process restricts its own privileges
+- Placing the proxy behind a load balancer (the PROXY protocol)
 
 ## 3.1 Deployment Overview
 
@@ -382,7 +383,33 @@ Some things cannot be restricted:
 
 The proxy is not subject to this restriction. The proxy reads the configuration, the rules store, and the certificates and keys, and holds the listeners and the connections to upstreams. The admin process does not apply this restriction to itself either; only the inspector process that it starts for an import trial applies it.
 
-## 3.9 Operational Notes
+## 3.9 Placing the Proxy Behind a Load Balancer
+
+When the proxy sits behind a TCP load balancer (such as an AWS Network Load Balancer), the address that a connection comes from is not necessarily the client's. If the load balancer writes a PROXY protocol header at the start of each connection it makes, the proxy can take the client address from that header. To use this, write `proxy_protocol` in the listener that the load balancer sends its connections to. The address in the header then becomes the client address, which is used for `access`, `rate_limit`, the logs, and the `X-Forwarded-For` that the upstream gets.
+
+`trusted_cidrs` lists the networks that the load balancer's connections come from (1 to 256 networks, written as for `trusted_proxies`). The following example is a TLS listener (write `tls` as for any TLS listener).
+
+```json
+{"address": "10.0.1.10:443", "tls": {..}, "proxy_protocol": {"trusted_cidrs": ["10.0.0.0/20"]}}
+```
+
+Read these two points first.
+
+- Every host in `trusted_cidrs` can make the proxy take any address as the client, because the proxy does not check the address in a header. Write only the networks of the load balancers, and no wider.
+- The proxy tells the load balancer from the clients by the address that a connection comes from. If the load balancer connects to the proxy with the client's address as its source, `trusted_cidrs` cannot tell them apart. With an AWS Network Load Balancer, client IP preservation is on by default for a target of the instance type. Turn it off, so that the peer of the proxy is the load balancer.
+
+The listener works as follows.
+
+- **The header is required**: a connection from a trusted network that does not start with a header is closed. A plain HTTP request or a TLS handshake that comes straight to the listener is closed too. The proxy accepts version 1 and version 2 headers.
+- **A connection from outside `trusted_cidrs` is closed without anything read**: clients that connect without the load balancer need a listener of their own, without `proxy_protocol`.
+- **Closed connections are logged and counted**: a connection that is closed for the header has one `connection` line in the log, and is counted in `tukuyomi_proxy_protocol_refusals_total` (see "Metrics (`/metrics`)" in Appendix A (Operator Reference)).
+- **Health checks**: a connection that the load balancer makes itself, such as a health check, has no client. The proxy accepts both forms of a header that has no address (version 2 with the command LOCAL, and with the command PROXY and the family UNSPEC). Which of the two an AWS Network Load Balancer writes for its health check is not confirmed, because AWS does not document it and it has not been tried against a real load balancer. After you deploy, check that the health check of the load balancer passes.
+- **Changing the setting**: a change of `proxy_protocol` in a configuration reload (section 3.7) is used by the connections accepted after the switch. Because the header is required, the load balancer's connections are closed between the change of the proxy and the change of the load balancer. To avoid the gap, add a listener with `proxy_protocol` at a new port, point the load balancer at the new port, and then remove the old listener.
+- **ACME**: if a plain listener or a redirect listener has `proxy_protocol`, the connection of the certificate authority for a challenge must also come through the load balancer (see Chapter 8).
+
+For the rest of the rules (the headers that are accepted, the size and time limits, the `reason` of the log lines, and how the client address is decided), see "PROXY Protocol (`proxy_protocol`)" and "Client Address" in Appendix A (Operator Reference).
+
+## 3.10 Operational Notes
 
 To close the chapter, here are the points to watch when you deploy and run the proxy.
 
@@ -391,3 +418,4 @@ To close the chapter, here are the points to watch when you deploy and run the p
 - **Send signals only to the main process of the proxy**: with `systemctl kill`, add `--kill-whom=main`.
 - **The admin process and the records shipper do not reload the configuration**: restart them when you change a setting key that they read.
 - **On a Linux without Landlock or seccomp filters, neither the inspector process nor the proxy starts**: check the conditions in section 3.2 before you deploy.
+- **Behind a load balancer**: write only the networks of the load balancers in `trusted_cidrs`, and with an AWS Network Load Balancer, turn client IP preservation off. After you deploy, check that the health check of the load balancer passes (see section 3.9).

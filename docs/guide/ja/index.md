@@ -30,8 +30,8 @@ build: "pandoc → EPUB 3、pandoc → HTML → Chrome → PDF"
   （source: docs/detailed-design/00_overview/system-overview.ja.md、README.ja.md）
 - **第2章　クイックスタート** — リリースの tarball から最初の世代で起動し、ブロックされることを確認するまで
   （source: README.ja.md、docs/build/binary-deployment.ja.md の「初回起動の手順」）
-- **第3章　systemd での配置** — OS ユーザーとディレクトリ、ユニット、起動前の検証、検査プロセスの権限の制限
-  （source: docs/build/binary-deployment.ja.md）
+- **第3章　systemd での配置** — OS ユーザーとディレクトリ、ユニット、起動前の検証、検査プロセスの権限の制限、ロードバランサーの後ろに置くときの設定
+  （source: docs/build/binary-deployment.ja.md、docs/operations/operator-reference.ja.md の「PROXY protocol（`proxy_protocol`）」）
 - **第4章　ルールセットと世代** — インポート、選択と切り替え、検知のみのモード、検査除外のルート、検査エンジンの選択
   （source: docs/operations/operator-reference.ja.md の「コマンド」「シグナル」「ルールセットと世代」）
 - **第5章　managed 設定と管理画面** — 管理プロセスの用意、ユーザーとロール、managed 設定のバージョンと反映、管理画面

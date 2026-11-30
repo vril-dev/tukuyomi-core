@@ -134,3 +134,116 @@ fn http2_is_an_object_with_all_its_keys_and_nothing_else() {
         assert!(checked(&text).is_err(), "{text}");
     }
 }
+
+/// The `listeners` array with one plain listener whose `proxy_protocol` is `object`.
+fn proxied(object: &str) -> String {
+    format!(r#"[{{"address":"127.0.0.1:443","proxy_protocol":{object}}}]"#)
+}
+
+/// The `proxy_protocol` object that trusts these entries, which are written as they are in the array.
+fn trusting(entries: &str) -> String {
+    format!(r#"{{"trusted_cidrs":[{entries}]}}"#)
+}
+
+/// `count` networks, each of one address.
+fn hosts(count: usize) -> String {
+    (0..count)
+        .map(|at| format!(r#""10.0.{}.{}/32""#, at / 256, at % 256))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+#[test]
+fn proxy_protocol_trusts_one_to_256_networks_and_none_of_them_is_every_address() {
+    let trusted = |listeners: Vec<ListenerConfig>| listeners[0].proxy_protocol.clone().unwrap();
+    assert_eq!(
+        trusted(checked(&proxied(&trusting(r#""10.0.0.0/8","2001:db8::/32""#))).unwrap())
+            .trusted_cidrs,
+        [
+            Cidr::parse("10.0.0.0/8").unwrap(),
+            Cidr::parse("2001:db8::/32").unwrap()
+        ]
+    );
+    for count in [1, 256] {
+        let listeners = checked(&proxied(&trusting(&hosts(count)))).unwrap();
+        assert_eq!(trusted(listeners).trusted_cidrs.len(), count);
+    }
+    let refused = [
+        (
+            trusting(""),
+            "a listener proxy_protocol trusted_cidrs is empty",
+        ),
+        (
+            trusting(&hosts(257)),
+            "a listener proxy_protocol trusted_cidrs has more than 256 entries",
+        ),
+        // Not an address and a prefix, a bit below the prefix, an IPv4-mapped network.
+        (
+            trusting(r#""nonsense""#),
+            "a listener proxy_protocol trusted_cidrs has an entry that is not a network",
+        ),
+        (
+            trusting(r#""10.0.0.1/8""#),
+            "a listener proxy_protocol trusted_cidrs has an entry that is not a network",
+        ),
+        (
+            trusting(r#""::ffff:10.0.0.0/104""#),
+            "a listener proxy_protocol trusted_cidrs has an entry that is not a network",
+        ),
+        // Every address of a family, wherever it is in the list.
+        (
+            trusting(r#""0.0.0.0/0""#),
+            "a listener proxy_protocol trusted_cidrs has a /0 network",
+        ),
+        (
+            trusting(r#""10.0.0.0/8","::/0""#),
+            "a listener proxy_protocol trusted_cidrs has a /0 network",
+        ),
+    ];
+    for (object, sentence) in refused {
+        assert_eq!(
+            checked(&proxied(&object)).unwrap_err().0,
+            sentence,
+            "{object}"
+        );
+    }
+    // The refusal guards against a slip of the pen: two networks that make up every address are not refused.
+    assert!(checked(&proxied(&trusting(r#""0.0.0.0/1","128.0.0.0/1""#))).is_ok());
+}
+
+#[test]
+fn proxy_protocol_goes_with_every_kind_of_listener_and_is_an_object_with_its_one_key() {
+    let tls = r#""tls":{"min_version":"1.2","certificates":[{"cert_file":"/c.pem","key_file":"/k.pem","hosts":["a.example"]}]}"#;
+    let object = trusting(r#""10.0.0.0/8""#);
+    let listeners = checked(&format!(
+        r#"[{{"address":"127.0.0.1:443",{tls},"proxy_protocol":{object}}},{{"address":"127.0.0.1:80","redirect":{{"https_port":443}},"proxy_protocol":{object}}},{{"address":"127.0.0.1:8080"}}]"#
+    ))
+    .unwrap();
+    // Each of the two kinds that have it keeps its kind, and a listener that leaves it out has none.
+    assert!(
+        matches!(listeners[0].kind, ListenerKind::Tls(_)) && listeners[0].proxy_protocol.is_some()
+    );
+    assert!(
+        matches!(
+            listeners[1].kind,
+            ListenerKind::Redirect { https_port: 443 }
+        ) && listeners[1].proxy_protocol.is_some()
+    );
+    assert_eq!(listeners[2].proxy_protocol, None);
+    assert!(
+        checked(&proxied(&object)).unwrap()[0]
+            .proxy_protocol
+            .is_some()
+    );
+    for object in [
+        // null is not "left out".
+        "null".to_string(),
+        "{}".to_string(),
+        r#"{"trusted_cidrs":null}"#.to_string(),
+        r#"{"trusted_cidrs":"10.0.0.0/8"}"#.to_string(),
+        r#"["10.0.0.0/8"]"#.to_string(),
+        r#"{"trusted_cidrs":["10.0.0.0/8"],"enabled":true}"#.to_string(),
+    ] {
+        assert!(checked(&proxied(&object)).is_err(), "{object}");
+    }
+}

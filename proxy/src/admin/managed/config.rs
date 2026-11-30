@@ -63,6 +63,7 @@ static TOP: Shown = Object(&[
                         ]),
                     ),
                     ("redirect", Plain),
+                    ("proxy_protocol", Object(&[("trusted_cidrs", Plain)])),
                 ])),
             ),
             ("max_conns", Plain),

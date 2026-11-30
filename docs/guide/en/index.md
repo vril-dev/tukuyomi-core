@@ -27,8 +27,8 @@ This book rearranges the English documentation in the tukuyomi core repository (
   (source: docs/detailed-design/00_overview/system-overview.md, README.md)
 - **Chapter 2. Quick Start** — from the release tarball to a first start with the first generation, and a check that a request is blocked
   (source: README.md, "First Start" in docs/build/binary-deployment.md)
-- **Chapter 3. Deployment with systemd** — OS user and directories, units, the checks before start, and restricting the inspector processes
-  (source: docs/build/binary-deployment.md)
+- **Chapter 3. Deployment with systemd** — OS user and directories, units, the checks before start, restricting the inspector processes, and placing the proxy behind a load balancer
+  (source: docs/build/binary-deployment.md, "PROXY Protocol (`proxy_protocol`)" in docs/operations/operator-reference.md)
 - **Chapter 4. Rule Sets and Generations** — importing, choosing, and switching generations, detect-only mode, bypass routes, and choosing the inspection engine
   (source: "Commands", "Signals", and "Rule Sets and Generations" in docs/operations/operator-reference.md)
 - **Chapter 5. Managed Configuration and the Admin Screens** — preparing the admin process, users and roles, managed configuration versions and applying them, and the admin screens

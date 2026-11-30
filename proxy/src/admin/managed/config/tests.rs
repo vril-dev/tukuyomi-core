@@ -72,6 +72,10 @@ fn the_values_of_the_main_file_are_shown_without_its_paths() {
     );
     assert_eq!(unmanaged["kernel"]["default_engine"], json!("coraza"));
     assert_eq!(
+        unmanaged["proxy"]["listeners"][0]["proxy_protocol"],
+        json!({"trusted_cidrs": ["10.0.0.0/8"]})
+    );
+    assert_eq!(
         (
             &unmanaged["admin"]["control"],
             &unmanaged["admin"]["crs_dir"]
@@ -103,6 +107,7 @@ fn fixture_without_managed(fixture: &crate::managed::store::tests::Fixture) {
             "sticky": {"ttl_ms": 60000, "same_site": "none"},
         }});
         m["kernel"]["default_engine"] = json!("coraza");
+        m["proxy"]["listeners"][0]["proxy_protocol"] = json!({"trusted_cidrs": ["10.0.0.0/8"]});
         m["forward"]["routes"] = json!([]);
         m["forward"]["default_upstream"] = json!("app");
         m["admin"] = json!({

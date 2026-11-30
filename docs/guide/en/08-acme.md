@@ -24,7 +24,7 @@ With the managed configuration, site certificates are kept in the managed store 
 
 ### Port 80
 
-The CA sends challenge requests over plaintext HTTP to port 80 of the certificate's host, so you need a normal listener or a redirect listener on port 80. The proxy does not check port numbers. TLS listeners do not respond to challenges.
+The CA sends challenge requests over plaintext HTTP to port 80 of the certificate's host, so you need a normal listener or a redirect listener on port 80. The proxy does not check port numbers. TLS listeners do not respond to challenges. If the listener has `proxy_protocol`, the CA's connection must also come through the load balancer with the header, because a connection without the header, or from a peer that is not in `trusted_cidrs`, is closed (see section 3.9).
 
 Normal and redirect listeners answer requests of the following form ahead of the admin route, the policies (the global settings and the host policies), routes, a route's `access`, inspection, forwarding, and redirects.
 

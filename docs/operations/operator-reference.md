@@ -218,7 +218,7 @@ Earlier versions stop when they receive SIGHUP. When upgrading from such a versi
 - The proxy also refuses, changing nothing, when an upstream engine in the new configuration is not running or not ready (`reload: configuration refused: the engine of an upstream is not ready (upstream <name>)`, where `<name>` is the name of that upstream). A reload does not start inspector processes, so start that engine first with SIGUSR1 (see "SIGUSR1 (Generation Switch)" and "Chosen Generation per Engine" below). For a `reload` request on the control socket, this refusal has `reason` `fixed`.
 - Both a switch and a refusal are counted in `tukuyomi_config_reloads_total` (`replaced`, `refused`). A reload started with `reload` on the control socket is counted in the same way.
 - What can change:
-  - The `proxy` setting keys (except those that cannot change, below), and the listeners (adding, removing, reordering, TLS and certificates, `http2`, `redirect`)
+  - The `proxy` setting keys (except those that cannot change, below), and the listeners (adding, removing, reordering, TLS and certificates, `http2`, `redirect`, `proxy_protocol`)
   - `forward` (the upstreams and the routes). The names of the upstream servers are resolved again at every reload. An upstream's `engine` can change if the new engine is running. With `managed`, this means the version's sites, upstreams, routes, and default upstream
   - An upstream's `ca_file`, the listeners' certificates and keys, and the ACME challenges
   - The global `access` and `rate_limit`, `host_policies`, and `geo` (the country database is loaded)
@@ -483,7 +483,7 @@ Every range is 1 ms to 3600 s, except that `keepalive_timeout_ms` can also be 0 
 |---|---|
 | `drive_slice_ms` | The time the inspection driver spends in one turn running the inspection kernels of engines that have work. The inspection kernel of an engine that has no work runs at the shortest step (1 ms). New requests are accepted between turns, so when other requests are in progress, a new request waits at most roughly this time multiplied by the number of engines that have work. The recommended value is 1 |
 | `ready_wait_ms` | The time to wait for an inspection kernel to be ready (start, a generation switch, the `rules import` trial) |
-| `head_read_ms` | The time to finish reading the request header section. The first header section on a connection is counted from `accept` (including the TLS handshake), and later ones from their first byte. An HTTP/2 header block is counted from the first byte of the `HEADERS` frame |
+| `head_read_ms` | The time to finish reading the request header section. The first header section on a connection is counted from `accept` (including the TLS handshake, and the PROXY protocol header of a listener that has `proxy_protocol`), and later ones from their first byte. An HTTP/2 header block is counted from the first byte of the `HEADERS` frame |
 | `body_read_ms` | The time to finish reading the first part of the body (up to `inspect_body`, or the whole body), counted from the end of the header section. For the rest of a longer body, the connection is cut when the time between reads exceeds this time |
 | `inspect_wait_ms` | The time a request waits for the inspection result |
 | `upstream_connect_ms` | The time to connect to an upstream (including the TLS handshake) |
@@ -501,13 +501,14 @@ Every range is 1 ms to 3600 s, except that `keepalive_timeout_ms` can also be 0 
 
 ### `proxy.listeners`
 
-A listener is `{"address", "tls"?, "redirect"?}`.
+A listener is `{"address", "tls"?, "redirect"?, "proxy_protocol"?}`.
 
 - `address`: An IP literal and a port (`[..]:port` for IPv6). Port 0 is rejected.
-- Neither present: a normal listener. It accepts HTTP and forwards to the upstreams.
+- Neither `tls` nor `redirect` present: a normal listener. It accepts HTTP and forwards to the upstreams.
 - `tls` present: it terminates TLS and then does the same.
 - `redirect` present: it responds to every request with a redirect to https (308) or 404, and forwards nothing. A client refused by the global `access` or `rate_limit`, or by a host policy, gets 403 or 429 (see "Access Control and Rate Limits" below).
 - `tls` and `redirect` cannot be written together.
+- `proxy_protocol` present: the listener takes the connections of load balancers that start each connection with a PROXY protocol header (see "PROXY Protocol (`proxy_protocol`)" below). It can be written with a normal listener, with `tls`, and with `redirect`.
 - Rules between listeners:
   - At least one normal listener or `tls` listener is needed.
   - If there is a `redirect` listener, a `tls` listener is also needed.
@@ -560,6 +561,51 @@ All five setting keys of `http2` must be written.
 - The body is not read.
 - A client refused by the global `access` or `rate_limit`, or by a host policy, gets neither the redirect nor 404, but 403 or 429 (see "Access Control and Rate Limits" below). This decision is made after the ACME challenge and before the redirect. Requests for the admin route's host (`admin.route`) are redirected without these checks.
 - The proxy answers ACME challenge requests before redirecting (see "ACME" below).
+
+#### PROXY Protocol (`proxy_protocol`)
+
+`proxy_protocol` is `{"trusted_cidrs"}`. It is for a listener that a TCP load balancer (such as an AWS Network Load Balancer) sends connections to. The load balancer writes a PROXY protocol header at the start of each connection it makes, and the proxy takes the source address in the header as the client address (see "Client Address" below).
+
+```json
+{"address": "10.0.1.10:443", "tls": {..}, "proxy_protocol": {"trusted_cidrs": ["10.0.0.0/20"]}}
+```
+
+Read this first.
+
+- Every host in `trusted_cidrs` can make the proxy take any address as the client. The proxy does not check the source address in a header (an unspecified address and a multicast address are accepted too). The client address is used for `access`, `rate_limit`, the logs, and the `X-Forwarded-For` that the upstream gets. Write only the networks of the load balancers, and no wider.
+- If the load balancer keeps the client's address as the source of its connections to the proxy, `trusted_cidrs` cannot tell the load balancer from the clients. With an AWS Network Load Balancer, client IP preservation is on by default for a target of the instance type. Turn it off, so that the peer of the proxy is the load balancer.
+- A network of `/0` (`0.0.0.0/0` and `::/0`) is rejected. This is only a guard against a typing mistake. Two networks that together cover every address (such as `0.0.0.0/1` and `128.0.0.0/1`) are not rejected, and are as wide as `/0`.
+
+| Setting key | Range | Meaning |
+|---|---|---|
+| `trusted_cidrs` | 1 to 256 networks | The networks that the connections of the load balancers come from. Each is written as for `trusted_proxies` (an `address/prefix` whose host part is 0). It must be written, and an empty list is rejected |
+
+The listener works as follows.
+
+- The header is required. The proxy does not guess whether a header is there: a connection from a trusted peer that does not start with a header is closed. A plain HTTP request or a TLS handshake on such a listener is closed too.
+- A connection from a peer that is not in `trusted_cidrs` is closed without reading anything. Nothing is answered, whatever the peer sends.
+- Version 1 (a text line `PROXY TCP4 ...` or `PROXY TCP6 ...`) and version 2 (binary) are accepted.
+  - For TCP over IPv4 and over IPv6, the source address and the source port in the header are the client's. An IPv4-mapped IPv6 address is taken as the IPv4 address. The destination in the header is not used.
+  - Version 2 with the command LOCAL (a connection that the load balancer made itself, such as a health check), version 2 with the command PROXY and the family UNSPEC (no address), and version 1 `PROXY UNKNOWN` carry no address. The peer of the connection is the client.
+  - A header with the command PROXY whose family is UDP or a Unix socket is closed. So is a header of a version other than 1 and 2, and one with a command other than LOCAL and PROXY. A header with the command LOCAL is accepted whatever its family says.
+  - The TLV vectors after the addresses in version 2 are read and not used. Their checksum (the type `0x03`) is not checked.
+  - A header of version 2 is at most 4096 bytes, and a header of version 1 is at most 107 bytes with its CRLF. A header that is longer, or whose format is not exact, is closed (version 1 has one blank between the words, no leading zero or sign in a number, and no zone in an address).
+- The proxy reads the header and nothing after it. What follows is the HTTP or the TLS handshake of the client. Only one header is read: a second header after it is a part of that input, and fails as a request (400) or as a handshake.
+- The header is read within the time of the first header section, counted from `accept` (see `head_read_ms`). The time that the header takes is taken from the time that the TLS handshake and the first header section have.
+- A connection that is closed for the header has one `connection` log, whose `client` is the address that the connection came from (the content of the header is not written in the log), and is counted in `tukuyomi_proxy_protocol_refusals_total` (see "Metrics (`/metrics`)" below). The `reason` of the log is one of the following.
+
+| Log `reason` | `reason` label of the metric | Case |
+|---|---|---|
+| `proxy protocol from an untrusted address` | `untrusted` | The peer is not in `trusted_cidrs` |
+| `proxy protocol header is malformed` | `invalid` | What the peer sent first is not a header that is accepted |
+| `proxy protocol header not finished in time` | `timeout` | The header was not whole when the time ran out |
+| `connection closed before the proxy protocol header` | `closed` | The peer closed the connection, or the connection failed, before the header was whole |
+
+- The address of the load balancer is not written in the logs of the requests.
+- Only the listeners of `proxy.listeners` can have `proxy_protocol`. The monitoring listener (`status`) and the listener of the admin process do not read a header.
+- Whether the header of a health check of an AWS Network Load Balancer is LOCAL or PROXY with the family UNSPEC is not confirmed, because AWS does not document it and it has not been tried against a real load balancer. The proxy accepts both.
+- At a configuration reload (SIGHUP), a change of `proxy_protocol` is used by the connections that are accepted after the switch (see "SIGHUP (Configuration Reload)" above). Because the header is required, a connection of the load balancer is closed in the time between the change of the proxy and the change of the load balancer. To avoid the gap, add a listener with `proxy_protocol` at a new port, point the load balancer at the new port, and then remove the old listener.
+- On a normal listener or a redirect listener that has `proxy_protocol`, the connection of the certificate authority for the ACME challenge must also reach the proxy through the load balancer. A connection that comes without the header, or from a peer that is not trusted, is closed (see "ACME" below).
 
 ### `forward`
 
@@ -864,6 +910,7 @@ Notes on using `access`:
   - If there is an item that is not an IP literal, it stops reading there and takes the peer as the client.
 - For a request from a peer that is not trusted, the peer is the client. Claims such as its `X-Forwarded-For` are discarded.
 - Even for a trusted peer, if the request has no `X-Forwarded-For` line, the peer is the client.
+- On a listener with `proxy_protocol`, the peer is the source address in the PROXY protocol header, or the address that the connection came from if the header has no address. The rules above apply to that peer: `trusted_proxies` is checked against it, and the last item of the `X-Forwarded-For` that the upstream gets is it. For a client behind a CDN and a load balancer that sends the header, write the networks of the CDN in `trusted_proxies`, so that the `X-Forwarded-For` of the CDN is read.
 - This client address is used for inspection, the global `access`, `rate_limit`, the country lookup, route `access`, the key of an upstream whose `balance` is `hash` and `hash_policy` is `client_ip`, and logs.
 
 The following headers are added to the request sent to the upstream.
@@ -2018,7 +2065,7 @@ One line is written for each request whose response was written to the client. T
 | `listener` | The number of the listener that received the request (its position in `listeners` in the configuration, from 0) |
 | `proto` | `h1` or `h2` |
 | `tls` | Whether the listener is a TLS listener |
-| `client` | The address decided in "Client Address" above. For a response given before the header section was read, the address of the connection's peer |
+| `client` | The address decided in "Client Address" above. For a response given before the header section was read, the address of the connection's peer (on a listener with `proxy_protocol`, the source address in the PROXY protocol header, or the address that the connection came from if the header has no address) |
 | `method`, `host`, `path` | The method of the request, `Host` (`:authority` in HTTP/2), and the request target before the `?` (as received). Not present for a request that did not pass the header section checks |
 | `cut` | The names of the fields that were cut at their limit (example: `["path"]`) |
 | `class` | See the table below |
@@ -2063,7 +2110,7 @@ The query, the body, headers other than `Host` (`User-Agent`, `Cookie`, and so o
 
 | `type` | Fields | Case |
 |---|---|---|
-| `connection` | `conn`, `listener`, `client`, `class`, `status`, `reason`, `ms`, `streams` | A connection that ended without a response being written (closed before a request, the header section of the second or a later request was refused, the TLS handshake failed, and so on), and the end of an HTTP/2 connection (`streams` is the number of streams received) |
+| `connection` | `conn`, `listener`, `client`, `class`, `status`, `reason`, `ms`, `streams` | A connection that ended without a response being written (closed before a request, the header section of the second or a later request was refused, the TLS handshake failed, the PROXY protocol header was refused, and so on), and the end of an HTTP/2 connection (`streams` is the number of streams received) |
 | `tunnel` | `id` (the ID of the request that opened the tunnel), `conn`, `client`, `upstream`, `server`, `end`, `ms`, `to_upstream`, `from_upstream` | A WebSocket tunnel ended (this is also written if it ended before it started to work). `end` is one of `closed` (both directions ended), `idle`, `total`, `error`, and `stop` (cut off when the proxy stopped). The byte counts are the amounts read in each direction after the handshake |
 | `line` | `line` | A message from the table below. Up to 512 bytes, and a longer message is cut. Control characters become spaces |
 | `audit` | (see the [admin reference](admin-reference.md)) | The audit log of the admin process. Only the admin process writes it. It does not go into the proxy's log file |
@@ -2324,6 +2371,7 @@ The metric values are kept in the proxy's memory and start again from 0 after a 
 | `tukuyomi_waf_rule_hits_total` | `counter` | `decision` (`block`, `detect`) | Requests that a rule blocked, and requests that matched a rule in detect-only mode |
 | `tukuyomi_uninspectable_total` | `counter` | `reason` | Requests that could not be inspected (`invalid`, `queue_full`, `unavailable`, `wait_deadline`, `verdict_deadline`, `inspector_lost`, `protocol`, `inspector_error`, `not_created`, `cancelled`) |
 | `tukuyomi_policy_refusals_total` | `counter` | `policy` (`access`, `rate_limit`) | Requests refused by the access control and the rate limit (the 403 of the access control and the 429 of the rate limit, for the global settings and the host policies). A 403 from the `access` of a route or from `admin.route.access` is not counted |
+| `tukuyomi_proxy_protocol_refusals_total` | `counter` | `reason` (`untrusted`, `invalid`, `timeout`, `closed`) | Connections of a listener with `proxy_protocol` that were closed before they had a request: the peer is not in `trusted_cidrs`, the header is not accepted, it was not whole in time, and the connection closed before it was whole (see "PROXY Protocol (`proxy_protocol`)" above). It is not divided by listener |
 | `tukuyomi_rate_limit_keys` | `gauge` | | The number of clients that the rate limit is counting now. The total over the global table and all the tables of host policies (the part of `keys` that is in use). 0 if there is no rate limit |
 | `tukuyomi_rate_limit_evicted_total` | `counter` | | The number of clients that were removed from a table to make room although their count was still left. The total over all tables, and it does not decrease even when a configuration reload replaces the tables. 0 if there is no rate limit |
 | `tukuyomi_connections_accepted_total` | `counter` | | Accepted connections |
@@ -2374,6 +2422,7 @@ If the environment has `NOTIFY_SOCKET`, the proxy sends `READY=1` to that socket
 
 - The CA fetches the challenge over plaintext HTTP from port 80 of the certificate's host, so you need a normal listener or a redirect listener on port 80.
   - The proxy does not check port numbers.
+  - If that listener has `proxy_protocol`, the CA's connection must come through the load balancer (see "PROXY Protocol (`proxy_protocol`)" above).
 - A normal listener and a redirect listener respond to the following requests before the admin route, the policies (the global settings and the host policies), routes, the `access` of a route, inspection, forwarding, and redirects. A TLS listener does not respond to them.
   - The method is `GET` or `HEAD`.
   - The request target is `/.well-known/acme-challenge/<token>` with nothing after it (no query and no escapes). The token is 1 to 128 characters of letters and digits, `-`, and `_`.

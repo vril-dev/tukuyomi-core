@@ -184,10 +184,12 @@ fn the_hosts_are_those_of_the_certificates_with_acme_and_there_is_nothing_withou
                 ],
                 http2: None,
             }),
+            proxy_protocol: None,
         },
         ListenerConfig {
             address: "127.0.0.1:2".parse().unwrap(),
             kind: ListenerKind::Plain,
+            proxy_protocol: None,
         },
     ];
     let acme = AcmeConfig {
@@ -235,6 +237,7 @@ fn the_hosts_are_those_of_the_certificates_with_acme_and_there_is_nothing_withou
     let plain = [ListenerConfig {
         address: "127.0.0.1:2".parse().unwrap(),
         kind: ListenerKind::Plain,
+        proxy_protocol: None,
     }];
     let with_acme = route(Some(CertificateAcme {
         renew_before_days: 30,

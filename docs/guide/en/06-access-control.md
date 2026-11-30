@@ -55,6 +55,8 @@ How the client address is decided depends on the peer that sent the request.
 - For a request from a peer in `trusted_proxies`, it is decided from `X-Forwarded-For`.
 - For a request from a peer that is not trusted, that peer is the client. What that peer claims in `X-Forwarded-For` and similar headers is discarded.
 
+On a listener with `proxy_protocol`, the peer is the source address in the PROXY protocol header, or the address that the connection came from when the header has no address. `trusted_proxies` is checked against that peer (see section 3.9).
+
 For the full rules, see "Client Address" in Appendix A (Operator Reference).
 
 The case that needs care is an intermediary placed in front of the proxy.

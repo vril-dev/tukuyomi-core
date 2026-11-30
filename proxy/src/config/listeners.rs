@@ -1,13 +1,21 @@
 //! The `listeners` of the `proxy` object: where the proxy takes connections, and what each listener does with them.
 //!
-//! There are 1 to 8 listeners, in no order that matters. A listener is `{"address", "tls"?, "redirect"?}`: the
-//! address is an IP literal and a port (`[..]:port` for IPv6, port 0 is refused). With neither key the listener is
-//! plain: it speaks HTTP and the requests go to the upstream groups. With `tls` it ends TLS first and then does the
-//! same. With `redirect` it answers every request it serves with a redirect to https, or 404, or 403 or 429 for a
-//! client that the policy turns away (see `policy`), and forwards nothing.
-//! The two keys exclude each other. At least one listener is plain or has `tls`, and a `redirect` needs a listener
-//! with `tls` to point at. Two listeners may not have the same address, nor may one be an unspecified address
+//! There are 1 to 8 listeners, in no order that matters. A listener is
+//! `{"address", "tls"?, "redirect"?, "proxy_protocol"?}`: the address is an IP literal and a port (`[..]:port` for
+//! IPv6, port 0 is refused). With neither `tls` nor `redirect` the listener is plain: it speaks HTTP and the
+//! requests go to the upstream groups. With `tls` it ends TLS first and then does the same. With `redirect` it
+//! answers every request it serves with a redirect to https, or 404, or 403 or 429 for a client that the policy
+//! turns away (see `policy`), and forwards nothing.
+//! `tls` and `redirect` exclude each other. At least one listener is plain or has `tls`, and a `redirect` needs a
+//! listener with `tls` to point at. Two listeners may not have the same address, nor may one be an unspecified address
 //! (`0.0.0.0`, `::`) at the port of another: the second bind would fail.
+//!
+//! `proxy_protocol` is `{"trusted_cidrs"}` and goes with any of the three kinds. The listener then serves only the
+//! connections that come from `trusted_cidrs`, which are the networks of the load balancers in front of it, and each
+//! of them has to start with a PROXY protocol header: the client is the address that the header names (see
+//! `inbound::transport::proxy_protocol`). `trusted_cidrs` is 1 to 256 networks in the form `Cidr::parse` takes, and
+//! none is `/0` (`0.0.0.0/0`, `::/0`). That refusal guards against a slip of the pen and is not a limit: two networks
+//! that are half of the addresses each are as wide, and they are not refused.
 //!
 //! `tls` is `{"min_version", "certificates"}`: `min_version` is `"1.2"` or `"1.3"`, and there are 1 to 16
 //! certificates `{"cert_file", "key_file", "hosts"}`. Each file is an absolute clean path of at most 3840 bytes. A
@@ -38,7 +46,8 @@ use std::path::PathBuf;
 use serde::Deserialize;
 
 use super::forward::host_ok;
-use super::{ConfigError, MAX_STORE_DIR, Object, address, clean_abs, ensure};
+use super::{ConfigError, MAX_STORE_DIR, Object, address, clean_abs, ensure, networks};
+use crate::forward::client_ip::Cidr;
 
 /// The most days before the end of a certificate with `acme` at which it is renewed.
 const MAX_RENEW_DAYS: u64 = 60;
@@ -68,6 +77,8 @@ const HTTP2_HOLD_HIGH: u64 = 16 << 20;
 pub struct ListenerConfig {
     pub address: SocketAddr,
     pub kind: ListenerKind,
+    /// The listener serves only the connections that a load balancer sends, each with a PROXY protocol header.
+    pub proxy_protocol: Option<ProxyProtocolConfig>,
 }
 
 /// What a listener does with the connections it takes.
@@ -80,6 +91,14 @@ pub enum ListenerKind {
     /// Every request is answered with a redirect to https at this port, or with 404; a client that the policy turns
     /// away gets 403 or 429 instead.
     Redirect { https_port: u16 },
+}
+
+/// The `proxy_protocol` object of a listener.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProxyProtocolConfig {
+    /// The networks that the connections of the load balancers come from. A connection from anywhere else is closed
+    /// without a byte read.
+    pub trusted_cidrs: Vec<Cidr>,
 }
 
 /// The `tls` object of a listener.
@@ -137,6 +156,8 @@ pub(super) struct RawListener {
     tls: Option<Object<RawTls>>,
     #[serde(default, deserialize_with = "super::present")]
     redirect: Option<Object<RawRedirect>>,
+    #[serde(default, deserialize_with = "super::present")]
+    proxy_protocol: Option<Object<RawProxyProtocol>>,
 }
 
 /// The `tls` of a listener as the file writes it. A file without `managed` gives every TLS listener its
@@ -184,6 +205,12 @@ pub(crate) struct RawCertificateAcme {
 #[serde(deny_unknown_fields)]
 struct RawRedirect {
     https_port: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawProxyProtocol {
+    trusted_cidrs: Vec<String>,
 }
 
 /// The addresses of the listeners, in order.
@@ -368,6 +395,24 @@ fn tls(raw: RawTls, managed: bool) -> Result<TlsConfig, ConfigError> {
     })
 }
 
+/// The `proxy_protocol` object: the networks of the load balancers, none of them every address.
+fn proxy_protocol(raw: RawProxyProtocol) -> Result<ProxyProtocolConfig, ConfigError> {
+    ensure(
+        !raw.trusted_cidrs.is_empty(),
+        "a listener proxy_protocol trusted_cidrs is empty",
+    )?;
+    let trusted_cidrs = networks(
+        &raw.trusted_cidrs,
+        "a listener proxy_protocol trusted_cidrs has more than 256 entries",
+        "a listener proxy_protocol trusted_cidrs has an entry that is not a network",
+    )?;
+    ensure(
+        trusted_cidrs.iter().all(|net| !net.is_everything()),
+        "a listener proxy_protocol trusted_cidrs has a /0 network",
+    )?;
+    Ok(ProxyProtocolConfig { trusted_cidrs })
+}
+
 fn listener(raw: RawListener, managed: bool) -> Result<ListenerConfig, ConfigError> {
     let address = address(
         &raw.address,
@@ -388,7 +433,14 @@ fn listener(raw: RawListener, managed: bool) -> Result<ListenerConfig, ConfigErr
         }
         (None, None) => ListenerKind::Plain,
     };
-    Ok(ListenerConfig { address, kind })
+    Ok(ListenerConfig {
+        address,
+        kind,
+        proxy_protocol: raw
+            .proxy_protocol
+            .map(|Object(raw)| proxy_protocol(raw))
+            .transpose()?,
+    })
 }
 
 /// Checks the `listeners` array of a file without `managed`.
