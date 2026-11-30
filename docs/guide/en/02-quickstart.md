@@ -14,7 +14,7 @@ This chapter builds the following small setup:
 
 Before you start, prepare the following:
 
-- **A Linux x86_64 host with Landlock enabled**: this is the only environment that tukuyomi core has been tested on. You need Linux 5.13 or later with `landlock` in the LSM list, which you can check in `/sys/kernel/security/lsm`. glibc 2.39 or later is also required.
+- **A Linux x86_64 host with Landlock and seccomp filters enabled**: this is the only environment that tukuyomi core has been tested on. You need Linux 5.13 or later with `landlock` in the LSM list, which you can check in `/sys/kernel/security/lsm`. The Linux kernel must also support seccomp filters, and the environment (a container profile, for example) must not refuse the `seccomp` system call. glibc 2.39 or later is also required.
 - **bash, curl, sha256sum, and tar**: used to fetch the CRS.
 - **Root privileges (`sudo`)**: used to create the OS user and the directories and to place the executables. tukuyomi core itself does not run as root.
 - **An application that answers HTTP on `127.0.0.1:8080`**: the destination of the proxy (the upstream). It can be your own web application or an HTTP server for testing. This book does not cover how to set one up.
@@ -247,7 +247,7 @@ Before starting, check the configuration again.
 sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy config check /etc/tukuyomi-core/config.json
 ```
 
-If it passes, `accepted` is written to standard output and the command exits 0. `config check` does not start an inspector process, so problems with the work directory, the inspector executable, or Landlock do not show up here; they show up only at the next start.
+If it passes, `accepted` is written to standard output and the command exits 0. `config check` does not start an inspector process, so problems with the work directory, the inspector executable, Landlock, or seccomp do not show up here; they show up only at the next start.
 
 Then start the proxy. Here you run it directly in a terminal, without systemd.
 
@@ -319,8 +319,8 @@ The proxy stops accepting new connections and requests, finishes the requests in
 | `config check` exits 2 | The configuration file has an error. A range error, or an error in the relation between setting keys, names the setting key (for example, `max_conns is out of range`). A format error (not JSON, an unknown setting key, a wrong type) does not say which setting key |
 | `config check` or the proxy start exits 1 with `rules store refused: no generation is chosen` | No generation is chosen for the default engine. Run `rules activate` as in section 2.7 |
 | `rules import` cannot read the CRS directory | If you run `fetch-crs.sh` as root, only root can read the files it creates. Delete that directory and fetch the CRS again as `tukuyomi` |
-| The `rules import` trial fails | On a Linux without Landlock, the inspector process does not start, so the trial fails. With a generation in block mode, the trial also fails when a trial request is blocked (`--accept-block`) |
-| The proxy stops with `stop: the kernel failed, engine <engine>: Exit(14)` | On a Linux without Landlock, the inspector process does not start. Check that the Linux is 5.13 or later and that `landlock` is in the LSM list |
+| The `rules import` trial fails | On a Linux without Landlock or seccomp filters, the inspector process does not start, so the trial fails. With a generation in block mode, the trial also fails when a trial request is blocked (`--accept-block`) |
+| The proxy stops with `stop: the kernel failed, engine <engine>: Exit(14)` | On a Linux without Landlock or seccomp filters, the inspector process does not start. Check that the Linux is 5.13 or later, that `landlock` is in the LSM list, and that the environment does not refuse the `seccomp` system call. `rules import` shows the reason in its `the inspector said:` line |
 | Both the start and `rules import` fail with a directory error | Make the directories in the table of section 2.4 owned by `tukuyomi`, with permissions 0700. Symbolic links cannot be used. Neither the proxy nor the commands create these directories |
 | The start stops because a listener cannot be bound | Another process is using the same address and port. If even one listener cannot be bound, the proxy uses none of them and stops |
 | An ordinary request gets 502 | The proxy cannot connect to the upstream `127.0.0.1:8080`. Start the upstream. The log of such a request has `class` `failed` |

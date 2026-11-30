@@ -55,7 +55,7 @@ A generation is created only if the trial passes, and `<fingerprint> created` is
 
 - For a generation in block mode, the trial fails if even one trial request is blocked (unless `--accept-block` is given). If, for example, you made the settings in `crs-setup.conf` stricter, read the log and adjust them, or add `--accept-block`. For a detect-only generation, a match with a rule does not fail the trial.
 - The trial shows only that the rule set starts and lets ordinary requests through. It does not show that the rules are correct.
-- An import starts an inspector process, so it also runs the checks before start (see Chapter 3). The inspector process started for the trial is also restricted (Landlock) in the same way as the other inspector processes.
+- An import starts an inspector process, so it also runs the checks before start (see Chapter 3). The inspector process started for the trial is also restricted (Landlock and seccomp) in the same way as the other inspector processes.
 
 ### Constraints on Operator Rules
 

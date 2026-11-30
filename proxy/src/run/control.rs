@@ -127,9 +127,11 @@
 //! servers that the user likes, by a weight or a drain, whatever the configuration file says. With `managed`, the user
 //! already has a power near that: it can write `current` in the managed store and send SIGHUP, which puts in force a
 //! version whose groups have servers that cannot be used. Without `managed` it is new for a user who cannot write the
-//! configuration file. The inspector process runs as the same user, and its Landlock rules do not stop it from
-//! connecting to a Unix socket, so a process of it that knows the path can send these orders; it cannot read the
-//! configuration or list a directory to find the path, but a path that an example gives can be tried.
+//! configuration file. The inspector process runs as the same user, but it cannot send these orders: it restricts
+//! itself before it reads a request, and the seccomp filter of that restriction makes `socket`, `socketpair` and
+//! `io_uring_setup` fail, so it can make no socket to connect to this one, and the only socket that it holds is its
+//! connection to the proxy. Any other process of this user, which does not restrict itself in this way (the admin
+//! process, the records shipper, a command), can send these orders if it knows the path.
 //! A line that is not a request gets `{"result":"error","reason":..}` with `line too long`, `malformed request`,
 //! `unknown op`, `bad expect`, `bad engine`, `bad managed`, `bad page`, `bad group`, `bad index`, `bad address`, `bad
 //! weight` or `unknown group`, and a status or a question about the groups that the main loop does not answer within 2

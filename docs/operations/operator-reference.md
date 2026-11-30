@@ -66,7 +66,7 @@ tukuyomi-proxy config check <config>
 - What it does not check:
   - SIGCHLD and file descriptors (the parts of step 1 above other than the root check)
   - The work directory (`kernel.tmp_root`). It is checked when an inspector process starts
-  - That the inspector process executable can start, and that Landlock is available
+  - That the inspector process executable can start, and that Landlock and seccomp are available
   - That the generation's engine (Coraza or ModSecurity) can build the rules. This is checked at start. `rules import` runs the trial on the rules before it makes them a generation
   - That the log files can be opened (step 6 above)
   - That the ports of the listeners and of the monitoring listener, and the control socket, can be bound
@@ -931,6 +931,7 @@ A Unix domain socket through which the admin process queries the proxy's status 
   - At a stop, it is closed together with the listeners, and the file is deleted. The file is deleted only if it is still the one the proxy created.
 - Any process that runs as the same OS user as the proxy can use it. There is no authentication beyond the socket, and the only restrictions on use are the directory's permissions and the socket's mode 0600. Run the admin process as the same OS user as the proxy.
 - The `drain`, `weight`, and `clear` requests give such a process a power that the other requests do not: it can make the proxy choose none of the servers of an upstream, so that every request to that upstream gets 502, and it can steer the requests of an upstream to the servers it prefers, whatever the configuration file says. With `managed`, the same OS user can already do something close, because it can write `current` in the managed store and send SIGHUP, which puts into effect a version whose upstreams have servers that cannot be used. Without `managed`, a user who cannot write the configuration file did not have this power.
+- The inspector processes also run as the same OS user, but they cannot use it. They restrict themselves at start, and after that they can make no new socket; the only socket they hold is the connection to the proxy (see "Restricting the Inspector Processes" in the [build and deployment guide](../build/binary-deployment.md)).
 - Each connection sends one line of JSON (up to 4 KiB) within 2 seconds, receives a one-line response, and is closed. The proxy responds on up to 4 connections at the same time, and a connection beyond that is accepted and closed at once. A connection that sends no line, and a connection that was cut off, get no response.
 
 The requests and responses are as follows.

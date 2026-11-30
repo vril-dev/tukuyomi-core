@@ -18,10 +18,10 @@ import (
 )
 
 // TestMain doubles as the inspector (and a spawner, and the child of the
-// sandbox test) for the process tests: the test binary re-executes itself with
+// sandbox tests) for the process tests: the test binary re-executes itself with
 // TKV0_TEST_MODE set.
 func TestMain(m *testing.M) {
-	switch os.Getenv("TKV0_TEST_MODE") {
+	switch mode := os.Getenv("TKV0_TEST_MODE"); mode {
 	case "inspector":
 		var args []string
 		if p := os.Getenv("TKV0_TEST_RULES"); p != "" {
@@ -46,8 +46,8 @@ func TestMain(m *testing.M) {
 			os.Exit(99)
 		}
 		os.Exit(0)
-	case "sandbox":
-		os.Exit(sandboxProbe())
+	case "sandbox", "landlock", "seccomp", "x32":
+		os.Exit(sandboxProbe(mode))
 	}
 	os.Exit(m.Run())
 }

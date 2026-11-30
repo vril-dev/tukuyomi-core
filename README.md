@@ -23,11 +23,11 @@ For what is and is not implemented, see "Current Status" in the [system overview
 
 ## Installation
 
-It has been tested only on Linux x86_64 with Landlock enabled.
+It has been tested only on Linux x86_64 with Landlock and seccomp filters enabled.
 
 Requirements:
 
-- Linux 5.13 or later, with Landlock enabled
+- Linux 5.13 or later, with Landlock and seccomp filters enabled
 - glibc 2.39 or later (for the release binaries; the ModSecurity inspector also needs libstdc++)
 
 Download the tarball and its checksum file from the [GitHub releases](https://github.com/vril-dev/tukuyomi-core/releases), verify the checksum, and extract the tarball.

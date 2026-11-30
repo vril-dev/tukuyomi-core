@@ -15,7 +15,8 @@ import (
 	"time"
 )
 
-// Exit codes (14: invalid start-up input, or the sandbox cannot be set up).
+// Exit codes (14: invalid start-up input, or the sandbox (Landlock or seccomp)
+// cannot be set up).
 const (
 	exitOK          = 0
 	exitPeer        = 10

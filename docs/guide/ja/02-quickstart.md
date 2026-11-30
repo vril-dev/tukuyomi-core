@@ -15,8 +15,9 @@ systemd を使った本番向けの配置は第3章で扱い、この章では�
 
 始める前に、次のものを用意してください。
 
-- **Linux x86_64 のホスト**: 動作を確認しているのは、Landlock が有効な Linux x86_64 だけです。
+- **Linux x86_64 のホスト**: 動作を確認しているのは、Landlock と seccomp のフィルターが有効な Linux x86_64 だけです。
   Linux 5.13 以上で、LSM の一覧に `landlock` が入っている必要があります。一覧は `/sys/kernel/security/lsm` で確認できます。
+  Linux カーネルが seccomp のフィルターを使えて、環境（たとえばコンテナのプロファイル）が `seccomp` システムコールを拒否していないことも必要です。
   glibc は 2.39 以上が必要です。
 - **bash、curl、sha256sum、tar**: CRS のダウンロードに使います。
 - **root の権限（`sudo`）**: OS ユーザーとディレクトリの作成、実行ファイルの配置に使います。tukuyomi core 自身は root では動きません。
@@ -299,7 +300,7 @@ sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy config check /etc/tukuyom
 ```
 
 問題がなければ、標準出力に `accepted` が出て exit 0 になります。
-`config check` は検査プロセスを起動しないので、作業ディレクトリ、検査プロセスの実行ファイル、Landlock の問題はここでは分かりません。これらは次の起動で初めて分かります。
+`config check` は検査プロセスを起動しないので、作業ディレクトリ、検査プロセスの実行ファイル、Landlock、seccomp の問題はここでは分かりません。これらは次の起動で初めて分かります。
 
 続けて、プロキシを起動します。この章では systemd を使わず、端末で直接動かします。
 
@@ -386,8 +387,8 @@ sudo kill -TERM $(pgrep -u tukuyomi -x tukuyomi-proxy)
 | `config check` が exit 2 になる | 設定ファイルに誤りがあります。値の範囲や設定キーどうしの関係の誤りは、該当する設定キーの名前が出ます（例: `max_conns is out of range`）。形の誤り（JSON でない、未知の設定キー、型の違い）は、どの設定キーかを示しません |
 | `config check` やプロキシの起動が、`rules store refused: no generation is chosen` で exit 1 になる | デフォルトのエンジンの世代を選択していません。2.7 の `rules activate` を実行してください |
 | `rules import` が CRS のディレクトリを読めない | `fetch-crs.sh` を root で実行すると、できたファイルは root しか読めません。そのディレクトリを削除し、`tukuyomi` でダウンロードし直してください |
-| `rules import` の事前検証が失敗する | Landlock を使えない Linux では検査プロセスが起動しないため、事前検証は失敗します。ブロックする世代では、事前検証のリクエストがブロックされた場合も失敗します。この場合は、ログを見て設定を直すか、`--accept-block` を付けてください |
-| プロキシが `stop: the kernel failed, engine <engine>: Exit(14)` で止まる | Landlock を使えない Linux では、検査プロセスが起動しません。Linux 5.13 以上で、LSM の一覧に `landlock` があるかを確認してください |
+| `rules import` の事前検証が失敗する | Landlock と seccomp のフィルターのどちらかを使えない Linux では検査プロセスが起動しないため、事前検証は失敗します。ブロックする世代では、事前検証のリクエストがブロックされた場合も失敗します。この場合は、ログを見て設定を直すか、`--accept-block` を付けてください |
+| プロキシが `stop: the kernel failed, engine <engine>: Exit(14)` で止まる | Landlock と seccomp のフィルターのどちらかを使えない Linux では、検査プロセスが起動しません。Linux 5.13 以上で、LSM の一覧に `landlock` があるか、環境が `seccomp` システムコールを拒否していないかを確認してください。理由は、`rules import` の `the inspector said:` の行に出ます |
 | ディレクトリのエラーで、起動も `rules import` も失敗する | 2.4 の表のディレクトリは、プロキシもコマンドも自動では作りません。シンボリックリンクは使えません。これらのディレクトリは、所有者 `tukuyomi`、権限 0700 にしてください |
 | リスナーをバインドできず、起動が止まる | ほかのプロセスが同じアドレスとポートを使っています。1 つでもバインドできないリスナーがあると、プロキシはどのリスナーも使わずに停止します |
 | 通常のリクエストが 502 になる | アップストリームの `127.0.0.1:8080` に接続できていません。アップストリームを起動してください。このときのログは、`class` が `failed` になります |

@@ -17,7 +17,7 @@ Main features:
 - Admin API and admin screens (editing the managed configuration and applying it without stopping the proxy, operations on rule set generations, log search, and an audit log)
 - Log files, and log shipping to PostgreSQL / MySQL
 
-It has been tested only on Linux x86_64 with Landlock enabled. The inspector processes use Landlock to restrict their own privileges. The product as a whole has not had a security review yet.
+It has been tested only on Linux x86_64 with Landlock and seccomp filters enabled. The inspector processes use Landlock and a seccomp filter to restrict their own privileges. The product as a whole has not had a security review yet.
 
 ## 1.2 Components
 
@@ -53,7 +53,7 @@ There are two inspection engines. The Coraza inspector process is written in Go.
 
 The ModSecurity inspector process is needed only when you use a ModSecurity generation or set `modsecurity` as the default engine or an upstream engine. On hosts that do not use it, you can leave it out.
 
-At start, after reading the rule set generation, an inspector process restricts itself with Landlock so that it cannot reach files outside its temporary directory, and drops its capabilities. Chapter 3 explains what this restriction covers and what it cannot restrict.
+At start, after reading the rule set generation, an inspector process restricts itself with Landlock so that it cannot reach files outside its temporary directory, with a seccomp filter so that it cannot make a new socket, and by dropping its capabilities. Chapter 3 explains what this restriction covers and what it cannot restrict.
 
 ### Admin Process
 
@@ -159,7 +159,7 @@ This section summarizes what 0.2.2 implements, following the items of "Current S
 | Monitoring | `/healthz`, `/readyz`, and `/metrics` (Prometheus text format) on the monitoring listener, and notifications to systemd (`Type=notify`) |
 | Certificates | Placed as files, or issued and renewed with `acme renew` (ACME HTTP-01). Reloaded with SIGUSR2 |
 | Admin process | Admin API and admin screens (Japanese and English). Users, roles, sessions, API tokens, MFA (TOTP), a limit on login attempts, and an audit log |
-| Privilege restriction on the OS | Does not run as root. At start, an inspector process restricts itself with Landlock and by dropping capabilities |
+| Privilege restriction on the OS | Does not run as root. At start, an inspector process restricts itself with Landlock and a seccomp filter and by dropping capabilities |
 | Distribution | Since 0.1.0, the four executables for Linux x86_64 have been bundled into one tarball and distributed through GitHub releases. The product can also be built from source |
 
 For the changes since 0.1.0, see Appendix C (Release Notes).

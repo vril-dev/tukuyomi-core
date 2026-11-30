@@ -14,7 +14,7 @@
 //! 5. The engine library is the version that this inspector is pinned to (14).
 //! 6. The generation is read, checked against its manifest, and copied below `TMPDIR` (11; 14 when the copy cannot
 //!    be written).
-//! 7. The process restricts itself (14).
+//! 7. The process restricts itself, with Landlock, seccomp and no capability (14).
 //! 8. The rules are built from the copy (11; 14 when the environment fails).
 //! 9. The engine is made (14).
 //! 10. The connection is taken as a stream (10), HELLO is sent (14) and the session runs. It ends with 0 after BYE,

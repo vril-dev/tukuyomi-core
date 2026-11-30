@@ -26,11 +26,11 @@ Coraza/ModSecurity 搭載の WAF リバースプロキシ
 
 ## インストール
 
-動作を確認しているのは、Landlock が有効な Linux x86_64 だけです。
+動作を確認しているのは、Landlock と seccomp のフィルターが有効な Linux x86_64 だけです。
 
 事前に、次のものが必要です。
 
-- Linux 5.13 以上で、Landlock が有効になっていること
+- Linux 5.13 以上で、Landlock と seccomp のフィルターが有効になっていること
 - リリースのバイナリを使う場合は、glibc 2.39 以上であること。
   ModSecurity の検査プロセスには、libstdc++ も必要です。
 
