@@ -51,7 +51,7 @@ use tukuyomi_kernel::limits;
 use super::gate::{Finish, Gate, Link, Settings, Taken};
 use crate::forward::tunnel::Tunnel;
 use crate::inbound::answer::{Abort, Noted, Out, Reply, answer, close_after};
-use crate::inbound::conn::{Conn, Ctx, Handled, Scheme, Unanswered, after};
+use crate::inbound::conn::{ClientBody, Conn, Ctx, Handled, Scheme, Unanswered, after};
 use crate::inbound::head::Reject;
 use crate::inbound::session::{
     End, Progress, Proto, Session, Summary, Tracked, close_write, first_head_by, linger, lock,
@@ -262,7 +262,9 @@ impl Serving {
             response,
             tunnel,
             stream,
-        } = conn.handle(parts, body).await;
+        } = conn
+            .handle(parts, ClientBody::hyper(body, self.session.gauge.clone()))
+            .await;
         match response {
             Ok(response) => {
                 // The 101 ends the connection by itself, so it is not marked as the last response.

@@ -27,12 +27,10 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use http_body::{Body, Frame};
-use hyper::body::Incoming;
 use tokio::sync::watch;
 use tokio::time::{Instant, Sleep, sleep_until};
 
-use crate::inbound::conn::{after, peer_gone};
-use crate::inbound::transport::io::Gauge;
+use crate::inbound::conn::{BodyError, ClientBody, after};
 
 /// Why the body of a request failed while it was passed on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,7 +102,7 @@ pub(super) struct Terms {
 /// The rest of the body of a request: what was read behind the inspected bytes, and what the client still sends.
 pub struct Upload {
     pending: Bytes,
-    body: Incoming,
+    body: ClientBody,
     terms: Terms,
     /// Bytes read from the client, the ones held for the inspection included.
     seen: u64,
@@ -118,21 +116,18 @@ pub struct Upload {
     /// The timer in `timer` ends at the end of the request time, not at the end of the gap.
     late: bool,
     read_done: Arc<AtomicBool>,
-    client: Gauge,
     fate: Arc<Fate>,
 }
 
 impl Upload {
     /// The rest of `body`, behind `held` bytes that were read for the inspection and `pending` that was read with
-    /// them. `read_done` is set when the body has been read to its end; `client` is the gauge of the client's
-    /// connection.
+    /// them. `read_done` is set when the body has been read to its end.
     pub(super) fn new(
-        body: Incoming,
+        body: ClientBody,
         pending: Bytes,
         held: u64,
         terms: Terms,
         read_done: Arc<AtomicBool>,
-        client: Gauge,
     ) -> (Upload, Arc<Fate>) {
         let seen = held.saturating_add(u64::try_from(pending.len()).unwrap_or(u64::MAX));
         let left = terms.length.map(|length| length.saturating_sub(seen));
@@ -155,7 +150,6 @@ impl Upload {
             timer: None,
             late: false,
             read_done,
-            client,
             fate: fate.clone(),
         };
         (upload, fate)
@@ -209,12 +203,10 @@ impl Upload {
                     return Poll::Ready(None);
                 }
                 Poll::Ready(Some(Err(e))) => {
-                    let cause = if self.client.over() {
-                        Cause::Wire
-                    } else if peer_gone(&e) {
-                        Cause::Gone
-                    } else {
-                        Cause::Malformed
+                    let cause = match e {
+                        BodyError::Wire => Cause::Wire,
+                        BodyError::Gone => Cause::Gone,
+                        BodyError::Malformed => Cause::Malformed,
                     };
                     return self.fail(cause);
                 }

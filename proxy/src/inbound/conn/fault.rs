@@ -1,7 +1,5 @@
-//! What a failure means for the client: a failure of the exchange with the upstream, a failure of the body of the
-//! request while it is passed on, and whether a failure of the body is the peer going away.
-
-use std::io;
+//! What a failure means for the client: a failure of the exchange with the upstream, and a failure of the body of the
+//! request while it is passed on.
 
 use crate::forward::origin::OriginError;
 use crate::inbound::answer::{Reply, Stop};
@@ -47,29 +45,4 @@ fn cause_stop(cause: Cause) -> Stop {
         Cause::Gone => Stop::Close(PEER_CLOSED),
         Cause::Malformed => Reply::rejected(400, "malformed body").into(),
     }
-}
-
-/// Whether the body failed because the peer went away, not because of what it sent.
-pub(in crate::inbound) fn peer_gone(e: &hyper::Error) -> bool {
-    if e.is_incomplete_message() {
-        return true;
-    }
-    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(e);
-    while let Some(err) = source {
-        if let Some(io) = err.downcast_ref::<io::Error>()
-            && matches!(
-                io.kind(),
-                io::ErrorKind::UnexpectedEof
-                    | io::ErrorKind::ConnectionReset
-                    | io::ErrorKind::ConnectionAborted
-                    | io::ErrorKind::BrokenPipe
-                    | io::ErrorKind::NotConnected
-                    | io::ErrorKind::TimedOut
-            )
-        {
-            return true;
-        }
-        source = err.source();
-    }
-    false
 }

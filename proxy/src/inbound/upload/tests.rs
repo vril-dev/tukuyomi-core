@@ -998,3 +998,28 @@ fn a_route_may_lower_the_limit_on_the_body_and_it_is_looked_at_before_the_body_i
         assert_eq!((out.status, out.seen.len()), (Some(200), 1));
     });
 }
+
+#[test]
+fn a_broken_chunk_size_after_the_rest_of_the_body_is_400_and_the_request_to_the_upstream_is_cut() {
+    run(async {
+        let (addr, got) = upstream(None).await;
+        let forward = ForwardConfig::of(&[addr]);
+        // The body is on its way when a chunk size is not a number: the last chunk of `chunks` is swapped
+        // for a line that is not one.
+        let mut request = chunked_head("POST", "/p");
+        let body = chunks(&pattern(10_000), 1000);
+        request.extend_from_slice(&body[..body.len() - b"0\r\n\r\n".len()]);
+        request.extend_from_slice(b"zz\r\n");
+        let out = through(streaming(), ALLOW, &forward, None, &request).await;
+        assert_eq!(out.status, Some(400));
+        assert!(
+            record_with(&out.lines, "rejected", 400, "malformed body").is_some(),
+            "{:?}",
+            out.lines
+        );
+        // The inspection had the first bytes: the failure is the one of the rest of the body, not of the first read.
+        assert_eq!(out.seen.len(), 1);
+        assert!(out.seen[0].cut);
+        assert!(!got.await.unwrap().complete);
+    });
+}

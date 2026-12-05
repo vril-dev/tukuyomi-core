@@ -416,7 +416,6 @@ impl Session {
             self.peer,
             self.local,
             self.scheme.clone(),
-            self.gauge.clone(),
             after(start, self.ctx.setup.cfg.request_total),
         )
     }

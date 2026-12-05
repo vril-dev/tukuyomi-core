@@ -15,7 +15,7 @@
 //! the certificate that the handshake used, or cannot be read (421; it comes before the route is looked up), and so is
 //! a request with a `Content-Length` over the `max_body` of its route (413). Then the request either matches a rule of
 //! the generation that serves that skips the inspection, and is forwarded without being inspected, or its first
-//! `inspect_body` bytes are read through hyper into a budgeted buffer and handed to the inspection driver as a
+//! `inspect_body` bytes are read into a budgeted buffer and handed to the inspection driver as a
 //! ticket, and only an `Allow` or a `Detected` is forwarded. An inspected body has to be of a type that the
 //! inspection reads (`Head::inspectable_type`), or the answer is 415: before the body is read if it has a length,
 //! after it if it is chunked and not empty. So is a body with more than one `Content-Type` line, whether the
@@ -73,7 +73,6 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use http::{Response, request::Parts};
-use hyper::body::Incoming;
 use tokio::time::Instant;
 
 use self::body::Taken;
@@ -89,19 +88,19 @@ use crate::inbound::answer::{
 use crate::inbound::challenge::Proof;
 use crate::inbound::head::{Head, Reject};
 use crate::inbound::represent::{Represented, represent};
-use crate::inbound::transport::io::Gauge;
 use crate::inbound::transport::tls::Hosts;
 use crate::inspect::driver::{BodyHold, Judge, Msg};
 
 mod body;
+mod client_body;
 mod ctx;
 mod fault;
 mod keep;
 mod routing;
 mod ticket;
 
+pub(super) use self::client_body::{BodyError, ClientBody, peer_gone};
 pub use self::ctx::{Ctx, Setup, Shared, SharedSetup};
-pub(super) use self::fault::peer_gone;
 pub(super) use self::keep::Unanswered;
 
 /// How the listener that took a connection carries its requests: over plain HTTP, or over TLS, with the hosts of the
@@ -158,7 +157,6 @@ pub(super) struct Conn {
     country: Country,
     local: SocketAddr,
     scheme: Scheme,
-    gauge: Gauge,
     /// End of the request time: the last instant for the answer, or for the upstream's response head.
     request_by: Instant,
     /// When the head was complete: the body stage counts from here.
@@ -209,7 +207,6 @@ impl Conn {
         peer: SocketAddr,
         local: SocketAddr,
         scheme: Scheme,
-        gauge: Gauge,
         request_by: Instant,
     ) -> Conn {
         let client = client_of(&head, peer, &ctx.setup.cfg.trusted_proxies);
@@ -223,7 +220,6 @@ impl Conn {
             peer,
             local,
             scheme,
-            gauge,
             request_by,
             head_end: Instant::now(),
             ingress: Mutex::new(ctx.shared.ingress.sender()),
@@ -245,7 +241,7 @@ impl Conn {
     }
 
     /// The service: one request.
-    pub(super) async fn handle(&self, parts: Parts, body: Incoming) -> Handled {
+    pub(super) async fn handle(&self, parts: Parts, body: ClientBody) -> Handled {
         if let Some(handled) = self.challenge() {
             return handled;
         }
@@ -313,7 +309,7 @@ impl Conn {
     }
 
     /// Everything up to the response of the upstream, and how the request was let through.
-    async fn exchange(&self, parts: Parts, body: Incoming) -> Result<Answered, Stop> {
+    async fn exchange(&self, parts: Parts, body: ClientBody) -> Result<Answered, Stop> {
         let route = self.route()?;
         let cfg = &self.ctx.setup.cfg;
         // The engine is the one of the group that the request goes to, taken once: the routes that skip the

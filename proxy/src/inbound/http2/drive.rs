@@ -96,7 +96,7 @@ use super::head::{build, upstream_uri};
 use crate::config::{Http2Config, ProxyConfig};
 use crate::forward::tunnel::Tunnel;
 use crate::inbound::answer::{Abort, Noted, Reply, answer};
-use crate::inbound::conn::{Ctx, Handled, Scheme, Unanswered, after, peer_gone};
+use crate::inbound::conn::{ClientBody, Ctx, Handled, Scheme, Unanswered, after, peer_gone};
 use crate::inbound::head::{Limits, Reject};
 use crate::inbound::session::{
     Progress, Proto, Session, Summary, Tracked, close_write, first_head_by, linger, lock,
@@ -565,7 +565,9 @@ async fn request(
         response,
         tunnel,
         stream,
-    } = conn.handle(parts, body).await;
+    } = conn
+        .handle(parts, ClientBody::hyper(body, session.gauge.clone()))
+        .await;
     match response {
         Ok(response) => {
             // The response may take long, so it is the last one, as on an HTTP/1.1 connection.

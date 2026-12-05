@@ -6,12 +6,11 @@ use std::sync::atomic::Ordering;
 
 use bytes::{Bytes, BytesMut};
 use http_body_util::BodyExt;
-use hyper::body::Incoming;
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::timeout_at;
 
-use super::fault::{PEER_CLOSED, peer_gone};
-use super::{Conn, stage};
+use super::fault::PEER_CLOSED;
+use super::{BodyError, ClientBody, Conn, stage};
 use crate::config::STREAM_HOLD;
 use crate::inbound::answer::{Reply, Stop};
 use crate::inbound::head::Reject;
@@ -49,7 +48,7 @@ impl Conn {
     /// frame.
     pub(super) async fn read_body(
         &self,
-        mut body: Incoming,
+        mut body: ClientBody,
         keep: usize,
         limit: usize,
     ) -> Result<Taken, Stop> {
@@ -89,7 +88,7 @@ impl Conn {
                     ended = true;
                     break;
                 }
-                Ok(Some(Err(e))) => return Err(self.body_fault(&e)),
+                Ok(Some(Err(e))) => return Err(body_fault(e)),
                 Ok(Some(Ok(frame))) => frame,
             };
             match frame.into_data() {
@@ -147,14 +146,7 @@ impl Conn {
             by: self.request_by,
         };
         let held = u64::try_from(data.len()).unwrap_or(u64::MAX);
-        let upload = Upload::new(
-            body,
-            rest,
-            held,
-            terms,
-            self.read_done.clone(),
-            self.gauge.clone(),
-        );
+        let upload = Upload::new(body, rest, held, terms, self.read_done.clone());
         Ok(Taken {
             bytes: data.freeze(),
             budget,
@@ -179,15 +171,13 @@ impl Conn {
         drop(held);
         Ok((Bytes::from(plain), budget))
     }
+}
 
-    /// What a failed body read means: too many bytes on the wire, the peer gone, or a body that is not valid.
-    fn body_fault(&self, e: &hyper::Error) -> Stop {
-        if self.gauge.over() {
-            Stop::Reply(Reply::rejected(413, "body over the limit on the wire"))
-        } else if peer_gone(e) {
-            Stop::Close(PEER_CLOSED)
-        } else {
-            Stop::Reply(Reply::rejected(400, "malformed body"))
-        }
+/// What a failed body read means: too many bytes on the wire, the peer gone, or a body that is not valid.
+fn body_fault(e: BodyError) -> Stop {
+    match e {
+        BodyError::Wire => Stop::Reply(Reply::rejected(413, "body over the limit on the wire")),
+        BodyError::Gone => Stop::Close(PEER_CLOSED),
+        BodyError::Malformed => Stop::Reply(Reply::rejected(400, "malformed body")),
     }
 }
