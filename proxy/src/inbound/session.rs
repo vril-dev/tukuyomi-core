@@ -412,14 +412,15 @@ impl Session {
         *lock(&self.conn_by)
     }
 
-    /// The state of the request whose checked head is `head` and whose time counts from `start`.
-    pub(super) fn conn(&self, head: Head, start: Instant) -> Conn {
+    /// The state of the request whose checked head is `head`, from the client at `peer`, and whose time counts from
+    /// `start`.
+    pub(super) fn conn(&self, head: Head, peer: SocketAddr, start: Instant) -> Conn {
         Conn::new(
             &self.ctx,
             self.id,
             self.ctx.shared.ids.mint(),
             head,
-            self.peer,
+            peer,
             self.local,
             self.scheme.clone(),
             after(start, self.ctx.setup.cfg.request_total),

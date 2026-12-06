@@ -35,7 +35,11 @@ use crate::inbound::head::{self, Head, Limits, Reject};
 
 /// The head of the request of `parts`. `no_body` is true when the `HEADERS` frame of the stream ended it, so that no
 /// body follows.
-pub(super) fn build(parts: &Parts, no_body: bool, limits: &Limits) -> Result<Head, Reject> {
+pub(in crate::inbound) fn build(
+    parts: &Parts,
+    no_body: bool,
+    limits: &Limits,
+) -> Result<Head, Reject> {
     let target = parts
         .uri
         .path_and_query()
@@ -139,7 +143,7 @@ fn line(out: &mut Vec<u8>, name: &HeaderName, value: &[u8], limits: &Limits) -> 
 }
 
 /// The `uri` of the request for the upstream: the target of the head in origin-form.
-pub(super) fn upstream_uri(head: &Head) -> Result<Uri, Reject> {
+pub(in crate::inbound) fn upstream_uri(head: &Head) -> Result<Uri, Reject> {
     Uri::try_from(head.target()).map_err(|_| Reject::BadRequest)
 }
 

@@ -81,7 +81,7 @@ fn title_case(name: &str) -> Bytes {
 /// among the fields: without it the inspection would take the request for a POST with no framing at all. The fields
 /// that are forwarded do not have it, as they do not for a body that is held, because it belongs to the connection
 /// with the client; the upstream gets the body chunked, by the client side of the proxy. The head of an HTTP/2
-/// stream is the exception: its `Transfer-Encoding` is one that `http2::head` made for a body without a length,
+/// stream is the exception: its `Transfer-Encoding` is one that `head::fields` made for a body without a length,
 /// and the client sent none (HTTP/2 has none), so the inspection is not shown it and gets no framing field. A gzip
 /// body that is held and not decoded keeps its `Content-Encoding` and its `Content-Length` as well. The limits of
 /// the kernel are checked on the inspected form, so a request that fit before the change and not after it is
@@ -101,7 +101,7 @@ pub(in crate::inbound) fn represent(
         let name = HeaderName::from_bytes(name).map_err(|_| Reject::BadRequest)?;
         // The head check lets through one `Transfer-Encoding` line, exactly `chunked`, so this is the only one.
         let coding = head.chunked() && name == TRANSFER_ENCODING;
-        if name == EXPECT || (coding && (body_len.is_some() || head.http2())) {
+        if name == EXPECT || (coding && (body_len.is_some() || head.from_stream())) {
             continue;
         }
         if body_len.is_some() && decoded && (name == CONTENT_ENCODING || name == CONTENT_LENGTH) {

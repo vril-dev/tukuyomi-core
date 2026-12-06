@@ -152,7 +152,7 @@ fn the_length_of_the_body_is_kept_and_a_body_of_unknown_length_is_chunked() {
 fn the_chunked_field_made_for_a_body_without_a_length_is_not_shown_to_the_inspection() {
     let json = [("content-type", "application/json")];
     let head = build(&parts("POST", "https://a.example/x", &json), false, &LIM).unwrap();
-    assert!(head.chunked() && head.http2());
+    assert!(head.chunked() && head.from_stream());
     let names = |rep: &crate::inbound::conn::represent::Represented| -> Vec<String> {
         rep.headers
             .iter()

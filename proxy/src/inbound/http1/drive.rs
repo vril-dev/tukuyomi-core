@@ -255,7 +255,7 @@ impl Serving {
             );
             return Ok(self.respond(noted, answer(400), Then::Close, false, Instant::now()));
         };
-        let conn = self.session.conn(head, start);
+        let conn = self.session.conn(head, self.session.peer, start);
         let _unanswered = Unanswered::new(&conn, &self.session, start);
         let Handled {
             noted,

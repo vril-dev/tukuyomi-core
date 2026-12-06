@@ -92,11 +92,11 @@ use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until, timeout_at};
 
 use super::frames::Watch;
-use super::head::{build, upstream_uri};
 use crate::config::{Http2Config, ProxyConfig};
 use crate::forward::tunnel::Tunnel;
 use crate::inbound::answer::{Abort, Noted, Reply, answer};
 use crate::inbound::conn::{ClientBody, Ctx, Handled, Scheme, Unanswered, after, peer_gone};
+use crate::inbound::head::fields::{build, upstream_uri};
 use crate::inbound::head::{Limits, Reject};
 use crate::inbound::session::{
     Progress, Proto, Session, Summary, Tracked, close_write, first_head_by, linger, lock,
@@ -558,7 +558,7 @@ async fn request(
             return Ok(session.track(noted, answer(reply.status), start, guard));
         }
     };
-    let conn = session.conn(head, start);
+    let conn = session.conn(head, session.peer, start);
     let _unanswered = Unanswered::new(&conn, &session, start);
     let Handled {
         noted,

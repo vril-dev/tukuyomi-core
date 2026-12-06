@@ -2,7 +2,7 @@
 //!
 //! The head was checked by `head` before this runs. On an HTTP/1.1 connection `http1::gate` passed it, and the session
 //! hands it over with the request that hyper made of the same bytes; on an HTTP/2 connection it was made from the
-//! fields of the stream (see `http2::head`). A request for the challenge of the CA that issues the certificates with
+//! fields of the stream (see `head::fields`). A request for the challenge of the CA that issues the certificates with
 //! `acme`, on a plain listener, is answered before all that follows (see `challenge`). The first thing that follows is
 //! the policy for the `Host` (see `policy::Scopes`): a client that the `access` turns away, by its network or country,
 //! gets 403, and one that is over the rate limit gets 429 with a `Retry-After`, before any route is looked for,
@@ -32,7 +32,7 @@
 //! and the request is the handshake of one, the share of the byte budget that a tunnel holds is taken first (and the
 //! request is answered with 503 if it cannot be had, before anything is sent), and if the upstream answers with 101 the
 //! response comes with the tunnel (see `tunnel`). On an HTTP/2 connection the handshake is an extended CONNECT (see
-//! `http2::head`), which has no tunnel without such a route: it is answered with 400, for hyper makes a tunnel of any
+//! `head::fields`), which has no tunnel without such a route: it is answered with 400, for hyper makes a tunnel of any
 //! 2xx answer to a CONNECT. Any other response on a route with a `stream` comes marked as one
 //! that may take long, but not the answer to an extended CONNECT that is not a 101: that is an ordinary short one. A
 //! request under a rule that skips the inspection takes no inspection permit, no byte of the
@@ -390,9 +390,9 @@ impl Conn {
         }
         // A tunnel holds its share of the budget from before the handshake is sent.
         let websocket = self.websocket(&route);
-        // The head of a stream has an `Upgrade` line only when `http2::head` wrote it for an extended CONNECT, which
+        // The head of a stream has an `Upgrade` line only when `head::fields` wrote it for an extended CONNECT, which
         // is not sent as an ordinary request: that would be answered with a 2xx, which hyper makes a tunnel of.
-        let connect = self.head.http2() && self.head.upgrade();
+        let connect = self.head.from_stream() && self.head.upgrade();
         if connect && websocket.is_none() {
             return Err(Reply::rejected(400, "websocket not allowed for the route").into());
         }
