@@ -10,8 +10,8 @@ use crate::inbound::head::is_token;
 /// The longest name of a header or of a cookie that `hash_key` gives.
 const MAX_KEY_NAME: usize = 64;
 const BAD_KEY: &str = "an upstream hash_key is not a name of 1 to 64 token characters";
-/// A header whose name has an underscore is dropped from every request (see `inbound::represent`), so it could never
-/// give a key.
+/// A header whose name has an underscore is dropped from every request (see `inbound::conn::represent`), so it could
+/// never give a key.
 const UNDERSCORE: &str = "an upstream hash_key header name has an underscore";
 
 /// How the first server of a request is chosen from the servers of a group. A request that goes on to another server

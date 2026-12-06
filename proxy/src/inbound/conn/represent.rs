@@ -44,11 +44,11 @@ pub(super) fn gunzip(coded: &[u8], max: usize) -> Result<Vec<u8>, Reply> {
 
 /// The request as it is inspected and forwarded: the same fields, except that the inspection also gets the
 /// `Transfer-Encoding` that an HTTP/1.1 client sent with a chunked body that is not held (see `represent`).
-pub(super) struct Represented {
+pub(in crate::inbound) struct Represented {
     /// The fields in the order received; this is the one map the forwarding is made from.
-    pub(super) fields: HeaderMap,
+    pub(in crate::inbound) fields: HeaderMap,
     /// What the inspection gets: `Host` first, then the others in the order received.
-    pub(super) headers: Vec<(Bytes, Bytes)>,
+    pub(in crate::inbound) headers: Vec<(Bytes, Bytes)>,
     /// Bytes of all names and values of `headers`.
     pub(super) field_bytes: usize,
 }
@@ -86,7 +86,7 @@ fn title_case(name: &str) -> Bytes {
 /// body that is held and not decoded keeps its `Content-Encoding` and its `Content-Length` as well. The limits of
 /// the kernel are checked on the inspected form, so a request that fit before the change and not after it is
 /// refused here and never reaches the kernel.
-pub(super) fn represent(
+pub(in crate::inbound) fn represent(
     head: &Head,
     body_len: Option<usize>,
     decoded: bool,
@@ -165,4 +165,4 @@ pub(super) fn represent(
 }
 
 #[cfg(test)]
-pub(super) mod tests;
+pub(in crate::inbound) mod tests;

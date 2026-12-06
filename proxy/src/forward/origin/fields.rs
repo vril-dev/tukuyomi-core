@@ -48,7 +48,7 @@ pub(in crate::forward) const RESPONSE_HOP: [&str; 8] = [
 /// Fields by which a peer says who the client is and how it came, in the spellings that servers and proxies in
 /// common use take for the address of the client. They are believed from a trusted peer only. `X-Forwarded-Host` is
 /// not among them: it is always made from the `Host` of the request. The names with an underscore never get here
-/// (see `represent`).
+/// (see `conn::represent`).
 pub(in crate::forward) const CLIENT_CLAIMS: [&str; 13] = [
     "x-forwarded-for",
     "x-real-ip",

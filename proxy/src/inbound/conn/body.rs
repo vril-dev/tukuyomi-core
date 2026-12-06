@@ -10,11 +10,11 @@ use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::timeout_at;
 
 use super::fault::PEER_CLOSED;
+use super::represent::gunzip;
 use super::{BodyError, ClientBody, Conn, stage};
 use crate::config::STREAM_HOLD;
 use crate::inbound::answer::{Reply, Stop};
 use crate::inbound::head::Reject;
-use crate::inbound::represent::gunzip;
 use crate::inbound::upload::{Fate, Terms, Upload};
 
 /// The first bytes of a body, which `read_body` holds, and the rest of it if the body goes on.

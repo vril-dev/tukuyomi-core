@@ -3,7 +3,7 @@ use http::header::TRANSFER_ENCODING;
 use hyper::ext::Protocol;
 
 use super::*;
-use crate::inbound::represent::represent;
+use crate::inbound::conn::represent::represent;
 
 const LIM: Limits = Limits {
     max_head_bytes: 8192,
@@ -153,7 +153,7 @@ fn the_chunked_field_made_for_a_body_without_a_length_is_not_shown_to_the_inspec
     let json = [("content-type", "application/json")];
     let head = build(&parts("POST", "https://a.example/x", &json), false, &LIM).unwrap();
     assert!(head.chunked() && head.http2());
-    let names = |rep: &crate::inbound::represent::Represented| -> Vec<String> {
+    let names = |rep: &crate::inbound::conn::represent::Represented| -> Vec<String> {
         rep.headers
             .iter()
             .map(|(name, _)| String::from_utf8_lossy(name).into_owned())

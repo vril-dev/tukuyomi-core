@@ -77,6 +77,7 @@ use tokio::time::Instant;
 
 use self::body::Taken;
 use self::fault::{PEER_CLOSED, upstream_stop};
+use self::represent::{Represented, represent};
 use crate::config::Stream;
 use crate::forward::client_ip::{self, Cidr, Country};
 use crate::forward::group::Route;
@@ -87,7 +88,6 @@ use crate::inbound::answer::{
 };
 use crate::inbound::challenge::Proof;
 use crate::inbound::head::{Head, Reject};
-use crate::inbound::represent::{Represented, represent};
 use crate::inbound::transport::tls::Hosts;
 use crate::inspect::driver::{BodyHold, Judge, Msg};
 
@@ -96,6 +96,7 @@ mod client_body;
 mod ctx;
 mod fault;
 mod keep;
+pub(super) mod represent;
 mod routing;
 mod ticket;
 

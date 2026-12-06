@@ -19,7 +19,7 @@
 //! - A stream whose `HEADERS` frame did not end it, and that has no `content-length`, gets
 //!   `Transfer-Encoding: chunked`, for the rules of the head and the reading of the body to take it for a body whose
 //!   end is not known. The client sent no such field (h2 refuses one), so the inspection is not shown it (see
-//!   `represent`). A `content-length` is kept: h2 has made sure that the data frames are as long, and the rule on
+//!   `conn::represent`). A `content-length` is kept: h2 has made sure that the data frames are as long, and the rule on
 //!   the size of the body can answer before the body is read.
 //! - A head of more than `max_head_bytes` is refused with 431.
 //!
