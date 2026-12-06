@@ -51,7 +51,7 @@ impl Body for ClientBody {
             ClientBody::Hyper { body, gauge } => Pin::new(body).poll_frame(cx).map_err(|e| {
                 if gauge.over() {
                     BodyError::Wire
-                } else if peer_gone(&e) {
+                } else if peer_gone(&e) || stream_gone(&e) {
                     BodyError::Gone
                 } else {
                     BodyError::Malformed
@@ -71,6 +71,21 @@ impl Body for ClientBody {
             ClientBody::Hyper { body, .. } => body.size_hint(),
         }
     }
+}
+
+/// Whether the body of an HTTP/2 stream failed because the client reset the stream or told the connection to go away
+/// (a `RST_STREAM` or a `GOAWAY` frame that came from it), or because the connection broke: errors of h2, which has no
+/// source of its own, so `peer_gone` cannot see them. A reset or a `GOAWAY` that h2 made itself, for what the client
+/// sent (data over the `content-length`, for one), is not one of them: the body is then malformed.
+fn stream_gone(e: &hyper::Error) -> bool {
+    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(e);
+    while let Some(err) = source {
+        if let Some(h2) = err.downcast_ref::<h2::Error>() {
+            return h2.is_remote() || h2.is_io();
+        }
+        source = err.source();
+    }
+    false
 }
 
 /// Whether the body failed because the peer went away, not because of what it sent.

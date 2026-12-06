@@ -875,6 +875,7 @@ dependencies = [
  "aws-lc-rs",
  "bytes",
  "flate2",
+ "h2",
  "http",
  "http-body",
  "http-body-util",

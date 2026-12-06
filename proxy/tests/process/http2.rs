@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+use h2::{Ping, Reason};
 use http::Request;
 use http_body_util::{BodyExt, Full};
 use hyper::client::conn::http2::{self, SendRequest};
@@ -25,6 +26,7 @@ use tokio::net::TcpStream;
 use tokio::runtime::{Builder, Runtime};
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
+use tokio_rustls::client::TlsStream;
 
 use crate::support::*;
 use crate::tls::Pki;
@@ -57,6 +59,24 @@ pub(crate) fn add_listener(root: &Path, port: u16, files: &(PathBuf, PathBuf)) {
     fs::write(&path, config.to_string()).unwrap();
 }
 
+/// The TLS connection of a client that offers `h2` to the listener at `port`.
+async fn tls_stream(pki: &Pki, port: u16) -> TlsStream<TcpStream> {
+    let mut config = ClientConfig::builder_with_provider(Arc::new(default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(pki.roots())
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"h2".to_vec()];
+    let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let name = ServerName::try_from("www.a.example".to_owned()).unwrap();
+    let tls = TlsConnector::from(Arc::new(config))
+        .connect(name, tcp)
+        .await
+        .expect("the handshake");
+    assert_eq!(tls.get_ref().1.alpn_protocol(), Some(&b"h2"[..]));
+    tls
+}
+
 /// One connection of an HTTP/2 client, with the runtime that drives it.
 pub(crate) struct Client {
     pub(crate) runtime: Runtime,
@@ -66,20 +86,8 @@ pub(crate) struct Client {
 impl Client {
     pub(crate) fn connect(pki: &Pki, port: u16) -> Client {
         let runtime = Builder::new_current_thread().enable_all().build().unwrap();
-        let mut config = ClientConfig::builder_with_provider(Arc::new(default_provider()))
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_root_certificates(pki.roots())
-            .with_no_client_auth();
-        config.alpn_protocols = vec![b"h2".to_vec()];
         let send = runtime.block_on(async {
-            let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-            let name = ServerName::try_from("www.a.example".to_owned()).unwrap();
-            let tls = TlsConnector::from(Arc::new(config))
-                .connect(name, tcp)
-                .await
-                .expect("the handshake");
-            assert_eq!(tls.get_ref().1.alpn_protocol(), Some(&b"h2"[..]));
+            let tls = tls_stream(pki, port).await;
             let (send, conn) = http2::handshake(TokioExecutor::new(), TokioIo::new(tls))
                 .await
                 .expect("the HTTP/2 handshake");
@@ -264,6 +272,63 @@ fn a_long_upload_over_h2_is_inspected_cut_and_streams_to_the_upstream_whole() {
             && l["body"] == big.len()
             && l["inspected"] == 16384
     });
+    proxy.finish(1);
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
+fn a_client_that_resets_its_stream_in_the_body_is_recorded_as_gone_and_gets_no_400() {
+    let mut pki = Pki::new("h2_reset");
+    let files = pki.issue("a", &["a.example", "*.a.example"]);
+    let port = free_port();
+    // The connection stays open after the stream that is reset, for the request that follows it.
+    let knobs = Knobs {
+        keepalive_timeout_ms: 5_000,
+        ..Knobs::quick()
+    };
+    let proxy = Proxy::start_with("h2_reset", knobs, |root| add_listener(root, port, &files));
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let (mut send, mut conn) = h2::client::handshake(tls_stream(&pki, port).await)
+            .await
+            .expect("the HTTP/2 handshake");
+        let mut pings = conn.ping_pong().expect("the ping handle");
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+        // A form with no length whose body is not over: the proxy reads it whole before it inspects it.
+        let post = Request::post("https://www.a.example/p")
+            .header("content-type", URLENCODED)
+            .body(())
+            .unwrap();
+        send = send.ready().await.expect("the connection takes a request");
+        let (_, mut body) = send.send_request(post, false).expect("the stream");
+        body.send_data(Bytes::from_static(b"probe=ok"), false)
+            .expect("the first bytes of the body");
+        // The pong comes after the proxy has read the head and the bytes of the stream, so the reset is after them.
+        pings.ping(Ping::opaque()).await.expect("a pong");
+        body.send_reset(Reason::CANCEL);
+        // The connection goes on: a request after the reset is answered.
+        let get = Request::get("https://www.a.example/ok").body(()).unwrap();
+        send = send.ready().await.expect("the connection takes a request");
+        let (response, _) = send.send_request(get, true).expect("the stream");
+        let response = timeout(30 * SEC, response)
+            .await
+            .expect("an answer came")
+            .expect("a response");
+        assert_eq!(response.status(), 200);
+    });
+    drop(runtime);
+
+    // The client is gone: the stream ends with no answer, as a client of HTTP/1.1 that closes in its body does.
+    let line = proxy
+        .records
+        .conn("the record of the reset stream", |l| l["method"] == "POST");
+    assert!(
+        shows(&line, "closed", 0, "peer closed during the body"),
+        "{line}"
+    );
+    // Only the second request reached the upstream.
     proxy.finish(1);
 }
 
