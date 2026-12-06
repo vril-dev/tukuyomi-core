@@ -21,7 +21,7 @@ fn parts(method: &str, uri: &str, fields: &[(&str, &str)]) -> Parts {
 }
 
 fn get(uri: &str, fields: &[(&str, &str)]) -> Result<Head, Reject> {
-    build(&parts("GET", uri, fields), true, &LIM)
+    build(&parts("GET", uri, fields), true, &LIM, Source::Http2)
 }
 
 fn host_of(head: &Head) -> String {
@@ -104,24 +104,49 @@ fn the_length_of_the_body_is_kept_and_a_body_of_unknown_length_is_chunked() {
         &parts("POST", "https://a.example/x", &with_length),
         false,
         &LIM,
+        Source::Http2,
     )
     .unwrap();
     assert_eq!((head.content_length(), head.chunked()), (Some(5), false));
     // The stream is not ended by its head and says no length: the body is read until its end.
-    let head = build(&parts("POST", "https://a.example/x", &json), false, &LIM).unwrap();
+    let head = build(
+        &parts("POST", "https://a.example/x", &json),
+        false,
+        &LIM,
+        Source::Http2,
+    )
+    .unwrap();
     assert_eq!((head.content_length(), head.chunked()), (None, true));
     // The stream is ended by its head: there is no body.
-    let head = build(&parts("POST", "https://a.example/x", &json), true, &LIM).unwrap();
+    let head = build(
+        &parts("POST", "https://a.example/x", &json),
+        true,
+        &LIM,
+        Source::Http2,
+    )
+    .unwrap();
     assert_eq!((head.content_length(), head.chunked()), (None, false));
     // The rules of every head hold: a body that is too long is refused before it is read. The type of the body is
     // not a rule of the head, which only says whether the inspection reads it.
     let long = [json[0], ("content-length", "1048577")];
     assert_eq!(
-        build(&parts("POST", "https://a.example/x", &long), false, &LIM).unwrap_err(),
+        build(
+            &parts("POST", "https://a.example/x", &long),
+            false,
+            &LIM,
+            Source::Http2
+        )
+        .unwrap_err(),
         Reject::ContentTooLarge
     );
     let text = [("content-type", "text/plain"), ("content-length", "5")];
-    let head = build(&parts("POST", "https://a.example/x", &text), false, &LIM).unwrap();
+    let head = build(
+        &parts("POST", "https://a.example/x", &text),
+        false,
+        &LIM,
+        Source::Http2,
+    )
+    .unwrap();
     assert!(!head.inspectable_type());
     // More than one `content-type` is refused with a length, as on every head; a body whose end is not known gets
     // its head, and the caller judges it once the body has been read.
@@ -131,19 +156,32 @@ fn the_length_of_the_body_is_kept_and_a_body_of_unknown_length_is_chunked() {
         ("content-length", "5"),
     ];
     assert_eq!(
-        build(&parts("POST", "https://a.example/x", &lines), false, &LIM).unwrap_err(),
+        build(
+            &parts("POST", "https://a.example/x", &lines),
+            false,
+            &LIM,
+            Source::Http2
+        )
+        .unwrap_err(),
         Reject::UnsupportedMedia
     );
     let head = build(
         &parts("POST", "https://a.example/x", &lines[..2]),
         false,
         &LIM,
+        Source::Http2,
     )
     .unwrap();
     assert!(head.chunked() && head.repeated_type());
     let twice = [json[0], ("content-length", "5"), ("content-length", "5")];
     assert_eq!(
-        build(&parts("POST", "https://a.example/x", &twice), false, &LIM).unwrap_err(),
+        build(
+            &parts("POST", "https://a.example/x", &twice),
+            false,
+            &LIM,
+            Source::Http2
+        )
+        .unwrap_err(),
         Reject::BadRequest
     );
 }
@@ -151,7 +189,13 @@ fn the_length_of_the_body_is_kept_and_a_body_of_unknown_length_is_chunked() {
 #[test]
 fn the_chunked_field_made_for_a_body_without_a_length_is_not_shown_to_the_inspection() {
     let json = [("content-type", "application/json")];
-    let head = build(&parts("POST", "https://a.example/x", &json), false, &LIM).unwrap();
+    let head = build(
+        &parts("POST", "https://a.example/x", &json),
+        false,
+        &LIM,
+        Source::Http2,
+    )
+    .unwrap();
     assert!(head.chunked() && head.from_stream());
     let names = |rep: &crate::inbound::conn::represent::Represented| -> Vec<String> {
         rep.headers
@@ -174,7 +218,7 @@ fn the_chunked_field_made_for_a_body_without_a_length_is_not_shown_to_the_inspec
 fn connect(protocol: &str, fields: &[(&str, &str)]) -> Result<Head, Reject> {
     let mut parts = parts("CONNECT", "https://a.example/chat?room=1", fields);
     parts.extensions.insert(Protocol::from(protocol));
-    build(&parts, true, &LIM)
+    build(&parts, true, &LIM, Source::Http2)
 }
 
 #[test]
@@ -244,10 +288,16 @@ fn an_extended_connect_for_a_websocket_is_the_handshake_of_http_1_1_and_any_othe
 #[test]
 fn a_connect_and_an_asterisk_are_refused_like_on_every_connection() {
     let connect = parts("CONNECT", "a.example:443", &[]);
-    assert_eq!(build(&connect, true, &LIM).unwrap_err(), Reject::BadRequest);
+    assert_eq!(
+        build(&connect, true, &LIM, Source::Http2).unwrap_err(),
+        Reject::BadRequest
+    );
     // The method is refused also when a path is there.
     let connect = parts("CONNECT", "https://a.example/x", &[]);
-    assert_eq!(build(&connect, true, &LIM).unwrap_err(), Reject::BadRequest);
+    assert_eq!(
+        build(&connect, true, &LIM, Source::Http2).unwrap_err(),
+        Reject::BadRequest
+    );
     // h2 gives `OPTIONS *` a `uri` with the asterisk as its path.
     let asterisk = Uri::builder()
         .scheme("https")
@@ -257,7 +307,10 @@ fn a_connect_and_an_asterisk_are_refused_like_on_every_connection() {
         .unwrap();
     let mut options = parts("OPTIONS", "/x", &[]);
     options.uri = asterisk;
-    assert_eq!(build(&options, true, &LIM).unwrap_err(), Reject::BadRequest);
+    assert_eq!(
+        build(&options, true, &LIM, Source::Http2).unwrap_err(),
+        Reject::BadRequest
+    );
 }
 
 #[test]
@@ -269,13 +322,27 @@ fn a_head_is_refused_with_431_one_byte_over_the_size_and_passes_at_the_size() {
         max_head_bytes: size,
         ..LIM
     };
-    assert!(build(&parts("GET", "https://a.example/x", &fields), true, &at).is_ok());
+    assert!(
+        build(
+            &parts("GET", "https://a.example/x", &fields),
+            true,
+            &at,
+            Source::Http2
+        )
+        .is_ok()
+    );
     let under = Limits {
         max_head_bytes: size - 1,
         ..LIM
     };
     assert_eq!(
-        build(&parts("GET", "https://a.example/x", &fields), true, &under).unwrap_err(),
+        build(
+            &parts("GET", "https://a.example/x", &fields),
+            true,
+            &under,
+            Source::Http2
+        )
+        .unwrap_err(),
         Reject::FieldsTooLarge
     );
 }
@@ -290,4 +357,17 @@ fn the_upstream_is_sent_the_target_alone_without_the_scheme_and_the_name() {
     let head = get("https://a.example//evil.example/x", &[]).unwrap();
     let uri = upstream_uri(&head).unwrap();
     assert_eq!((uri.authority(), uri.path()), (None, "//evil.example/x"));
+}
+
+#[test]
+fn a_head_of_a_stream_of_http_3_is_told_to_the_inspection_as_http_3() {
+    let head = build(
+        &parts("GET", "https://a.example/x", &[]),
+        true,
+        &LIM,
+        Source::Http3,
+    )
+    .unwrap();
+    assert!(head.from_stream());
+    assert_eq!(head.proto(), b"HTTP/3.0");
 }

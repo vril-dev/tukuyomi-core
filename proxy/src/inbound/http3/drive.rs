@@ -7,14 +7,18 @@
 //! `accept`) is held until the handshake has ended, whatever it came to, and a client that has ended one is taken to
 //! be verified (RFC 9000, 8.1).
 //!
-//! After the handshake the connection is held, and nothing is read from the streams that the client opens: they are
-//! bounded by the windows of `http3`. It ends when one of these happens: the client closes it, the connection has been
-//! silent for the idle time (`idle_timeout_ms`, which quinn keeps), `conn_total` has passed since the accept, the
-//! setup that the connection holds has been replaced because the configuration was read again, the stop has begun, or
-//! the accept side calls to drain the connections (every connection that waits for a request is told, and this one
-//! waits for none). When the proxy ends it, it sends `H3_NO_ERROR` and does not wait for the client. The endpoint
-//! that is closed (the listener went from the configuration, or the stop) closes the connection the same way, from
-//! quinn's side. A connection has a record of the type `connection` at its end, with a reason that is a fixed text.
+//! After the handshake the connection is held. It has a `Session` like a connection of TCP (the address that the client
+//! has when a stream begins is the one of that request), a control stream of the proxy, a task for each stream that the
+//! client opens (see `control` and `stream`), and a place for the quinn tasks of them in a set of its own. It ends
+//! when one of these happens: the client closes it, the connection has been silent for the idle time
+//! (`idle_timeout_ms`, which quinn keeps), `conn_total` has passed since the accept (a response of a route with a
+//! `stream` puts that off), a stream finds a fault of the connection (it is closed with the code of the fault), the
+//! setup that the connection holds has been replaced because the configuration was read again, the stop has begun,
+//! or the accept side calls to drain the connections (every connection that waits for a request is told: this one is
+//! one if no request of it is open). When the proxy ends it, it sends `H3_NO_ERROR` and does not wait for the client.
+//! The endpoint that is closed (the listener went from the configuration, or the stop) closes the connection the same
+//! way, from quinn's side. A connection has a record of the type `connection` at its end, with a reason that is a fixed
+//! text and the number of the requests that it read as far as their head.
 
 use std::future::{Future, pending, poll_fn};
 use std::net::SocketAddr;
@@ -23,12 +27,22 @@ use std::sync::Arc;
 use std::task::Poll;
 
 use quinn::{Connecting, Connection, ConnectionError, VarInt};
+use rustls::crypto::aws_lc_rs::default_provider;
 use tokio::sync::OwnedSemaphorePermit;
+use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until, timeout_at};
 
-use super::accept::{Failure, H3_NO_ERROR};
-use crate::inbound::conn::{Ctx, Shared, after};
-use crate::inbound::session::{Summary, finish, first_head_by};
+use super::accept::Failure;
+use super::control::{self, Taken};
+use super::stream::{self, Cut, Life, Link, Open};
+use super::wire::code::H3_NO_ERROR;
+use super::wire::frame::{Credit, control_start};
+use crate::config::{Http3Config, ListenerKind, ProxyConfig};
+use crate::inbound::answer::Reply;
+use crate::inbound::conn::{Ctx, Scheme, Shared};
+use crate::inbound::head::Limits;
+use crate::inbound::session::{Proto, Session, Summary, finish, first_head_by};
+use crate::inbound::transport::io::Gauge;
 use crate::inbound::transport::tls::{Hosts, Unshaken};
 
 /// How a connection ended.
@@ -37,6 +51,10 @@ enum Ended {
     Proxy,
     /// The time of the connection (`conn_total`) has passed.
     Limit,
+    /// A stream found a fault of the connection, which is closed with this code.
+    Fault(u32),
+    /// A response was not taken in by the client in time.
+    Stalled,
     /// quinn says it is over.
     Closed(ConnectionError),
 }
@@ -68,7 +86,7 @@ pub async fn serve(
     .await;
     drop(unvalidated);
     let summary = match shaken {
-        Ok(Ok((connection, hosts))) => hold(connection, hosts, &ctx, accept).await,
+        Ok(Ok((connection, hosts))) => hold(connection, hosts, &ctx, accept, peer, listener).await,
         // The endpoint was closed under the handshake: the listener left the file, or the proxy stops. That is not a
         // failure of the client's handshake, so it is not counted as one.
         Ok(Err(Unshaken::Closed)) => Summary::unserved("quic closed by the proxy"),
@@ -104,15 +122,51 @@ pub fn failed(failure: &Failure, shared: &Arc<Shared>) {
     }
 }
 
-/// Holds `connection` until it ends (see the module documentation). `_hosts` are those of the certificate of the
-/// handshake. Nothing uses them yet, for the connection reads no request: when it does, the `Host` of each request
-/// is checked against them. They are held for as long as the connection lives.
+/// Holds `connection` until it ends (see the module documentation). `hosts` are those of the certificate of the
+/// handshake, which the `Host` of each request is checked against.
 async fn hold(
     connection: Connection,
-    _hosts: Arc<Hosts>,
+    hosts: Arc<Hosts>,
     ctx: &Arc<Ctx>,
     accept: Instant,
+    peer: SocketAddr,
+    listener: usize,
 ) -> Summary {
+    let cfg = &ctx.setup.cfg;
+    let Some((address, http3)) = http3_of(cfg, listener) else {
+        return Summary::unserved("no tls for the listener");
+    };
+    let local = SocketAddr::new(
+        connection.local_ip().unwrap_or(address.ip()),
+        address.port(),
+    );
+    let session = Session::new(
+        ctx,
+        peer,
+        local,
+        listener,
+        Proto::H3,
+        accept,
+        Scheme::Https(hosts),
+        Gauge::unbounded(),
+    );
+    let link = Arc::new(Link {
+        session: session.clone(),
+        life: Life::default(),
+        credit: Arc::new(Credit::new()),
+        taken: Taken::default(),
+        limits: Limits {
+            max_head_bytes: cfg.max_head_bytes,
+            max_body: u64::try_from(cfg.max_body).unwrap_or(u64::MAX),
+        },
+        max_header_list: usize::try_from(http3.max_header_list).unwrap_or(usize::MAX),
+    });
+    // The streams that the connection has: the control stream of the proxy, and a stream for each request and for each
+    // stream that the client opens for its control and for QPACK.
+    let mut tasks: JoinSet<Option<Cut>> = JoinSet::new();
+    let start = control_start(link.max_header_list, reserved_setting());
+    let own = connection.clone();
+    tasks.spawn(async move { control::open(own, start).await.map(Cut::Fault) });
     let mut stop = ctx.shared.ingress.watch();
     let mut replaced = ctx.setup.watch();
     let mut calls = ctx.shared.ingress.drained();
@@ -120,13 +174,23 @@ async fn hold(
     let down = ctx.shared.ingress.is_closed() || ctx.setup.is_retired();
     let mut changed = pin!(stop.changed());
     let mut retired = pin!(replaced.changed());
-    let mut drained = pin!(async {
-        if calls.changed().await.is_err() {
-            pending::<()>().await;
+    // A call to drain the connections counts only if none of the requests of this one is open.
+    let idle = link.clone();
+    let mut drained = pin!(async move {
+        loop {
+            if calls.changed().await.is_err() {
+                pending::<()>().await;
+            } else if idle.life.idle() {
+                return;
+            }
         }
     });
-    let mut limit = pin!(sleep_until(after(accept, ctx.setup.cfg.conn_total)));
+    let mut by = session.conn_by();
+    let mut limit = pin!(sleep_until(by));
     let mut closed = pin!(connection.closed());
+    let mut bi = pin!(connection.accept_bi());
+    let mut uni = pin!(connection.accept_uni());
+    let (mut taking_bi, mut taking_uni) = (true, true);
     let ended = poll_fn(|cx| {
         if down
             || changed.as_mut().poll(cx).is_ready()
@@ -135,18 +199,67 @@ async fn hold(
         {
             return Poll::Ready(Ended::Proxy);
         }
+        // The address that the client has now is the one of the requests that begin from now on.
+        while taking_bi && let Poll::Ready(taken) = bi.as_mut().poll(cx) {
+            match taken {
+                Ok((send, recv)) => {
+                    let open = Open {
+                        send,
+                        recv,
+                        remote: connection.remote_address(),
+                    };
+                    tasks.spawn(stream::serve(link.clone(), open));
+                    bi.set(connection.accept_bi());
+                }
+                Err(_) => taking_bi = false,
+            }
+        }
+        while taking_uni && let Poll::Ready(taken) = uni.as_mut().poll(cx) {
+            match taken {
+                Ok(recv) => {
+                    let link = link.clone();
+                    tasks.spawn(async move { control::serve(link, recv).await.map(Cut::Fault) });
+                    uni.set(connection.accept_uni());
+                }
+                Err(_) => taking_uni = false,
+            }
+        }
+        while let Poll::Ready(Some(done)) = tasks.poll_join_next(cx) {
+            match done {
+                Ok(Some(Cut::Fault(code))) => return Poll::Ready(Ended::Fault(code)),
+                Ok(Some(Cut::Stalled)) => return Poll::Ready(Ended::Stalled),
+                Ok(None) => {}
+                Err(e) if e.is_panic() => ctx
+                    .shared
+                    .log
+                    .line(&format!("conn {}: h3 stream panicked", session.id)),
+                Err(_) => {}
+            }
+        }
+        // A response that may take long puts the end of the connection off.
+        let now_by = session.conn_by();
+        if now_by != by {
+            limit.as_mut().reset(now_by);
+            by = now_by;
+        }
         if limit.as_mut().poll(cx).is_ready() {
             return Poll::Ready(Ended::Limit);
         }
         closed.as_mut().poll(cx).map(Ended::Closed)
     })
     .await;
-    if matches!(ended, Ended::Proxy | Ended::Limit) {
-        connection.close(VarInt::from_u32(H3_NO_ERROR), b"");
+    match &ended {
+        Ended::Proxy | Ended::Limit | Ended::Stalled => {
+            connection.close(VarInt::from_u32(H3_NO_ERROR), b"");
+        }
+        Ended::Fault(code) => connection.close(VarInt::from_u32(*code), b""),
+        Ended::Closed(_) => {}
     }
     let reason = match ended {
         Ended::Proxy => "quic closed by the proxy",
         Ended::Limit => "connection time limit",
+        Ended::Fault(_) => "h3 protocol error",
+        Ended::Stalled => "closed while the response was sent",
         Ended::Closed(
             ConnectionError::ConnectionClosed(_) | ConnectionError::ApplicationClosed(_),
         ) => "quic closed by the client",
@@ -160,5 +273,28 @@ async fn hold(
             | ConnectionError::CidsExhausted,
         ) => "quic connection error",
     };
-    Summary::unserved(reason)
+    let line = Reply {
+        reason,
+        ..Reply::NONE
+    };
+    session.summary(Some(line)).counted(link.life.served())
+}
+
+/// The address and the settings of `http3` of the listener at `listener`.
+fn http3_of(cfg: &ProxyConfig, listener: usize) -> Option<(SocketAddr, Http3Config)> {
+    let listener = cfg.listeners.get(listener)?;
+    match &listener.kind {
+        ListenerKind::Tls(tls) => tls.http3.map(|http3| (listener.address, http3)),
+        _ => None,
+    }
+}
+
+/// The number that picks the setting that is sent to be ignored (RFC 9114, section 7.2.4.1): any, so a random one
+/// from the crypto provider, or 0 if it has none.
+fn reserved_setting() -> u64 {
+    let mut random = [0u8; 4];
+    match default_provider().secure_random.fill(&mut random) {
+        Ok(()) => u64::from(u32::from_be_bytes(random)),
+        Err(_) => 0,
+    }
 }

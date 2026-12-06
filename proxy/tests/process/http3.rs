@@ -1,0 +1,1031 @@
+//! HTTP/3 on a listener that ends TLS and has `http3`, in a real process.
+//!
+//! The certificates and the listener are those of `quic`. The client is written here, on the client of quinn of `quic`,
+//! and shares no code of the proxy with it but two tables of data that the RFCs give (the static table of QPACK and the
+//! codes of Huffman, `#[path]` below): the frames are written and read here, a request is encoded here (with indexed
+//! lines for what the static table has, and no Huffman code), and a response is decoded here.
+
+use std::env;
+use std::future::Future;
+
+use quinn::{Connection, ReadError, ReadToEndError, RecvStream, SendStream, VarInt};
+use rustls::RootCertStore;
+use rustls::pki_types::CertificateDer;
+use rustls::pki_types::pem::PemObject;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tokio::time::{sleep, timeout};
+
+use crate::quic::{NAME, Quic, add_listener, metric, start};
+use crate::reload::rewrite;
+use crate::support::*;
+use crate::tls::Pki;
+
+#[path = "../../src/inbound/http3/wire/qpack/huffman/codes.rs"]
+mod codes;
+#[path = "../../src/inbound/http3/wire/qpack/table.rs"]
+mod table;
+
+/// The error codes of HTTP/3 that the tests look for.
+const H3_STREAM_CREATION_ERROR: u64 = 0x0103;
+const H3_FRAME_ERROR: u64 = 0x0106;
+const H3_EXCESSIVE_LOAD: u64 = 0x0107;
+const H3_ID_ERROR: u64 = 0x0108;
+const H3_REQUEST_INCOMPLETE: u64 = 0x010d;
+const H3_MESSAGE_ERROR: u64 = 0x010e;
+const QPACK_ENCODER_STREAM_ERROR: u64 = 0x0201;
+
+/// A variable-length integer of QUIC.
+fn varint(value: u64) -> Vec<u8> {
+    let bytes = value.to_be_bytes();
+    match value {
+        0..=0x3f => bytes[7..].to_vec(),
+        0x40..=0x3fff => vec![bytes[6] | 0x40, bytes[7]],
+        0x4000..=0x3fff_ffff => [&[bytes[4] | 0x80][..], &bytes[5..]].concat(),
+        _ => [&[bytes[0] | 0xc0][..], &bytes[1..]].concat(),
+    }
+}
+
+/// A frame of HTTP/3.
+fn frame(frame_type: u64, payload: &[u8]) -> Vec<u8> {
+    [
+        varint(frame_type),
+        varint(u64::try_from(payload.len()).unwrap()),
+        payload.to_vec(),
+    ]
+    .concat()
+}
+
+/// An integer with a prefix of `bits` bits (RFC 7541, section 5.1), after the bits `first`.
+fn integer(out: &mut Vec<u8>, first: u8, bits: u32, mut value: usize) {
+    let max = (1usize << bits) - 1;
+    if value < max {
+        out.push(first | u8::try_from(value).unwrap());
+        return;
+    }
+    out.push(first | u8::try_from(max).unwrap());
+    value -= max;
+    while value >= 128 {
+        out.push(0x80 | u8::try_from(value % 128).unwrap());
+        value /= 128;
+    }
+    out.push(u8::try_from(value).unwrap());
+}
+
+/// The field section of a request, from the lines (pseudo-header fields first, as the caller gives them): a line that
+/// the static table has as it is is its number, any other is a name and a value of its own, as they are.
+fn section(lines: &[(&str, &str)]) -> Vec<u8> {
+    let mut out = vec![0, 0];
+    for (name, value) in lines {
+        if let Some(index) = table::ENTRIES
+            .iter()
+            .position(|(n, v)| *n == name.as_bytes() && *v == value.as_bytes())
+        {
+            integer(&mut out, 0xc0, 6, index);
+            continue;
+        }
+        integer(&mut out, 0x20, 3, name.len());
+        out.extend_from_slice(name.as_bytes());
+        integer(&mut out, 0x00, 7, value.len());
+        out.extend_from_slice(value.as_bytes());
+    }
+    out
+}
+
+/// The lines of a request, the pseudo-header fields and then `fields`.
+fn lines<'a>(
+    method: &'a str,
+    authority: &'a str,
+    path: &'a str,
+    fields: &[(&'a str, &'a str)],
+) -> Vec<(&'a str, &'a str)> {
+    let mut lines = vec![
+        (":method", method),
+        (":scheme", "https"),
+        (":authority", authority),
+        (":path", path),
+    ];
+    lines.extend_from_slice(fields);
+    lines
+}
+
+/// A reader of the bytes of a section.
+struct Cursor<'a>(&'a [u8]);
+
+impl Cursor<'_> {
+    fn byte(&mut self) -> u8 {
+        let (&first, rest) = self.0.split_first().expect("a section that goes on");
+        self.0 = rest;
+        first
+    }
+
+    fn integer(&mut self, first: u8, bits: u32) -> usize {
+        let max = (1usize << bits) - 1;
+        let mut value = usize::from(first) & max;
+        if value < max {
+            return value;
+        }
+        let mut shift = 0;
+        loop {
+            let byte = self.byte();
+            value += usize::from(byte & 0x7f) << shift;
+            shift += 7;
+            if byte & 0x80 == 0 {
+                return value;
+            }
+        }
+    }
+
+    /// A string with the flag of Huffman at the bit `flag` of its first byte and a prefix of `bits` bits.
+    fn string(&mut self, first: u8, flag: u8, bits: u32) -> String {
+        let len = self.integer(first, bits);
+        let (bytes, rest) = self.0.split_at(len);
+        self.0 = rest;
+        let text = if first & flag != 0 {
+            huffman(bytes)
+        } else {
+            bytes.to_vec()
+        };
+        String::from_utf8(text).expect("a string of text")
+    }
+}
+
+/// The text that the Huffman code `bytes` stands for.
+fn huffman(bytes: &[u8]) -> Vec<u8> {
+    let (mut bits, mut len, mut out) = (0u32, 0u8, Vec::new());
+    for &byte in bytes {
+        for shift in (0..8).rev() {
+            bits = (bits << 1) | u32::from((byte >> shift) & 1);
+            len += 1;
+            if let Some(symbol) = codes::CODES
+                .iter()
+                .position(|&(code, l)| l == len && code == bits)
+            {
+                out.push(u8::try_from(symbol).expect("a symbol that is not the end of the string"));
+                (bits, len) = (0, 0);
+            }
+        }
+    }
+    // What is left is the padding: ones, fewer than 8.
+    assert!(len < 8 && bits == (1 << len) - 1, "the padding of a string");
+    out
+}
+
+/// The lines of a section of a response.
+fn read_section(bytes: &[u8]) -> Vec<(String, String)> {
+    let mut cursor = Cursor(bytes);
+    // No dynamic table: a Required Insert Count of 0 and a Base of 0.
+    assert_eq!((cursor.byte(), cursor.byte()), (0, 0));
+    let mut lines = Vec::new();
+    while !cursor.0.is_empty() {
+        let first = cursor.byte();
+        if first & 0x80 != 0 {
+            assert!(first & 0x40 != 0, "an indexed line of the static table");
+            let (name, value) = table::ENTRIES[cursor.integer(first, 6)];
+            lines.push((
+                String::from_utf8_lossy(name).into_owned(),
+                String::from_utf8_lossy(value).into_owned(),
+            ));
+        } else if first & 0x40 != 0 {
+            assert!(first & 0x10 != 0, "a name of the static table");
+            let name =
+                String::from_utf8_lossy(table::ENTRIES[cursor.integer(first, 4)].0).into_owned();
+            let next = cursor.byte();
+            lines.push((name, cursor.string(next, 0x80, 7)));
+        } else if first & 0x20 != 0 {
+            let name = cursor.string(first, 0x08, 3);
+            let next = cursor.byte();
+            lines.push((name, cursor.string(next, 0x80, 7)));
+        } else {
+            panic!("a line that is not of the static table: {first:#x}");
+        }
+    }
+    lines
+}
+
+/// A response: the status, the fields and the body.
+#[derive(Debug)]
+pub(crate) struct Reply {
+    pub(crate) status: u16,
+    pub(crate) fields: Vec<(String, String)>,
+    pub(crate) body: Vec<u8>,
+}
+
+impl Reply {
+    /// The values of the fields of the name `name`.
+    pub(crate) fn values(&self, name: &str) -> Vec<&str> {
+        self.fields
+            .iter()
+            .filter(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+            .collect()
+    }
+
+    /// The frames of the bytes of a stream of a response.
+    fn read(bytes: &[u8]) -> Reply {
+        let (mut rest, mut status, mut fields, mut body) = (bytes, None, Vec::new(), Vec::new());
+        while !rest.is_empty() {
+            let (frame_type, after) = take(rest);
+            let (length, after) = take(after);
+            let (payload, after) = after.split_at(usize::try_from(length).unwrap());
+            rest = after;
+            match frame_type {
+                0x00 => body.extend_from_slice(payload),
+                0x01 if status.is_none() => {
+                    let mut lines = read_section(payload).into_iter();
+                    let (name, value) = lines.next().expect("a status");
+                    assert_eq!(name, ":status");
+                    status = Some(value.parse().expect("a number"));
+                    fields.extend(lines);
+                }
+                0x01 => panic!("a trailer section"),
+                _ => {}
+            }
+        }
+        Reply {
+            status: status.expect("a response with a status"),
+            fields,
+            body,
+        }
+    }
+}
+
+/// A variable-length integer, and what follows it.
+fn take(bytes: &[u8]) -> (u64, &[u8]) {
+    let len = 1usize << (bytes[0] >> 6);
+    let value = bytes[..len]
+        .iter()
+        .enumerate()
+        .fold(0u64, |value, (at, &byte)| {
+            (value << 8) | u64::from(if at == 0 { byte & 0x3f } else { byte })
+        });
+    (value, &bytes[len..])
+}
+
+/// A client of HTTP/3: a connection that the proxy took, and the control stream of the client, which is kept open.
+pub(crate) struct Client {
+    quic: Quic,
+    connection: Connection,
+    control: SendStream,
+}
+
+impl Client {
+    pub(crate) fn connect(pki: &Pki, port: u16) -> Client {
+        Client::attach(Quic::new(pki), port, NAME)
+    }
+
+    /// The client of `quic` to the server `name` at `port`.
+    fn attach(quic: Quic, port: u16, name: &str) -> Client {
+        let connection = quic
+            .connect(port, name, 10 * SEC)
+            .expect("the handshake ends");
+        // The type of the control stream and an empty SETTINGS frame.
+        let control = quic.runtime.block_on(async {
+            let mut control = connection.open_uni().await.expect("a stream to open");
+            control.write_all(&[0x00, 0x04, 0x00]).await.unwrap();
+            control
+        });
+        Client {
+            quic,
+            connection,
+            control,
+        }
+    }
+
+    /// A request on a stream of its own. `bytes` is what is written to the stream: the frames, as the test has them.
+    /// The stream is ended after them if `end` is true. What comes back is the reply, or the code that the stream
+    /// was reset with.
+    pub(crate) fn exchange(&self, bytes: &[u8], end: bool) -> Result<Reply, u64> {
+        let within = 20 * SEC;
+        self.quic.runtime.block_on(async {
+            let (mut send, mut recv) = self.connection.open_bi().await.expect("a stream to open");
+            // The proxy may stop reading a request that it has answered: what it does not take is not an error.
+            let _ = send.write_all(bytes).await;
+            if end {
+                let _ = send.finish();
+            }
+            match timeout(within, recv.read_to_end(1 << 24)).await {
+                Ok(Ok(answer)) => Ok(Reply::read(&answer)),
+                Ok(Err(ReadToEndError::Read(ReadError::Reset(code)))) => Err(code.into_inner()),
+                other => panic!("no answer: {other:?}"),
+            }
+        })
+    }
+
+    /// A request with the lines `lines` and the body `body`.
+    pub(crate) fn request(&self, lines: &[(&str, &str)], body: &[u8]) -> Reply {
+        let mut bytes = frame(0x01, &section(lines));
+        if !body.is_empty() {
+            bytes.extend(frame(0x00, body));
+        }
+        self.exchange(&bytes, true).expect("an answer")
+    }
+
+    pub(crate) fn get(&self, path: &str) -> Reply {
+        self.request(&lines("GET", NAME, path, &[]), b"")
+    }
+
+    /// A stream for a request, in the runtime of the client.
+    fn open(&self) -> (SendStream, RecvStream) {
+        self.run(self.connection.open_bi())
+            .expect("a stream to open")
+    }
+
+    /// Runs `future` in the runtime of the client.
+    fn run<T>(&self, future: impl Future<Output = T>) -> T {
+        self.quic.runtime.block_on(future)
+    }
+
+    /// Runs the client until `done` holds, for 20 s at most: what the client has queued to send goes out while it runs
+    /// (a wait of the test that does not run it would leave that unsent).
+    fn until(&self, what: &str, done: impl Fn() -> bool) {
+        self.run(async {
+            timeout(20 * SEC, async {
+                while !done() {
+                    sleep(5 * MS).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+        });
+    }
+
+    /// Waits until the proxy has read what the client wrote to the streams that it opened before: a request that the
+    /// proxy answers by itself (a head with a pseudo-header field twice) is sent on a stream of its own to the site
+    /// `name`, and its answer comes after them.
+    fn settle(&self, name: &str) {
+        let mut twice = lines("GET", name, "/settle", &[]);
+        twice.push((":path", "/again"));
+        assert_eq!(self.request(&twice, b"").status, 400);
+    }
+
+    /// A request on a stream of its own, written whole and not ended: the reply, and the code that the proxy stopped
+    /// the request side of the stream with.
+    fn answered_and_stopped(&self, bytes: &[u8]) -> (Reply, Option<VarInt>) {
+        let (mut send, mut recv) = self.open();
+        self.run(async {
+            // The proxy may stop reading before all of it is written: what it does not take is not an error.
+            let _ = send.write_all(bytes).await;
+            let answer = timeout(20 * SEC, recv.read_to_end(1 << 20))
+                .await
+                .expect("an answer in time")
+                .expect("an answer");
+            let stopped = timeout(10 * SEC, send.stopped())
+                .await
+                .expect("a stop in time")
+                .expect("a stream that is there");
+            (Reply::read(&answer), stopped)
+        })
+    }
+
+    /// Writes `bytes` to the control stream of the client, after what it began with.
+    fn write_control(&mut self, bytes: &[u8]) {
+        let Client { quic, control, .. } = self;
+        quic.runtime
+            .block_on(async { control.write_all(bytes).await.unwrap() });
+    }
+
+    /// Writes `bytes` to a new unidirectional stream.
+    fn uni(&self, bytes: &[u8]) {
+        self.quic.runtime.block_on(async {
+            let mut stream = self.connection.open_uni().await.expect("a stream to open");
+            stream.write_all(bytes).await.unwrap();
+            // A stream that is dropped is finished, and a client that does that is looked at too: this one is kept.
+            std::mem::forget(stream);
+        });
+    }
+
+    /// The code that the proxy closed the connection with, if it does in time.
+    fn closed_with(&self) -> Option<u64> {
+        self.quic
+            .runtime
+            .block_on(async { timeout(10 * SEC, self.connection.closed()).await })
+            .ok()
+            .and_then(|error| match error {
+                quinn::ConnectionError::ApplicationClosed(close) => {
+                    Some(close.error_code.into_inner())
+                }
+                _ => None,
+            })
+    }
+
+    pub(crate) fn close(self) {
+        let Client {
+            quic,
+            connection,
+            control,
+        } = self;
+        drop(control);
+        quic.close(connection);
+    }
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
+fn a_get_and_a_post_over_h3_are_inspected_and_forwarded_and_answered_as_over_h2() {
+    let mut pki = Pki::new("h3_forward");
+    let (proxy, port, _) = start("h3_forward", Knobs::quick(), &mut pki, 8);
+    let client = Client::connect(&pki, port);
+
+    // A request that nothing blocks goes to the upstream as a request of HTTP/1.1 with its target alone.
+    let reply = client.get("/ok?q=1");
+    assert_eq!(
+        (reply.status, reply.body.as_slice()),
+        (200, UPSTREAM_BODY.as_bytes())
+    );
+    assert_eq!(
+        reply.values("content-length"),
+        [UPSTREAM_BODY.len().to_string()]
+    );
+    assert_eq!(reply.values("date").len(), 1);
+    assert_eq!(reply.values("x-request-id").len(), 1);
+    for name in ["connection", "transfer-encoding", "keep-alive", "upgrade"] {
+        assert!(reply.values(name).is_empty(), "{name}");
+    }
+    let requests = proxy.upstream.requests();
+    assert_eq!(requests.len(), 1);
+    let seen = Message::parse(&requests[0]);
+    assert_eq!(seen.start, "GET /ok?q=1 HTTP/1.1");
+    assert_eq!(seen.values("host"), [NAME]);
+    assert_eq!(seen.values("x-forwarded-proto"), ["https"]);
+
+    // The rules see a request over h3 as any other: the one on the target, and the one on the body.
+    assert_eq!(client.get("/block-probe").status, 403);
+    let blocked = client.request(
+        &lines("POST", NAME, "/p", &[("content-type", URLENCODED)]),
+        b"probe=block",
+    );
+    assert_eq!(blocked.status, 403);
+    assert_eq!(blocked.values("content-length"), ["0"]);
+
+    // A body is read from the frames, and what the upstream has of it is what was sent.
+    let form = padded_form("fine", 40_000);
+    let reply = client.request(
+        &lines("POST", NAME, "/ok", &[("content-type", URLENCODED)]),
+        &form,
+    );
+    assert_eq!(reply.status, 200);
+    let requests = proxy.upstream.requests();
+    assert_eq!(requests.len(), 2);
+    let seen = Message::parse(&requests[1]);
+    assert_eq!(seen.values("content-length"), [form.len().to_string()]);
+    assert!(seen.body == form);
+
+    client.close();
+    proxy.records.conns("the forwarded records", 2, |l| {
+        is_answer(l, "forwarded", 200, "forwarded") && l["proto"] == "h3"
+    });
+    proxy
+        .records
+        .conn("the block by the target", |l| blocked_by(l, 9201));
+    proxy
+        .records
+        .conn("the block by the body", |l| blocked_by(l, 9202));
+    proxy.finish(2);
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
+fn a_name_that_the_certificate_does_not_cover_is_421_and_a_head_that_is_malformed_or_too_large_is_refused()
+ {
+    let mut pki = Pki::new("h3_refused");
+    let (proxy, port, _) = start("h3_refused", Knobs::quick(), &mut pki, 8);
+    let client = Client::connect(&pki, port);
+
+    let reply = client.request(&lines("GET", "other.example", "/ok", &[]), b"");
+    assert_eq!(reply.status, 421);
+
+    // Malformed: a pseudo-header field twice, one that is not known, an extended CONNECT, a field of one connection of
+    // HTTP/1.1, a name with an upper-case letter.
+    let get = lines("GET", NAME, "/ok", &[]);
+    for extra in [
+        (":path", "/again"),
+        (":foo", "x"),
+        (":protocol", "websocket"),
+        ("connection", "close"),
+        ("User-Agent", "t"),
+    ] {
+        let mut bad = get.clone();
+        bad.push(extra);
+        assert_eq!(client.request(&bad, b"").status, 400, "{extra:?}");
+    }
+    // A CONNECT is refused by the head as it is for HTTP/2.
+    let connect = [(":method", "CONNECT"), (":authority", NAME)];
+    assert_eq!(client.request(&connect, b"").status, 400);
+
+    // A header section that says it is longer than the limit (32 KiB) is refused before it is read.
+    let mut long = varint(0x01);
+    long.extend(varint(40_000));
+    long.extend(vec![0u8; 40_000]);
+    let reply = client.exchange(&long, false).expect("an answer");
+    assert_eq!(reply.status, 431);
+
+    // A stream that ends before its head gets a reset of the stream and no record, and so does one that the client
+    // resets (an answer that is ended would show an empty response).
+    assert_eq!(
+        client.exchange(&[], true).unwrap_err(),
+        H3_REQUEST_INCOMPLETE
+    );
+    let (mut send, mut recv) = client.open();
+    let answer = client.run(async {
+        send.reset(VarInt::from_u32(0x010c)).unwrap();
+        timeout(20 * SEC, recv.read_to_end(1 << 20))
+            .await
+            .expect("an answer in time")
+    });
+    match answer {
+        Err(ReadToEndError::Read(ReadError::Reset(code))) => {
+            assert_eq!(code.into_inner(), H3_REQUEST_INCOMPLETE);
+        }
+        other => panic!("{other:?}"),
+    }
+
+    client.close();
+    proxy.records.conn("the 421", |l| {
+        is_answer(l, "rejected", 421, "host not covered by the certificate")
+    });
+    proxy.records.conns("the 400 records", 6, |l| {
+        l["type"] == "request" && l["status"] == 400
+    });
+    proxy.records.conn("the 431", |l| l["status"] == 431);
+    proxy.finish(0);
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
+fn a_head_that_does_not_come_in_time_is_408_and_the_connection_goes_on() {
+    let mut pki = Pki::new("h3_slow");
+    let knobs = Knobs {
+        head_read_ms: 500,
+        ..Knobs::quick()
+    };
+    let (proxy, port, _) = start("h3_slow", knobs, &mut pki, 8);
+    let client = Client::connect(&pki, port);
+    // The head of a frame that says 100 bytes, and 10 of them.
+    let mut slow = varint(0x01);
+    slow.extend(varint(100));
+    slow.extend(vec![0u8; 10]);
+    let reply = client.exchange(&slow, false).expect("an answer");
+    assert_eq!(reply.status, 408);
+    assert_eq!(client.get("/ok").status, 200);
+    client.close();
+    proxy.records.conn("the 408", |l| l["status"] == 408);
+    proxy.finish(1);
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
+fn the_control_stream_of_the_client_is_held_to_its_credit_and_a_second_one_closes_the_connection() {
+    let mut pki = Pki::new("h3_control");
+    let (proxy, port, _) = start("h3_control", Knobs::quick(), &mut pki, 8);
+
+    // A second control stream: the first is the one that `connect` opened.
+    let client = Client::connect(&pki, port);
+    client.uni(&[0x00, 0x04, 0x00]);
+    assert_eq!(client.closed_with(), Some(H3_STREAM_CREATION_ERROR));
+
+    // Frames of a type that is not known, more than the credit has: the connection is closed with `H3_EXCESSIVE_LOAD`.
+    let mut control = vec![0x00, 0x04, 0x00];
+    control.extend(frame(0x21, b"x").repeat(1000));
+    let quic = Quic::new(&pki);
+    let connection = quic
+        .connect(port, NAME, 10 * SEC)
+        .expect("the handshake ends");
+    let closed = quic.runtime.block_on(async {
+        let mut stream = connection.open_uni().await.unwrap();
+        let _ = stream.write_all(&control).await;
+        let error = timeout(10 * SEC, connection.closed())
+            .await
+            .expect("a close");
+        std::mem::forget(stream);
+        error
+    });
+    match closed {
+        quinn::ConnectionError::ApplicationClosed(close) => {
+            assert_eq!(
+                close.error_code,
+                VarInt::from_u64(H3_EXCESSIVE_LOAD).unwrap()
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    proxy.finish(0);
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
+fn a_stream_of_the_client_that_breaks_its_rules_closes_the_connection_with_the_code_of_the_fault() {
+    let mut pki = Pki::new("h3_faults");
+    let (proxy, port, _) = start("h3_faults", Knobs::quick(), &mut pki, 8);
+
+    // A GOAWAY on the control stream that names a larger stream than the one before it (RFC 9114, section 5.2).
+    let mut client = Client::connect(&pki, port);
+    client.write_control(&[frame(0x07, &varint(8)), frame(0x07, &varint(12))].concat());
+    assert_eq!(client.closed_with(), Some(H3_ID_ERROR));
+
+    // An instruction on the encoder stream of QPACK that is not the one that sets the table to no size (0x20): this one
+    // sets a capacity of 1, which the proxy did not allow.
+    let client = Client::connect(&pki, port);
+    client.uni(&[0x02, 0x21]);
+    assert_eq!(client.closed_with(), Some(QPACK_ENCODER_STREAM_ERROR));
+
+    // A DATA frame that says 100 bytes, of which 10 come before the stream ends.
+    let client = Client::connect(&pki, port);
+    let head = frame(
+        0x01,
+        &section(&lines("POST", NAME, "/p", &[("content-type", URLENCODED)])),
+    );
+    let cut = [head, varint(0x00), varint(100), vec![b'a'; 10]].concat();
+    let (mut send, _recv) = client.open();
+    client.run(async {
+        send.write_all(&cut).await.unwrap();
+        send.finish().unwrap();
+    });
+    assert_eq!(client.closed_with(), Some(H3_FRAME_ERROR));
+    proxy.finish(0);
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
+fn a_body_longer_than_its_content_length_is_400_with_its_stream_stopped_and_is_not_forwarded_whole()
+{
+    let mut pki = Pki::new("h3_over");
+    let (proxy, port, _) = start("h3_over", Knobs::long_bodies(), &mut pki, 8);
+    let client = Client::connect(&pki, port);
+    let head = |length: &str| {
+        frame(
+            0x01,
+            &section(&lines(
+                "POST",
+                NAME,
+                "/p",
+                &[("content-type", URLENCODED), ("content-length", length)],
+            )),
+        )
+    };
+    // The frame that takes the body over the length that the head gave is refused, with none of its bytes read: a frame
+    // of 40 000 bytes against a length of 1 (more than the 16 KiB that are inspected, so it is refused before the
+    // upstream is asked), a frame of 1 byte and one of 100 against the same (the sum is what counts), and 18 000 bytes
+    // and 5 000 against 20 000 (the frame comes while the body is on its way to the upstream, which has the start of
+    // the request by then).
+    let long = frame(0x00, &padded_form("fine", 40_000));
+    let sums = [frame(0x00, b"a"), frame(0x00, &[b'a'; 100])].concat();
+    let late = [
+        frame(0x00, &padded_form("fine", 18_000)),
+        frame(0x00, &[b'a'; 5_000]),
+    ]
+    .concat();
+    for (length, body) in [("1", long), ("1", sums), ("20000", late)] {
+        let (reply, stopped) = client.answered_and_stopped(&[head(length), body].concat());
+        assert_eq!(reply.status, 400);
+        assert_eq!(stopped, Some(VarInt::from_u64(H3_MESSAGE_ERROR).unwrap()));
+    }
+    client.close();
+    proxy
+        .records
+        .conns("the records of the bodies that are too long", 3, |l| {
+            is_answer(l, "rejected", 400, "malformed body")
+        });
+    // Only the last one reached the upstream.
+    proxy.finish(1);
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
+fn a_large_upload_reaches_the_upstream_whole_and_a_large_answer_comes_whole_and_an_answer_with_no_body_has_none()
+ {
+    let mut pki = Pki::new("h3_large");
+    let (proxy, port, _) = start("h3_large", Knobs::long_bodies(), &mut pki, 8);
+    let client = Client::connect(&pki, port);
+
+    // 3 MiB cross the windows of the stream and of the connection and reach the upstream with the length that was
+    // given; the first 16 KiB are inspected and the rest is not held.
+    let form = padded_form("fine", 3 << 20);
+    let length = form.len().to_string();
+    let reply = client.request(
+        &lines(
+            "POST",
+            NAME,
+            "/up",
+            &[("content-type", URLENCODED), ("content-length", &length)],
+        ),
+        &form,
+    );
+    assert_eq!(reply.status, 200);
+    let requests = proxy.upstream.requests();
+    assert_eq!(requests.len(), 1);
+    let seen = Message::parse(&requests[0]);
+    assert_eq!(seen.values("content-length"), [length.as_str()]);
+    assert!(seen.body == form);
+
+    // An answer of 2 MiB: the proxy gives the length that the upstream gave, and the bytes.
+    proxy.upstream.answer_big(2 << 20);
+    let reply = client.get("/ok");
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.values("content-length"), [(2usize << 20).to_string()]);
+    assert!(reply.body.len() == 2 << 20 && reply.body.iter().all(|&b| b == b'x'));
+
+    // HEAD, 204 and 304 have no body. HEAD has the length of the body that a GET would have.
+    proxy.upstream.answer_big(0);
+    let reply = client.request(&lines("HEAD", NAME, "/ok", &[]), b"");
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        reply.values("content-length"),
+        [UPSTREAM_BODY.len().to_string()]
+    );
+    assert!(reply.body.is_empty());
+    for status in [204, 304] {
+        proxy.upstream.answer_with(status);
+        let reply = client.get("/ok");
+        assert_eq!((reply.status, reply.body.len()), (status, 0));
+    }
+    client.close();
+    proxy.finish(5);
+}
+
+/// The record of a request that the client gave up before it was answered (see `Unanswered`).
+fn is_dropped(record: &Value) -> bool {
+    record["type"] != "line" && record["method"] == "POST"
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
+fn a_client_that_stops_the_answer_while_the_request_is_handled_leaves_the_record_of_a_request_dropped()
+ {
+    let mut pki = Pki::new("h3_stop");
+    let (proxy, port, _) = start("h3_stop", Knobs::quick(), &mut pki, 8);
+    let client = Client::connect(&pki, port);
+    // A body that is not all there: the request is being handled, waiting for the rest of it, when the client gives it
+    // up. The proxy sees the stop of the answer, whatever the request waits for.
+    let head = frame(
+        0x01,
+        &section(&lines(
+            "POST",
+            NAME,
+            "/p",
+            &[("content-type", URLENCODED), ("content-length", "100000")],
+        )),
+    );
+    let bytes = [head, frame(0x00, b"probe=ok")].concat();
+    let (mut send, mut recv) = client.open();
+    client.run(async { send.write_all(&bytes).await.unwrap() });
+    client.settle(NAME);
+    // `H3_REQUEST_CANCELLED`: the client wants no answer.
+    client.run(async { recv.stop(VarInt::from_u32(0x010c)).unwrap() });
+    client.until("the record of the request that was dropped", || {
+        proxy.records.all().iter().any(is_dropped)
+    });
+    std::mem::forget((send, recv));
+    let line = proxy
+        .records
+        .conn("the record of the request that was dropped", is_dropped);
+    assert!(
+        shows(&line, "closed", 0, "peer closed during the body"),
+        "{line}"
+    );
+    assert_eq!(proxy.upstream.connections(), 0);
+    // The connection goes on.
+    assert_eq!(client.get("/ok").status, 200);
+    client.close();
+    proxy.finish(1);
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
+fn a_client_that_stops_the_answer_while_the_upstream_has_the_request_ends_the_request_and_leaves_its_record()
+ {
+    let mut pki = Pki::new("h3_stop_sent");
+    let (proxy, port, status) = start("h3_stop_sent", Knobs::long_bodies(), &mut pki, 8);
+    let client = Client::connect(&pki, port);
+    // More than the 16 KiB that are inspected, of a body that is longer: the rest goes to the upstream while the client
+    // sends it, and the upstream waits for the end of it, so that no answer comes while the request is forwarded.
+    let in_progress = r#"tukuyomi_upstream_server_requests_in_progress{group="main",server="0"}"#;
+    let head = frame(
+        0x01,
+        &section(&lines(
+            "POST",
+            NAME,
+            "/p",
+            &[("content-type", URLENCODED), ("content-length", "1000000")],
+        )),
+    );
+    let bytes = [head, frame(0x00, &padded_form("fine", 20_000))].concat();
+    let (mut send, mut recv) = client.open();
+    client.run(async { send.write_all(&bytes).await.unwrap() });
+    client.until("the upstream to have the request", || {
+        metric(status, in_progress) == 1
+    });
+    assert_eq!(proxy.upstream.connections(), 1);
+    // `H3_REQUEST_CANCELLED`: the client wants no answer. The request ends, and the upstream gets no whole request.
+    client.run(async { recv.stop(VarInt::from_u32(0x010c)).unwrap() });
+    client.until("the request to end", || {
+        metric(status, in_progress) == 0 && proxy.records.all().iter().any(is_dropped)
+    });
+    std::mem::forget((send, recv));
+    assert!(proxy.upstream.requests().is_empty());
+    let line = proxy
+        .records
+        .conn("the record of the request that was dropped", is_dropped);
+    assert!(
+        shows(&line, "closed", 0, "peer closed during the body"),
+        "{line}"
+    );
+    // The connection goes on.
+    assert_eq!(client.get("/ok").status, 200);
+    client.close();
+    proxy.finish(2);
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
+fn a_client_that_does_not_read_the_answer_has_its_connection_closed_and_a_body_that_is_not_read_is_stopped()
+ {
+    let mut pki = Pki::new("h3_idle");
+    let files = pki.issue("a", &["a.example", "*.a.example"]);
+    let (port, status) = (free_port(), free_port());
+    let proxy = Proxy::start_with("h3_idle", Knobs::quick(), |root| {
+        add_listener(root, port, &files, 8, status);
+        rewrite(root, |config| {
+            config["proxy"]["response_idle_ms"] = json!(500);
+            config["proxy"]["upstream_keepalive_timeout_ms"] = json!(400);
+        });
+    });
+    let client = Client::connect(&pki, port);
+
+    // A request that is answered before its body is read (its length is over what a body may be): the rest of what the
+    // client sends is stopped with `H3_NO_ERROR`.
+    let (reply, stopped) = {
+        let (mut send, mut recv) = client.open();
+        let head = frame(
+            0x01,
+            &section(&lines(
+                "POST",
+                NAME,
+                "/p",
+                &[("content-type", URLENCODED), ("content-length", "2000000")],
+            )),
+        );
+        let bytes = [head, frame(0x00, b"probe=ok")].concat();
+        client.run(async {
+            send.write_all(&bytes).await.unwrap();
+            let answer = timeout(20 * SEC, recv.read_to_end(1 << 20))
+                .await
+                .unwrap()
+                .unwrap();
+            let stopped = timeout(10 * SEC, send.stopped()).await.unwrap();
+            (Reply::read(&answer), stopped)
+        })
+    };
+    assert_eq!(reply.status, 413);
+    assert_eq!(stopped.unwrap(), Some(VarInt::from_u32(0x0100)));
+
+    // An answer of 8 MiB that the client does not read: the stream fills, and the connection is closed.
+    proxy.upstream.answer_big(8 << 20);
+    let (mut send, _recv) = client.open();
+    let closed = client.run(async {
+        send.write_all(&frame(0x01, &section(&lines("GET", NAME, "/ok", &[]))))
+            .await
+            .unwrap();
+        send.finish().unwrap();
+        timeout(20 * SEC, client.connection.closed())
+            .await
+            .expect("a close")
+    });
+    match closed {
+        quinn::ConnectionError::ApplicationClosed(close) => {
+            assert_eq!(close.error_code, VarInt::from_u32(0x0100));
+        }
+        other => panic!("{other:?}"),
+    }
+    proxy.records.conn("the record of the connection", |l| {
+        l["type"] == "connection" && l["reason"] == "closed while the response was sent"
+    });
+    proxy.records.conn("the record of the answer", |l| {
+        l["type"] == "request" && l["reason"] == "closed while the response was sent"
+    });
+    proxy.finish(1);
+}
+
+/// What the acceptance run says about a reply: its status, a length that was given, and what the body is.
+fn show(step: &str, reply: &Reply, sent: Option<&[u8]>) {
+    let hex = |bytes: &[u8]| {
+        Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+    let sent = sent.map_or(String::new(), |bytes| {
+        format!(" sent_len={} sent_sha256={}", bytes.len(), hex(bytes))
+    });
+    println!(
+        "ACCEPT {step} status={} content_length={} date={} request_id={} body_len={} body_sha256={}{sent}",
+        reply.status,
+        reply
+            .values("content-length")
+            .first()
+            .copied()
+            .unwrap_or("-"),
+        reply.values("date").len(),
+        reply.values("x-request-id").len(),
+        reply.body.len(),
+        hex(&reply.body),
+    );
+}
+
+/// The acceptance run against a proxy that something else started (a build for release, with an upstream of its own),
+/// with the client of these tests. The port of the UDP listener is in `TUKUYOMI_ACCEPT_H3_PORT`, a PEM file with the
+/// authority that signed its certificate is in `TUKUYOMI_ACCEPT_H3_CA`, and the name of the site is in
+/// `TUKUYOMI_ACCEPT_H3_NAME` (`www.a.example` if there is none). `TUKUYOMI_ACCEPT_H3_BLOCK_PATH` is a target that a rule
+/// blocks (`/block-probe` if there is none). Without the first two it does nothing. Each step writes a line,
+/// `ACCEPT <step> status=.. content_length=.. date=.. request_id=.. body_len=.. body_sha256=..` and, for a request with
+/// a body, `sent_len=.. sent_sha256=..`; the one who runs it compares them with what the upstream recorded.
+#[test]
+#[ignore = "the acceptance run, with a proxy that is already running"]
+fn acceptance_over_h3() {
+    let (Ok(port), Ok(ca)) = (
+        env::var("TUKUYOMI_ACCEPT_H3_PORT"),
+        env::var("TUKUYOMI_ACCEPT_H3_CA"),
+    ) else {
+        return;
+    };
+    let name = env::var("TUKUYOMI_ACCEPT_H3_NAME").unwrap_or_else(|_| NAME.to_owned());
+    let block =
+        env::var("TUKUYOMI_ACCEPT_H3_BLOCK_PATH").unwrap_or_else(|_| "/block-probe".to_owned());
+    accept(port.parse().expect("a port"), &ca, &name, &block);
+}
+
+/// The steps of the acceptance run, against the proxy at `port` whose certificate `ca` signed for `name`.
+fn accept(port: u16, ca: &str, name: &str, block: &str) {
+    let mut roots = RootCertStore::empty();
+    for cert in CertificateDer::pem_file_iter(ca).expect("the authority") {
+        roots.add(cert.expect("a certificate")).expect("a root");
+    }
+    let client = Client::attach(Quic::trusting(roots), port, name);
+
+    show(
+        "get",
+        &client.request(&lines("GET", name, "/accept/get?n=1", &[]), b""),
+        None,
+    );
+    let form = padded_form("fine", 4096);
+    let length = form.len().to_string();
+    let post = |path: &str, body: &[u8], length: &str| {
+        client.request(
+            &lines(
+                "POST",
+                name,
+                path,
+                &[("content-type", URLENCODED), ("content-length", length)],
+            ),
+            body,
+        )
+    };
+    show("post", &post("/accept/post", &form, &length), Some(&form));
+    let get = |path: &str| client.request(&lines("GET", name, path, &[]), b"");
+    let large = padded_form("fine", 3 << 20);
+    show(
+        "upload",
+        &post("/accept/upload", &large, &large.len().to_string()),
+        Some(&large),
+    );
+    show(
+        "head",
+        &client.request(&lines("HEAD", name, "/accept/head", &[]), b""),
+        None,
+    );
+    show("block", &get(block), None);
+    show(
+        "other_host",
+        &client.request(&lines("GET", "other.example", "/accept/other", &[]), b""),
+        None,
+    );
+    let mut twice = lines("GET", name, "/accept/malformed", &[]);
+    twice.push((":path", "/again"));
+    show("malformed", &client.request(&twice, b""), None);
+    show("big", &get("/accept/big"), None);
+
+    // A request that the client gives up while its body is sent: the stream is reset, and the connection goes on.
+    let (mut send, mut recv) = client.open();
+    let head = frame(
+        0x01,
+        &section(&lines(
+            "POST",
+            name,
+            "/accept/cancel",
+            &[("content-type", URLENCODED), ("content-length", "1000000")],
+        )),
+    );
+    client.run(async {
+        send.write_all(&[head, frame(0x00, &form)].concat())
+            .await
+            .unwrap()
+    });
+    client.settle(name);
+    client.run(async {
+        send.reset(VarInt::from_u32(0x010c)).unwrap();
+        recv.stop(VarInt::from_u32(0x010c)).unwrap();
+    });
+    show("after_cancel", &get("/accept/after-cancel"), None);
+    println!("ACCEPT end");
+    client.close();
+}

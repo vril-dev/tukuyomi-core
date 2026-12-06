@@ -102,6 +102,7 @@ impl RequestIds {
 pub(super) enum Proto {
     H1,
     H2,
+    H3,
 }
 
 impl Proto {
@@ -109,6 +110,7 @@ impl Proto {
         match self {
             Proto::H1 => "h1",
             Proto::H2 => "h2",
+            Proto::H3 => "h3",
         }
     }
 }
@@ -377,7 +379,8 @@ pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Session {
     /// The state of a connection that the listener at `listener` took and that speaks `proto`. `gauge` counts the
-    /// bytes read from its stream.
+    /// bytes read from its stream. A connection of QUIC has no stream of bytes for a gauge to count (its streams are
+    /// read one by one, each with the windows of QUIC), and has `Gauge::unbounded`, which counts nothing.
     // One argument for each part of the connection that the state is made of; a struct of them would only repeat
     // their names.
     #[allow(clippy::too_many_arguments)]

@@ -32,11 +32,11 @@ use crate::support::*;
 use crate::tls::Pki;
 
 /// The name that the certificate of these tests covers.
-const NAME: &str = "www.a.example";
+pub(crate) const NAME: &str = "www.a.example";
 
 /// The `http3` object of a listener: the values of a small listener, and `unvalidated` handshakes of senders that are
 /// not verified at most.
-fn http3(unvalidated: u16) -> Value {
+pub(crate) fn http3(unvalidated: u16) -> Value {
     json!({
         "max_streams": 128,
         "stream_window": 65535,
@@ -50,7 +50,13 @@ fn http3(unvalidated: u16) -> Value {
 
 /// Adds to the configuration in `root` a listener at `port` (TCP and UDP) that ends TLS with the certificate `files`
 /// for `a.example` and its subdomains, with `http3`, and the status listener at `status`.
-fn add_listener(root: &Path, port: u16, files: &(PathBuf, PathBuf), unvalidated: u16, status: u16) {
+pub(crate) fn add_listener(
+    root: &Path,
+    port: u16,
+    files: &(PathBuf, PathBuf),
+    unvalidated: u16,
+    status: u16,
+) {
     let (cert, key) = files;
     rewrite(root, |config| {
         config["proxy"]["listeners"]
@@ -72,8 +78,9 @@ fn add_listener(root: &Path, port: u16, files: &(PathBuf, PathBuf), unvalidated:
     });
 }
 
-/// A number of the page of `/metrics` of the status listener at `status`.
-fn metric(status: u16, name: &str) -> u64 {
+/// A number of the page of `/metrics` of the status listener at `status`: the sample that begins with `name` (with its
+/// labels, if it has any).
+pub(crate) fn metric(status: u16, name: &str) -> u64 {
     let page = exchange(status, &get("/metrics")).message();
     let page = String::from_utf8_lossy(&page.body).into_owned();
     page.lines()
@@ -93,20 +100,25 @@ fn wait_metric(status: u16, name: &str, want: u64) {
 }
 
 /// A client of QUIC with the runtime that drives it, which trusts the authority of `pki`.
-struct Quic {
+pub(crate) struct Quic {
     endpoint: Endpoint,
     config: QuicConfig,
     /// The last field: the tasks of the client end with it.
-    runtime: Runtime,
+    pub(crate) runtime: Runtime,
 }
 
 impl Quic {
-    fn new(pki: &Pki) -> Quic {
+    pub(crate) fn new(pki: &Pki) -> Quic {
+        Quic::trusting(pki.roots())
+    }
+
+    /// The same, for a client that trusts `roots`.
+    pub(crate) fn trusting(roots: rustls::RootCertStore) -> Quic {
         let runtime = Builder::new_current_thread().enable_all().build().unwrap();
         let mut tls = ClientConfig::builder_with_provider(Arc::new(default_provider()))
             .with_protocol_versions(&[&version::TLS13])
             .unwrap()
-            .with_root_certificates(pki.roots())
+            .with_root_certificates(roots)
             .with_no_client_auth();
         tls.alpn_protocols = vec![b"h3".to_vec()];
         let config = QuicConfig::new(Arc::new(QuicClientConfig::try_from(tls).unwrap()));
@@ -121,7 +133,12 @@ impl Quic {
     }
 
     /// The connection to `port` for the server name `name`, or why there is none.
-    fn connect(&self, port: u16, name: &str, within: Duration) -> Result<Connection, String> {
+    pub(crate) fn connect(
+        &self,
+        port: u16,
+        name: &str,
+        within: Duration,
+    ) -> Result<Connection, String> {
         self.runtime.block_on(async {
             let address = SocketAddr::from(([127, 0, 0, 1], port));
             let connecting = self
@@ -144,7 +161,7 @@ impl Quic {
     }
 
     /// Closes `connection` from the client and lets the close go out.
-    fn close(&self, connection: Connection) {
+    pub(crate) fn close(&self, connection: Connection) {
         self.runtime.block_on(async {
             connection.close(0u32.into(), b"");
             timeout(2 * SEC, self.endpoint.wait_idle()).await.ok();
@@ -230,7 +247,12 @@ fn wait_open(quic: &Quic, status: u16, want: u64) {
 
 /// The records and the page of a proxy with a listener of QUIC at the port that is returned, and the port of its
 /// status listener.
-fn start(test: &str, knobs: Knobs, pki: &mut Pki, unvalidated: u16) -> (Proxy, u16, u16) {
+pub(crate) fn start(
+    test: &str,
+    knobs: Knobs,
+    pki: &mut Pki,
+    unvalidated: u16,
+) -> (Proxy, u16, u16) {
     let files = pki.issue("a", &["a.example", "*.a.example"]);
     let (port, status) = (free_port(), free_port());
     let proxy = Proxy::start_with(test, knobs, |root| {

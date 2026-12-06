@@ -60,6 +60,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use zeroize::Zeroize;
 
 use super::runtime::Spawner;
+use super::wire::code::H3_NO_ERROR;
 use crate::config::{Http3Config, ListenerConfig, ListenerKind, TlsConfig};
 use crate::inbound::transport::tls::Tls;
 
@@ -74,8 +75,6 @@ const INCOMING_BUFFER_TOTAL: u64 = 4 << 20;
 const UNI_STREAMS: u32 = 3;
 /// The bytes of the keys that are made at random.
 const KEY_BYTES: usize = 64;
-/// The error code of a close that is no error (`H3_NO_ERROR`, RFC 9114, 8.1).
-pub(super) const H3_NO_ERROR: u32 = 0x0100;
 
 type Accepting = Pin<Box<dyn Future<Output = Option<Incoming>>>>;
 

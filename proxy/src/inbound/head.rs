@@ -34,8 +34,8 @@
 //! A refusal is a fixed answer with no body that closes the connection. It has the number of the request in an
 //! `X-Request-ID` field, so a client that was refused can name it.
 //!
-//! The fields of a request of an HTTP/2 stream are first written as the bytes of an HTTP/1.1 head (see
-//! `fields`) and then checked by the same rules; the `Head` that results is marked as made from HTTP/2.
+//! The fields of a request of an HTTP/2 or an HTTP/3 stream are first written as the bytes of an HTTP/1.1 head (see
+//! `fields`) and then checked by the same rules; the `Head` that results is marked as made from that stream.
 
 use std::ops::Range;
 
@@ -118,11 +118,12 @@ impl Reject {
 }
 
 /// How a head was made: from the bytes of a head of HTTP/1.1 that a connection read (`Wire`), or from the fields of
-/// a stream (`Http2`; see `fields`).
+/// a stream of HTTP/2 or of HTTP/3 (see `fields`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Source {
+pub(super) enum Source {
     Wire,
     Http2,
+    Http3,
 }
 
 /// A head that passed every rule.
@@ -176,21 +177,20 @@ impl Head {
         self.http10
     }
 
-    /// The protocol as the inspection is told: `HTTP/1.0`, `HTTP/1.1`, or `HTTP/2.0` for the head of a stream.
+    /// The protocol as the inspection is told: `HTTP/1.0`, `HTTP/1.1`, or `HTTP/2.0` or `HTTP/3.0` for the head of a
+    /// stream.
     pub fn proto(&self) -> &'static [u8] {
         match self.source {
             Source::Http2 => b"HTTP/2.0",
+            Source::Http3 => b"HTTP/3.0",
             Source::Wire if self.http10 => b"HTTP/1.0",
             Source::Wire => b"HTTP/1.1",
         }
     }
 
-    /// The head was made from the fields of an HTTP/2 stream.
-    pub fn into_http2(self) -> Head {
-        Head {
-            source: Source::Http2,
-            ..self
-        }
+    /// The head was made from the fields of a stream, of the protocol `source`.
+    pub(super) fn into_stream(self, source: Source) -> Head {
+        Head { source, ..self }
     }
 
     /// The head was made from the fields of a stream, so a `Transfer-Encoding` line in it is the one that the proxy

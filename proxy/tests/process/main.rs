@@ -43,6 +43,7 @@ mod deadlines;
 mod engines;
 mod forwarding;
 mod http2;
+mod http3;
 mod inspector;
 mod keepalive;
 mod managed;

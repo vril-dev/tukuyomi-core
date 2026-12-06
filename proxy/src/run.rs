@@ -63,9 +63,12 @@
 //! A connection that is open keeps the setup it started with for its requests, and is wound down: an HTTP/1.1
 //! connection that waits for its next request is closed, one with a request under way, or with part of the head of the
 //! next one, is closed after its response, an HTTP/2 connection is told with a `GOAWAY` and ends when its open streams
-//! are done, and a QUIC connection (it carries no request yet) is closed at once with `H3_NO_ERROR`. No request is
-//! turned away for that. A tunnel (a WebSocket that the proxy copies) and a response of a route with a `stream` go on
-//! until their own time. The clients that the rate limit counts go on being counted when the old and the new
+//! are done, and a QUIC connection is closed at once with `H3_NO_ERROR`, the requests that it has open with it (one
+//! that was let in and has no answer has a record of a request that was dropped before its answer, and one whose
+//! response was being written has the record of a response that was cut off; a stream that has no head yet has none).
+//! No request is turned away for that. A tunnel (a WebSocket that the proxy copies) and a response of a route with a
+//! `stream` go on until their own time.
+//! The clients that the rate limit counts go on being counted when the old and the new
 //! configuration both have a `rate_limit` with the same `keys`, `rate` and `burst`; otherwise the new limit counts from
 //! nothing, and a line says so. So it is for the table of a host policy with that of the policy of the same name (see
 //! `policy::Scopes`). A server of an upstream group goes on counting its failures, and so stays left out for as long as

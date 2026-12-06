@@ -1,4 +1,4 @@
-//! The head of a request of an HTTP/2 stream, as the head of an HTTP/1.1 request.
+//! The head of a request of an HTTP/2 or an HTTP/3 stream, as the head of an HTTP/1.1 request.
 //!
 //! The pseudo fields and the fields of the stream are written as the bytes of an HTTP/1.1 head, and `head::parse`
 //! checks those bytes with the rules of every other request (so `CONNECT`, which has no `:path`, and `OPTIONS *` are
@@ -14,13 +14,15 @@
 //!   `host` fields, a `host` that is not the `:authority`, no name at all, and an `:authority` with a user
 //!   information in it (`@`) are refused with 400: the name that the routes, the certificate check and the
 //!   upstream see must be one.
-//! - The `cookie` fields are one line, joined with `; ` (RFC 9113, 8.2.3); every other field is copied as it is.
-//!   A value with a CR, an LF or a NUL in it is refused, although h2 has refused such a stream before.
+//! - The `cookie` fields are one line, joined with `; ` (RFC 9113, section 8.2.3; RFC 9114, section 4.2.1); every other
+//!   field is copied as it is. A value with a CR, an LF or a NUL in it is refused, although h2 has refused such a
+//!   stream before.
 //! - A stream whose `HEADERS` frame did not end it, and that has no `content-length`, gets
 //!   `Transfer-Encoding: chunked`, for the rules of the head and the reading of the body to take it for a body whose
 //!   end is not known. The client sent no such field (h2 refuses one), so the inspection is not shown it (see
-//!   `conn::represent`). A `content-length` is kept: h2 has made sure that the data frames are as long, and the rule on
-//!   the size of the body can answer before the body is read.
+//!   `conn::represent`). A `content-length` is kept, and the reading of the body holds the body to it (h2 does for a
+//!   stream of HTTP/2; for one of HTTP/3 the body gives no more than it says, see `http3::body`, and `conn` finds one
+//!   that is shorter), so the rule on the size of the body can answer before the body is read.
 //! - A head of more than `max_head_bytes` is refused with 431.
 //!
 //! The target that the upstream is sent is the one of the head, in origin-form: the `uri` of the request that h2
@@ -31,14 +33,15 @@ use http::request::Parts;
 use http::{HeaderName, Method, Uri};
 use hyper::ext::Protocol;
 
-use crate::inbound::head::{self, Head, Limits, Reject};
+use crate::inbound::head::{self, Head, Limits, Reject, Source};
 
-/// The head of the request of `parts`. `no_body` is true when the `HEADERS` frame of the stream ended it, so that no
-/// body follows.
+/// The head of the request of `parts`, of a stream of the protocol `source`. `no_body` is true when the stream ended
+/// with its head, so that no body follows.
 pub(in crate::inbound) fn build(
     parts: &Parts,
     no_body: bool,
     limits: &Limits,
+    source: Source,
 ) -> Result<Head, Reject> {
     let target = parts
         .uri
@@ -90,7 +93,7 @@ pub(in crate::inbound) fn build(
         return Err(Reject::FieldsTooLarge);
     }
     match head::parse(&out, limits)? {
-        Some(head) => Ok(head.into_http2()),
+        Some(head) => Ok(head.into_stream(source)),
         None => Err(Reject::BadRequest),
     }
 }

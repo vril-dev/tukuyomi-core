@@ -559,6 +559,8 @@ pub(crate) struct Seen {
     requests: Mutex<Vec<Vec<u8>>>,
     /// The status of the empty answer that every request gets; 0: the ordinary answer.
     status: AtomicU16,
+    /// The length of the body of the answer that every request gets, which is `x` all through; 0: the ordinary answer.
+    big: AtomicUsize,
     /// The answer to the handshake of a WebSocket has an accept that is not that of its key.
     wrong_accept: AtomicBool,
 }
@@ -610,6 +612,11 @@ impl Upstream {
     /// Answers every request from now on with an empty answer of this status; 0: the ordinary answer again.
     pub(crate) fn answer_with(&self, status: u16) {
         self.seen.status.store(status, Ordering::SeqCst);
+    }
+
+    /// Answers every request from now on with a 200 whose body is `length` bytes of `x`; 0: the ordinary answer again.
+    pub(crate) fn answer_big(&self, length: usize) {
+        self.seen.big.store(length, Ordering::SeqCst);
     }
 
     /// Answers the handshake of a WebSocket from now on with an accept that is not that of its key.
@@ -741,6 +748,24 @@ fn serve_upstream(mut sock: TcpStream, seen: &Seen, keeps: bool) {
                 &request,
                 seen.wrong_accept.load(Ordering::SeqCst),
             );
+            return;
+        }
+        let big = seen.big.load(Ordering::SeqCst);
+        if big != 0 {
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {big}\r\nConnection: close\r\n\r\n"
+            );
+            let piece = vec![b'x'; 64 * 1024];
+            let mut left = big;
+            if sock.write_all(head.as_bytes()).is_ok() {
+                while left > 0 {
+                    let now = left.min(piece.len());
+                    if sock.write_all(&piece[..now]).is_err() {
+                        break;
+                    }
+                    left -= now;
+                }
+            }
             return;
         }
         let status = seen.status.load(Ordering::SeqCst);

@@ -1,8 +1,9 @@
 //! The body of a request as `conn` and `upload` read it.
 //!
-//! Where a read of the body fails, the failure is told apart right away, here: the connection has read the most bytes
-//! it may (`Wire`), the peer went away (`Gone`), or the body is not valid (`Malformed`). What each of them means for
-//! the client is left to `conn` and `upload`, which do not look at the connection for it.
+//! Where a read of the body of a request of HTTP/1.1 or HTTP/2 fails, the failure is told apart right away, here: the
+//! connection has read the most bytes it may (`Wire`), the peer went away (`Gone`), or the body is not valid
+//! (`Malformed`). The body of a request of HTTP/3 tells them apart where it is read (see `http3::body`). What each of
+//! them means for the client is left to `conn` and `upload`, which do not look at the connection for it.
 
 use std::io;
 use std::pin::Pin;
@@ -12,6 +13,7 @@ use bytes::Bytes;
 use http_body::{Body, Frame, SizeHint};
 use hyper::body::Incoming;
 
+use crate::inbound::http3::H3Body;
 use crate::inbound::transport::io::Gauge;
 
 /// Why a read of the body of a request failed.
@@ -30,12 +32,19 @@ pub(in crate::inbound) enum ClientBody {
     /// The body that hyper makes of the connection that carries it. `gauge` is the gauge of that connection: it tells
     /// whether the connection has read the most bytes it may.
     Hyper { body: Incoming, gauge: Gauge },
+    /// The body that the stream of a request of HTTP/3 carries.
+    Http3(H3Body),
 }
 
 impl ClientBody {
     /// The body that hyper made of the bytes that `gauge` counts. Nothing is read from it here.
     pub(in crate::inbound) fn hyper(body: Incoming, gauge: Gauge) -> ClientBody {
         ClientBody::Hyper { body, gauge }
+    }
+
+    /// The body that the stream of HTTP/3 carries. Nothing is read from it here.
+    pub(in crate::inbound) fn http3(body: H3Body) -> ClientBody {
+        ClientBody::Http3(body)
     }
 }
 
@@ -57,18 +66,21 @@ impl Body for ClientBody {
                     BodyError::Malformed
                 }
             }),
+            ClientBody::Http3(body) => Pin::new(body).poll_frame(cx),
         }
     }
 
     fn is_end_stream(&self) -> bool {
         match self {
             ClientBody::Hyper { body, .. } => body.is_end_stream(),
+            ClientBody::Http3(body) => body.is_end_stream(),
         }
     }
 
     fn size_hint(&self) -> SizeHint {
         match self {
             ClientBody::Hyper { body, .. } => body.size_hint(),
+            ClientBody::Http3(body) => body.size_hint(),
         }
     }
 }

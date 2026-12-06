@@ -97,7 +97,7 @@ use crate::forward::tunnel::Tunnel;
 use crate::inbound::answer::{Abort, Noted, Reply, answer};
 use crate::inbound::conn::{ClientBody, Ctx, Handled, Scheme, Unanswered, after, peer_gone};
 use crate::inbound::head::fields::{build, upstream_uri};
-use crate::inbound::head::{Limits, Reject};
+use crate::inbound::head::{Limits, Reject, Source};
 use crate::inbound::session::{
     Progress, Proto, Session, Summary, Tracked, close_write, first_head_by, linger, lock,
 };
@@ -545,7 +545,7 @@ async fn request(
     let no_body = req.body().is_end_stream();
     let (mut parts, body) = req.into_parts();
     let mut on = None;
-    let head = build(&parts, no_body, &limits).and_then(|head| {
+    let head = build(&parts, no_body, &limits, Source::Http2).and_then(|head| {
         parts.uri = upstream_uri(&head)?;
         on = take_connect(&mut parts)?;
         Ok(head)

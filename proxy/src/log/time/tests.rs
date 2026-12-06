@@ -26,3 +26,21 @@ fn a_time_outside_the_text_is_held_to_its_ends() {
     assert_eq!(rfc3339(at(LAST_SECOND, 0)), "9999-12-31T23:59:59.000Z");
     assert_eq!(rfc3339(at(LAST_SECOND + 1, 0)), "9999-12-31T23:59:59.999Z");
 }
+
+#[test]
+fn a_date_of_a_field_of_http_has_the_day_of_the_week() {
+    // The example of RFC 9110, section 5.6.7, the epoch (a Thursday), and a leap day.
+    assert_eq!(
+        http_date(at(784_111_777, 0)),
+        "Sun, 06 Nov 1994 08:49:37 GMT"
+    );
+    assert_eq!(http_date(UNIX_EPOCH), "Thu, 01 Jan 1970 00:00:00 GMT");
+    assert_eq!(
+        http_date(at(951_782_400, 500)),
+        "Tue, 29 Feb 2000 00:00:00 GMT"
+    );
+    assert_eq!(
+        http_date(at(LAST_SECOND + 1, 0)),
+        "Fri, 31 Dec 9999 23:59:59 GMT"
+    );
+}
