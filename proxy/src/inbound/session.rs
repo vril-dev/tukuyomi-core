@@ -345,7 +345,13 @@ async fn serve_redirect(
 }
 
 /// The record of the type `connection` that the end of a connection adds, if it has to.
-fn finish(ctx: &Ctx, summary: Summary, accept: Instant, peer: SocketAddr, listener: usize) {
+pub(super) fn finish(
+    ctx: &Ctx,
+    summary: Summary,
+    accept: Instant,
+    peer: SocketAddr,
+    listener: usize,
+) {
     if let Some(reply) = summary.line {
         ctx.shared.log.record(Record::Connection(Connection {
             conn: summary.id,

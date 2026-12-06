@@ -35,7 +35,7 @@ Executables in the index:
 Part 1. Index
 ================================================================================
 
-Rust crates (150)
+Rust crates (157)
 -----------------
 
 Name                   Version   License                In     Texts
@@ -53,7 +53,7 @@ btoi                   0.5.0     MIT                    R      11
 byteorder              1.5.0     MIT                    R      2
 bytes                  1.12.1    MIT                    P R    12
 cfg-if                 1.0.5     MIT                    P R M  13
-chacha20               0.10.2    MIT                    R      14
+chacha20               0.10.2    MIT                    P R    14
 cmov                   0.5.4     MIT                    R      15
 const-oid              0.9.6     MIT                    R      16
 const-oid              0.10.2    MIT                    R      17
@@ -83,7 +83,7 @@ futures-task           0.3.34    MIT                    R      35
 futures-util           0.3.34    MIT                    R      35
 generic-array          0.14.7    MIT                    R      36
 getrandom              0.3.4     MIT                    R      37
-getrandom              0.4.3     MIT                    R      38
+getrandom              0.4.3     MIT                    P R    38
 h2                     0.4.20    MIT                    P R    39
 hashbrown              0.17.1    MIT                    P R    40
 hmac                   0.13.0    MIT                    R      25
@@ -112,12 +112,13 @@ litemap                0.8.3     Unicode-3.0            R      47
 lock_api               0.4.14    MIT                    R      52
 log                    0.4.35    MIT                    R      8
 lru                    0.18.5    MIT                    R      53
-md-5                   0.11.0    MIT                    R      54
+lru-slab               0.1.3     MIT                    P R    54
+md-5                   0.11.0    MIT                    R      55
 memchr                 2.8.3     MIT                    P R M  2
-miniz_oxide            0.9.1     MIT                    P R    55
-mio                    1.2.4     MIT                    P R    56
-mysql_async            0.37.1    MIT                    R      57
-mysql_common           0.37.3    MIT                    R      57
+miniz_oxide            0.9.1     MIT                    P R    56
+mio                    1.2.4     MIT                    P R    57
+mysql_async            0.37.1    MIT                    R      58
+mysql_common           0.37.3    MIT                    R      58
 num-bigint             0.4.8     MIT                    R      8
 num-integer            0.1.47    MIT                    R      8
 num-traits             0.2.19    MIT                    R      8
@@ -125,67 +126,73 @@ once_cell              1.21.4    MIT                    P R    1
 parking_lot            0.12.5    MIT                    R      52
 parking_lot_core       0.9.12    MIT                    R      52
 percent-encoding       2.3.2     MIT                    R      48
-phf                    0.13.1    MIT                    R      58
-phf_shared             0.13.1    MIT                    R      58
+phf                    0.13.1    MIT                    R      59
+phf_shared             0.13.1    MIT                    R      59
 pin-project-lite       0.2.17    MIT                    P R    1
-postgres-protocol      0.6.12    MIT                    R      59
-postgres-types         0.2.14    MIT                    R      59
+postgres-protocol      0.6.12    MIT                    R      60
+postgres-types         0.2.14    MIT                    R      60
 potential_utf          0.1.6     Unicode-3.0            R      47
-rand                   0.10.3    MIT                    R      60, 61
-rand_core              0.10.1    MIT                    R      62, 63
+quinn                  0.11.12   MIT                    P R    61
+quinn-proto            0.11.19   MIT                    P R    61
+quinn-udp              0.5.16    MIT                    P R    61
+rand                   0.10.3    MIT                    R      62, 63
+rand                   0.10.4    MIT                    P      62, 63
+rand_core              0.10.1    MIT                    P R    64, 65
+rand_pcg               0.10.3    MIT                    P R    66, 63
 regex                  1.13.1    MIT                    R      8
 regex-automata         0.4.18    MIT                    P R    8
-regex-syntax           0.8.11    MIT, Unicode-DFS-2016  P R    8, 64
-rustls                 0.23.46   MIT                    P R    65
-rustls-pki-types       1.15.1    MIT                    P R    66
-rustls-webpki          0.103.16  ISC                    P R    67
-saturating             0.1.0     MIT                    R      68
-scopeguard             1.2.0     MIT                    R      69
+regex-syntax           0.8.11    MIT, Unicode-DFS-2016  P R    8, 67
+rustc-hash             2.1.4     MIT                    P R    1
+rustls                 0.23.46   MIT                    P R    68
+rustls-pki-types       1.15.1    MIT                    P R    69
+rustls-webpki          0.103.16  ISC                    P R    70
+saturating             0.1.0     MIT                    R      71
+scopeguard             1.2.0     MIT                    R      72
 serde                  1.0.229   MIT                    P R M  1
 serde_core             1.0.229   MIT                    P R M  1
 serde_json             1.0.154   MIT                    P R M  1
-sha1                   0.10.7    MIT                    R      70
-sha2                   0.10.9    MIT                    R      70
-sha2                   0.11.1    MIT                    P R M  54
-signal-hook-registry   1.4.8     MIT                    P R    71
-simd-adler32           0.3.10    MIT                    P R    72
-siphasher              1.0.4     MIT                    R      73, 74
-slab                   0.4.12    MIT                    P R    75
-smallvec               1.16.3    MIT                    P R    76
+sha1                   0.10.7    MIT                    R      73
+sha2                   0.10.9    MIT                    R      73
+sha2                   0.11.1    MIT                    P R M  55
+signal-hook-registry   1.4.8     MIT                    P R    74
+simd-adler32           0.3.10    MIT                    P R    75
+siphasher              1.0.4     MIT                    R      76, 77
+slab                   0.4.12    MIT                    P R    78
+smallvec               1.16.3    MIT                    P R    79
 socket2                0.6.5     MIT                    P R    13
-spki                   0.7.3     MIT                    R      77
-stable_deref_trait     1.2.1     MIT                    R      78
-stringprep             0.1.5     MIT                    R      79
-subtle                 2.6.1     BSD-3-Clause           P R    80
-thiserror              2.0.21    MIT                    R      1
+spki                   0.7.3     MIT                    R      80
+stable_deref_trait     1.2.1     MIT                    R      81
+stringprep             0.1.5     MIT                    R      82
+subtle                 2.6.1     BSD-3-Clause           P R    83
+thiserror              2.0.21    MIT                    P R    1
 tinystr                0.8.5     Unicode-3.0            R      47
-tinyvec                1.13.3    MIT                    R      81
-tokio                  1.53.3    MIT                    P R    82
-tokio-postgres         0.7.18    MIT                    R      59
-tokio-postgres-rustls  0.14.0    MIT                    R      83
-tokio-rustls           0.26.6    MIT                    P R    84
-tokio-util             0.7.20    MIT                    P R    82
-tracing                0.1.44    MIT                    P R    85
-tracing-core           0.1.36    MIT                    P R    85
-try-lock               0.2.5     MIT                    P R    86
-twox-hash              2.1.5     MIT                    R      87
-typenum                1.20.1    MIT                    P R M  88
-unicode-bidi           0.3.18    MIT                    R      89, 90
-unicode-normalization  0.1.26    MIT AND Unicode-3.0    R      89, 91, 92
-unicode-properties     0.1.5     MIT AND Unicode-3.0    R      89, 93, 92
-untrusted              0.9.0     ISC                    P R    94
+tinyvec                1.13.3    MIT                    P R    84
+tokio                  1.53.3    MIT                    P R    85
+tokio-postgres         0.7.18    MIT                    R      60
+tokio-postgres-rustls  0.14.0    MIT                    R      86
+tokio-rustls           0.26.6    MIT                    P R    87
+tokio-util             0.7.20    MIT                    P R    85
+tracing                0.1.44    MIT                    P R    88
+tracing-core           0.1.36    MIT                    P R    88
+try-lock               0.2.5     MIT                    P R    89
+twox-hash              2.1.5     MIT                    R      90
+typenum                1.20.1    MIT                    P R M  91
+unicode-bidi           0.3.18    MIT                    R      92, 93
+unicode-normalization  0.1.26    MIT AND Unicode-3.0    R      92, 94, 95
+unicode-properties     0.1.5     MIT AND Unicode-3.0    R      92, 96, 95
+untrusted              0.9.0     ISC                    P R    97
 url                    2.5.8     MIT                    R      48
-utf8_iter              1.1.0     MIT                    R      95, 96
-utf_types              1.0.0     MIT                    R      95, 97
-uuid                   1.29.0    MIT                    R      98
-want                   0.3.2     MIT                    P R    99
-webpki-roots           1.0.11    CDLA-Permissive-2.0    R      100
-whoami                 2.1.3     MIT                    R      101
+utf8_iter              1.1.0     MIT                    R      98, 99
+utf_types              1.0.0     MIT                    R      98, 100
+uuid                   1.29.0    MIT                    R      101
+want                   0.3.2     MIT                    P R    102
+webpki-roots           1.0.11    CDLA-Permissive-2.0    R      103
+whoami                 2.1.3     MIT                    R      104
 writeable              0.6.4     Unicode-3.0            R      47
-x509-cert              0.2.5     MIT                    R      102
+x509-cert              0.2.5     MIT                    R      105
 yoke                   0.8.4     Unicode-3.0            R      47
 zerofrom               0.1.8     Unicode-3.0            R      47
-zeroize                1.9.1     MIT                    P R    103
+zeroize                1.9.1     MIT                    P R    106
 zerotrie               0.2.5     Unicode-3.0            R      47
 zerovec                0.11.9    Unicode-3.0            R      47
 zmij                   1.0.23    MIT                    P R M  1
@@ -199,50 +206,50 @@ BoringSSL-derived code (2014-2024)        in AWS-LC 5.11.0  ISC                 
 BoringSSL-derived code (2025-2026)        in AWS-LC 5.11.0  Apache-2.0           P R  6
 OpenSSL- and SSLeay-derived code          in AWS-LC 5.11.0  Apache-2.0           P R  6
 mlkem-native and mldsa-native             in AWS-LC 5.11.0  MIT                  P R  6
-Fiat Cryptography                         in AWS-LC 5.11.0  MIT                  P R  6, 104
+Fiat Cryptography                         in AWS-LC 5.11.0  MIT                  P R  6, 107
 s2n-bignum                                in AWS-LC 5.11.0  ISC                  P R  6
-Jitter Entropy RNG                        in AWS-LC 5.11.0  BSD-3-Clause         P R  6, 105
+Jitter Entropy RNG                        in AWS-LC 5.11.0  BSD-3-Clause         P R  6, 108
 Keccak and AES reference implementations  in AWS-LC 5.11.0  CC0 (public domain)  P R  6
 
 Go modules (18)
 ---------------
 
 Name                                       Version                             License       In  Texts
-github.com/corazawaf/coraza/v3             v3.8.1                              Apache-2.0    I   106
-github.com/corazawaf/libinjection-go       v0.3.3                              BSD-3-Clause  I   107
-github.com/goccy/go-json                   v0.10.5                             MIT           I   108
-github.com/goccy/go-yaml                   v1.19.2                             MIT           I   109
-github.com/gotnospirit/makeplural          v0.0.0-20180622080156-a5f48d94d976  BSD-2-Clause  I   110
-github.com/gotnospirit/messageformat       v0.0.0-20221001023931-dfe49f1eb092  BSD-2-Clause  I   110
-github.com/kaptinlin/go-i18n               v0.1.4                              MIT           I   111
-github.com/kaptinlin/jsonschema            v0.4.6                              MIT           I   112
-github.com/petar-dambovaliev/aho-corasick  v0.0.0-20250424160509-463d218d4745  MIT           I   113
-github.com/tidwall/gjson                   v1.18.0                             MIT           I   114
-github.com/tidwall/match                   v1.1.1                              MIT           I   114
-github.com/tidwall/pretty                  v1.2.1                              MIT           I   115
-github.com/valllabh/ocsf-schema-golang     v1.0.3                              Apache-2.0    I   116
-golang.org/x/net                           v0.58.0                             BSD-3-Clause  I   117, 118
-golang.org/x/sync                          v0.22.0                             BSD-3-Clause  I   117, 118
-golang.org/x/text                          v0.41.0                             BSD-3-Clause  I   117, 118
-google.golang.org/protobuf                 v1.36.11                            BSD-3-Clause  I   119, 118
-rsc.io/binaryregexp                        v0.2.0                              BSD-3-Clause  I   120
+github.com/corazawaf/coraza/v3             v3.8.1                              Apache-2.0    I   109
+github.com/corazawaf/libinjection-go       v0.3.3                              BSD-3-Clause  I   110
+github.com/goccy/go-json                   v0.10.5                             MIT           I   111
+github.com/goccy/go-yaml                   v1.19.2                             MIT           I   112
+github.com/gotnospirit/makeplural          v0.0.0-20180622080156-a5f48d94d976  BSD-2-Clause  I   113
+github.com/gotnospirit/messageformat       v0.0.0-20221001023931-dfe49f1eb092  BSD-2-Clause  I   113
+github.com/kaptinlin/go-i18n               v0.1.4                              MIT           I   114
+github.com/kaptinlin/jsonschema            v0.4.6                              MIT           I   115
+github.com/petar-dambovaliev/aho-corasick  v0.0.0-20250424160509-463d218d4745  MIT           I   116
+github.com/tidwall/gjson                   v1.18.0                             MIT           I   117
+github.com/tidwall/match                   v1.1.1                              MIT           I   117
+github.com/tidwall/pretty                  v1.2.1                              MIT           I   118
+github.com/valllabh/ocsf-schema-golang     v1.0.3                              Apache-2.0    I   119
+golang.org/x/net                           v0.58.0                             BSD-3-Clause  I   120, 121
+golang.org/x/sync                          v0.22.0                             BSD-3-Clause  I   120, 121
+golang.org/x/text                          v0.41.0                             BSD-3-Clause  I   120, 121
+google.golang.org/protobuf                 v1.36.11                            BSD-3-Clause  I   122, 121
+rsc.io/binaryregexp                        v0.2.0                              BSD-3-Clause  I   123
 
 C and C++ libraries (5)
 -----------------------
 
 Name                             Version                           License                     In  Texts
-libmodsecurity (ModSecurity v3)  3.0.17                            Apache-2.0                  M   116
-libinjection                     as bundled in ModSecurity 3.0.17  BSD-3-Clause                M   121
-Mbed TLS, TF-PSA-Crypto (part)   4.1.0, 1.1.0 (in ModSecurity)     Apache-2.0                  M   122, 123
-PCRE2 (8-bit library)            10.46 (Ubuntu 10.46-1ubuntu0.1)   BSD-3-Clause, BSD-2-Clause  M   124
-YAJL                             2.1.0 (Ubuntu 2.1.0-5.1)          ISC                         M   125
+libmodsecurity (ModSecurity v3)  3.0.17                            Apache-2.0                  M   119
+libinjection                     as bundled in ModSecurity 3.0.17  BSD-3-Clause                M   124
+Mbed TLS, TF-PSA-Crypto (part)   4.1.0, 1.1.0 (in ModSecurity)     Apache-2.0                  M   125, 126
+PCRE2 (8-bit library)            10.46 (Ubuntu 10.46-1ubuntu0.1)   BSD-3-Clause, BSD-2-Clause  M   127
+YAJL                             2.1.0 (Ubuntu 2.1.0-5.1)          ISC                         M   128
 
 Standard libraries (2)
 ----------------------
 
 Name                   Version   License              In     Texts
-Rust standard library  1.94.1    MIT AND Unicode-3.0  P R M  1, 126
-Go standard library    go1.27.2  BSD-3-Clause         I      117, 118
+Rust standard library  1.94.1    MIT AND Unicode-3.0  P R M  1, 129
+Go standard library    go1.27.2  BSD-3-Clause         I      120, 121
 
 Notes
 -----
@@ -254,7 +261,7 @@ those licenses. The parts that are compiled in are listed above with the
 license under which each is used. The parts that the file lists as used only
 for testing and build tooling are not included.
 
-Jitter Entropy RNG: its own notice (text 105), taken from the comment at the
+Jitter Entropy RNG: its own notice (text 108), taken from the comment at the
 top of its source file jitterentropy.h with the comment marks removed,
 offers its BSD-style license or, alternatively, the GNU General Public
 License. It is used under the BSD-3-Clause license, which AWS-LC also elects
@@ -262,7 +269,7 @@ in its LICENSE file (text 6).
 
 regex-syntax 0.8.11 is used under MIT (text 8). The Unicode tables in the
 crate (src/unicode_tables) are under the Unicode data files license,
-Unicode-DFS-2016 (text 64). tukuyomi-proxy builds regex-automata and
+Unicode-DFS-2016 (text 67). tukuyomi-proxy builds regex-automata and
 regex-syntax without their Unicode features, so it contains none of the tables;
 tukuyomi-records-ship builds them with the tables.
 
@@ -270,7 +277,7 @@ keyed_priority_queue 0.4.2: the crate package contains no license file. Its
 Cargo.toml gives the license as "MIT" and the author as AngelicosPhosphoros.
 The MIT License text 1, which contains no copyright line, is given for it.
 
-PCRE2 (text 124): the library is under BSD-3-Clause with the exemption for
+PCRE2 (text 127): the library is under BSD-3-Clause with the exemption for
 binary library-like packages, and SLJIT, the code of its JIT compiler, is
 under BSD-2-Clause.
 
@@ -282,7 +289,7 @@ standard library in the toolchain say: "Copyrights in the Rust Standard
 Library are retained by their contributors." They give the copyright as "The
 Rust Project Developers (see https://thanks.rust-lang.org)", and give the
 license of library/core/src/unicode/unicode_data.rs as Unicode-3.0 with the
-copyright "1991-2024 Unicode, Inc" (text 126).
+copyright "1991-2024 Unicode, Inc" (text 129).
 
 ================================================================================
 Part 2. License texts
@@ -296,6 +303,7 @@ Used by:
   itoa 1.0.18 (LICENSE-MIT in the crate package)
   once_cell 1.21.4 (LICENSE-MIT in the crate package)
   pin-project-lite 0.2.17 (LICENSE-MIT in the crate package)
+  rustc-hash 2.1.4 (LICENSE-MIT in the crate package)
   serde 1.0.229 (LICENSE-MIT in the crate package)
   serde_core 1.0.229 (LICENSE-MIT in the crate package)
   serde_json 1.0.154 (LICENSE-MIT in the crate package)
@@ -2679,6 +2687,20 @@ SOFTWARE.
 --------------------------------------------------------------------------------
 [54] MIT
 Used by:
+  lru-slab 0.1.3 (LICENSE-MIT in the crate package)
+--------------------------------------------------------------------------------
+
+Copyright (c) 2024 The lru-slab Developers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+--------------------------------------------------------------------------------
+[55] MIT
+Used by:
   md-5 0.11.0 (LICENSE-MIT in the crate package)
   sha2 0.11.1 (LICENSE-MIT in the crate package)
 --------------------------------------------------------------------------------
@@ -2713,7 +2735,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-[55] MIT
+[56] MIT
 Used by:
   miniz_oxide 0.9.1 (LICENSE-MIT.md in the crate package)
 --------------------------------------------------------------------------------
@@ -2744,7 +2766,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-[56] MIT
+[57] MIT
 Used by:
   mio 1.2.4 (LICENSE in the crate package)
 --------------------------------------------------------------------------------
@@ -2770,7 +2792,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-[57] MIT
+[58] MIT
 Used by:
   mysql_async 0.37.1 (LICENSE-MIT in the crate package)
   mysql_common 0.37.3 (LICENSE-MIT in the crate package)
@@ -2803,7 +2825,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-[58] MIT
+[59] MIT
 Used by:
   phf 0.13.1 (LICENSE in the crate package)
   phf_shared 0.13.1 (LICENSE in the crate package)
@@ -2831,7 +2853,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-[59] MIT
+[60] MIT
 Used by:
   postgres-protocol 0.6.12 (LICENSE-MIT in the crate package)
   postgres-types 0.2.14 (LICENSE-MIT in the crate package)
@@ -2862,9 +2884,26 @@ SOFTWARE.
 
 
 --------------------------------------------------------------------------------
-[60] MIT
+[61] MIT
+Used by:
+  quinn 0.11.12 (LICENSE-MIT in the crate package)
+  quinn-proto 0.11.19 (LICENSE-MIT in the crate package)
+  quinn-udp 0.5.16 (LICENSE-MIT in the crate package)
+--------------------------------------------------------------------------------
+
+Copyright (c) 2018 The quinn Developers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+--------------------------------------------------------------------------------
+[62] MIT
 Used by:
   rand 0.10.3 (LICENSE-MIT in the crate package)
+  rand 0.10.4 (LICENSE-MIT in the crate package)
 --------------------------------------------------------------------------------
 
 Copyright 2018 Developers of the Rand project
@@ -2895,9 +2934,11 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-[61] Copyright notice
+[63] Copyright notice
 Used by:
   rand 0.10.3 (COPYRIGHT in the crate package)
+  rand 0.10.4 (COPYRIGHT in the crate package)
+  rand_pcg 0.10.3 (COPYRIGHT in the crate package)
 --------------------------------------------------------------------------------
 
 Copyrights in the Rand project are retained by their contributors. No
@@ -2914,7 +2955,7 @@ The Rand project includes code from the Rust project
 published under these same licenses.
 
 --------------------------------------------------------------------------------
-[62] MIT
+[64] MIT
 Used by:
   rand_core 0.10.1 (LICENSE-MIT in the crate package)
 --------------------------------------------------------------------------------
@@ -2946,7 +2987,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-[63] Copyright notice
+[65] Copyright notice
 Used by:
   rand_core 0.10.1 (COPYRIGHT in the crate package)
 --------------------------------------------------------------------------------
@@ -2962,7 +3003,40 @@ licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
 <LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
 
 --------------------------------------------------------------------------------
-[64] Unicode-DFS-2016 (Unicode, Inc. License Agreement - Data Files and Software)
+[66] MIT
+Used by:
+  rand_pcg 0.10.3 (LICENSE-MIT in the crate package)
+--------------------------------------------------------------------------------
+
+Copyright (c) 2014-2017 Melissa O'Neill and PCG Project contributors
+Copyright 2018 Developers of the Rand project
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+--------------------------------------------------------------------------------
+[67] Unicode-DFS-2016 (Unicode, Inc. License Agreement - Data Files and Software)
 Used by:
   regex-syntax 0.8.11 (src/unicode_tables/LICENSE-UNICODE in the crate package)
 --------------------------------------------------------------------------------
@@ -3026,7 +3100,7 @@ use or other dealings in these Data Files or Software without prior
 written authorization of the copyright holder.
 
 --------------------------------------------------------------------------------
-[65] MIT
+[68] MIT
 Used by:
   rustls 0.23.46 (LICENSE-MIT in the crate package)
 --------------------------------------------------------------------------------
@@ -3058,7 +3132,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-[66] MIT
+[69] MIT
 Used by:
   rustls-pki-types 1.15.1 (LICENSE-MIT in the crate package)
 --------------------------------------------------------------------------------
@@ -3090,7 +3164,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-[67] ISC
+[70] ISC
 Used by:
   rustls-webpki 0.103.16 (LICENSE in the crate package)
 --------------------------------------------------------------------------------
@@ -3116,7 +3190,7 @@ The files under third-party/chromium are licensed as described in
 third-party/chromium/LICENSE.
 
 --------------------------------------------------------------------------------
-[68] MIT
+[71] MIT
 Used by:
   saturating 0.1.0 (LICENSE in the crate package)
 --------------------------------------------------------------------------------
@@ -3145,7 +3219,7 @@ SOFTWARE.
 
 
 --------------------------------------------------------------------------------
-[69] MIT
+[72] MIT
 Used by:
   scopeguard 1.2.0 (LICENSE-MIT in the crate package)
 --------------------------------------------------------------------------------
@@ -3177,7 +3251,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-[70] MIT
+[73] MIT
 Used by:
   sha1 0.10.7 (LICENSE-MIT in the crate package)
   sha2 0.10.9 (LICENSE-MIT in the crate package)
@@ -3212,7 +3286,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-[71] MIT
+[74] MIT
 Used by:
   signal-hook-registry 1.4.8 (LICENSE-MIT in the crate package)
 --------------------------------------------------------------------------------
@@ -3244,7 +3318,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-[72] MIT
+[75] MIT
 Used by:
   simd-adler32 0.3.10 (LICENSE.md in the crate package)
 --------------------------------------------------------------------------------
@@ -3272,7 +3346,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-[73] MIT
+[76] MIT
 Used by:
   siphasher 1.0.4 (LICENSE-MIT in the crate package)
 --------------------------------------------------------------------------------
@@ -3296,7 +3370,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-[74] Copyright notice
+[77] Copyright notice
 Used by:
   siphasher 1.0.4 (COPYING in the crate package)
 --------------------------------------------------------------------------------
@@ -3310,7 +3384,7 @@ http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
 option.
 
 --------------------------------------------------------------------------------
-[75] MIT
+[78] MIT
 Used by:
   slab 0.4.12 (LICENSE in the crate package)
 --------------------------------------------------------------------------------
@@ -3342,7 +3416,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-[76] MIT
+[79] MIT
 Used by:
   smallvec 1.16.3 (LICENSE-MIT in the crate package)
 --------------------------------------------------------------------------------
@@ -3374,7 +3448,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-[77] MIT
+[80] MIT
 Used by:
   spki 0.7.3 (LICENSE-MIT in the crate package)
 --------------------------------------------------------------------------------
@@ -3406,7 +3480,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-[78] MIT
+[81] MIT
 Used by:
   stable_deref_trait 1.2.1 (LICENSE-MIT in the crate package)
 --------------------------------------------------------------------------------
@@ -3438,7 +3512,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-[79] MIT
+[82] MIT
 Used by:
   stringprep 0.1.5 (LICENSE-MIT in the crate package)
 --------------------------------------------------------------------------------
@@ -3464,7 +3538,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-[80] BSD-3-Clause
+[83] BSD-3-Clause
 Used by:
   subtle 2.6.1 (LICENSE in the crate package)
 --------------------------------------------------------------------------------
@@ -3500,7 +3574,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE. 
 
 --------------------------------------------------------------------------------
-[81] MIT
+[84] MIT
 Used by:
   tinyvec 1.13.3 (LICENSE-MIT.md in the crate package)
 --------------------------------------------------------------------------------
@@ -3512,7 +3586,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-[82] MIT
+[85] MIT
 Used by:
   tokio 1.53.3 (LICENSE in the crate package)
   tokio-util 0.7.20 (LICENSE in the crate package)
@@ -3541,7 +3615,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-[83] MIT
+[86] MIT
 Used by:
   tokio-postgres-rustls 0.14.0 (LICENSE in the crate package)
 --------------------------------------------------------------------------------
@@ -3569,7 +3643,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-[84] MIT
+[87] MIT
 Used by:
   tokio-rustls 0.26.6 (LICENSE-MIT in the crate package)
 --------------------------------------------------------------------------------
@@ -3601,7 +3675,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-[85] MIT
+[88] MIT
 Used by:
   tracing 0.1.44 (LICENSE in the crate package)
   tracing-core 0.1.36 (LICENSE in the crate package)
@@ -3634,7 +3708,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-[86] MIT
+[89] MIT
 Used by:
   try-lock 0.2.5 (LICENSE in the crate package)
 --------------------------------------------------------------------------------
@@ -3662,7 +3736,7 @@ THE SOFTWARE.
 
 
 --------------------------------------------------------------------------------
-[87] MIT
+[90] MIT
 Used by:
   twox-hash 2.1.5 (LICENSE.txt in the crate package)
 --------------------------------------------------------------------------------
@@ -3690,7 +3764,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-[88] MIT
+[91] MIT
 Used by:
   typenum 1.20.1 (LICENSE-MIT in the crate package)
 --------------------------------------------------------------------------------
@@ -3718,7 +3792,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-[89] MIT
+[92] MIT
 Used by:
   unicode-bidi 0.3.18 (LICENSE-MIT in the crate package)
   unicode-normalization 0.1.26 (LICENSE-MIT in the crate package)
@@ -3752,7 +3826,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-[90] Copyright notice
+[93] Copyright notice
 Used by:
   unicode-bidi 0.3.18 (COPYRIGHT in the crate package)
 --------------------------------------------------------------------------------
@@ -3767,7 +3841,7 @@ carrying such notice may not be copied, modified, or distributed except
 according to those terms.
 
 --------------------------------------------------------------------------------
-[91] Unicode-3.0
+[94] Unicode-3.0
 Used by:
   unicode-normalization 0.1.26 (LICENSE-UNICODE in the crate package)
 --------------------------------------------------------------------------------
@@ -3813,7 +3887,7 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 
 --------------------------------------------------------------------------------
-[92] Copyright notice
+[95] Copyright notice
 Used by:
   unicode-normalization 0.1.26 (COPYRIGHT in the crate package)
   unicode-properties 0.1.5 (COPYRIGHT in the crate package)
@@ -3828,7 +3902,7 @@ notice may not be copied, modified, or distributed except
 according to those terms.
 
 --------------------------------------------------------------------------------
-[93] Unicode-3.0
+[96] Unicode-3.0
 Used by:
   unicode-properties 0.1.5 (LICENSE-UNICODE in the crate package)
 --------------------------------------------------------------------------------
@@ -3874,7 +3948,7 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 
 --------------------------------------------------------------------------------
-[94] ISC
+[97] ISC
 Used by:
   untrusted 0.9.0 (LICENSE.txt in the crate package)
 --------------------------------------------------------------------------------
@@ -3894,7 +3968,7 @@ Used by:
 // OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 --------------------------------------------------------------------------------
-[95] MIT
+[98] MIT
 Used by:
   utf8_iter 1.1.0 (LICENSE-MIT in the crate package)
   utf_types 1.0.0 (LICENSE-MIT in the crate package)
@@ -3927,7 +4001,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-[96] Copyright notice
+[99] Copyright notice
 Used by:
   utf8_iter 1.1.0 (COPYRIGHT in the crate package)
 --------------------------------------------------------------------------------
@@ -3976,7 +4050,7 @@ licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
 <LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
 
 --------------------------------------------------------------------------------
-[97] Copyright notice
+[100] Copyright notice
 Used by:
   utf_types 1.0.0 (COPYRIGHT in the crate package)
 --------------------------------------------------------------------------------
@@ -4003,7 +4077,7 @@ Test code is dedicated to the Public Domain when so designated (see
 the individual files for PD/CC0-dedicated sections).
 
 --------------------------------------------------------------------------------
-[98] MIT
+[101] MIT
 Used by:
   uuid 1.29.0 (LICENSE-MIT in the crate package)
 --------------------------------------------------------------------------------
@@ -4036,7 +4110,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-[99] MIT
+[102] MIT
 Used by:
   want 0.3.2 (LICENSE in the crate package)
 --------------------------------------------------------------------------------
@@ -4063,7 +4137,7 @@ THE SOFTWARE.
 
 
 --------------------------------------------------------------------------------
-[100] CDLA-Permissive-2.0
+[103] CDLA-Permissive-2.0
 Used by:
   webpki-roots 1.0.11 (LICENSE in the crate package)
 --------------------------------------------------------------------------------
@@ -4131,7 +4205,7 @@ of Data, including for example machine learning models and models'
 insights.
 
 --------------------------------------------------------------------------------
-[101] MIT
+[104] MIT
 Used by:
   whoami 2.1.3 (LICENSE_MIT in the crate package)
 --------------------------------------------------------------------------------
@@ -4157,7 +4231,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-[102] MIT
+[105] MIT
 Used by:
   x509-cert 0.2.5 (LICENSE-MIT in the crate package)
 --------------------------------------------------------------------------------
@@ -4189,7 +4263,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-[103] MIT
+[106] MIT
 Used by:
   zeroize 1.9.1 (LICENSE-MIT in the crate package)
 --------------------------------------------------------------------------------
@@ -4221,7 +4295,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-[104] MIT
+[107] MIT
 Used by:
   Fiat Cryptography, in aws-lc-sys 0.46.0 (aws-lc/third_party/fiat/LICENSE in the crate package)
 --------------------------------------------------------------------------------
@@ -4250,7 +4324,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-[105] BSD-3-Clause (the notice also offers the GPL, which is not used)
+[108] BSD-3-Clause (the notice also offers the GPL, which is not used)
 Used by:
   Jitter Entropy RNG, in aws-lc-sys 0.46.0 (the comment at the top of aws-lc/third_party/jitterentropy/jitterentropy-library/jitterentropy.h in the crate package, with the comment marks removed)
 --------------------------------------------------------------------------------
@@ -4295,7 +4369,7 @@ USE OF THIS SOFTWARE, EVEN IF NOT ADVISED OF THE POSSIBILITY OF SUCH
 DAMAGE.
 
 --------------------------------------------------------------------------------
-[106] Apache-2.0
+[109] Apache-2.0
 Used by:
   github.com/corazawaf/coraza/v3 v3.8.1 (LICENSE in the module; line endings converted from CRLF to LF)
 --------------------------------------------------------------------------------
@@ -4503,7 +4577,7 @@ Used by:
    limitations under the License.
 
 --------------------------------------------------------------------------------
-[107] BSD-3-Clause
+[110] BSD-3-Clause
 Used by:
   github.com/corazawaf/libinjection-go v0.3.3 (LICENSE in the module)
 --------------------------------------------------------------------------------
@@ -4533,7 +4607,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 --------------------------------------------------------------------------------
-[108] MIT
+[111] MIT
 Used by:
   github.com/goccy/go-json v0.10.5 (LICENSE in the module)
 --------------------------------------------------------------------------------
@@ -4561,7 +4635,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-[109] MIT
+[112] MIT
 Used by:
   github.com/goccy/go-yaml v1.19.2 (LICENSE in the module)
 --------------------------------------------------------------------------------
@@ -4589,7 +4663,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-[110] BSD-2-Clause
+[113] BSD-2-Clause
 Used by:
   github.com/gotnospirit/makeplural v0.0.0-20180622080156-a5f48d94d976 (LICENSE in the module)
   github.com/gotnospirit/messageformat v0.0.0-20221001023931-dfe49f1eb092 (LICENSE in the module)
@@ -4622,7 +4696,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 --------------------------------------------------------------------------------
-[111] MIT
+[114] MIT
 Used by:
   github.com/kaptinlin/go-i18n v0.1.4 (LICENSE in the module; line endings converted from CRLF to LF)
 --------------------------------------------------------------------------------
@@ -4650,7 +4724,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-[112] MIT
+[115] MIT
 Used by:
   github.com/kaptinlin/jsonschema v0.4.6 (LICENSE in the module)
 --------------------------------------------------------------------------------
@@ -4678,7 +4752,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-[113] MIT
+[116] MIT
 Used by:
   github.com/petar-dambovaliev/aho-corasick v0.0.0-20250424160509-463d218d4745 (LICENSE in the module)
 --------------------------------------------------------------------------------
@@ -4706,7 +4780,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-[114] MIT
+[117] MIT
 Used by:
   github.com/tidwall/gjson v1.18.0 (LICENSE in the module)
   github.com/tidwall/match v1.1.1 (LICENSE in the module)
@@ -4734,7 +4808,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-[115] MIT
+[118] MIT
 Used by:
   github.com/tidwall/pretty v1.2.1 (LICENSE in the module)
 --------------------------------------------------------------------------------
@@ -4761,7 +4835,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-[116] Apache-2.0
+[119] Apache-2.0
 Used by:
   github.com/valllabh/ocsf-schema-golang v1.0.3 (LICENSE in the module)
   libmodsecurity 3.0.17 (LICENSE in the ModSecurity v3.0.17 release archive)
@@ -4970,7 +5044,7 @@ Used by:
    limitations under the License.
 
 --------------------------------------------------------------------------------
-[117] BSD-3-Clause
+[120] BSD-3-Clause
 Used by:
   golang.org/x/net v0.58.0 (LICENSE in the module)
   golang.org/x/sync v0.22.0 (LICENSE in the module)
@@ -5007,7 +5081,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 --------------------------------------------------------------------------------
-[118] Additional IP Rights Grant (Patents)
+[121] Additional IP Rights Grant (Patents)
 Used by:
   golang.org/x/net v0.58.0 (PATENTS in the module)
   golang.org/x/sync v0.22.0 (PATENTS in the module)
@@ -5040,7 +5114,7 @@ rights granted to you under this License for this implementation of Go
 shall terminate as of the date such litigation is filed.
 
 --------------------------------------------------------------------------------
-[119] BSD-3-Clause
+[122] BSD-3-Clause
 Used by:
   google.golang.org/protobuf v1.36.11 (LICENSE in the module)
 --------------------------------------------------------------------------------
@@ -5074,7 +5148,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 --------------------------------------------------------------------------------
-[120] BSD-3-Clause
+[123] BSD-3-Clause
 Used by:
   rsc.io/binaryregexp v0.2.0 (LICENSE in the module)
 --------------------------------------------------------------------------------
@@ -5108,7 +5182,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 --------------------------------------------------------------------------------
-[121] BSD-3-Clause
+[124] BSD-3-Clause
 Used by:
   libinjection, bundled with ModSecurity 3.0.17 (others/libinjection/COPYING in the ModSecurity v3.0.17 release archive)
 --------------------------------------------------------------------------------
@@ -5148,7 +5222,7 @@ https://github.com/libinjection/libinjection
 http://opensource.org/licenses/BSD-3-Clause
 
 --------------------------------------------------------------------------------
-[122] Apache-2.0 (the file also contains the GPL-2.0 text)
+[125] Apache-2.0 (the file also contains the GPL-2.0 text)
 Used by:
   Mbed TLS 4.1.0, bundled with ModSecurity 3.0.17 (others/mbedtls/LICENSE in the ModSecurity v3.0.17 release archive)
 --------------------------------------------------------------------------------
@@ -5708,7 +5782,7 @@ library.  If this is what you want to do, use the GNU Lesser General
 Public License instead of this License.
 
 --------------------------------------------------------------------------------
-[123] Apache-2.0 (the file also contains the GPL-2.0 text)
+[126] Apache-2.0 (the file also contains the GPL-2.0 text)
 Used by:
   TF-PSA-Crypto 1.1.0, bundled with ModSecurity 3.0.17 (others/mbedtls/tf-psa-crypto/LICENSE in the ModSecurity v3.0.17 release archive)
 --------------------------------------------------------------------------------
@@ -6267,7 +6341,7 @@ library.  If this is what you want to do, use the GNU Lesser General
 Public License instead of this License.
 
 --------------------------------------------------------------------------------
-[124] Copyright file of the Ubuntu package
+[127] Copyright file of the Ubuntu package
 Used by:
   PCRE2 10.46 (copyright file of the Ubuntu package libpcre2-dev 10.46-1ubuntu0.1)
 --------------------------------------------------------------------------------
@@ -6396,7 +6470,7 @@ License: public-domain
  The data in the testdata directory is not copyrighted and is in the public domain.
 
 --------------------------------------------------------------------------------
-[125] Copyright file of the Ubuntu package
+[128] Copyright file of the Ubuntu package
 Used by:
   YAJL 2.1.0 (copyright file of the Ubuntu package libyajl-dev 2.1.0-5.1)
 --------------------------------------------------------------------------------
@@ -6433,7 +6507,7 @@ License: ISC
  OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 --------------------------------------------------------------------------------
-[126] Unicode-3.0
+[129] Unicode-3.0
 Used by:
   Rust standard library 1.94.1, library/core/src/unicode/unicode_data.rs (share/doc/rust/licenses/Unicode-3.0.txt in the Rust 1.94.1 toolchain)
 --------------------------------------------------------------------------------

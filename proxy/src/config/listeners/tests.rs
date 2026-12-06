@@ -96,22 +96,22 @@ fn what_a_connection_can_hold_with_the_fields_and_a_chunk_of_each_stream_is_at_m
     // `connection_window + max_streams * (send_buffer + 32 KiB + max_header_list + chunk)`: the recommended values with
     // a 16 KiB chunk come to about 12 MiB; 256 small streams with the chunk that comes to the limit, and one byte more.
     let recommended = checked(&json(Some(&object(128, 65535, 262_144, 32768, 16384)))).unwrap();
-    assert!(holds_fit(&recommended, 16384));
+    assert!(holds_fit(&recommended, 16384).is_ok());
     let small = checked(&json(Some(&object(256, 65535, 65535, 1024, 1024)))).unwrap();
-    assert!(holds_fit(&small, 30464));
-    assert!(!holds_fit(&small, 30465));
+    assert!(holds_fit(&small, 30464).is_ok());
+    assert!(holds_fit(&small, 30465).is_err());
     // A listener without http2 holds none of it.
-    assert!(holds_fit(&checked(&json(None)).unwrap(), 1 << 20));
+    assert!(holds_fit(&checked(&json(None)).unwrap(), 1 << 20).is_ok());
 }
 
 #[test]
 fn a_header_list_is_at_most_four_times_the_head_size_of_the_proxy() {
     let at = checked(&json(Some(&object(128, 65535, 262_144, 32768, 16384)))).unwrap();
-    assert!(header_lists_fit(&at, 8192));
-    assert!(!header_lists_fit(&at, 8191));
+    assert!(header_lists_fit(&at, 8192).is_ok());
+    assert!(header_lists_fit(&at, 8191).is_err());
     // A listener without http2, and one that is not TLS, have none.
-    assert!(header_lists_fit(&checked(&json(None)).unwrap(), 1024));
-    assert!(header_lists_fit(&[], 1024));
+    assert!(header_lists_fit(&checked(&json(None)).unwrap(), 1024).is_ok());
+    assert!(header_lists_fit(&[], 1024).is_ok());
 }
 
 #[test]
@@ -246,4 +246,132 @@ fn proxy_protocol_goes_with_every_kind_of_listener_and_is_an_object_with_its_one
     ] {
         assert!(checked(&proxied(&object)).is_err(), "{object}");
     }
+}
+
+/// The `listeners` array with one TLS listener that has this `http3` object (and, if `proxy_protocol` is given, that
+/// key as well).
+fn json3(http3: &str, proxy_protocol: Option<&str>) -> String {
+    let proxy_protocol =
+        proxy_protocol.map_or_else(String::new, |value| format!(r#","proxy_protocol":{value}"#));
+    format!(
+        r#"[{{"address":"127.0.0.1:443","tls":{{"min_version":"1.3","certificates":[{{"cert_file":"/c.pem","key_file":"/k.pem","hosts":["a.example"]}}],"http3":{http3}}}{proxy_protocol}}}]"#
+    )
+}
+
+/// The `http3` object with these values: the five of `http2`, the idle time in milliseconds, and the handshakes that
+/// senders that are not verified may have.
+fn object3(values: [u64; 5], idle_ms: u64, unvalidated: u64) -> String {
+    let [streams, stream, connection, list, buffer] = values;
+    format!(
+        r#"{{"max_streams":{streams},"stream_window":{stream},"connection_window":{connection},"max_header_list":{list},"send_buffer":{buffer},"idle_timeout_ms":{idle_ms},"max_unvalidated_handshakes":{unvalidated}}}"#
+    )
+}
+
+const GOOD3: [u64; 5] = [128, 65535, 262_144, 32768, 16384];
+
+fn http3_of(listeners: &[ListenerConfig]) -> Option<Http3Config> {
+    match &listeners[0].kind {
+        ListenerKind::Tls(tls) => tls.http3,
+        _ => panic!("not a TLS listener"),
+    }
+}
+
+#[test]
+fn http3_takes_its_values_as_they_are_and_the_first_value_past_a_bound_is_refused() {
+    let on = checked(&json3(&object3(GOOD3, 30_000, 100), None)).unwrap();
+    assert_eq!(
+        http3_of(&on),
+        Some(Http3Config {
+            max_streams: 128,
+            stream_window: 65535,
+            connection_window: 262_144,
+            max_header_list: 32768,
+            send_buffer: 16384,
+            idle_timeout_ms: 30_000,
+            max_unvalidated_handshakes: 100,
+        })
+    );
+    // The idle time is 1 ms to 3600 s, and the handshakes of senders that are not verified are 0 to 65535 (0 sends
+    // every new client a Retry).
+    for (idle_ms, unvalidated, accepted) in [
+        (1, 0, true),
+        (3_600_000, 65535, true),
+        (0, 0, false),
+        (3_600_001, 0, false),
+        (1, 65536, false),
+    ] {
+        let text = json3(&object3(GOOD3, idle_ms, unvalidated), None);
+        assert_eq!(
+            checked(&text).is_ok(),
+            accepted,
+            "idle {idle_ms}, unvalidated {unvalidated}"
+        );
+    }
+    // A key is missing: the keys are all required.
+    let missing = r#"{"max_streams":128,"stream_window":65535,"connection_window":262144,"max_header_list":32768,"send_buffer":16384,"idle_timeout_ms":1000}"#;
+    assert!(checked(&json3(missing, None)).is_err());
+}
+
+#[test]
+fn what_a_connection_of_http3_can_hold_is_at_most_16_mib_as_for_http2() {
+    // 256 streams, the least window, and the send buffer that comes to the limit, and the first one past it.
+    for (buffer, accepted) in [(32512, true), (32513, false)] {
+        let values = [256, 65535, 65535, 32768, buffer];
+        let text = json3(&object3(values, 1000, 0), None);
+        assert_eq!(checked(&text).is_ok(), accepted, "send_buffer {buffer}");
+    }
+    // The fields and a chunk of each stream count as well, and so does the size of the head of the proxy.
+    let small = checked(&json3(
+        &object3([256, 65535, 65535, 1024, 1024], 1000, 0),
+        None,
+    ))
+    .unwrap();
+    assert!(holds_fit(&small, 30464).is_ok());
+    assert_eq!(
+        holds_fit(&small, 30465),
+        Err(ConfigError(
+            "http3 streams with their fields and a response chunk can hold more than 16 MiB"
+        ))
+    );
+    let at = checked(&json3(&object3(GOOD3, 1000, 0), None)).unwrap();
+    assert!(header_lists_fit(&at, 8192).is_ok());
+    assert_eq!(
+        header_lists_fit(&at, 8191),
+        Err(ConfigError(
+            "http3 max_header_list is above four times max_head_bytes"
+        ))
+    );
+}
+
+#[test]
+fn the_handshakes_that_senders_not_verified_may_have_add_up_to_less_than_max_conns() {
+    let one = checked(&json3(&object3(GOOD3, 1000, 99), None)).unwrap();
+    assert!(unvalidated_fit(&one, 100).is_ok());
+    assert_eq!(
+        unvalidated_fit(&one, 99),
+        Err(ConfigError(
+            "http3 max_unvalidated_handshakes of the listeners add up to max_conns or more"
+        ))
+    );
+    // The listeners are added up, and a listener without http3 adds nothing.
+    let two: Vec<ListenerConfig> = one
+        .iter()
+        .cloned()
+        .chain(one.iter().cloned().map(|mut other| {
+            other.address = "127.0.0.1:8443".parse().unwrap();
+            other
+        }))
+        .collect();
+    assert!(unvalidated_fit(&two, 198).is_err());
+    assert!(unvalidated_fit(&two, 199).is_ok());
+    assert!(unvalidated_fit(&checked(&json(None)).unwrap(), 1).is_ok());
+}
+
+#[test]
+fn a_listener_with_proxy_protocol_has_no_http3() {
+    let proxy = Some(r#"{"trusted_cidrs":["10.0.0.0/8"]}"#);
+    assert_eq!(
+        checked(&json3(&object3(GOOD3, 1000, 0), proxy)),
+        Err(ConfigError("a listener with proxy_protocol has tls http3"))
+    );
 }

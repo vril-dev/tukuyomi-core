@@ -222,6 +222,24 @@ pub(super) fn render(scrape: &Scrape<'_>) -> String {
         counters.tls_failures.get(),
     );
     page.single(
+        "tukuyomi_quic_retries_total",
+        "counter",
+        "QUIC connection attempts of clients whose address was not verified, answered with a Retry.",
+        counters.quic_retries.get(),
+    );
+    page.single(
+        "tukuyomi_quic_refusals_total",
+        "counter",
+        "QUIC connection attempts that were refused: no permit of the connections was left, or a Retry could not be sent.",
+        counters.quic_refusals.get(),
+    );
+    page.single(
+        "tukuyomi_quic_handshake_failures_total",
+        "counter",
+        "QUIC handshakes that failed or were not finished in time.",
+        counters.quic_failures.get(),
+    );
+    page.single(
         "tukuyomi_body_buffer_bytes",
         "gauge",
         "Bytes of the byte budget for request bodies in use.",

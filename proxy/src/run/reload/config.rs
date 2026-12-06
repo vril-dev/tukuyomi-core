@@ -39,6 +39,7 @@ use super::{Fixed, reload_certificates};
 use crate::config::{Keep, addresses};
 use crate::forward::group::Probes;
 use crate::inbound::conn::{Setup, Shared};
+use crate::inbound::http3::{Endpoints, Fault};
 use crate::inbound::transport::accept::Acceptor;
 use crate::inspect::engines::States;
 use crate::log::Log;
@@ -154,9 +155,9 @@ impl Reloader {
         waits: &mut Waits,
         shared: &Shared,
     ) {
-        let reading = match (parts, waits.accept.as_mut()) {
-            (Ok(parts), Some(acceptor)) => {
-                let reading = self.replace(*parts, acceptor, shared).await;
+        let reading = match (parts, waits.accept.as_mut(), waits.quic.as_mut()) {
+            (Ok(parts), Some(acceptor), Some(quic)) => {
+                let reading = self.replace(*parts, acceptor, quic, shared).await;
                 if reading.is_ok() {
                     // The checks of the setup that was replaced end with their owner; the new setup is checked from
                     // here on. A file that is refused leaves the checks as they are.
@@ -166,12 +167,12 @@ impl Reloader {
             }
             // The thread is only started once the listeners are bound, so this cannot be; the file is refused all the
             // same.
-            (Ok(_), None) => Err(refused(
+            (Ok(_), _, _) => Err(refused(
                 shared,
                 Reason::Listener,
                 "the listeners are not bound yet",
             )),
-            (Err(refusal), _) => {
+            (Err(refusal), _, _) => {
                 shared.counters.add_config_reload(ReloadResult::Refused);
                 Err(refusal)
             }
@@ -207,6 +208,7 @@ impl Reloader {
         &mut self,
         parts: Parts,
         acceptor: &mut Acceptor,
+        quic: &mut Endpoints,
         shared: &Shared,
     ) -> Result<(), Refusal> {
         if let Some(key) = self.fixed.first_difference(&parts.fixed) {
@@ -244,6 +246,24 @@ impl Reloader {
                     Reason::Listener,
                     &format!("listener {} cannot be bound", at + 1),
                 ));
+            }
+        };
+        // The UDP sockets of the listeners that have `http3` and are new are bound after those of TCP. One that cannot
+        // be bound refuses the file, and the ones bound so far are closed with it.
+        let opened = match quic.bind_new(&parts.proxy.listeners) {
+            Ok(opened) => opened,
+            Err(fault) => {
+                drop(parts);
+                return Err(match fault {
+                    Fault::Bind(at) => refused(
+                        shared,
+                        Reason::Listener,
+                        &format!("listener {} cannot be bound (udp)", at + 1),
+                    ),
+                    Fault::Random => {
+                        refused(shared, Reason::Listener, "the keys of QUIC cannot be made")
+                    }
+                });
             }
         };
         let keep = parts
@@ -292,6 +312,7 @@ impl Reloader {
             ));
         }
         acceptor.arrange(&listening, bound);
+        quic.arrange(&setup.cfg.listeners, &setup.tls, opened);
         shared.setup.replace(setup);
         earlier.retire();
         self.hold = parts.hold;

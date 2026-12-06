@@ -1,5 +1,5 @@
 //! What the running process waits for, behind one poll: the signals, the answers of the driver, the end of a
-//! connection and the accept side.
+//! connection, the end of a task of quinn, and the accept sides of TCP and of QUIC.
 
 use std::collections::VecDeque;
 use std::future::{Future, poll_fn};
@@ -17,6 +17,7 @@ use super::control::{Control, Order};
 use super::start::{Parts, Refusal};
 use super::status::Status;
 use crate::forward::group::Probes;
+use crate::inbound::http3::{self, Endpoints, Tasks};
 use crate::inbound::transport::accept::{Accepted, Acceptor, Arrival};
 use crate::inspect::driver::{End, Switched};
 
@@ -98,13 +99,20 @@ pub(super) enum Event {
     Conn(Arrival),
     AcceptErr(Option<i32>),
     Joined(Result<(), JoinError>),
+    /// The QUIC accept side has something: a connection attempt that was decided, or an endpoint that ended.
+    Quic(http3::Accepted),
+    /// A task of quinn is over.
+    QuicJoined(Result<(), JoinError>),
 }
 
 /// Everything the main thread waits for, behind one poll. The order of the polls is the order of precedence: the
-/// driver's answers and the signals before the connections that ended, those before the next accept. The status
-/// listener answers on its own and is held here only so that the stop can close it; the control socket gives its
-/// orders to the main loop, which carries them out. The tasks that check the servers of the groups are held here too,
-/// so that they end with the setup they were started for and with the stop; they have nothing to say to the loop.
+/// driver's answers and the signals before the connections that ended and the tasks of quinn that ended, those before
+/// the next accept of TCP, and that before the next connection attempt of QUIC. The status listener answers on its own
+/// and is held here only so that the stop can close it; the control socket gives its orders to the main loop, which
+/// carries them out. The tasks that check the servers of the groups are held here too, so that they end with the setup
+/// they were started for and with the stop; they have nothing to say to the loop. So are the endpoints of QUIC, which
+/// the stop closes and drops, and the tasks that quinn starts for them and for their connections, which the stop waits
+/// for with the connections.
 pub(super) struct Waits {
     term: Signal,
     int: Signal,
@@ -121,6 +129,9 @@ pub(super) struct Waits {
     pub(super) config: Option<oneshot::Receiver<Result<Box<Parts>, Refusal>>>,
     end: Option<oneshot::Receiver<End>>,
     pub(super) accept: Option<Acceptor>,
+    /// The endpoints of QUIC, and the tasks of quinn, which are held apart from those of the connections.
+    pub(super) quic: Option<Endpoints>,
+    pub(super) quic_tasks: Option<Tasks>,
     pub(super) status: Option<Status>,
     pub(super) control: Option<Control>,
     pub(super) probes: Option<Probes>,
@@ -147,6 +158,8 @@ impl Waits {
             config: None,
             end: Some(end),
             accept: None,
+            quic: None,
+            quic_tasks: None,
             status: None,
             control: None,
             probes: None,
@@ -234,11 +247,36 @@ impl Waits {
         if let Poll::Ready(Some(done)) = self.conns.poll_join_next(cx) {
             return Poll::Ready(Event::Joined(done));
         }
+        if let Some(tasks) = self.quic_tasks.as_mut()
+            && let Poll::Ready(done) = tasks.poll(cx)
+        {
+            return Poll::Ready(Event::QuicJoined(done));
+        }
         match self.accept.as_mut().map(|accept| accept.poll(cx)) {
-            Some(Poll::Ready(Accepted::Conn(arrival))) => Poll::Ready(Event::Conn(arrival)),
-            Some(Poll::Ready(Accepted::Failed(errno))) => Poll::Ready(Event::AcceptErr(errno)),
-            Some(Poll::Ready(Accepted::PermitsGone)) => Poll::Ready(Event::Lost(Source::Permits)),
+            Some(Poll::Ready(Accepted::Conn(arrival))) => return Poll::Ready(Event::Conn(arrival)),
+            Some(Poll::Ready(Accepted::Failed(errno))) => {
+                return Poll::Ready(Event::AcceptErr(errno));
+            }
+            Some(Poll::Ready(Accepted::PermitsGone)) => {
+                return Poll::Ready(Event::Lost(Source::Permits));
+            }
+            Some(Poll::Pending) | None => {}
+        }
+        match self.quic.as_mut().map(|quic| quic.poll(cx)) {
+            Some(Poll::Ready(accepted)) => Poll::Ready(Event::Quic(accepted)),
             Some(Poll::Pending) | None => Poll::Pending,
+        }
+    }
+
+    /// No task of quinn is under way.
+    pub(super) fn quic_idle(&self) -> bool {
+        self.quic_tasks.as_ref().is_none_or(Tasks::is_empty)
+    }
+
+    /// Aborts the tasks of quinn.
+    pub(super) fn abort_quic(&mut self) {
+        if let Some(tasks) = self.quic_tasks.as_mut() {
+            tasks.abort_all();
         }
     }
 }

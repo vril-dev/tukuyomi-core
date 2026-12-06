@@ -49,6 +49,7 @@ mod managed;
 mod modsecurity;
 mod policy;
 mod proxy_protocol;
+mod quic;
 mod records;
 mod refusals;
 mod reload;

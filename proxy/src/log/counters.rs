@@ -12,7 +12,9 @@
 //! requests that the access list or the rate limit for their `Host` turned away are counted where they are turned
 //! away (`policy`), and the clients that the rate limit counts, and those it dropped for lack of room, are read
 //! from it when the page is asked for (`policy::rate`). The connections of a listener with `proxy_protocol` that
-//! were closed for what the first bytes were (or were not) are counted where they are closed (`inbound::session`).
+//! were closed for what the first bytes were (or were not) are counted where they are closed (`inbound::session`). The
+//! connection attempts of QUIC that were sent a Retry or refused, and the handshakes of QUIC that failed, are counted
+//! where the accept side decides and where a handshake ends (`inbound::http3`).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -266,6 +268,13 @@ pub struct Counters {
     pub open: Arc<Open>,
     /// The TLS handshakes that failed or were not finished in time.
     pub tls_failures: Counter,
+    /// The QUIC connection attempts of clients whose address was not verified that were answered with a Retry.
+    pub quic_retries: Counter,
+    /// The QUIC connection attempts that were refused: no permit of the connections was left, or a Retry could not be
+    /// sent.
+    pub quic_refusals: Counter,
+    /// The QUIC handshakes that failed or were not finished in time.
+    pub quic_failures: Counter,
     /// The requests of a route whose records are required that were answered with 503 for want of a place to keep
     /// their record.
     pub records_refused: Counter,
@@ -305,6 +314,9 @@ impl Counters {
             accepted: Counter::default(),
             open: Arc::new(Open::default()),
             tls_failures: Counter::default(),
+            quic_retries: Counter::default(),
+            quic_refusals: Counter::default(),
+            quic_failures: Counter::default(),
             records_refused: Counter::default(),
             began_unix: SystemTime::now()
                 .duration_since(UNIX_EPOCH)

@@ -25,3 +25,4 @@ tokio-rustls = { version = "0.26.6", default-features = false, features = ["tls1
 zeroize = "1.9.1"
 regex-automata = { version = "0.4.18", default-features = false, features = ["std", "syntax", "dfa-build", "dfa-search"] }
 regex-syntax = { version = "0.8.11", default-features = false, features = ["std"] }
+quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }

@@ -1639,6 +1639,7 @@ fn challenge_in(dir: &Path) -> Challenge {
                 }),
             }],
             http2: None,
+            http3: None,
         }),
         proxy_protocol: None,
     }];

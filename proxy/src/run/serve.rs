@@ -18,11 +18,13 @@ use super::status::{self, Readiness, View};
 use super::stop::{Cause, stop};
 use super::{EXIT_FAILED, control};
 use crate::config::{
-    AdminConfig, ForwardConfig, Keep, PolicyConfig, ProxyConfig, StatusConfig, addresses,
+    AdminConfig, ForwardConfig, Keep, MAX_LISTENERS, PolicyConfig, ProxyConfig, StatusConfig,
+    addresses,
 };
 use crate::forward::group::{Probes, Secret};
 use crate::inbound::challenge::Challenge;
 use crate::inbound::conn::{Ctx, Setup, Shared, SharedSetup};
+use crate::inbound::http3::{self, Endpoints, Fault};
 use crate::inbound::session::{self, RequestIds};
 use crate::inbound::transport::accept::{Acceptor, Arrival};
 use crate::inbound::transport::tls::Tls;
@@ -235,11 +237,26 @@ async fn until_stop(
 
     let permits = Arc::new(Semaphore::new(proxy.max_conns));
     let listeners = addresses(&shared.setup.current().cfg.listeners);
-    let acceptor = match Acceptor::bind(&listeners, permits, shared.ingress.clone()).await {
+    let acceptor = match Acceptor::bind(&listeners, permits.clone(), shared.ingress.clone()).await {
         Ok(acceptor) => acceptor,
         Err(_) => return Cause::Bind,
     };
+    // The UDP sockets of the listeners that have `http3` are bound after those of TCP. A failure ends the start, and
+    // the sockets of TCP that are bound are closed with the acceptor.
+    let (spawner, tasks) =
+        http3::runtime(proxy.max_conns.saturating_add(MAX_LISTENERS), log.clone());
+    let mut quic = Endpoints::new(permits, spawner);
+    {
+        let setup = shared.setup.current();
+        match quic.bind_new(&setup.cfg.listeners) {
+            Ok(opened) => quic.arrange(&setup.cfg.listeners, &setup.tls, opened),
+            Err(Fault::Bind(_)) => return Cause::Bind,
+            Err(Fault::Random) => return Cause::Random,
+        }
+    }
     waits.accept = Some(acceptor);
+    waits.quic = Some(quic);
+    waits.quic_tasks = Some(tasks);
     readiness.bound();
     log.line("start: listening");
     notify.ready(log);
@@ -252,6 +269,8 @@ async fn until_stop(
             Event::AcceptErr(Some(errno)) => log.line(&format!("accept: failed, errno {errno}")),
             Event::AcceptErr(None) => log.line("accept: failed"),
             Event::Joined(done) => note_joined(done, log),
+            Event::Quic(accepted) => quic_accepted(accepted, &mut waits.conns, shared, log),
+            Event::QuicJoined(done) => http3::panicked(done, log),
             Event::Configuration => reloader.hangup(waits, shared),
             Event::Configured(parts) => reloader.answered(parts, waits, shared).await,
             Event::ConfigurationLost => reloader.unanswered(waits, shared),
@@ -308,6 +327,53 @@ fn spawn_connection(conns: &mut JoinSet<()>, arrival: Arrival, shared: &Arc<Shar
         let _permit = permit;
         let _counted = counted;
         session::serve_on(sock, peer, local, ctx, listener).await;
+    });
+}
+
+/// What the accept side of QUIC has: a connection that is started as one of TCP is, what is counted of an attempt that
+/// was turned away or could not be accepted, and a line for an endpoint that ended.
+fn quic_accepted(
+    accepted: http3::Accepted,
+    conns: &mut JoinSet<()>,
+    shared: &Arc<Shared>,
+    log: &Log,
+) {
+    match accepted {
+        http3::Accepted::Conn(arrival) => spawn_quic(conns, arrival, shared),
+        http3::Accepted::Retried => shared.counters.quic_retries.add(),
+        http3::Accepted::Refused => shared.counters.quic_refusals.add(),
+        http3::Accepted::Failed(failure) => http3::failed(&failure, shared),
+        http3::Accepted::Lost(address) => {
+            log.line(&format!("accept: the quic endpoint at {address} ended"));
+        }
+    }
+}
+
+/// What a connection of QUIC holds, with the setup that is current now.
+fn quic_ctx(shared: &Arc<Shared>) -> Arc<Ctx> {
+    Arc::new(Ctx {
+        shared: shared.clone(),
+        setup: shared.setup.current(),
+    })
+}
+
+/// Starts one connection of QUIC, as `spawn_connection` starts one of TCP: with the setup that is current now, which
+/// it keeps to its end, and the permits that go back when it ends or is aborted.
+fn spawn_quic(conns: &mut JoinSet<()>, arrival: http3::Arrival, shared: &Arc<Shared>) {
+    shared.counters.accepted.add();
+    let http3::Arrival {
+        connecting,
+        peer,
+        permit,
+        unvalidated,
+        listener,
+    } = arrival;
+    let ctx = quic_ctx(shared);
+    let counted = shared.counters.open.count();
+    conns.spawn(async move {
+        let _permit = permit;
+        let _counted = counted;
+        http3::serve(connecting, peer, ctx, listener, unvalidated).await;
     });
 }
 

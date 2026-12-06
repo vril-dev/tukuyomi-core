@@ -14,7 +14,9 @@
 //! SIGUSR2 reads the certificate of the way from its files again and those of the sites from the managed store. The
 //! certificate of the way and those of the sites may have `acme` as well: the files of the way are those that
 //! `admin.route` names, and those of a site with `acme` are in `acme/` of the managed store; either waits as a
-//! certificate of a listener with `acme` does until its files are there.
+//! certificate of a listener with `acme` does until its files are there. A listener that has `http3` has the
+//! handshake of QUIC as well, with the same certificates (`handshake`): SIGUSR2 replaces them for both, and a
+//! reading of the configuration file gives a kept endpoint of QUIC the new TLS (see `inbound::http3`).
 
 mod certs;
 mod handshake;
@@ -25,7 +27,7 @@ mod table;
 
 pub(crate) use certs::check;
 pub use certs::{Fault, Place, Refusal};
-pub use handshake::Handshake;
+pub use handshake::{Handshake, Unshaken};
 pub use keys::{Files, KeySource};
 pub(crate) use keys::{certified, chain_of, read_file};
 pub use set::Tls;

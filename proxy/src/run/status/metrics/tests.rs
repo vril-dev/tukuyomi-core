@@ -100,8 +100,8 @@ fn every_family_has_its_help_and_type_once_and_its_samples_follow_them() {
             samples += 1;
         }
     }
-    assert_eq!(families.len(), 35);
-    assert!(samples >= 33, "{samples}");
+    assert_eq!(families.len(), 38);
+    assert!(samples >= 36, "{samples}");
 
     for line in [
         "tukuyomi_requests_total{class=\"forwarded\"} 1",

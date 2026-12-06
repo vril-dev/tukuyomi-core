@@ -224,6 +224,7 @@ pub(in crate::inbound) fn listener(
                 })
                 .collect(),
             http2: None,
+            http3: None,
         }),
         proxy_protocol: None,
     }
@@ -267,6 +268,7 @@ fn a_host_is_found_exactly_or_by_one_label_in_front_of_a_wildcard_and_the_exact_
                 certificate(&["www.a.example", "a.example"]),
             ],
             http2: None,
+            http3: None,
         }),
         proxy_protocol: None,
     }]);
@@ -859,6 +861,7 @@ fn every_tls_listener_chooses_from_the_way_to_the_admin_process_and_the_sites() 
                 min_version: MinVersion::Tls12,
                 certificates: Vec::new(),
                 http2: None,
+                http3: None,
             }),
             proxy_protocol: None,
         };

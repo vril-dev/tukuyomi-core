@@ -60,6 +60,7 @@ static TOP: Shown = Object(&[
                                 ])),
                             ),
                             ("http2", Plain),
+                            ("http3", Plain),
                         ]),
                     ),
                     ("redirect", Plain),

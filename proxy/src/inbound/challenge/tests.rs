@@ -183,6 +183,7 @@ fn the_hosts_are_those_of_the_certificates_with_acme_and_there_is_nothing_withou
                     ),
                 ],
                 http2: None,
+                http3: None,
             }),
             proxy_protocol: None,
         },
