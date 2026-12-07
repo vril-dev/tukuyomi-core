@@ -13,7 +13,11 @@
 //! 4.1.2). A DATA frame that would take it over is refused when its head is read, before any of its payload is, as h2
 //! refuses a DATA frame of a stream of HTTP/2 that does that, and what the client still sends is stopped with
 //! `H3_MESSAGE_ERROR`. A body that ends short of its length is for `conn` and `upload` to find, as they do for any
-//! other protocol.
+//! other protocol. The last bytes of a body that has its length are not handed over before the head of the frame that
+//! follows them is read, for `upload` stops reading a body at its length and would not see a DATA frame behind it: the
+//! body fails with those bytes unsent, and the upstream gets a request that is cut short. The frame that was found is
+//! kept for the next read. A client that sends nothing after the last bytes (not even the end of the stream) has the
+//! time that every read of a body has, as it has when `conn` reads a body whole.
 //!
 //! A read that fails is told apart like that of the body of a connection of HTTP/1.1 or HTTP/2: the client reset the
 //! stream or the connection is lost (`Gone`), or the body is not valid (`Malformed`: a DATA frame that takes it over
@@ -91,6 +95,8 @@ pub struct Reader {
     left: Option<u64>,
     /// The stream was read to its end, or was stopped.
     ended: bool,
+    /// What follows the last bytes of the body, which was read before they were handed over (`look`).
+    ahead: Option<Item>,
 }
 
 impl Reader {
@@ -102,6 +108,7 @@ impl Reader {
             piece: Vec::new(),
             left: length,
             ended: false,
+            ahead: None,
         }
     }
 
@@ -111,15 +118,46 @@ impl Reader {
         self.ended = true;
     }
 
+    /// The frame that comes after the DATA frame whose last bytes were read, when the body has run to its length. The
+    /// DATA frames with no payload are passed over. A DATA frame with a payload is `Over`, and none of it is read.
+    async fn look(&mut self) -> Step {
+        loop {
+            match self.frames.next(&mut self.recv).await? {
+                Some(H3Frame::Data(0)) => {}
+                Some(H3Frame::Data(_)) => return Ok(Item::Over),
+                Some(H3Frame::Trailers(section)) => return Ok(Item::Trailers(section)),
+                None => {
+                    self.ended = true;
+                    return Ok(Item::End);
+                }
+                Some(_) => return Err(Failure::Unexpected),
+            }
+        }
+    }
+
     /// The next piece of the body, taking the reader with it: the future that it makes owns what it reads.
     async fn step(mut self) -> (Reader, Step) {
         let item = loop {
+            if let Some(item) = self.ahead.take() {
+                break Ok(item);
+            }
             if self.piece.is_empty() {
                 self.piece.resize(PIECE, 0);
             }
             match self.frames.read_data(&mut self.recv, &mut self.piece).await {
                 Ok(0) => {}
-                Ok(len) => break Ok(Item::Data(Bytes::copy_from_slice(&self.piece[..len]))),
+                Ok(len) => {
+                    let data = Bytes::copy_from_slice(&self.piece[..len]);
+                    // These are the last bytes of the body, if it has its length: what follows them is read first.
+                    if self.left == Some(0) && self.frames.data_left() == 0 {
+                        match self.look().await {
+                            Ok(Item::Over) => break Ok(Item::Over),
+                            Ok(next) => self.ahead = Some(next),
+                            Err(failure) => break Err(failure),
+                        }
+                    }
+                    break Ok(Item::Data(data));
+                }
                 Err(failure) => break Err(failure),
             }
             match self.frames.next(&mut self.recv).await {

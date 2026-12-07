@@ -29,6 +29,7 @@ mod codes;
 mod table;
 
 /// The error codes of HTTP/3 that the tests look for.
+const H3_NO_ERROR: u64 = 0x0100;
 const H3_STREAM_CREATION_ERROR: u64 = 0x0103;
 const H3_FRAME_ERROR: u64 = 0x0106;
 const H3_EXCESSIVE_LOAD: u64 = 0x0107;
@@ -669,7 +670,8 @@ fn a_body_longer_than_its_content_length_is_400_with_its_stream_stopped_and_is_n
     // of 40 000 bytes against a length of 1 (more than the 16 KiB that are inspected, so it is refused before the
     // upstream is asked), a frame of 1 byte and one of 100 against the same (the sum is what counts), and 18 000 bytes
     // and 5 000 against 20 000 (the frame comes while the body is on its way to the upstream, which has the start of
-    // the request by then).
+    // the request by then). So is a frame that comes after the body has its whole length: 18 000 and 2 000 bytes, and a
+    // frame of 1 byte, against 20 000. The last 2 000 bytes are not sent on, for the frame is found before they are.
     let long = frame(0x00, &padded_form("fine", 40_000));
     let sums = [frame(0x00, b"a"), frame(0x00, &[b'a'; 100])].concat();
     let late = [
@@ -677,7 +679,13 @@ fn a_body_longer_than_its_content_length_is_400_with_its_stream_stopped_and_is_n
         frame(0x00, &[b'a'; 5_000]),
     ]
     .concat();
-    for (length, body) in [("1", long), ("1", sums), ("20000", late)] {
+    let exact = [
+        frame(0x00, &padded_form("fine", 18_000)),
+        frame(0x00, &[b'a'; 2_000]),
+        frame(0x00, b"a"),
+    ]
+    .concat();
+    for (length, body) in [("1", long), ("1", sums), ("20000", late), ("20000", exact)] {
         let (reply, stopped) = client.answered_and_stopped(&[head(length), body].concat());
         assert_eq!(reply.status, 400);
         assert_eq!(stopped, Some(VarInt::from_u64(H3_MESSAGE_ERROR).unwrap()));
@@ -685,10 +693,64 @@ fn a_body_longer_than_its_content_length_is_400_with_its_stream_stopped_and_is_n
     client.close();
     proxy
         .records
-        .conns("the records of the bodies that are too long", 3, |l| {
+        .conns("the records of the bodies that are too long", 4, |l| {
             is_answer(l, "rejected", 400, "malformed body")
         });
-    // Only the last one reached the upstream.
+    // Only the last two reached the upstream.
+    proxy.finish(2);
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
+fn a_body_that_its_head_declares_empty_is_waited_for_to_its_end_and_is_400_if_it_has_bytes() {
+    let mut pki = Pki::new("h3_empty");
+    let files = pki.issue("a", &["a.example", "*.a.example"]);
+    let (port, status) = (free_port(), free_port());
+    let proxy = Proxy::start_with("h3_empty", Knobs::quick(), |root| {
+        add_listener(root, port, &files, 8, status);
+        rewrite(root, |config| config["proxy"]["body_read_ms"] = json!(1500));
+    });
+    let client = Client::connect(&pki, port);
+    let head = frame(
+        0x01,
+        &section(&lines(
+            "POST",
+            NAME,
+            "/p",
+            &[("content-type", URLENCODED), ("content-length", "0")],
+        )),
+    );
+    // A DATA frame with a byte, and the end of the stream not there: 400, the stream stopped, and nothing sent on.
+    let (reply, stopped) = client.answered_and_stopped(&[head.clone(), frame(0x00, b"a")].concat());
+    assert_eq!(reply.status, 400);
+    assert_eq!(stopped, Some(VarInt::from_u64(H3_MESSAGE_ERROR).unwrap()));
+    // A DATA frame with no byte, and the end of the stream a little later: the request has no body, and is sent on.
+    let (mut send, mut recv) = client.open();
+    let reply = client.run(async {
+        send.write_all(&[head.clone(), frame(0x00, b"")].concat())
+            .await
+            .unwrap();
+        sleep(200 * MS).await;
+        send.finish().unwrap();
+        let answer = timeout(20 * SEC, recv.read_to_end(1 << 20))
+            .await
+            .unwrap()
+            .unwrap();
+        Reply::read(&answer)
+    });
+    assert_eq!(reply.status, 200);
+    // Nothing more: 408, with the stream stopped for what the client may still send.
+    let (reply, stopped) = client.answered_and_stopped(&head);
+    assert_eq!(reply.status, 408);
+    assert_eq!(stopped, Some(VarInt::from_u64(H3_NO_ERROR).unwrap()));
+    client.close();
+    proxy.records.conn("the 400", |l| {
+        is_answer(l, "rejected", 400, "malformed body")
+    });
+    proxy.records.conn("the 408", |l| {
+        is_answer(l, "rejected", 408, "body not received in time")
+    });
+    // Only the request that ended reached the upstream.
     proxy.finish(1);
 }
 

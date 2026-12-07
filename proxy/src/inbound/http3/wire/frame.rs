@@ -357,6 +357,11 @@ impl Frames {
         Ok(got)
     }
 
+    /// The bytes of the payload of the DATA frame that `next` gave, that `read_data` has not read.
+    pub fn data_left(&self) -> u64 {
+        self.data_left
+    }
+
     /// What a frame of type `frame_type` is on this stream, as far as its order goes, or why it is not allowed.
     fn kind(&self, frame_type: u64) -> Result<Kind, Failure> {
         if HTTP2_TYPES.contains(&frame_type) {

@@ -18,6 +18,15 @@
 //! empty, as one of HTTP/2 that ends with an empty DATA frame is: whether the upstream is sent a `Content-Length: 0`
 //! may depend on whether the end of the stream reached the proxy together with the HEADERS frame.
 //!
+//! A request whose head has `content-length: 0` and whose end is not seen yet is not taken to be done: `conn` reads no
+//! body of no length, so nothing would see a DATA frame that came after the head, and the request would be handled as
+//! one that has none. The stream is read to the frame that follows, within `body_read` (and `request_total`). A DATA
+//! frame with no payload is passed over; one with a payload is answered with 400 and its stream stopped with
+//! `H3_MESSAGE_ERROR`; the end of the stream makes the request one that has no body; a trailer section is of no use to
+//! a body of no length and is not read further; a client that sends nothing in time is answered with 408. No
+//! `Expect: 100-continue` waits for the answer to a request that has no body (RFC 9110, section 10.1.1), so what is
+//! said above of the wait does not hold for it.
+//!
 //! The head of the request is made as for a stream of HTTP/2 (`head::fields`), and the request is handled by `conn`
 //! with the body that the stream carries (see `body`). While it is handled the stream is watched for the client
 //! giving up the response (a `STOP_SENDING`, which browsers send when they cancel, and the loss of the connection):
@@ -138,11 +147,9 @@ struct Exchange {
 }
 
 impl Exchange {
-    /// Answers the request with the refusal for `reject`, ends the stream, and stops what the client still sends with
-    /// `stop`.
-    async fn refuse(mut self, reject: Reject, stop: u32) -> Option<Cut> {
+    /// Answers the request with `reply`, ends the stream, and stops what the client still sends with `stop`.
+    async fn refuse(mut self, reply: Reply, stop: u32) -> Option<Cut> {
         let session = &self.link.session;
-        let reply = Reply::of(reject);
         let noted = Noted::new(session.ctx.shared.ids.mint(), reply, self.remote.ip());
         let response = session.track(noted, answer(reply.status), self.start, self.guard);
         let idle = session.ctx.setup.cfg.response_idle;
@@ -188,7 +195,9 @@ pub async fn serve(link: Arc<Link>, open: Open) -> Option<Cut> {
                 start,
                 guard,
             };
-            return exchange.refuse(Reject::FieldsTooLarge, H3_NO_ERROR).await;
+            return exchange
+                .refuse(Reply::of(Reject::FieldsTooLarge), H3_NO_ERROR)
+                .await;
         }
         Ok(Err(failure)) => return failure.connection_code().map(Cut::Fault),
         Err(_) => {
@@ -201,7 +210,9 @@ pub async fn serve(link: Arc<Link>, open: Open) -> Option<Cut> {
                 start,
                 guard,
             };
-            return exchange.refuse(Reject::Timeout, H3_NO_ERROR).await;
+            return exchange
+                .refuse(Reply::of(Reject::Timeout), H3_NO_ERROR)
+                .await;
         }
     };
     link.life.served.fetch_add(1, Ordering::Relaxed);
@@ -224,17 +235,23 @@ pub async fn serve(link: Arc<Link>, open: Open) -> Option<Cut> {
         Ok(()) => {}
         Err(Decoded::Invalid) => return Some(Cut::Fault(QPACK_DECOMPRESSION_FAILED)),
         Err(Decoded::TooLarge) => {
-            return exchange.refuse(Reject::FieldsTooLarge, H3_NO_ERROR).await;
+            return exchange
+                .refuse(Reply::of(Reject::FieldsTooLarge), H3_NO_ERROR)
+                .await;
         }
         Err(Decoded::Refused(Malformed)) => {
-            return exchange.refuse(Reject::BadRequest, H3_MESSAGE_ERROR).await;
+            return exchange
+                .refuse(Reply::of(Reject::BadRequest), H3_MESSAGE_ERROR)
+                .await;
         }
     }
     let Ok(mut parts) = builder.finish() else {
-        return exchange.refuse(Reject::BadRequest, H3_MESSAGE_ERROR).await;
+        return exchange
+            .refuse(Reply::of(Reject::BadRequest), H3_MESSAGE_ERROR)
+            .await;
     };
     let mut exchange = exchange;
-    let no_body = fin_seen(&mut exchange.reader);
+    let mut no_body = fin_seen(&mut exchange.reader);
     let head = build(&parts, no_body, &exchange.link.limits, Source::Http3).and_then(|head| {
         parts.uri = upstream_uri(&head)?;
         Ok(head)
@@ -247,9 +264,34 @@ pub async fn serve(link: Arc<Link>, open: Open) -> Option<Cut> {
             } else {
                 H3_NO_ERROR
             };
-            return exchange.refuse(reject, stop).await;
+            return exchange.refuse(Reply::of(reject), stop).await;
         }
     };
+    if head.content_length() == Some(0) && !no_body {
+        let cfg = &exchange.link.session.ctx.setup.cfg;
+        let by = after(Instant::now(), cfg.body_read).min(after(start, cfg.request_total));
+        match timeout_at(by, after_empty(&mut frames, &mut exchange.reader)).await {
+            Ok(Ok(None)) => no_body = true,
+            Ok(Ok(Some(Frame::Trailers(_)))) => {}
+            Ok(Ok(Some(Frame::Data(_)))) | Ok(Err(Failure::TooLarge)) => {
+                let reply = Reply::rejected(400, "malformed body");
+                return exchange.refuse(reply, H3_MESSAGE_ERROR).await;
+            }
+            // `Frames` gives no other frame after the first.
+            Ok(Ok(Some(_))) => return Some(Cut::Fault(H3_FRAME_UNEXPECTED)),
+            // As for a stream that ends or is reset before its head.
+            Ok(Err(Failure::Incomplete | Failure::Reset)) => {
+                let _ = exchange.send.reset(VarInt::from_u32(H3_REQUEST_INCOMPLETE));
+                return None;
+            }
+            Ok(Err(Failure::Lost)) => return None,
+            Ok(Err(failure)) => return failure.connection_code().map(Cut::Fault),
+            Err(_) => {
+                let reply = Reply::rejected(408, "body not received in time");
+                return exchange.refuse(reply, H3_NO_ERROR).await;
+            }
+        }
+    }
     let Exchange {
         link,
         send,
@@ -326,6 +368,20 @@ pub async fn serve(link: Arc<Link>, open: Open) -> Option<Cut> {
 /// Ends the response with a reset: the request is answered with nothing.
 fn reset(mut send: SendStream) {
     let _ = send.reset(VarInt::from_u32(H3_INTERNAL_ERROR));
+}
+
+/// The first frame of a body that its head declared empty, other than a DATA frame with no payload: none if the stream
+/// ends first.
+async fn after_empty(
+    frames: &mut Frames,
+    reader: &mut BufReader<RecvStream>,
+) -> Result<Option<Frame>, Failure> {
+    loop {
+        match frames.next(reader).await? {
+            Some(Frame::Data(0)) => {}
+            frame => return Ok(frame),
+        }
+    }
 }
 
 /// Whether the end of the stream is there already: one look at the stream, with no wait.
