@@ -30,6 +30,8 @@ pub(crate) const MAX_BODY: usize = 1 << 20;
 pub(crate) const FRAME: u64 = 64 * 1024;
 /// The body of the upstream's answer.
 pub(crate) const UPSTREAM_BODY: &str = "hello-from-upstream";
+/// The `Alt-Svc` field that the upstream gives (see `Upstream::answer_with_alt_svc`).
+pub(crate) const UPSTREAM_ALT_SVC: &str = "h2=\":8443\"; ma=3600";
 /// The longest head the proxy reads from the upstream, interim answers included (`upstream_head_wire`).
 pub(crate) const UPSTREAM_HEAD_WIRE: usize = 64 * 1024;
 /// The time the kernel gives a process to end after it was told to stop (`kill_grace`).
@@ -535,17 +537,23 @@ pub(crate) fn free_port() -> u16 {
 // The upstream
 // ---------------------------------------------------------------------------------------------------------
 
-/// The answer of the upstream: it ends the connection, unless the upstream keeps connections.
-fn upstream_reply(keeps: bool) -> Vec<u8> {
+/// The answer of the upstream: it ends the connection, unless the upstream keeps connections. With `alt_svc` it has an
+/// `Alt-Svc` field of its own as well.
+fn upstream_reply(keeps: bool, alt_svc: bool) -> Vec<u8> {
+    let alt_svc = if alt_svc {
+        format!("Alt-Svc: {UPSTREAM_ALT_SVC}\r\n")
+    } else {
+        String::new()
+    };
     if keeps {
         return format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nX-Up: visible\r\nX-Request-ID: from-the-upstream\r\n\r\n{UPSTREAM_BODY}",
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nX-Up: visible\r\nX-Request-ID: from-the-upstream\r\n{alt_svc}\r\n{UPSTREAM_BODY}",
             UPSTREAM_BODY.len()
         )
         .into_bytes();
     }
     format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close, X-Up-Hop\r\nKeep-Alive: timeout=9\r\nX-Up-Hop: 1\r\nX-Up: visible\r\nX-Request-ID: from-the-upstream\r\n\r\n{UPSTREAM_BODY}",
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close, X-Up-Hop\r\nKeep-Alive: timeout=9\r\nX-Up-Hop: 1\r\nX-Up: visible\r\nX-Request-ID: from-the-upstream\r\n{alt_svc}\r\n{UPSTREAM_BODY}",
         UPSTREAM_BODY.len()
     )
     .into_bytes()
@@ -563,6 +571,8 @@ pub(crate) struct Seen {
     big: AtomicUsize,
     /// The answer to the handshake of a WebSocket has an accept that is not that of its key.
     wrong_accept: AtomicBool,
+    /// The ordinary answer has an `Alt-Svc` field.
+    alt_svc: AtomicBool,
 }
 
 /// A loopback listener on a port of its own that answers every request with `upstream_reply`. It counts every
@@ -622,6 +632,11 @@ impl Upstream {
     /// Answers the handshake of a WebSocket from now on with an accept that is not that of its key.
     pub(crate) fn answer_wrong_accept(&self) {
         self.seen.wrong_accept.store(true, Ordering::SeqCst);
+    }
+
+    /// Gives the ordinary answer an `Alt-Svc` field, `UPSTREAM_ALT_SVC`, from now on.
+    pub(crate) fn answer_with_alt_svc(&self) {
+        self.seen.alt_svc.store(true, Ordering::SeqCst);
     }
 
     /// Closes the listener (the port then refuses connections) once every connection that was waiting to be
@@ -775,7 +790,8 @@ fn serve_upstream(mut sock: TcpStream, seen: &Seen, keeps: bool) {
             let _ = sock.write_all(reply.as_bytes());
             return;
         }
-        if sock.write_all(&upstream_reply(keeps)).is_err() || !keeps {
+        let alt_svc = seen.alt_svc.load(Ordering::SeqCst);
+        if sock.write_all(&upstream_reply(keeps, alt_svc)).is_err() || !keeps {
             return;
         }
     }

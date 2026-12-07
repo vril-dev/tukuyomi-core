@@ -35,7 +35,7 @@ use crate::tls::Pki;
 pub(crate) const NAME: &str = "www.a.example";
 
 /// The `http3` object of a listener: the values of a small listener, and `unvalidated` handshakes of senders that are
-/// not verified at most.
+/// not verified at most. Its `Alt-Svc` field has the age 60 s.
 pub(crate) fn http3(unvalidated: u16) -> Value {
     json!({
         "max_streams": 128,
@@ -45,6 +45,7 @@ pub(crate) fn http3(unvalidated: u16) -> Value {
         "send_buffer": 16384,
         "idle_timeout_ms": 5000,
         "max_unvalidated_handshakes": unvalidated,
+        "alt_svc_max_age_ms": 60_000,
     })
 }
 

@@ -258,16 +258,18 @@ fn json3(http3: &str, proxy_protocol: Option<&str>) -> String {
     )
 }
 
-/// The `http3` object with these values: the five of `http2`, the idle time in milliseconds, and the handshakes that
-/// senders that are not verified may have.
-fn object3(values: [u64; 5], idle_ms: u64, unvalidated: u64) -> String {
+/// The `http3` object with these values: the five of `http2`, the idle time in milliseconds, the handshakes that
+/// senders that are not verified may have, and the age of the `Alt-Svc` field in milliseconds.
+fn object3(values: [u64; 5], idle_ms: u64, unvalidated: u64, alt_svc_ms: u64) -> String {
     let [streams, stream, connection, list, buffer] = values;
     format!(
-        r#"{{"max_streams":{streams},"stream_window":{stream},"connection_window":{connection},"max_header_list":{list},"send_buffer":{buffer},"idle_timeout_ms":{idle_ms},"max_unvalidated_handshakes":{unvalidated}}}"#
+        r#"{{"max_streams":{streams},"stream_window":{stream},"connection_window":{connection},"max_header_list":{list},"send_buffer":{buffer},"idle_timeout_ms":{idle_ms},"max_unvalidated_handshakes":{unvalidated},"alt_svc_max_age_ms":{alt_svc_ms}}}"#
     )
 }
 
 const GOOD3: [u64; 5] = [128, 65535, 262_144, 32768, 16384];
+/// One day.
+const ALT_SVC_MS: u64 = 86_400_000;
 
 fn http3_of(listeners: &[ListenerConfig]) -> Option<Http3Config> {
     match &listeners[0].kind {
@@ -278,7 +280,7 @@ fn http3_of(listeners: &[ListenerConfig]) -> Option<Http3Config> {
 
 #[test]
 fn http3_takes_its_values_as_they_are_and_the_first_value_past_a_bound_is_refused() {
-    let on = checked(&json3(&object3(GOOD3, 30_000, 100), None)).unwrap();
+    let on = checked(&json3(&object3(GOOD3, 30_000, 100, ALT_SVC_MS), None)).unwrap();
     assert_eq!(
         http3_of(&on),
         Some(Http3Config {
@@ -289,6 +291,7 @@ fn http3_takes_its_values_as_they_are_and_the_first_value_past_a_bound_is_refuse
             send_buffer: 16384,
             idle_timeout_ms: 30_000,
             max_unvalidated_handshakes: 100,
+            alt_svc_max_age_ms: 86_400_000,
         })
     );
     // The idle time is 1 ms to 3600 s, and the handshakes of senders that are not verified are 0 to 65535 (0 sends
@@ -300,16 +303,39 @@ fn http3_takes_its_values_as_they_are_and_the_first_value_past_a_bound_is_refuse
         (3_600_001, 0, false),
         (1, 65536, false),
     ] {
-        let text = json3(&object3(GOOD3, idle_ms, unvalidated), None);
+        let text = json3(&object3(GOOD3, idle_ms, unvalidated, ALT_SVC_MS), None);
         assert_eq!(
             checked(&text).is_ok(),
             accepted,
             "idle {idle_ms}, unvalidated {unvalidated}"
         );
     }
-    // A key is missing: the keys are all required.
-    let missing = r#"{"max_streams":128,"stream_window":65535,"connection_window":262144,"max_header_list":32768,"send_buffer":16384,"idle_timeout_ms":1000}"#;
+    // The age of `Alt-Svc` is whole seconds from 1 s to 30 days: 0, less than a second and a part of a second are
+    // refused, and so is the first second past 30 days.
+    for (alt_svc_ms, accepted) in [
+        (1000, true),
+        (2_592_000_000, true),
+        (0, false),
+        (999, false),
+        (1500, false),
+        (2_592_001_000, false),
+    ] {
+        let text = json3(&object3(GOOD3, 1000, 0, alt_svc_ms), None);
+        let config = checked(&text);
+        assert_eq!(config.is_ok(), accepted, "alt_svc_max_age_ms {alt_svc_ms}");
+        if let Ok(config) = config {
+            assert_eq!(
+                http3_of(&config).map(|http3| u64::from(http3.alt_svc_max_age_ms)),
+                Some(alt_svc_ms)
+            );
+        }
+    }
+    // A key is missing: the keys are all required. The first lacks only `max_unvalidated_handshakes`, the second only
+    // `alt_svc_max_age_ms`.
+    let missing = r#"{"max_streams":128,"stream_window":65535,"connection_window":262144,"max_header_list":32768,"send_buffer":16384,"idle_timeout_ms":1000,"alt_svc_max_age_ms":60000}"#;
     assert!(checked(&json3(missing, None)).is_err());
+    let no_age = r#"{"max_streams":128,"stream_window":65535,"connection_window":262144,"max_header_list":32768,"send_buffer":16384,"idle_timeout_ms":1000,"max_unvalidated_handshakes":0}"#;
+    assert!(checked(&json3(no_age, None)).is_err());
 }
 
 #[test]
@@ -317,12 +343,12 @@ fn what_a_connection_of_http3_can_hold_is_at_most_16_mib_as_for_http2() {
     // 256 streams, the least window, and the send buffer that comes to the limit, and the first one past it.
     for (buffer, accepted) in [(32512, true), (32513, false)] {
         let values = [256, 65535, 65535, 32768, buffer];
-        let text = json3(&object3(values, 1000, 0), None);
+        let text = json3(&object3(values, 1000, 0, ALT_SVC_MS), None);
         assert_eq!(checked(&text).is_ok(), accepted, "send_buffer {buffer}");
     }
     // The fields and a chunk of each stream count as well, and so does the size of the head of the proxy.
     let small = checked(&json3(
-        &object3([256, 65535, 65535, 1024, 1024], 1000, 0),
+        &object3([256, 65535, 65535, 1024, 1024], 1000, 0, ALT_SVC_MS),
         None,
     ))
     .unwrap();
@@ -333,7 +359,7 @@ fn what_a_connection_of_http3_can_hold_is_at_most_16_mib_as_for_http2() {
             "http3 streams with their fields and a response chunk can hold more than 16 MiB"
         ))
     );
-    let at = checked(&json3(&object3(GOOD3, 1000, 0), None)).unwrap();
+    let at = checked(&json3(&object3(GOOD3, 1000, 0, ALT_SVC_MS), None)).unwrap();
     assert!(header_lists_fit(&at, 8192).is_ok());
     assert_eq!(
         header_lists_fit(&at, 8191),
@@ -345,7 +371,7 @@ fn what_a_connection_of_http3_can_hold_is_at_most_16_mib_as_for_http2() {
 
 #[test]
 fn the_handshakes_that_senders_not_verified_may_have_add_up_to_less_than_max_conns() {
-    let one = checked(&json3(&object3(GOOD3, 1000, 99), None)).unwrap();
+    let one = checked(&json3(&object3(GOOD3, 1000, 99, ALT_SVC_MS), None)).unwrap();
     assert!(unvalidated_fit(&one, 100).is_ok());
     assert_eq!(
         unvalidated_fit(&one, 99),
@@ -371,7 +397,7 @@ fn the_handshakes_that_senders_not_verified_may_have_add_up_to_less_than_max_con
 fn a_listener_with_proxy_protocol_has_no_http3() {
     let proxy = Some(r#"{"trusted_cidrs":["10.0.0.0/8"]}"#);
     assert_eq!(
-        checked(&json3(&object3(GOOD3, 1000, 0), proxy)),
+        checked(&json3(&object3(GOOD3, 1000, 0, ALT_SVC_MS), proxy)),
         Err(ConfigError("a listener with proxy_protocol has tls http3"))
     );
 }

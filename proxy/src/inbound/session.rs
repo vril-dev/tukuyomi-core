@@ -20,7 +20,13 @@
 //! Every answer that is written to a client has a record of the type `request`, written when the response has been
 //! given to the connection or was cut off, and has a number (`RequestIds`) that the record and the response (in an
 //! `X-Request-ID` field) share. That includes the answer to a first head that was refused, the answers of a listener
-//! that redirects, and the answer to a stream whose head could not be made. The counters that `/metrics` shows (see
+//! that redirects, and the answer to a stream whose head could not be made. On a listener that has `http3` the
+//! response also has exactly one `Alt-Svc` field, `h3=":<port>"; ma=<seconds>`, with the port of the listener and the
+//! `alt_svc_max_age_ms` of its `http3`, in place of any that the upstream or the route gave: it tells the client that
+//! the same origin speaks HTTP/3 at the same port, and it is added to the responses of HTTP/3 as well, so that a client
+//! that speaks only HTTP/3 is told again before the offer runs out. A head that is refused with bytes (see
+//! `Reject::response`), and a stream that hyper or h2 refuses before it reaches the service, have none. The counters
+//! that `/metrics` shows (see
 //! `log::counters`) are added when the answer is noted, before its record is queued. The record has the address of the
 //! client that the inspection was told (see `conn`); a record that is written before a request has been read has the
 //! address of the peer, and no method, `Host` or path, which are written only when the head of the request passed
@@ -45,6 +51,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 
 use bytes::Bytes;
+use http::header::ALT_SVC;
 use http::{HeaderName, HeaderValue, Response};
 use http_body::{Body, Frame, SizeHint};
 use rustls::crypto::aws_lc_rs::default_provider;
@@ -180,6 +187,8 @@ pub(super) struct Session {
     /// connection speaks, for the records.
     listener: usize,
     proto: Proto,
+    /// The `Alt-Svc` field of the responses, if the listener has `http3` (see `alt_svc_of`).
+    alt_svc: Option<HeaderValue>,
     /// End of the connection. A response that may take long puts it off (`lengthen`).
     conn_by: Mutex<Instant>,
     pub(super) gauge: Gauge,
@@ -377,6 +386,22 @@ pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The `Alt-Svc` field that the responses of the listener at `listener` have: HTTP/3 at the port of the listener, for
+/// its `alt_svc_max_age_ms` in seconds (RFC 7838, section 3). None: the listener has no `http3`.
+fn alt_svc_of(cfg: &ProxyConfig, listener: usize) -> Option<HeaderValue> {
+    let listener = cfg.listeners.get(listener)?;
+    let ListenerKind::Tls(tls) = &listener.kind else {
+        return None;
+    };
+    let http3 = tls.http3?;
+    HeaderValue::from_str(&format!(
+        "h3=\":{}\"; ma={}",
+        listener.address.port(),
+        http3.alt_svc_max_age_ms / 1000,
+    ))
+    .ok()
+}
+
 impl Session {
     /// The state of a connection that the listener at `listener` took and that speaks `proto`. `gauge` counts the
     /// bytes read from its stream. A connection of QUIC has no stream of bytes for a gauge to count (its streams are
@@ -403,6 +428,7 @@ impl Session {
             accept,
             listener,
             proto,
+            alt_svc: alt_svc_of(&ctx.setup.cfg, listener),
             conn_by: Mutex::new(after(accept, ctx.setup.cfg.conn_total)),
             gauge,
             recorded: AtomicU64::new(0),
@@ -445,8 +471,9 @@ impl Session {
     }
 
     /// The response as it goes to hyper, with exactly one `X-Request-ID` field, the number of its request (also in
-    /// place of one that the upstream sent), followed by the record and the drop of `guard` once it is complete (see
-    /// `Tracked`).
+    /// place of one that the upstream sent), and, on a listener with `http3`, exactly one `Alt-Svc` field (also in
+    /// place of those that the upstream and the route gave), followed by the record and the drop of `guard` once it is
+    /// complete (see `Tracked`).
     pub(super) fn track<G>(
         self: &Arc<Self>,
         noted: Noted,
@@ -461,6 +488,9 @@ impl Session {
             Err(_) => {
                 response.headers_mut().remove(&X_REQUEST_ID);
             }
+        }
+        if let Some(alt_svc) = &self.alt_svc {
+            response.headers_mut().insert(ALT_SVC, alt_svc.clone());
         }
         response.map(|body| Tracked {
             body,

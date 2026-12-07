@@ -7,6 +7,7 @@
 
 use std::env;
 use std::future::Future;
+use std::io::{Read, Write};
 
 use quinn::{Connection, ReadError, ReadToEndError, RecvStream, SendStream, VarInt};
 use rustls::RootCertStore;
@@ -19,7 +20,8 @@ use tokio::time::{sleep, timeout};
 use crate::quic::{NAME, Quic, add_listener, metric, start};
 use crate::reload::rewrite;
 use crate::support::*;
-use crate::tls::Pki;
+use crate::tls::{Pki, client_trusting, over_tls, request};
+use crate::{http2, quic};
 
 #[path = "../../src/inbound/http3/wire/qpack/huffman/codes.rs"]
 mod codes;
@@ -813,9 +815,8 @@ fn a_client_that_stops_the_answer_while_the_upstream_has_the_request_ends_the_re
     let (mut send, mut recv) = client.open();
     client.run(async { send.write_all(&bytes).await.unwrap() });
     client.until("the upstream to have the request", || {
-        metric(status, in_progress) == 1
+        metric(status, in_progress) == 1 && proxy.upstream.connections() == 1
     });
-    assert_eq!(proxy.upstream.connections(), 1);
     // `H3_REQUEST_CANCELLED`: the client wants no answer. The request ends, and the upstream gets no whole request.
     client.run(async { recv.stop(VarInt::from_u32(0x010c)).unwrap() });
     client.until("the request to end", || {
@@ -906,6 +907,82 @@ fn a_client_that_does_not_read_the_answer_has_its_connection_closed_and_a_body_t
     proxy.finish(1);
 }
 
+/// The `Alt-Svc` field that a listener at `port` with the `http3` of `quic::http3` gives.
+fn alt_svc(port: u16) -> String {
+    format!("h3=\":{port}\"; ma=60")
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
+fn a_listener_with_http3_gives_one_alt_svc_of_its_own_in_the_responses_of_h1_h2_and_h3_and_none_in_a_refused_head()
+ {
+    let mut pki = Pki::new("h3_alt_svc");
+    let files = pki.issue("a", &["a.example", "*.a.example"]);
+    let port = free_port();
+    let proxy = Proxy::start_with("h3_alt_svc", Knobs::quick(), |root| {
+        // The listener speaks HTTP/2 as well as HTTP/3.
+        http2::add_listener(root, port, &files);
+        rewrite(root, |config| {
+            let listeners = config["proxy"]["listeners"].as_array_mut().unwrap();
+            listeners.last_mut().unwrap()["tls"]["http3"] = quic::http3(8);
+        });
+    });
+    // The upstream offers something of its own, which the field of the proxy takes the place of.
+    proxy.upstream.answer_with_alt_svc();
+    let want = alt_svc(port);
+
+    let (answer, _) = over_tls(&pki, port, NAME, &request("/ok", NAME));
+    assert_eq!(answer.status(), 200, "{:?}", answer.start);
+    assert_eq!(answer.values("alt-svc"), [want.as_str()]);
+    let (answer, _) = over_tls(&pki, port, NAME, &request("/block-probe", NAME));
+    assert_eq!(answer.status(), 403);
+    assert_eq!(answer.values("alt-svc"), [want.as_str()]);
+
+    let (status, fields) = http2::Client::connect(&pki, port).get_fields("/ok");
+    assert_eq!(status, 200);
+    let values: Vec<&str> = fields
+        .get_all("alt-svc")
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect();
+    assert_eq!(values, [want.as_str()]);
+
+    let client = Client::connect(&pki, port);
+    let reply = client.get("/ok");
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.values("alt-svc"), [want.as_str()]);
+    client.close();
+
+    // A head that is refused is answered with bytes of the proxy alone: it has no `Alt-Svc`.
+    let head = "POST /x HTTP/1.1\r\nHost: www.a.example\r\nTransfer-Encoding: chunked\r\nContent-Length: 11\r\n\r\n";
+    let (answer, _) = over_tls(&pki, port, NAME, head);
+    assert_eq!(answer.status(), 400);
+    assert_eq!(answer.values("x-request-id").len(), 1);
+    assert!(answer.values("alt-svc").is_empty());
+    proxy.finish(3);
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
+fn a_listener_without_http3_passes_the_alt_svc_of_the_upstream_as_it_is() {
+    let mut pki = Pki::new("h3_alt_svc_off");
+    let files = pki.issue("a", &["a.example", "*.a.example"]);
+    let port = free_port();
+    let proxy = Proxy::start_with("h3_alt_svc_off", Knobs::quick(), |root| {
+        http2::add_listener(root, port, &files);
+    });
+    proxy.upstream.answer_with_alt_svc();
+
+    // The plain listener, and the one that ends TLS and has no `http3`.
+    let answer = exchange(proxy.port, &get("/ok")).message();
+    assert_eq!(answer.status(), 200);
+    assert_eq!(answer.values("alt-svc"), [UPSTREAM_ALT_SVC]);
+    let (answer, _) = over_tls(&pki, port, NAME, &request("/ok", NAME));
+    assert_eq!(answer.status(), 200, "{:?}", answer.start);
+    assert_eq!(answer.values("alt-svc"), [UPSTREAM_ALT_SVC]);
+    proxy.finish(2);
+}
+
 /// What the acceptance run says about a reply: its status, a length that was given, and what the body is.
 fn show(step: &str, reply: &Reply, sent: Option<&[u8]>) {
     let hex = |bytes: &[u8]| {
@@ -936,9 +1013,15 @@ fn show(step: &str, reply: &Reply, sent: Option<&[u8]>) {
 /// with the client of these tests. The port of the UDP listener is in `TUKUYOMI_ACCEPT_H3_PORT`, a PEM file with the
 /// authority that signed its certificate is in `TUKUYOMI_ACCEPT_H3_CA`, and the name of the site is in
 /// `TUKUYOMI_ACCEPT_H3_NAME` (`www.a.example` if there is none). `TUKUYOMI_ACCEPT_H3_BLOCK_PATH` is a target that a rule
-/// blocks (`/block-probe` if there is none). Without the first two it does nothing. Each step writes a line,
+/// blocks (`/block-probe` if there is none). `TUKUYOMI_ACCEPT_H3_ALT_SVC_MA` is the `ma` that the `Alt-Svc` field of
+/// the listener has, in seconds (the `alt_svc_max_age_ms` of its `http3` divided by 1000). Without the port and the
+/// authority the test does nothing and looks at no other variable; with them it needs this one as well, and fails
+/// without it. Each step writes a line,
 /// `ACCEPT <step> status=.. content_length=.. date=.. request_id=.. body_len=.. body_sha256=..` and, for a request with
-/// a body, `sent_len=.. sent_sha256=..`; the one who runs it compares them with what the upstream recorded.
+/// a body, `sent_len=.. sent_sha256=..`; the one who runs it compares them with what the upstream recorded. Before them
+/// are two lines, `ACCEPT alt_svc_tcp` and `ACCEPT alt_svc_h3` with `status=.. alt_svc_count=.. port=.. ma=..`: the
+/// response to a request over HTTP/1.1 and TLS to the same port (the path `/tcp/alt-svc`), and the response to the first
+/// request of HTTP/3, have one `Alt-Svc` field, `h3=":<port>"; ma=<ma>`, and the run fails if they do not.
 #[test]
 #[ignore = "the acceptance run, with a proxy that is already running"]
 fn acceptance_over_h3() {
@@ -951,22 +1034,53 @@ fn acceptance_over_h3() {
     let name = env::var("TUKUYOMI_ACCEPT_H3_NAME").unwrap_or_else(|_| NAME.to_owned());
     let block =
         env::var("TUKUYOMI_ACCEPT_H3_BLOCK_PATH").unwrap_or_else(|_| "/block-probe".to_owned());
-    accept(port.parse().expect("a port"), &ca, &name, &block);
+    let max_age = env::var("TUKUYOMI_ACCEPT_H3_ALT_SVC_MA").expect("the ma of Alt-Svc, in seconds");
+    accept(
+        port.parse().expect("a port"),
+        &ca,
+        &name,
+        &block,
+        max_age.parse().expect("a number of seconds"),
+    );
 }
 
-/// The steps of the acceptance run, against the proxy at `port` whose certificate `ca` signed for `name`.
-fn accept(port: u16, ca: &str, name: &str, block: &str) {
+/// The steps of the acceptance run, against the proxy at `port` whose certificate `ca` signed for `name`, and whose
+/// `Alt-Svc` field has `ma` seconds.
+fn accept(port: u16, ca: &str, name: &str, block: &str, ma: u64) {
     let mut roots = RootCertStore::empty();
     for cert in CertificateDer::pem_file_iter(ca).expect("the authority") {
         roots.add(cert.expect("a certificate")).expect("a root");
     }
-    let client = Client::attach(Quic::trusting(roots), port, name);
+    let want = format!("h3=\":{port}\"; ma={ma}");
 
-    show(
-        "get",
-        &client.request(&lines("GET", name, "/accept/get?n=1", &[]), b""),
-        None,
+    // A request over TCP to the same port is told that HTTP/3 is there.
+    let mut tcp = client_trusting(roots.clone(), name, port);
+    tcp.write_all(
+        format!("GET /tcp/alt-svc HTTP/1.1\r\nHost: {name}\r\nConnection: close\r\n\r\n")
+            .as_bytes(),
+    )
+    .expect("send the request");
+    let mut raw = Vec::new();
+    tcp.read_to_end(&mut raw)
+        .expect("the proxy ended the connection with the closing alert");
+    let answer = Message::parse(&raw);
+    assert_eq!(answer.status(), 200, "{:?}", answer.start);
+    assert_eq!(answer.values("alt-svc"), [want.as_str()]);
+    println!(
+        "ACCEPT alt_svc_tcp status={} alt_svc_count={} port={port} ma={ma}",
+        answer.status(),
+        answer.values("alt-svc").len()
     );
+
+    let client = Client::attach(Quic::trusting(roots), port, name);
+    let reply = client.request(&lines("GET", name, "/accept/get?n=1", &[]), b"");
+    assert_eq!(reply.values("alt-svc"), [want.as_str()]);
+    println!(
+        "ACCEPT alt_svc_h3 status={} alt_svc_count={} port={port} ma={ma}",
+        reply.status,
+        reply.values("alt-svc").len()
+    );
+    show("get", &reply, None);
     let form = padded_form("fine", 4096);
     let length = form.len().to_string();
     let post = |path: &str, body: &[u8], length: &str| {

@@ -153,17 +153,26 @@ impl Pki {
 
     /// A client that trusts the authority, for the server named `name`.
     pub(crate) fn client(&self, name: &str, port: u16) -> StreamOwned<ClientConnection, TcpStream> {
-        let config = ClientConfig::builder_with_provider(Arc::new(default_provider()))
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_root_certificates(self.roots())
-            .with_no_client_auth();
-        let name = ServerName::try_from(name.to_owned()).unwrap();
-        let conn = ClientConnection::new(Arc::new(config), name).unwrap();
-        let sock = connect(port);
-        sock.set_read_timeout(Some(30 * SEC)).unwrap();
-        StreamOwned::new(conn, sock)
+        client_trusting(self.roots(), name, port)
     }
+}
+
+/// A client that trusts `roots`, for the server named `name`.
+pub(crate) fn client_trusting(
+    roots: RootCertStore,
+    name: &str,
+    port: u16,
+) -> StreamOwned<ClientConnection, TcpStream> {
+    let config = ClientConfig::builder_with_provider(Arc::new(default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let name = ServerName::try_from(name.to_owned()).unwrap();
+    let conn = ClientConnection::new(Arc::new(config), name).unwrap();
+    let sock = connect(port);
+    sock.set_read_timeout(Some(30 * SEC)).unwrap();
+    StreamOwned::new(conn, sock)
 }
 
 impl Drop for Pki {
@@ -221,7 +230,7 @@ fn start(test: &str, files: &(PathBuf, PathBuf)) -> (Proxy, Ports) {
 
 /// One request over TLS on a new connection, and everything the proxy answers until it ends the connection with the
 /// closing alert of TLS. Also the certificate the server showed.
-fn over_tls(pki: &Pki, port: u16, name: &str, request: &str) -> (Message, Vec<u8>) {
+pub(crate) fn over_tls(pki: &Pki, port: u16, name: &str, request: &str) -> (Message, Vec<u8>) {
     let mut stream = pki.client(name, port);
     stream
         .write_all(request.as_bytes())
@@ -234,7 +243,7 @@ fn over_tls(pki: &Pki, port: u16, name: &str, request: &str) -> (Message, Vec<u8
     (Message::parse(&raw), shown)
 }
 
-fn request(target: &str, host: &str) -> String {
+pub(crate) fn request(target: &str, host: &str) -> String {
     format!("GET {target} HTTP/1.1\r\nHost: {host}\r\n\r\n")
 }
 

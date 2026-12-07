@@ -40,9 +40,11 @@
 //! connections the proxy can hold `max_conns` times as much. `tls` may also have `http3`: the listener then opens a UDP
 //! socket at its address as well, and takes QUIC connections there (see `inbound::http3`). Its keys are all required:
 //! the five of `http2`, with the same bounds and the same limits on what a connection can hold, `idle_timeout_ms` (1 ms
-//! to 3600 s, how long a connection may be silent) and `max_unvalidated_handshakes` (0 to 65535, how many handshakes
+//! to 3600 s, how long a connection may be silent), `max_unvalidated_handshakes` (0 to 65535, how many handshakes
 //! of clients whose address is not verified yet the listener has at once; the next client is sent a Retry, and with 0
-//! every new client is). The `max_unvalidated_handshakes` of all the listeners add up to less than `max_conns`. A
+//! every new client is) and `alt_svc_max_age_ms` (whole seconds from 1 s to 30 days, how long a client may go on
+//! trying HTTP/3 at the port of the listener after it has seen `Alt-Svc` in a response: the `ma` of the field, see
+//! `inbound::session`). The `max_unvalidated_handshakes` of all the listeners add up to less than `max_conns`. A
 //! listener with `proxy_protocol` has no `http3`: the PROXY protocol does not go over UDP. `redirect` is
 //! `{"https_port"}`, from 1 to 65535.
 
@@ -80,6 +82,9 @@ const STREAM_OVERHEAD: u64 = 32 * 1024;
 const HTTP2_HOLD_HIGH: u64 = 16 << 20;
 /// The most `max_unvalidated_handshakes` of a listener may be.
 const UNVALIDATED_HIGH: u64 = 65535;
+/// The least and the most `alt_svc_max_age_ms` of `http3`: 1 s to 30 days.
+const ALT_SVC_AGE_LOW: u64 = 1_000;
+const ALT_SVC_AGE_HIGH: u64 = 2_592_000_000;
 
 /// One listener, checked.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -152,6 +157,9 @@ pub struct Http3Config {
     /// The handshakes that clients whose address is not verified yet may have at once. The next such client is sent
     /// a Retry; with 0 every one is.
     pub max_unvalidated_handshakes: u16,
+    /// How long a client may go on trying HTTP/3 at the port of the listener after it has seen the `Alt-Svc` field of a
+    /// response, in milliseconds: whole seconds from 1 s to 30 days (the `ma` of the field is this in seconds).
+    pub alt_svc_max_age_ms: u32,
 }
 
 /// The oldest TLS version a listener speaks. TLS 1.3 is always spoken.
@@ -225,6 +233,7 @@ struct RawHttp3 {
     send_buffer: u64,
     idle_timeout_ms: u64,
     max_unvalidated_handshakes: u64,
+    alt_svc_max_age_ms: u64,
 }
 
 #[derive(Deserialize)]
@@ -366,6 +375,12 @@ fn http3(raw: RawHttp3) -> Result<Http3Config, ConfigError> {
         raw.max_unvalidated_handshakes <= UNVALIDATED_HIGH,
         "http3 max_unvalidated_handshakes is not 0 to 65535",
     )?;
+    let bad_age = "http3 alt_svc_max_age_ms is not whole seconds from 1 s to 30 days";
+    ensure(
+        within(raw.alt_svc_max_age_ms, ALT_SVC_AGE_LOW, ALT_SVC_AGE_HIGH)
+            && raw.alt_svc_max_age_ms.is_multiple_of(1_000),
+        bad_age,
+    )?;
     let hold = window_hold(raw.send_buffer, raw.max_streams, raw.connection_window);
     ensure(
         hold.is_some_and(|hold| hold <= HTTP2_HOLD_HIGH),
@@ -381,6 +396,8 @@ fn http3(raw: RawHttp3) -> Result<Http3Config, ConfigError> {
         idle_timeout_ms,
         max_unvalidated_handshakes: u16::try_from(raw.max_unvalidated_handshakes)
             .map_err(|_| ConfigError("http3 max_unvalidated_handshakes is not 0 to 65535"))?,
+        alt_svc_max_age_ms: u32::try_from(raw.alt_svc_max_age_ms)
+            .map_err(|_| ConfigError(bad_age))?,
     })
 }
 
