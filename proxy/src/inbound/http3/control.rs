@@ -4,8 +4,11 @@
 //! The proxy opens its control stream when the connection begins and does not wait for the client: the type of the
 //! stream, and a SETTINGS frame that says the size of a field section that it accepts, that its dynamic table of QPACK
 //! has no size and holds no stream back, and one setting that is reserved to be ignored. It opens no other stream:
-//! with no dynamic table the streams of QPACK would carry nothing. Both ends of a stream that the connection cannot do
-//! without are kept for as long as the connection lives, for the one that closes is a fault.
+//! with no dynamic table the streams of QPACK would carry nothing. When the connection is wound down while a request
+//! is open, one GOAWAY frame is written to it, with the id that the connection decided on (see `drive`), and the
+//! connection is told when that is done; a frame that cannot be written is no fault, for the connection is on its way
+//! out. Both ends of a stream that the connection
+//! cannot do without are kept for as long as the connection lives, for the one that closes is a fault.
 //!
 //! A unidirectional stream of the client begins with a number that says what it is, which has `head_read` to come. A
 //! stream that is too late, or ends or is reset before it, is stopped, as is one of a type that is not known or is
@@ -21,11 +24,15 @@
 //! A client may not open a stream for a push (section 6.2.2), nor a second stream of a type that is taken. The fault
 //! that a stream finds is the code that the connection is closed with (it is the result of the task).
 
+use std::future::{Future, poll_fn};
+use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::task::Poll;
 
 use quinn::{Connection, ReadError, RecvStream, VarInt};
 use tokio::io::BufReader;
+use tokio::sync::{oneshot, watch};
 use tokio::time::timeout;
 
 use super::stream::Link;
@@ -33,7 +40,7 @@ use super::wire::code::{
     H3_CLOSED_CRITICAL_STREAM, H3_FRAME_UNEXPECTED, H3_ID_ERROR, H3_STREAM_CREATION_ERROR,
     QPACK_DECODER_STREAM_ERROR, QPACK_ENCODER_STREAM_ERROR,
 };
-use super::wire::frame::{Credit, Failure, Frame, Frames, Stream, read_varint};
+use super::wire::frame::{Credit, Failure, Frame, Frames, Stream, goaway, read_varint};
 use super::wire::qpack::{Cancellations, is_empty_table};
 
 /// The types of the streams of the client (RFC 9114, section 6.2; RFC 9204, section 4.2).
@@ -64,10 +71,35 @@ impl Taken {
 }
 
 /// Opens the control stream of the proxy and writes `start` to it, then keeps it for as long as the connection lives.
-/// There is no fault that it finds: the connection that is lost loses it.
-pub async fn open(connection: Connection, start: Vec<u8>) -> Option<u32> {
+/// If `told` gets a value before the connection ends, the GOAWAY frame with it is written, and `written` is sent when
+/// that is done (it is dropped with the task if there is no frame). There is no fault that it finds: the connection
+/// that is lost loses it.
+pub async fn open(
+    connection: Connection,
+    start: Vec<u8>,
+    mut told: watch::Receiver<Option<u64>>,
+    written: oneshot::Sender<()>,
+) -> Option<u32> {
     let mut send = connection.open_uni().await.ok()?;
     send.write_all(&start).await.ok()?;
+    let id = {
+        let mut ended = pin!(connection.closed());
+        let mut value = pin!(told.wait_for(Option::is_some));
+        poll_fn(|cx| {
+            if ended.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(None);
+            }
+            value
+                .as_mut()
+                .poll(cx)
+                .map(|value| value.ok().and_then(|id| *id))
+        })
+        .await
+    };
+    if let Some(id) = id {
+        let _ = send.write_all(&goaway(id)).await;
+        let _ = written.send(());
+    }
     connection.closed().await;
     drop(send);
     None

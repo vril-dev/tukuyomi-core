@@ -512,6 +512,17 @@ pub fn write_head(out: &mut Vec<u8>, frame_type: u64, length: usize) {
     write_varint(out, u64::try_from(length).unwrap_or(u64::MAX));
 }
 
+/// The GOAWAY frame that tells the client that the request streams from `id` on are not processed (RFC 9114, section
+/// 5.2).
+pub fn goaway(id: u64) -> Vec<u8> {
+    let mut payload = Vec::new();
+    write_varint(&mut payload, id);
+    let mut out = Vec::new();
+    write_head(&mut out, GOAWAY, payload.len());
+    out.extend_from_slice(&payload);
+    out
+}
+
 /// What the proxy sends as the start of its control stream: the type of the stream, and a SETTINGS frame with the size
 /// of a field section that it accepts (`max_header_list`), a dynamic table of no size of QPACK, and a setting that is
 /// reserved to be ignored (`reserved`, a number that picks one of them; section 7.2.4.1).

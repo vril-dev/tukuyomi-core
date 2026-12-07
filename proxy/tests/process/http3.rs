@@ -8,6 +8,8 @@
 use std::env;
 use std::future::Future;
 use std::io::{Read, Write};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use quinn::{Connection, ReadError, ReadToEndError, RecvStream, SendStream, VarInt};
 use rustls::RootCertStore;
@@ -17,7 +19,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::time::{sleep, timeout};
 
-use crate::quic::{NAME, Quic, add_listener, metric, start};
+use crate::quic::{NAME, Quic, add_listener, http3_on, lasting, metric, start};
 use crate::reload::rewrite;
 use crate::support::*;
 use crate::tls::{Pki, client_trusting, over_tls, request};
@@ -30,6 +32,7 @@ mod table;
 
 /// The error codes of HTTP/3 that the tests look for.
 const H3_NO_ERROR: u64 = 0x0100;
+const H3_REQUEST_REJECTED: u64 = 0x010b;
 const H3_STREAM_CREATION_ERROR: u64 = 0x0103;
 const H3_FRAME_ERROR: u64 = 0x0106;
 const H3_EXCESSIVE_LOAD: u64 = 0x0107;
@@ -265,11 +268,48 @@ fn take(bytes: &[u8]) -> (u64, &[u8]) {
     (value, &bytes[len..])
 }
 
+/// The payload of the first frame of the type `want` in what was read of the control stream of the proxy (its type, and
+/// then the frames), if it came whole.
+fn frame_in(bytes: &[u8], want: u64) -> Option<&[u8]> {
+    let whole = |bytes: &[u8]| -> bool {
+        bytes
+            .first()
+            .is_some_and(|&first| bytes.len() >= 1usize << (first >> 6))
+    };
+    let mut rest = bytes.get(1..)?;
+    while whole(rest) {
+        let (frame_type, after) = take(rest);
+        if !whole(after) {
+            return None;
+        }
+        let (length, after) = take(after);
+        let length = usize::try_from(length).ok()?;
+        let payload = after.get(..length)?;
+        if frame_type == want {
+            return Some(payload);
+        }
+        rest = &after[length..];
+    }
+    None
+}
+
+/// The id of the GOAWAY frame in what was read of the control stream of the proxy, if it came whole.
+fn goaway_in(bytes: &[u8]) -> Option<u64> {
+    let payload = frame_in(bytes, 0x07)?;
+    payload
+        .first()
+        .is_some_and(|&first| payload.len() >= 1usize << (first >> 6))
+        .then(|| take(payload).0)
+}
+
 /// A client of HTTP/3: a connection that the proxy took, and the control stream of the client, which is kept open.
 pub(crate) struct Client {
     quic: Quic,
     connection: Connection,
     control: SendStream,
+    /// What was read of the control stream of the proxy, which a task reads from the start of the connection to its end:
+    /// the proxy opens that one only.
+    heard: Arc<Mutex<Vec<u8>>>,
 }
 
 impl Client {
@@ -288,10 +328,36 @@ impl Client {
             control.write_all(&[0x00, 0x04, 0x00]).await.unwrap();
             control
         });
+        // The control stream of the proxy is read from here on, to the end of the connection, so that a frame that comes
+        // before the connection is closed is not lost to a test that looks afterwards. Its SETTINGS are waited for: a
+        // client that has them has the stream.
+        let heard: Arc<Mutex<Vec<u8>>> = Arc::default();
+        quic.runtime.spawn({
+            let (connection, heard) = (connection.clone(), heard.clone());
+            async move {
+                let Ok(mut recv) = connection.accept_uni().await else {
+                    return;
+                };
+                let mut buf = [0u8; 256];
+                while let Ok(Some(n)) = recv.read(&mut buf).await {
+                    heard.lock().unwrap().extend_from_slice(&buf[..n]);
+                }
+            }
+        });
+        quic.runtime.block_on(async {
+            timeout(20 * SEC, async {
+                while frame_in(&heard.lock().unwrap(), 0x04).is_none() {
+                    sleep(MS).await;
+                }
+            })
+            .await
+            .expect("the SETTINGS of the proxy");
+        });
         Client {
             quic,
             connection,
             control,
+            heard,
         }
     }
 
@@ -398,6 +464,32 @@ impl Client {
         });
     }
 
+    /// The id of the GOAWAY frame that the proxy writes to its control stream, if one comes within `within`.
+    fn goaway(&self, within: Duration) -> Option<u64> {
+        self.run(async {
+            let _ = timeout(within, async {
+                while goaway_in(&self.heard.lock().unwrap()).is_none() {
+                    sleep(5 * MS).await;
+                }
+            })
+            .await;
+        });
+        goaway_in(&self.heard.lock().unwrap())
+    }
+
+    /// The id of the GOAWAY frame that the proxy has written so far, with no wait but a turn of the runtime of the client
+    /// for what has come to it. The SETTINGS of the proxy were read when the client was made, so an answer of none is
+    /// not that the stream was not read.
+    fn goaway_so_far(&self) -> Option<u64> {
+        self.run(tokio::task::yield_now());
+        let heard = self.heard.lock().unwrap();
+        assert!(
+            frame_in(&heard, 0x04).is_some(),
+            "the control stream of the proxy was not read"
+        );
+        goaway_in(&heard)
+    }
+
     /// The code that the proxy closed the connection with, if it does in time.
     fn closed_with(&self) -> Option<u64> {
         self.quic
@@ -417,6 +509,7 @@ impl Client {
             quic,
             connection,
             control,
+            ..
         } = self;
         drop(control);
         quic.close(connection);
@@ -706,7 +799,7 @@ fn a_body_that_its_head_declares_empty_is_waited_for_to_its_end_and_is_400_if_it
     let mut pki = Pki::new("h3_empty");
     let files = pki.issue("a", &["a.example", "*.a.example"]);
     let (port, status) = (free_port(), free_port());
-    let proxy = Proxy::start_with("h3_empty", Knobs::quick(), |root| {
+    let proxy = Proxy::start_with("h3_empty", lasting(Knobs::quick()), |root| {
         add_listener(root, port, &files, 8, status);
         rewrite(root, |config| config["proxy"]["body_read_ms"] = json!(1500));
     });
@@ -805,6 +898,264 @@ fn a_large_upload_reaches_the_upstream_whole_and_a_large_answer_comes_whole_and_
     }
     client.close();
     proxy.finish(5);
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
+fn a_connection_that_has_taken_keepalive_requests_streams_gets_one_goaway_and_turns_the_next_stream_away()
+ {
+    let mut pki = Pki::new("h3_goaway");
+    let files = pki.issue("a", &["a.example", "*.a.example"]);
+    let (port, status) = (free_port(), free_port());
+    let proxy = Proxy::start_with("h3_goaway", lasting(Knobs::quick()), |root| {
+        add_listener(root, port, &files, 8, status);
+        rewrite(root, |config| {
+            config["proxy"]["keepalive_requests"] = json!(2)
+        });
+    });
+    let client = Client::connect(&pki, port);
+    // The first stream has a body that is not all there: it stays open. The second is answered.
+    let form = padded_form("fine", 100_000);
+    let length = form.len().to_string();
+    let head = frame(
+        0x01,
+        &section(&lines(
+            "POST",
+            NAME,
+            "/p",
+            &[("content-type", URLENCODED), ("content-length", &length)],
+        )),
+    );
+    let (mut first, mut answer) = client.open();
+    client.run(async {
+        first.write_all(&head).await.unwrap();
+        first.write_all(&frame(0x00, &form[..1000])).await.unwrap();
+    });
+    assert_eq!(client.get("/ok").status, 200);
+    // The third stream is turned away, unread: reset, and told to stop sending.
+    let (mut third, mut rejected) = client.open();
+    let (reset, stopped) = client.run(async {
+        let _ = third
+            .write_all(&frame(0x01, &section(&lines("GET", NAME, "/late", &[]))))
+            .await;
+        let reset = timeout(20 * SEC, rejected.read_to_end(1 << 16))
+            .await
+            .unwrap();
+        let stopped = timeout(20 * SEC, third.stopped()).await.unwrap();
+        (reset, stopped)
+    });
+    assert!(
+        matches!(reset, Err(ReadToEndError::Read(ReadError::Reset(code))) if code.into_inner() == H3_REQUEST_REJECTED),
+        "{reset:?}"
+    );
+    assert_eq!(
+        stopped.unwrap(),
+        Some(VarInt::from_u64(H3_REQUEST_REJECTED).unwrap())
+    );
+    // The client that sees the stream turned away has the GOAWAY already: it names the id of the next stream that the
+    // proxy would take (the streams 0 and 1 were taken). A stream is not turned away before the GOAWAY is out.
+    assert_eq!(client.goaway_so_far(), Some(8));
+    assert_eq!(proxy.upstream.connections(), 1);
+    // The first stream goes on to its end, and then the connection is closed with no error.
+    let reply = client.run(async {
+        first.write_all(&frame(0x00, &form[1000..])).await.unwrap();
+        first.finish().unwrap();
+        let bytes = timeout(20 * SEC, answer.read_to_end(1 << 20))
+            .await
+            .unwrap()
+            .unwrap();
+        Reply::read(&bytes)
+    });
+    assert_eq!(reply.status, 200);
+    assert_eq!(client.closed_with(), Some(H3_NO_ERROR));
+    let records = proxy.records.conns("the end of the connection", 1, |l| {
+        l["type"] == "connection" && l["reason"] == "quic closed by the proxy"
+    });
+    assert_eq!(records[0]["streams"], 2);
+    client.close();
+    proxy.finish(2);
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
+fn a_connection_with_no_request_open_is_closed_with_no_goaway_when_its_time_for_a_request_is_over()
+{
+    let mut pki = Pki::new("h3_timers");
+    let files = pki.issue("a", &["a.example", "*.a.example"]);
+    let (port, status) = (free_port(), free_port());
+    let knobs = Knobs {
+        head_read_ms: 500,
+        ..lasting(Knobs::quick())
+    };
+    let proxy = Proxy::start_with("h3_timers", knobs, |root| {
+        add_listener(root, port, &files, 8, status);
+        rewrite(root, |config| {
+            config["proxy"]["keepalive_timeout_ms"] = json!(700)
+        });
+    });
+    // No request comes: the first head has `head_read_ms`.
+    let silent = Client::connect(&pki, port);
+    assert_eq!(silent.closed_with(), Some(H3_NO_ERROR));
+    assert_eq!(silent.goaway_so_far(), None);
+    // A request is answered, and the next does not come within `keepalive_timeout_ms`.
+    let once = Client::connect(&pki, port);
+    assert_eq!(once.get("/ok").status, 200);
+    assert_eq!(once.closed_with(), Some(H3_NO_ERROR));
+    assert_eq!(once.goaway_so_far(), None);
+    silent.close();
+    once.close();
+    let records = proxy.records.conns("the two connections", 2, |l| {
+        l["type"] == "connection" && l["reason"] == "quic closed by the proxy"
+    });
+    let mut streams: Vec<_> = records
+        .iter()
+        .map(|l| l["streams"].as_u64().unwrap_or(0))
+        .collect();
+    streams.sort_unstable();
+    assert_eq!(streams, [0, 1]);
+    proxy.finish(1);
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
+fn the_response_of_a_route_with_a_stream_is_the_last_of_its_connection() {
+    let mut pki = Pki::new("h3_stream");
+    let knobs = Knobs {
+        forward: crate::websocket::open_route,
+        ..Knobs::quick()
+    };
+    let (proxy, port, _) = start("h3_stream", knobs, &mut pki, 8);
+    let client = Client::connect(&pki, port);
+    assert_eq!(client.get("/ok").status, 200);
+    // The response is the last that the connection serves: its end is waited for, and the connection is closed.
+    assert_eq!(client.goaway(10 * SEC), Some(4));
+    assert_eq!(client.closed_with(), Some(H3_NO_ERROR));
+    let records = proxy.records.conns("the end of the connection", 1, |l| {
+        l["type"] == "connection" && l["reason"] == "quic closed by the proxy"
+    });
+    assert_eq!(records[0]["streams"], 1);
+    client.close();
+    proxy.finish(1);
+}
+
+/// The response to a GET of `path` for the site `name`, which is a large one (`answer_big`, or the upstream of the
+/// acceptance run): what is read of it before the proxy is told to leave, so that the response is on its way.
+fn begin_big(client: &Client, name: &str, path: &str) -> (RecvStream, Vec<u8>) {
+    let (mut send, mut recv) = client.open();
+    let mut held = Vec::new();
+    client.run(async {
+        send.write_all(&frame(0x01, &section(&lines("GET", name, path, &[]))))
+            .await
+            .unwrap();
+        send.finish().unwrap();
+        let mut buf = vec![0u8; 16384];
+        while held.len() < 65536 {
+            let n = timeout(20 * SEC, recv.read(&mut buf))
+                .await
+                .expect("the response in time")
+                .unwrap()
+                .expect("the response");
+            held.extend_from_slice(&buf[..n]);
+        }
+    });
+    (recv, held)
+}
+
+/// The rest of the response that `begin_big` began, and the whole of it.
+fn finish_big(client: &Client, mut recv: RecvStream, mut held: Vec<u8>) -> Reply {
+    client.run(async {
+        let rest = timeout(60 * SEC, recv.read_to_end(1 << 24))
+            .await
+            .unwrap()
+            .unwrap();
+        held.extend_from_slice(&rest);
+    });
+    Reply::read(&held)
+}
+
+/// The rest of the response that `begin_big` began, with the whole of it checked: its length and its bytes.
+fn end_big(client: &Client, recv: RecvStream, held: Vec<u8>, size: usize) {
+    let reply = finish_big(client, recv, held);
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.body.len(), size);
+    assert_eq!(
+        Sha256::digest(&reply.body),
+        Sha256::digest(vec![b'x'; size])
+    );
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
+fn a_stop_gives_a_goaway_to_a_connection_with_a_request_open_and_waits_for_its_response() {
+    let mut pki = Pki::new("h3_stop_goaway");
+    let (proxy, port, _) = start("h3_stop_goaway", Knobs::quick(), &mut pki, 8);
+    let size = 8 << 20;
+    proxy.upstream.answer_big(size);
+    let busy = Client::connect(&pki, port);
+    let idle = Client::connect(&pki, port);
+    let (recv, held) = begin_big(&busy, NAME, "/big");
+    let since = proxy.term();
+    // The connection with no request open is closed at once, with no GOAWAY.
+    assert_eq!(idle.closed_with(), Some(H3_NO_ERROR));
+    assert_eq!(idle.goaway_so_far(), None);
+    // The other one is told, and gets the response whole before it is closed.
+    assert_eq!(busy.goaway(10 * SEC), Some(4));
+    end_big(&busy, recv, held, size);
+    assert_eq!(busy.closed_with(), Some(H3_NO_ERROR));
+    let records = proxy.records.conns("the closes by the proxy", 2, |l| {
+        l["type"] == "connection" && l["reason"] == "quic closed by the proxy"
+    });
+    let mut streams: Vec<_> = records
+        .iter()
+        .map(|l| l["streams"].as_u64().unwrap_or(0))
+        .collect();
+    streams.sort_unstable();
+    assert_eq!(streams, [0, 1]);
+    // It did not wait for the end of `stop_wait`.
+    assert!(
+        !proxy
+            .records
+            .lines()
+            .iter()
+            .any(|l| l == "stop: the remaining connections are aborted")
+    );
+    assert_eq!(proxy.finish_after_term(since, 1), [0, 0, 0]);
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
+fn an_endpoint_that_leaves_is_kept_for_the_request_that_is_open_and_comes_back_with_its_address() {
+    let mut pki = Pki::new("h3_leave");
+    let (proxy, port, status) = start("h3_leave", Knobs::quick(), &mut pki, 8);
+    let size = 8 << 20;
+    proxy.upstream.answer_big(size);
+    let busy = Client::connect(&pki, port);
+    let (recv, held) = begin_big(&busy, NAME, "/big");
+    // Without `http3` the endpoint leaves: a new handshake is refused, and fast.
+    http3_on(&proxy, port, false);
+    proxy.records.wait_lines("the first reading", 1, |l| {
+        l.starts_with("reload: configuration replaced")
+    });
+    let since = Instant::now();
+    assert!(Quic::new(&pki).connect(port, NAME, 10 * SEC).is_err());
+    assert!(since.elapsed() < 2 * SEC, "{:?}", since.elapsed());
+    assert_eq!(metric(status, "tukuyomi_quic_refusals_total"), 0);
+    // The connection that it had is told, and its request goes on.
+    assert_eq!(busy.goaway(10 * SEC), Some(4));
+    // The address comes back while that connection is open: the endpoint takes the new handshakes again.
+    http3_on(&proxy, port, true);
+    proxy.records.wait_lines("the second reading", 2, |l| {
+        l.starts_with("reload: configuration replaced")
+    });
+    proxy.upstream.answer_big(0);
+    let again = Client::connect(&pki, port);
+    assert_eq!(again.get("/ok").status, 200);
+    again.close();
+    // The first request is answered whole, and then the connection ends with no error.
+    end_big(&busy, recv, held, size);
+    assert_eq!(busy.closed_with(), Some(H3_NO_ERROR));
+    busy.close();
+    proxy.finish(2);
 }
 
 /// The record of a request that the client gave up before it was answered (see `Unanswered`).
@@ -906,7 +1257,7 @@ fn a_client_that_does_not_read_the_answer_has_its_connection_closed_and_a_body_t
     let mut pki = Pki::new("h3_idle");
     let files = pki.issue("a", &["a.example", "*.a.example"]);
     let (port, status) = (free_port(), free_port());
-    let proxy = Proxy::start_with("h3_idle", Knobs::quick(), |root| {
+    let proxy = Proxy::start_with("h3_idle", lasting(Knobs::quick()), |root| {
         add_listener(root, port, &files, 8, status);
         rewrite(root, |config| {
             config["proxy"]["response_idle_ms"] = json!(500);
@@ -1047,14 +1398,12 @@ fn a_listener_without_http3_passes_the_alt_svc_of_the_upstream_as_it_is() {
 
 /// What the acceptance run says about a reply: its status, a length that was given, and what the body is.
 fn show(step: &str, reply: &Reply, sent: Option<&[u8]>) {
-    let hex = |bytes: &[u8]| {
-        Sha256::digest(bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>()
-    };
     let sent = sent.map_or(String::new(), |bytes| {
-        format!(" sent_len={} sent_sha256={}", bytes.len(), hex(bytes))
+        format!(
+            " sent_len={} sent_sha256={}",
+            bytes.len(),
+            sha256_hex(bytes)
+        )
     });
     println!(
         "ACCEPT {step} status={} content_length={} date={} request_id={} body_len={} body_sha256={}{sent}",
@@ -1067,8 +1416,16 @@ fn show(step: &str, reply: &Reply, sent: Option<&[u8]>) {
         reply.values("date").len(),
         reply.values("x-request-id").len(),
         reply.body.len(),
-        hex(&reply.body),
+        sha256_hex(&reply.body),
     );
+}
+
+/// The SHA-256 of `bytes`, in hexadecimal.
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// The acceptance run against a proxy that something else started (a build for release, with an upstream of its own),
@@ -1204,4 +1561,74 @@ fn accept(port: u16, ca: &str, name: &str, block: &str, ma: u64) {
     show("after_cancel", &get("/accept/after-cancel"), None);
     println!("ACCEPT end");
     client.close();
+}
+
+/// The acceptance run of the stop, against a proxy that something else started, which the one who runs this test stops
+/// with SIGTERM when the test says so. The variables are those of `acceptance_over_h3` (the port, the authority and the
+/// name of the site) and `TUKUYOMI_ACCEPT_H3_STOP_PATH`, the path of a large response (some MiB, which a client that
+/// reads slowly has not read to its end when the signal comes). Without the port, the authority and the path the test
+/// does nothing. It opens two connections, A and B, and sends no request on B; asks for the path on A and reads the
+/// first part of the response, and writes `ACCEPT stop_reading read=<bytes>`: that is the line to send the signal at.
+/// It then waits for the close of B, which has no request open and is to be closed at once, with no GOAWAY, and writes
+/// `ACCEPT stop_idle code=<code> goaway=<none or the id> within_ms=<milliseconds from the line above to the close>`
+/// (B is looked at before A is read, or the time would be that of the reading of A). Then, for A: `ACCEPT stop_goaway
+/// value=<the id of its GOAWAY>` (4 for the first request stream), the rest of the response, `ACCEPT stop_big
+/// status=.. content_length=.. body_len=.. body_sha256=..`, the end of the connection, `ACCEPT stop_closed code=<the
+/// code that the proxy closed it with, in decimal>` (256 is `H3_NO_ERROR`), and `ACCEPT stop_end`. A code or an id that
+/// did not come is written as `none`. Every wait has a time.
+#[test]
+#[ignore = "the acceptance run of the stop, with a proxy that is already running"]
+fn acceptance_stop_over_h3() {
+    let (Ok(port), Ok(ca), Ok(path)) = (
+        env::var("TUKUYOMI_ACCEPT_H3_PORT"),
+        env::var("TUKUYOMI_ACCEPT_H3_CA"),
+        env::var("TUKUYOMI_ACCEPT_H3_STOP_PATH"),
+    ) else {
+        return;
+    };
+    let name = env::var("TUKUYOMI_ACCEPT_H3_NAME").unwrap_or_else(|_| NAME.to_owned());
+    accept_stop(port.parse().expect("a port"), &ca, &name, &path);
+}
+
+/// The steps of the acceptance run of the stop, against the proxy at `port` whose certificate `ca` signed for `name`,
+/// with the large response at `path`.
+fn accept_stop(port: u16, ca: &str, name: &str, path: &str) {
+    let mut roots = RootCertStore::empty();
+    for cert in CertificateDer::pem_file_iter(ca).expect("the authority") {
+        roots.add(cert.expect("a certificate")).expect("a root");
+    }
+    let none = |value: Option<u64>| value.map_or("none".to_owned(), |value| value.to_string());
+    // The test harness writes `test <name> ... ` before what the test writes: the lines below begin after this one.
+    println!();
+    let busy = Client::attach(Quic::trusting(roots.clone()), port, name);
+    let idle = Client::attach(Quic::trusting(roots), port, name);
+    let (recv, held) = begin_big(&busy, name, path);
+    println!("ACCEPT stop_reading read={}", held.len());
+    std::io::stdout().flush().expect("write the line");
+    let began = Instant::now();
+    let code = idle.closed_with();
+    let within = began.elapsed();
+    println!(
+        "ACCEPT stop_idle code={} goaway={} within_ms={}",
+        none(code),
+        none(idle.goaway_so_far()),
+        within.as_millis()
+    );
+    println!("ACCEPT stop_goaway value={}", none(busy.goaway(20 * SEC)));
+    let reply = finish_big(&busy, recv, held);
+    println!(
+        "ACCEPT stop_big status={} content_length={} body_len={} body_sha256={}",
+        reply.status,
+        reply
+            .values("content-length")
+            .first()
+            .copied()
+            .unwrap_or("-"),
+        reply.body.len(),
+        sha256_hex(&reply.body),
+    );
+    println!("ACCEPT stop_closed code={}", none(busy.closed_with()));
+    busy.close();
+    idle.close();
+    println!("ACCEPT stop_end");
 }

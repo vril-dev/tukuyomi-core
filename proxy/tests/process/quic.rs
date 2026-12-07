@@ -79,6 +79,24 @@ pub(crate) fn add_listener(
     });
 }
 
+/// Gives the listener at `port` `http3` if `on` is true, takes it away if not, and has the proxy read the file again.
+pub(crate) fn http3_on(proxy: &Proxy, port: u16, on: bool) {
+    let address = format!("127.0.0.1:{port}");
+    rewrite(proxy.root(), |config| {
+        for listener in config["proxy"]["listeners"].as_array_mut().unwrap() {
+            if listener["address"] == address.as_str() {
+                let tls = listener["tls"].as_object_mut().unwrap();
+                if on {
+                    tls.insert("http3".to_owned(), http3(8));
+                } else {
+                    tls.remove("http3");
+                }
+            }
+        }
+    });
+    proxy.signal("HUP");
+}
+
 /// A number of the page of `/metrics` of the status listener at `status`: the sample that begins with `name` (with its
 /// labels, if it has any).
 pub(crate) fn metric(status: u16, name: &str) -> u64 {
@@ -246,6 +264,20 @@ fn wait_open(quic: &Quic, status: u16, want: u64) {
     }
 }
 
+/// `knobs` for a client of QUIC that sends more than one request on a connection: a connection that waits for its next
+/// request is closed after `keepalive_timeout_ms`, and with 0 it is wound down when its first request is taken (the
+/// tests of TCP that read until the proxy closes need that).
+pub(crate) fn lasting(knobs: Knobs) -> Knobs {
+    Knobs {
+        keepalive_timeout_ms: if knobs.keepalive_timeout_ms == 0 {
+            60_000
+        } else {
+            knobs.keepalive_timeout_ms
+        },
+        ..knobs
+    }
+}
+
 /// The records and the page of a proxy with a listener of QUIC at the port that is returned, and the port of its
 /// status listener.
 pub(crate) fn start(
@@ -256,7 +288,7 @@ pub(crate) fn start(
 ) -> (Proxy, u16, u16) {
     let files = pki.issue("a", &["a.example", "*.a.example"]);
     let (port, status) = (free_port(), free_port());
-    let proxy = Proxy::start_with(test, knobs, |root| {
+    let proxy = Proxy::start_with(test, lasting(knobs), |root| {
         add_listener(root, port, &files, unvalidated, status);
     });
     (proxy, port, status)
@@ -415,31 +447,21 @@ fn with_every_permit_of_the_connections_taken_a_quic_client_is_refused_and_nothi
 #[ignore = "needs a built inspector"]
 fn the_endpoint_follows_the_configuration_file_when_it_is_read_again() {
     let mut pki = Pki::new("quic_reload");
-    let (proxy, port, status) = start("quic_reload", Knobs::quick(), &mut pki, 8);
+    let knobs = Knobs {
+        head_read_ms: 3000,
+        ..Knobs::quick()
+    };
+    let (proxy, port, status) = start("quic_reload", knobs, &mut pki, 8);
     let quic = Quic::new(&pki);
     let first = quic.connect(port, NAME, 10 * SEC).expect("the handshake");
-    // A handshake that is under way when the endpoint is closed ends with it, and is no failure of the handshake.
+    // A handshake that is under way when the endpoint leaves goes on, and ends when its time is over.
+    let began = Instant::now();
     let deaf = Quic::new(&pki);
     let (_endpoint, _attempt) = stuck(&deaf, port);
     wait_open(&deaf, status, 2);
-    let address = format!("127.0.0.1:{port}");
-    let edit = |on: bool| {
-        rewrite(proxy.root(), |config| {
-            for listener in config["proxy"]["listeners"].as_array_mut().unwrap() {
-                if listener["address"] == address.as_str() {
-                    let tls = listener["tls"].as_object_mut().unwrap();
-                    if on {
-                        tls.insert("http3".to_owned(), http3(8));
-                    } else {
-                        tls.remove("http3");
-                    }
-                }
-            }
-        });
-        proxy.signal("HUP");
-    };
-    // Without `http3` the endpoint is closed, and so is the connection that it had; nothing answers at the port.
-    edit(false);
+    // Without `http3` the endpoint leaves: the connection that it had ends with no error, and the attempts that come
+    // after are refused (and not counted as the refusals for want of a permit are).
+    http3_on(&proxy, port, false);
     proxy.records.wait_lines("the first reading", 1, |l| {
         l.starts_with("reload: configuration replaced")
     });
@@ -449,20 +471,33 @@ fn the_endpoint_follows_the_configuration_file_when_it_is_read_again() {
         }
         other => panic!("the connection ended as {other}"),
     }
-    proxy.records.conns("the closes by the proxy", 2, |l| {
+    proxy.records.conns("the close by the proxy", 1, |l| {
         l["type"] == "connection" && l["reason"] == "quic closed by the proxy"
     });
-    assert_eq!(metric(status, "tukuyomi_quic_handshake_failures_total"), 0);
     assert!(quic.connect(port, NAME, 2 * SEC).is_err());
-    // The socket of the closed endpoint goes when quinn's task for it ends, once its connection has been closed and
-    // is drained; a reading that binds the address before that is refused.
+    assert_eq!(metric(status, "tukuyomi_quic_refusals_total"), 0);
+    // The handshake that was under way was not cut: it ends as one that was not finished in time, which is `head_read_ms`
+    // after it began, and is counted once.
+    proxy
+        .records
+        .conns("the handshake that was not finished", 1, |l| {
+            l["type"] == "connection" && l["reason"] == "quic handshake not finished in time"
+        });
+    assert!(
+        began.elapsed() >= Duration::from_millis(3000),
+        "the handshake ended after {:?}",
+        began.elapsed()
+    );
+    assert_eq!(metric(status, "tukuyomi_quic_handshake_failures_total"), 1);
+    // The socket of the endpoint goes when its connections are over and quinn's task for it ends, once they are
+    // drained; a reading that binds the address before that is refused.
     let deadline = Instant::now() + 10 * SEC;
     while UdpSocket::bind(("127.0.0.1", port)).is_err() {
         assert!(Instant::now() < deadline, "the socket is not closed");
         std::thread::sleep(50 * MS);
     }
     // With it again, a new endpoint takes the client.
-    edit(true);
+    http3_on(&proxy, port, true);
     proxy.records.wait_lines("the second reading", 2, |l| {
         l.starts_with("reload: configuration replaced")
     });

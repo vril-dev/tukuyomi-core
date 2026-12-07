@@ -21,8 +21,8 @@
 use std::io;
 use std::sync::Arc;
 
+use quinn::Connecting;
 use quinn::crypto::rustls::{HandshakeData, QuicServerConfig};
-use quinn::{Connecting, ConnectionError};
 use rustls::crypto::aws_lc_rs::{Ticketer, default_provider};
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
@@ -76,8 +76,6 @@ fn config(
 /// Why the handshake of QUIC gave no connection.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Unshaken {
-    /// The endpoint was closed while the handshake was under way: the listener left the file, or the proxy stops.
-    Closed,
     /// The handshake failed.
     Failed,
 }
@@ -170,10 +168,7 @@ impl Handshake {
         &self,
         connecting: Connecting,
     ) -> Result<(quinn::Connection, Arc<Hosts>), Unshaken> {
-        let connection = connecting.await.map_err(|e| match e {
-            ConnectionError::LocallyClosed => Unshaken::Closed,
-            _ => Unshaken::Failed,
-        })?;
+        let connection = connecting.await.map_err(|_| Unshaken::Failed)?;
         let data = connection
             .handshake_data()
             .and_then(|data| data.downcast::<HandshakeData>().ok())

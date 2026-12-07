@@ -342,6 +342,8 @@ fn quic_accepted(
         http3::Accepted::Conn(arrival) => spawn_quic(conns, arrival, shared),
         http3::Accepted::Retried => shared.counters.quic_retries.add(),
         http3::Accepted::Refused => shared.counters.quic_refusals.add(),
+        // The refusal of an endpoint that leaves is not one for want of a permit, and is not counted.
+        http3::Accepted::Leaving => {}
         http3::Accepted::Failed(failure) => http3::failed(&failure, shared),
         http3::Accepted::Lost(address) => {
             log.line(&format!("accept: the quic endpoint at {address} ended"));

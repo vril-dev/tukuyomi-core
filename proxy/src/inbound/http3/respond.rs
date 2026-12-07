@@ -18,6 +18,12 @@
 //! reset of the stream (`PipeToSendStream`), and the response is reset. The body is dropped with it, and the
 //! connection to the upstream goes.
 //!
+//! The response is not over for the connection when its stream is finished: what is finished has to reach the client,
+//! and the connection that is closed before it has can drop the end of it (quinn does not send what is not out yet
+//! when it closes). The request stays open, by the value that `write` is given, until the client has taken the whole
+//! stream in (`stopped` gives `None`), or has stopped it or been lost, for as long as `idle`; the record of the
+//! response is written when the stream is finished, not later.
+//!
 //! A write has `idle` (`response_idle`, or the `idle` of the `stream` of the route) to be taken in by the stream: a
 //! client that does not read leaves it waiting for the window of the stream, and the time that the body waits for the
 //! upstream is not counted. A write that is not taken in within it ends the response, and the caller closes the
@@ -105,8 +111,14 @@ impl Drop for Sending {
     }
 }
 
-/// Writes `response` to `stream`, to its end. A chunk has `idle` to be taken in.
-pub async fn write<G>(response: Response<Tracked<G>>, stream: SendStream, idle: Duration) -> Written
+/// Writes `response` to `stream`, to its end. A chunk has `idle` to be taken in, and so has the end of the stream, which
+/// `open` is held for. `open` is dropped when the response is over, whatever came of it.
+pub async fn write<G, O>(
+    response: Response<Tracked<G>>,
+    stream: SendStream,
+    idle: Duration,
+    open: O,
+) -> Written
 where
     G: Unpin + Progress,
 {
@@ -161,11 +173,14 @@ where
             Sent::Late => return Written::Stalled,
         }
     }
-    if sending.finish() {
-        Written::Done
-    } else {
-        Written::Reset
+    if !sending.finish() {
+        return Written::Reset;
     }
+    // The record of the response is written now, and the request stays open until the client has taken it in.
+    drop(body);
+    let _ = timeout(idle, stopped).await;
+    drop(open);
+    Written::Done
 }
 
 /// The HEADERS frame of a response with the head `parts`. `length` is the length of the body, if it is not over and

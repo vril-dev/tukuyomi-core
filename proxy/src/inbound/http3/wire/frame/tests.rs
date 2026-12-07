@@ -622,6 +622,17 @@ fn the_start_of_the_control_stream_is_read_back_as_a_stream_that_has_no_fault() 
 }
 
 #[test]
+fn a_goaway_is_written_and_read_back_with_its_integer() {
+    for id in [0, 4, (1 << 62) - 4] {
+        assert_eq!(goaway(id), frame(GOAWAY, &varint(id)));
+        let stream = [frame(SETTINGS, b""), goaway(id)].concat();
+        let (frames, _, end) = read_all(Stream::Control, 1000, 16, &stream);
+        assert_eq!(frames, [Frame::Settings, Frame::Goaway(id)]);
+        assert_eq!(end, Ok(()));
+    }
+}
+
+#[test]
 fn an_integer_is_written_in_the_shortest_of_its_forms() {
     for value in [
         0,

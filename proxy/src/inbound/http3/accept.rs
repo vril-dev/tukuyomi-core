@@ -31,15 +31,21 @@
 //! that no endpoint has are bound the same way (`bind_new`) before anything is replaced, and then the endpoints are put
 //! in the order of the new file (`arrange`): an endpoint whose address is still there is kept, with its sockets and
 //! its connections, and is given the new TLS and the new values for the connections that start from then on; the
-//! endpoints of the addresses that are gone are closed, and with them their connections. An address is the same only
-//! when it is equal as written. The socket of an endpoint that is closed stays bound until quinn's task for it ends,
-//! which is when the connections that it closed have sent their close and are drained, so a reading of the file that
-//! binds the same address again within that time is refused (`cannot be bound`), and the next one is not.
+//! endpoints of the addresses that are gone, or that have no `http3` any more, leave. An address is the same only when
+//! it is equal as written.
 //!
-//! An endpoint is closed (`H3_NO_ERROR`) when it is dropped, and so are its connections. quinn's task for the
-//! endpoint ends once every handle of the endpoint is dropped and its connections are closed, so the accept future,
-//! which holds a handle, is dropped with it. An endpoint whose accept ends without having been closed, because its
-//! task has ended (the socket failed), is dropped and said so; the next reading of the configuration file binds its
+//! An endpoint that leaves (also when the proxy stops: all of them) is not closed: its connections go on to their end,
+//! each wound down by its own task (see `drive`), a handshake that is under way goes on with the setup that it began
+//! with, and every attempt that arrives from then on is turned away with a refusal (CONNECTION_REFUSED), which is not
+//! counted (that count is of the attempts that had no permit). The endpoint is dropped when its connections are over
+//! and drained, which closes it, and quinn's task for it ends and frees the socket. An address that comes back with
+//! `http3` while the endpoint is still there gets that endpoint back, with the new TLS and values (its old connections
+//! keep their old setup), and nothing is bound. Only once the endpoint is gone is a socket bound again.
+//!
+//! An endpoint is closed (`H3_NO_ERROR`) when it is dropped, and so are its connections, if it has any. quinn's task
+//! for the endpoint ends once every handle of the endpoint is dropped and its connections are closed, so the accept
+//! future, which holds a handle, is dropped with it. An endpoint whose accept ends without having been closed, because
+//! its task has ended (the socket failed), is dropped and said so; the next reading of the configuration file binds its
 //! address again.
 
 use std::future::Future;
@@ -77,6 +83,7 @@ const UNI_STREAMS: u32 = 3;
 const KEY_BYTES: usize = 64;
 
 type Accepting = Pin<Box<dyn Future<Output = Option<Incoming>>>>;
+type Waiting = Pin<Box<dyn Future<Output = ()>>>;
 
 /// A connection attempt that was accepted, with the permits it lives under, and the position of the listener it came
 /// in on.
@@ -103,6 +110,8 @@ pub enum Accepted {
     Retried,
     /// An attempt was refused for want of a permit of the connections.
     Refused,
+    /// An attempt was turned away because its endpoint leaves.
+    Leaving,
     /// An attempt could not be accepted.
     Failed(Failure),
     /// The endpoint at this address ended on its own and is dropped.
@@ -130,6 +139,18 @@ pub struct Slot {
     /// The permits of the handshakes of senders that are not verified, and how many there are.
     unvalidated: Arc<Semaphore>,
     limit: u16,
+    /// The endpoint leaves, and this is done when it has no connection any more.
+    idle: Option<Waiting>,
+}
+
+impl Slot {
+    /// The endpoint leaves: it turns attempts away, and it is dropped once its connections are over and drained.
+    fn leave(&mut self) {
+        if self.idle.is_none() {
+            let endpoint = self.endpoint.clone();
+            self.idle = Some(Box::pin(async move { endpoint.wait_idle().await }));
+        }
+    }
 }
 
 impl Drop for Slot {
@@ -193,6 +214,7 @@ impl Endpoints {
                     http3.max_unvalidated_handshakes,
                 ))),
                 limit: http3.max_unvalidated_handshakes,
+                idle: None,
             });
         }
         Ok(opened)
@@ -203,13 +225,17 @@ impl Endpoints {
     /// that start from now on (the key of the Retry tokens stays); one whose `max_unvalidated_handshakes` changed has
     /// new permits for the handshakes of senders that are not verified (a handshake that is under way gives its permit
     /// back to the old ones). `opened` (from `bind_new`) are the endpoints of the addresses that are new. The endpoints
-    /// of the addresses that are gone, or that have no `http3` any more, are closed.
+    /// of the addresses that are gone, or that have no `http3` any more, leave (see the module documentation), and one
+    /// that left and whose address is there again with `http3` is taken back.
     pub fn arrange(&mut self, listeners: &[ListenerConfig], tls: &Tls, opened: Vec<Slot>) {
         let mut kept = Vec::new();
         for mut slot in mem::take(&mut self.slots).into_iter().chain(opened) {
             let Some((at, http3, quic)) = place(listeners, tls, slot.address) else {
+                slot.leave();
+                kept.push(slot);
                 continue;
             };
+            slot.idle = None;
             slot.listener = at;
             slot.endpoint
                 .set_server_config(Some(server_config(quic, &slot.token_key, http3)));
@@ -219,13 +245,30 @@ impl Endpoints {
             }
             kept.push(slot);
         }
-        kept.sort_by_key(|slot| slot.listener);
+        kept.sort_by_key(|slot| (slot.idle.is_some(), slot.listener));
         self.slots = kept;
         self.start %= self.slots.len().max(1);
     }
 
+    /// Every endpoint leaves (the proxy stops).
+    pub fn leave(&mut self) {
+        for slot in &mut self.slots {
+            slot.leave();
+        }
+    }
+
     /// The next thing the endpoints have for the loop: one connection attempt is decided at each call that is ready.
     pub fn poll(&mut self, cx: &mut Context<'_>) -> Poll<Accepted> {
+        // An endpoint that leaves and has no connection left is dropped, which closes it.
+        let before = self.slots.len();
+        self.slots.retain_mut(|slot| {
+            slot.idle
+                .as_mut()
+                .is_none_or(|idle| idle.as_mut().poll(cx).is_pending())
+        });
+        if self.slots.len() != before {
+            self.start %= self.slots.len().max(1);
+        }
         let count = self.slots.len();
         for step in 0..count {
             let at = (self.start + step) % count;
@@ -250,6 +293,10 @@ impl Endpoints {
     /// Decides what comes of the attempt `incoming` of the endpoint at `at` (see the module documentation).
     fn decide(&self, at: usize, incoming: Incoming) -> Accepted {
         let slot = &self.slots[at];
+        if slot.idle.is_some() {
+            incoming.refuse();
+            return Accepted::Leaving;
+        }
         let unvalidated = if incoming.remote_address_validated() {
             None
         } else {

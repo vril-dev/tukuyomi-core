@@ -63,11 +63,11 @@
 //! A connection that is open keeps the setup it started with for its requests, and is wound down: an HTTP/1.1
 //! connection that waits for its next request is closed, one with a request under way, or with part of the head of the
 //! next one, is closed after its response, an HTTP/2 connection is told with a `GOAWAY` and ends when its open streams
-//! are done, and a QUIC connection is closed at once with `H3_NO_ERROR`, the requests that it has open with it (one
-//! that was let in and has no answer has a record of a request that was dropped before its answer, and one whose
-//! response was being written has the record of a response that was cut off; a stream that has no head yet has none).
-//! No request is turned away for that. A tunnel (a WebSocket that the proxy copies) and a response of a route with a
-//! `stream` go on until their own time.
+//! are done, and a QUIC connection is told with a `GOAWAY` and closed with `H3_NO_ERROR` when its open requests are done
+//! and the client has taken their responses in (one that has no request open is closed at once, with no `GOAWAY`). No
+//! request is turned away for that, but a stream that the client opens on a QUIC connection after its `GOAWAY` is
+//! (the client may send it again on another connection). A tunnel (a WebSocket that the proxy copies) and a response of
+//! a route with a `stream` go on until their own time.
 //! The clients that the rate limit counts go on being counted when the old and the new
 //! configuration both have a `rate_limit` with the same `keys`, `rate` and `burst`; otherwise the new limit counts from
 //! nothing, and a line says so. So it is for the table of a host policy with that of the policy of the same name (see
@@ -84,9 +84,11 @@
 //! now, so nobody is refused at it; the listener of a new address is bound before anything is replaced, all of them or
 //! none; the listener of an address that is gone is closed, which cuts the connections that have not started there (the
 //! ones still in the backlog of the system, and the one that waits for a permit), while a connection that is open goes
-//! on as above. The endpoint of QUIC of an address that is gone, or of a listener that has no `http3` any more, is
-//! closed with its connections instead: they end at once with `H3_NO_ERROR`, a handshake under way included, which is
-//! recorded as closed by the proxy and is no failure. An address that overlaps one in use, such as `127.0.0.1:8080` for
+//! on as above. The endpoint of QUIC of an address that is gone, or of a listener that has no `http3` any more, is not
+//! closed: it turns the attempts that come from then on away, and its connections go on as above, a handshake under way
+//! included (it keeps the setup it began with); the endpoint is dropped when its connections are over, and the socket
+//! is bound again only after that. An address that comes back with `http3` before that has its endpoint back. An
+//! address that overlaps one in use, such as `127.0.0.1:8080` for
 //! `0.0.0.0:8080` (or the other way round), cannot be bound, and the file is refused: that change takes two readings,
 //! or a restart. An address written another way for the same socket, such as `[::ffff:127.0.0.1]:8080` for
 //! `127.0.0.1:8080`, counts as another address, cannot be bound while the first is in use, and so refuses the file like
@@ -124,8 +126,9 @@
 //! the listeners, the control socket (its file is removed) and the way from the connections to the driver (a request
 //! that starts from then on is refused, and a connection that waits for its next request is closed), tells the driver
 //! to finish inspecting by `t0 + stop_inspect`, waits for the connections, and for the tasks of quinn that send the
-//! close of the connections of QUIC (the endpoints are closed with the listeners, and a stop with no QUIC connection
-//! waits for none), until `t0 + stop_wait` and aborts what is left (a tunnel, which is a WebSocket that the proxy
+//! close of the connections of QUIC (the endpoints of QUIC turn the attempts that come away from the first cause on, and
+//! are closed when the connections are over; a stop with no QUIC connection waits for none), until `t0 + stop_wait` and
+//! aborts what is left (a tunnel, which is a WebSocket that the proxy
 //! copies, is not ended by the stop: it runs until it ends by itself or is aborted there), closes the status listener
 //! (it answers until the connections are done), then waits for the driver's end until `t0 + stop_wait + kill_grace`.
 //! The exit code is 0 only when the stop was not caused by a failure and the driver reports a stopped kernel whose

@@ -111,8 +111,8 @@ pub(super) enum Event {
 /// and is held here only so that the stop can close it; the control socket gives its orders to the main loop, which
 /// carries them out. The tasks that check the servers of the groups are held here too, so that they end with the setup
 /// they were started for and with the stop; they have nothing to say to the loop. So are the endpoints of QUIC, which
-/// the stop closes and drops, and the tasks that quinn starts for them and for their connections, which the stop waits
-/// for with the connections.
+/// the stop makes turn the attempts away, and drops once the connections are over, and the tasks that quinn starts for
+/// them and for their connections, which the stop waits for after the connections.
 pub(super) struct Waits {
     term: Signal,
     int: Signal,

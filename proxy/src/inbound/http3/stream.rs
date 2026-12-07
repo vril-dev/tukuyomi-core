@@ -38,12 +38,18 @@
 //! for the upstream, say), which the next read of the body sees. The request goes on until then, under the times that
 //! every request has. The response is written when it is ready (see `respond`), and a client that does not take it in
 //! within `response_idle` (the `idle` of the `stream` of the route, if there is one) has its connection closed.
+//!
+//! A request is open (it has a `Guard`, which `drive` counts) from the moment its stream is taken by the connection,
+//! before the task of the stream has run, until its response has reached the client: the guard of the response is
+//! dropped with the record of it, when the stream of the response is finished, and a second one (`again`) is held by
+//! the response while the client takes the stream in (see `respond`). A request of a route with a `stream` is the last
+//! that the connection serves: the connection is wound down when its response begins.
 
 use std::future::{Future, poll_fn};
 use std::net::SocketAddr;
 use std::pin::{Pin, pin};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::task::{Context, Poll, Waker};
 
 use quinn::{RecvStream, SendStream, VarInt};
@@ -64,7 +70,11 @@ use crate::inbound::answer::{Abort, Noted, Reply, answer};
 use crate::inbound::conn::{ClientBody, Handled, Unanswered, after};
 use crate::inbound::head::fields::{build, upstream_uri};
 use crate::inbound::head::{Limits, Reject, Source};
-use crate::inbound::session::{Progress, Session};
+use crate::inbound::session::Session;
+
+mod life;
+
+pub use self::life::{Guard, Life};
 
 /// The bytes that a read of a stream takes at once: the head of a frame at the least is read from them.
 const READ_BUFFER: usize = 4096;
@@ -90,50 +100,12 @@ pub struct Link {
     pub max_header_list: usize,
 }
 
-/// The requests of a connection: those that were read to their HEADERS, and those that are open.
-#[derive(Default)]
-pub struct Life {
-    served: AtomicU64,
-    active: AtomicU64,
-}
-
-impl Life {
-    /// The requests that were read to their HEADERS frame, for the record of the connection.
-    pub fn served(&self) -> u64 {
-        self.served.load(Ordering::Relaxed)
-    }
-
-    /// No request is open.
-    pub fn idle(&self) -> bool {
-        self.active.load(Ordering::Acquire) == 0
-    }
-}
-
-/// A request that is open: it is dropped with its response, or with the task of the stream if that ends without one.
-struct Guard {
-    link: Arc<Link>,
-}
-
-impl Guard {
-    fn enter(link: &Arc<Link>) -> Guard {
-        link.life.active.fetch_add(1, Ordering::AcqRel);
-        Guard { link: link.clone() }
-    }
-}
-
-impl Drop for Guard {
-    fn drop(&mut self) {
-        self.link.life.active.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
-impl Progress for Guard {}
-
 /// A stream that the client opened for a request, and the address that it came from.
 pub struct Open {
     pub send: SendStream,
     pub recv: RecvStream,
     pub remote: SocketAddr,
+    pub guard: Guard,
 }
 
 /// A request that is read, and has not been handed to `conn`.
@@ -151,9 +123,10 @@ impl Exchange {
     async fn refuse(mut self, reply: Reply, stop: u32) -> Option<Cut> {
         let session = &self.link.session;
         let noted = Noted::new(session.ctx.shared.ids.mint(), reply, self.remote.ip());
+        let delivery = self.guard.again();
         let response = session.track(noted, answer(reply.status), self.start, self.guard);
         let idle = session.ctx.setup.cfg.response_idle;
-        let written = respond::write(response, self.send, idle).await;
+        let written = respond::write(response, self.send, idle, delivery).await;
         let _ = self.reader.get_mut().stop(VarInt::from_u32(stop));
         (written == Written::Stalled).then_some(Cut::Stalled)
     }
@@ -161,12 +134,12 @@ impl Exchange {
 
 /// The task of a stream of a request: what the connection is to be closed for, if the stream found it.
 pub async fn serve(link: Arc<Link>, open: Open) -> Option<Cut> {
-    let guard = Guard::enter(&link);
     let start = Instant::now();
     let Open {
         mut send,
         recv,
         remote,
+        guard,
     } = open;
     let cfg = &link.session.ctx.setup.cfg;
     let head_by = after(start, cfg.head_read).min(after(start, cfg.request_total));
@@ -351,10 +324,12 @@ pub async fn serve(link: Arc<Link>, open: Open) -> Option<Cut> {
             let mut idle = cfg.response_idle;
             if let Some(stream) = &stream {
                 session.lengthen(stream);
+                link.life.wind_down();
                 idle = stream.idle;
             }
-            let written =
-                respond::write(session.track(noted, response, start, guard), send, idle).await;
+            let delivery = guard.again();
+            let response = session.track(noted, response, start, guard);
+            let written = respond::write(response, send, idle, delivery).await;
             (written == Written::Stalled).then_some(Cut::Stalled)
         }
         Err(Abort) => {

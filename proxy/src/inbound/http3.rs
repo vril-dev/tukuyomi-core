@@ -10,9 +10,11 @@
 //! the listener, except the answers that are written as bytes to refuse a head and the streams that hyper and h2
 //! refuse before the service (see `session`). The time that a client may have the connection open without anything on
 //! it is the `idle_timeout_ms` of the listener, and the windows are bounded by what `http3` gives, so a client that
-//! opens streams and writes to them holds no more than those windows. A connection that the proxy ends (the stop, the
-//! listener that leaves the configuration, a setup that is replaced) is closed at once: the requests that are open on it
-//! have no answer.
+//! opens streams and writes to them holds no more than those windows. A connection that the proxy winds down (see
+//! `drive`) is sent a GOAWAY frame if a request is open on it, and is closed when the requests have been served and
+//! the client has taken their responses in. That is so for the stop and for a listener that leaves the configuration
+//! too: the endpoint is kept until its connections are over, and turns new attempts away (see `accept`). A request
+//! that has no answer when the stop has waited for `stop_wait` is dropped with its connection.
 //!
 //! quinn's tasks run on the same thread as the main loop, in the process of the proxy. A panic of one of them while it
 //! holds a lock of its endpoint ends the whole process: the destructor of quinn's driver takes the lock again, the
