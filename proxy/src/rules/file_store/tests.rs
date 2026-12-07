@@ -398,6 +398,57 @@ fn the_same_bundle_again_is_kept_and_a_broken_generation_is_made_again() {
 }
 
 #[test]
+fn a_file_of_a_generation_is_read_only_as_its_manifest_lists_it() {
+    let root = scratch();
+    let mut store = opened(root.path());
+    let bundle = rules();
+    store.stage(&bundle).unwrap();
+    store.commit().unwrap();
+    let id = bundle.fingerprint();
+    let path = |text: &str| BundlePath::parse(text).unwrap();
+    assert_eq!(
+        store.read(id, &path("crs/rules/a.data")),
+        Ok(b"one\ntwo\n".to_vec())
+    );
+    // A path that the manifest does not list is refused, whether or not a file is there.
+    let dir = root.path().join("generations").join(id.hex());
+    fs::write(dir.join("rules/extra.conf"), "SecDebugLogLevel 1\n").unwrap();
+    let unlisted = "the manifest of the generation lists no such file";
+    assert_eq!(refusal(store.read(id, &path("rules/extra.conf"))), unlisted);
+    assert_eq!(
+        refusal(store.read(id, &path("rules/absent.conf"))),
+        unlisted
+    );
+    // A file that is longer than the manifest says is not read; one that is shorter, or has other bytes, differs.
+    let local = dir.join("rules/local.conf");
+    let (cannot, differs) = (
+        "a file of the generation cannot be read",
+        "a file of the generation differs from its manifest",
+    );
+    for (bytes, sentence) in [
+        ("SecDebugLogLevel 0\n\n", cannot),
+        ("SecDebugLogLevel\n", differs),
+        ("SecDebugLogLevel 9\n", differs),
+    ] {
+        fs::write(&local, bytes).unwrap();
+        assert_eq!(
+            refusal(store.read(id, &path("rules/local.conf"))),
+            sentence,
+            "{bytes:?}"
+        );
+    }
+    // A link in the place of the file is not followed.
+    fs::remove_file(&local).unwrap();
+    symlink(dir.join("crs/rules/a.conf"), &local).unwrap();
+    assert_eq!(refusal(store.read(id, &path("rules/local.conf"))), cannot);
+    // A generation that is not there.
+    assert_eq!(
+        refusal(store.read(generation(), &path("rules/local.conf"))),
+        "the generation is not a real directory"
+    );
+}
+
+#[test]
 fn the_mode_and_the_routes_of_a_generation_are_read_from_its_manifest_and_a_manifest_that_is_not_sound_is_refused()
  {
     let root = scratch();

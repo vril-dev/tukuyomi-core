@@ -426,6 +426,69 @@ fn rules_upload(name: &str, data: &[u8]) -> Uploads {
 }
 
 #[test]
+fn files_before_the_crs_are_loaded_right_after_its_setup_file_and_need_a_crs() {
+    let root = scratch();
+    let before = root.put("mine/before.conf", b"b\n");
+    let inputs = Inputs {
+        crs: Some(crs(&root)),
+        rules_before: vec![before.clone()],
+        rules: vec![root.put("mine/a.conf", b"a\n")],
+        ..Inputs::default()
+    };
+    let manifest = Manifest::parse(collect(&inputs).unwrap().manifest()).unwrap();
+    let load: Vec<_> = manifest.load().iter().map(|path| path.as_str()).collect();
+    assert_eq!(
+        load,
+        [
+            "crs/crs-setup.conf",
+            "rules/before.conf",
+            "crs/rules/A-first.conf",
+            "crs/rules/B-second.conf",
+            "rules/a.conf"
+        ]
+    );
+    // There is no place before a CRS that is not there, and a name is one name in the bundle, before or after.
+    let no_crs = Inputs {
+        crs: None,
+        ..inputs.clone()
+    };
+    assert_eq!(
+        refused(&no_crs),
+        "a rules_before file is given but no CRS is given"
+    );
+    let twice = Inputs {
+        rules: vec![root.put("other/before.conf", b"a\n")],
+        ..inputs
+    };
+    assert_eq!(
+        refused(&twice),
+        "two input files have the same name in the bundle"
+    );
+}
+
+#[test]
+fn a_refusal_about_an_upload_names_it_as_it_is_and_one_about_the_directory_of_the_crs_names_the_last_part()
+ {
+    let root = scratch();
+    let crs_dir = crs(&root);
+    let uploads = Uploads {
+        crs: Some(crs_dir.clone()),
+        rules_before: vec![upload("sub/a.conf", b"a\n")],
+        ..Uploads::default()
+    };
+    let refused = collect_uploads(uploads).unwrap_err();
+    assert_eq!(refused.subject, Some(OsString::from("sub/a.conf")));
+    std::fs::remove_file(crs_dir.join("crs-setup.conf")).unwrap();
+    let uploads = Uploads {
+        crs: Some(crs_dir.clone()),
+        rules: vec![upload("a.conf", b"a\n")],
+        ..Uploads::default()
+    };
+    let refused = collect_uploads(uploads).unwrap_err();
+    assert_eq!(refused.subject, crs_dir.file_name().map(OsStr::to_owned));
+}
+
+#[test]
 fn uploaded_files_make_the_bundle_that_the_same_files_on_disk_make() {
     let root = scratch();
     let crs_dir = crs(&root);
@@ -435,6 +498,7 @@ fn uploaded_files_make_the_bundle_that_the_same_files_on_disk_make() {
         crs_off: vec!["B-second.conf".into()],
         rules: vec![root.put("mine/a.conf", b"a\n")],
         data: vec![root.put("mine/list.data", b"one\n")],
+        rules_before: vec![root.put("mine/before.conf", b"b\n")],
         engine: Engine::ModSecurity,
         mode: Mode::Detect,
         routes: Some(root.put("mine/routes.json", routes)),
@@ -445,6 +509,7 @@ fn uploaded_files_make_the_bundle_that_the_same_files_on_disk_make() {
         crs_off: vec!["B-second.conf".into()],
         rules: vec![upload("a.conf", b"a\n")],
         data: vec![upload("list.data", b"one\n")],
+        rules_before: vec![upload("before.conf", b"b\n")],
         engine: Engine::ModSecurity,
         mode: Mode::Detect,
         routes: Some(routes.to_vec()),

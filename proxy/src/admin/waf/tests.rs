@@ -246,6 +246,8 @@ impl Drop for Proxy {
 struct FakeTrial {
     fail: Arc<Mutex<Option<Failed>>>,
     runs: Arc<AtomicUsize>,
+    /// The engine and the mode of each trial that was run.
+    tried: Arc<Mutex<Vec<(Engine, Mode)>>>,
     /// The configuration has an inspector for ModSecurity.
     modsecurity: Arc<AtomicBool>,
 }
@@ -267,11 +269,12 @@ impl Trial for FakeTrial {
         &self,
         _: &Staged,
         _: bool,
-        _: Engine,
-        _: Mode,
+        engine: Engine,
+        mode: Mode,
         stop: &AtomicBool,
     ) -> Result<Finish, &'static str> {
         self.runs.fetch_add(1, Ordering::SeqCst);
+        self.tried.lock().unwrap().push((engine, mode));
         let result = match *self.fail.lock().unwrap() {
             _ if stop.load(Ordering::SeqCst) => Err(Failed::Interrupted),
             Some(failed) => Err(failed),
@@ -307,6 +310,7 @@ struct Rig {
     audit_fails: Arc<AtomicBool>,
     trial_fails: Arc<Mutex<Option<Failed>>>,
     runs: Arc<AtomicUsize>,
+    tried: Arc<Mutex<Vec<(Engine, Mode)>>>,
     modsecurity: Arc<AtomicBool>,
     proxy: Option<Proxy>,
 }
@@ -336,6 +340,7 @@ fn rig_with(with_proxy: bool, records: Option<Records>, default_engine: Engine) 
     let (logger, _) = log::recording();
     let audit = Arc::new(AuditLog::with_sink(Box::new(sink), &audit_dir, logger));
     let (trial_fails, runs) = (Arc::new(Mutex::new(None)), Arc::new(AtomicUsize::new(0)));
+    let tried = Arc::new(Mutex::new(Vec::new()));
     let ctl = scratch();
     let socket = ctl.path().join("c.sock");
     let proxy = with_proxy.then(|| Proxy::start(&socket));
@@ -354,6 +359,7 @@ fn rig_with(with_proxy: bool, records: Option<Records>, default_engine: Engine) 
     let trial = FakeTrial {
         fail: trial_fails.clone(),
         runs: runs.clone(),
+        tried: tried.clone(),
         modsecurity: modsecurity.clone(),
     };
     let waf = Waf::new(config, admin.clone(), audit.clone(), Box::new(trial));
@@ -366,6 +372,7 @@ fn rig_with(with_proxy: bool, records: Option<Records>, default_engine: Engine) 
         audit_fails,
         trial_fails,
         runs,
+        tried,
         modsecurity,
         proxy,
     }
@@ -1064,6 +1071,95 @@ fn the_status_the_generations_and_one_generation_show_the_store_and_the_proxy() 
 }
 
 #[test]
+fn a_file_of_a_generation_is_read_by_its_number_in_the_manifest() {
+    let rig = rig(false);
+    let (text, binary) = (
+        BundlePath::parse("rules/r.conf").unwrap(),
+        BundlePath::parse("rules/z.data").unwrap(),
+    );
+    let made = Bundle::new(
+        Engine::Coraza,
+        Mode::Block,
+        vec![
+            (text.clone(), b"SecDebugLogLevel 1\r\n".to_vec()),
+            (binary, vec![0xff, 0xfe, 0x00]),
+        ],
+        vec![text],
+        Routes::default(),
+    )
+    .unwrap();
+    let mut store = rig.store();
+    store.stage(&made).unwrap();
+    store.commit().unwrap();
+    let path = format!("/api/generations/{}/file", made.fingerprint().hex());
+    let read = |query: &str| rig.get(Op::File, &path, query);
+
+    let first = read("index=0");
+    assert_eq!(first.status, StatusCode::OK);
+    assert_eq!(
+        first.body,
+        json!({
+            "path": "rules/r.conf", "size": 20, "encoding": "utf8", "data": "SecDebugLogLevel 1\r\n",
+            "sha256": Value::String(crate::admin::users::password::hex(&crate::rules::bundle::sha256(
+                b"SecDebugLogLevel 1\r\n"
+            ))),
+        })
+    );
+    // A file that is not text comes in base64, the last file is the one before the number of the files, and that
+    // number is no file.
+    let last = read("index=1");
+    assert_eq!(last.status, StatusCode::OK);
+    assert_eq!(
+        (
+            &last.body["path"],
+            &last.body["encoding"],
+            &last.body["data"]
+        ),
+        (&json!("rules/z.data"), &json!("base64"), &json!("//4A"))
+    );
+    assert_eq!(read("index=2").status, StatusCode::NOT_FOUND);
+    // The query has `index` once and nothing else, as digits without a leading zero (and at most four of them).
+    for query in [
+        "",
+        "index",
+        "index=",
+        "index=-1",
+        "index=1x",
+        "index=01",
+        "index=00",
+        "index=10000",
+        "index=%31",
+        "index=0&index=1",
+        "index=0&path=rules/r.conf",
+        "path=rules/r.conf",
+    ] {
+        assert_eq!(read(query).status, StatusCode::BAD_REQUEST, "{query}");
+    }
+    assert_eq!(read("index=9999").status, StatusCode::NOT_FOUND);
+    // A generation that the store does not have, and a path that names none.
+    for other in [
+        format!("/api/generations/{}/file", Fingerprint::of(b"x").hex()),
+        "/api/generations/zz/file".to_owned(),
+    ] {
+        assert_eq!(
+            rig.get(Op::File, &other, "index=0").status,
+            StatusCode::NOT_FOUND,
+            "{other}"
+        );
+    }
+    // A file that is not as the manifest says is not given.
+    let file = rig
+        .dir
+        .path()
+        .join("rules/generations")
+        .join(made.fingerprint().hex())
+        .join("rules/r.conf");
+    fs::write(&file, "other\n").unwrap();
+    assert_eq!(read("index=0").status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(read("index=1").status, StatusCode::OK);
+}
+
+#[test]
 fn the_status_lists_the_conf_files_of_the_crs_directory_by_name_only() {
     let mut rig = rig(false);
     let crs = scratch();
@@ -1296,6 +1392,20 @@ fn an_import_that_fails_its_trial_leaves_no_generation_and_a_bad_input_is_refuse
         assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{case}");
         assert!(answer.body["error"].is_string(), "{case}");
     }
+    // `null` for the routes is not a table of routes, and is not read as no table.
+    let null = rig.import(&json!({"rules": [part("a.conf")], "routes": null}));
+    assert_eq!(
+        (
+            null.status,
+            null.body["error"].as_str(),
+            null.body["subject"].as_str()
+        ),
+        (
+            StatusCode::BAD_REQUEST,
+            Some("the routes file is not a JSON array of routes of the expected form"),
+            Some("routes")
+        )
+    );
     let subject = rig
         .import(&json!({"rules": [part("sub/a\u{7f}.conf")]}))
         .body["subject"]
@@ -1317,12 +1427,227 @@ fn an_import_that_fails_its_trial_leaves_no_generation_and_a_bad_input_is_refuse
     );
 }
 
+// ---- importing from a generation ----
+
+#[test]
+fn an_import_from_a_base_makes_the_generation_from_its_files_and_the_audit_line_says_where_it_came_from()
+ {
+    let rig = rig(false);
+    let base = rig.make(1);
+    let edit = json!({
+        "base": base.hex(),
+        "put": [{"path": "rules/a.conf", "data": b64(b"SecDebugLogLevel 2\n")}],
+        "load": ["rules/a.conf", "rules/r.conf"],
+        "detect_only": true,
+        "routes": [{"path": "/api/generations", "action": "bypass"}],
+    });
+    let made = rig.import(&edit);
+    assert_eq!(made.status, StatusCode::OK, "{:?}", made.body);
+    assert_eq!(made.body["result"], "created");
+    assert!(made.body.get("crs_setup_differs").is_none());
+    let fingerprint = made.body["fingerprint"].as_str().unwrap().to_owned();
+    let one = rig.get(
+        Op::Generation,
+        &format!("/api/generations/{fingerprint}"),
+        "",
+    );
+    assert_eq!(one.body["load"], json!(["rules/a.conf", "rules/r.conf"]));
+    assert_eq!(
+        (
+            one.body["mode"].as_str(),
+            one.body["routes"].as_array().map(Vec::len)
+        ),
+        (Some("detect"), Some(1))
+    );
+    // The trial is run with the engine and the mode of what was made, not with what an import without them gets.
+    assert_eq!(*rig.tried.lock().unwrap(), [(Engine::Coraza, Mode::Detect)]);
+    // The audit line says from which generation, and says nothing of the files.
+    let line = rig
+        .lines()
+        .into_iter()
+        .find(|l| l["action"] == "import")
+        .unwrap();
+    assert_eq!(
+        fields(&line, &["target", "before", "after"]),
+        [
+            fingerprint.as_str(),
+            base.hex().as_str(),
+            fingerprint.as_str()
+        ]
+    );
+    assert!(line.to_string().len() < 4096);
+    // The same request again is the same generation, and a request that changes nothing gives the base.
+    assert_eq!(rig.import(&edit).body["result"], "existing");
+    let same = rig.import(&json!({"base": base.hex()}));
+    assert_eq!(
+        (
+            same.body["result"].as_str(),
+            same.body["fingerprint"].as_str()
+        ),
+        (Some("existing"), Some(base.hex().as_str()))
+    );
+    assert_eq!(rig.runs.load(Ordering::SeqCst), 3);
+    // Nothing is chosen by it.
+    assert_eq!(rig.current(), None);
+}
+
+#[test]
+fn an_import_from_a_base_of_modsecurity_is_tried_with_that_engine_where_it_can_be_used_and_refused_where_it_cannot()
+ {
+    let rig = rig(false);
+    let base = rig.make_for(Engine::ModSecurity, 1);
+    // No `engine` in the body is the engine of the base, not the default engine, and the configuration has no
+    // inspector for it yet.
+    let body = json!({"base": base.hex(), "detect_only": true});
+    assert_eq!(rig.import(&body).status, StatusCode::BAD_REQUEST);
+    assert_eq!(rig.runs.load(Ordering::SeqCst), 0);
+    rig.allow_modsecurity();
+    let made = rig.import(&body);
+    assert_eq!(made.status, StatusCode::OK, "{:?}", made.body);
+    assert_eq!(rig.made_for(&made), Engine::ModSecurity);
+    assert_eq!(
+        *rig.tried.lock().unwrap(),
+        [(Engine::ModSecurity, Mode::Detect)]
+    );
+}
+
+#[test]
+fn a_base_that_is_not_there_is_404_and_a_base_with_a_file_that_is_not_as_its_manifest_says_is_409()
+{
+    let rig = rig(false);
+    let (broken, sound) = (rig.make(1), rig.make(2));
+    let absent = rig.import(&json!({"base": Fingerprint::of(b"x").hex()}));
+    assert_eq!(absent.status, StatusCode::NOT_FOUND);
+    // An engine that cannot be used here, and a change that is refused, are 400 before anything is staged.
+    let engine = rig.import(&json!({"base": sound.hex(), "engine": "modsecurity"}));
+    assert_eq!(engine.status, StatusCode::BAD_REQUEST);
+    let remove = rig.import(&json!({"base": sound.hex(), "remove": ["rules/absent.conf"]}));
+    assert_eq!(remove.status, StatusCode::BAD_REQUEST);
+    assert_eq!(remove.body["subject"], "rules/absent.conf");
+    let file = rig
+        .dir
+        .path()
+        .join("rules/generations")
+        .join(broken.hex())
+        .join("rules/r.conf");
+    fs::write(file, "SecDebugLogLevel 9\n").unwrap();
+    let conflict = rig.import(&json!({"base": broken.hex()}));
+    assert_eq!(conflict.status, StatusCode::CONFLICT);
+    assert_eq!(
+        conflict.body["error"],
+        "a file of the generation differs from its manifest"
+    );
+    // No audit line, no trial and no generation came of these.
+    assert!(rig.lines().is_empty());
+    assert_eq!(rig.runs.load(Ordering::SeqCst), 0);
+    assert_eq!(rig.store().list().unwrap().len(), 2);
+}
+
+#[test]
+fn a_file_before_the_crs_is_loaded_first_and_an_upgrade_takes_the_new_crs_and_says_whether_its_setup_file_differs()
+ {
+    let mut rig = rig(false);
+    let crs = scratch();
+    let write = |name: &str, text: &str| {
+        let path = crs.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    let crs_one = || {
+        write("crs-setup.conf", "setup one\n");
+        write("rules/A.conf", "a one\n");
+        write("rules/B.conf", "b one\n");
+        write("rules/words.data", "words\n");
+    };
+    crs_one();
+    rig.waf.crs_dir = Some(crs.path().to_path_buf());
+    let part = |name: &str, text: &str| json!({"name": name, "data": b64(text.as_bytes())});
+    let made = rig.import(&json!({
+        "crs": true,
+        "rules_before": [part("before.conf", "b\n")],
+        "rules": [part("local.conf", "l\n")],
+    }));
+    assert_eq!(made.status, StatusCode::OK, "{:?}", made.body);
+    let first = made.body["fingerprint"].as_str().unwrap().to_owned();
+    let load = |fingerprint: &str| {
+        let path = format!("/api/generations/{fingerprint}");
+        rig.get(Op::Generation, &path, "").body["load"].clone()
+    };
+    assert_eq!(
+        load(&first),
+        json!([
+            "crs/crs-setup.conf",
+            "rules/before.conf",
+            "crs/rules/A.conf",
+            "crs/rules/B.conf",
+            "rules/local.conf"
+        ])
+    );
+    // The CRS of the host has changed: the upgrade takes its rule files, turns off what it is told to, keeps the
+    // setup file and the files of the operator, and says that the setup file is not the one of the host.
+    write("crs-setup.conf", "setup two\n");
+    write("rules/A.conf", "a two\n");
+    let up = rig.import(&json!({"base": first, "crs": true, "crs_off": ["B.conf"]}));
+    assert_eq!(up.status, StatusCode::OK, "{:?}", up.body);
+    assert_eq!(up.body["crs_setup_differs"], true);
+    let second = up.body["fingerprint"].as_str().unwrap();
+    assert_ne!(second, first);
+    assert_eq!(
+        load(second),
+        json!([
+            "crs/crs-setup.conf",
+            "rules/before.conf",
+            "crs/rules/A.conf",
+            "rules/local.conf"
+        ])
+    );
+    // The CRS of the base again: the base again, with a setup file that is the same.
+    crs_one();
+    let again = rig.import(&json!({"base": first, "crs": true}));
+    assert_eq!(
+        (
+            again.body["fingerprint"].as_str(),
+            again.body["result"].as_str()
+        ),
+        (Some(first.as_str()), Some("existing"))
+    );
+    assert_eq!(again.body["crs_setup_differs"], false);
+    assert!(
+        rig.tried
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|&tried| tried == (Engine::Coraza, Mode::Block))
+    );
+    // A file that is not a file of the CRS, and a CRS directory that is not one: the name is the last part.
+    let unknown = rig.import(&json!({"base": first, "crs": true, "crs_off": ["X.conf"]}));
+    assert_eq!(unknown.status, StatusCode::BAD_REQUEST);
+    assert_eq!(unknown.body["subject"], "X.conf");
+    fs::remove_file(crs.path().join("crs-setup.conf")).unwrap();
+    let missing = rig.import(&json!({"base": first, "crs": true}));
+    assert_eq!(missing.status, StatusCode::BAD_REQUEST);
+    let last = crs.path().file_name().unwrap().to_str().unwrap();
+    assert_eq!(missing.body["subject"], last);
+    assert!(
+        !missing
+            .body
+            .to_string()
+            .contains(crs.path().parent().unwrap().to_str().unwrap())
+    );
+}
+
 // ---- the table ----
 
 #[test]
 fn the_table_gives_each_route_its_role_and_a_generation_in_a_path_is_a_star() {
     assert_eq!(pattern("/api/generations/abc"), "/api/generations/*");
     assert_eq!(pattern("/api/generations"), "/api/generations");
+    assert_eq!(
+        pattern("/api/generations/abc/file"),
+        "/api/generations/*/file"
+    );
+    assert_eq!(pattern("/api/generations/abc/other"), "/api/generations/*");
+    assert_eq!(pattern("/api/generations/abc/file/"), "/api/generations/*");
     assert_eq!(pattern("/api/status"), "/api/status");
     assert_eq!(
         body_limit(&Method::POST, "/api/generations"),
@@ -1342,9 +1667,9 @@ fn the_table_gives_each_route_its_role_and_a_generation_in_a_path_is_a_star() {
     ] {
         assert_eq!(body_limit(&method, path), None, "{method} {path}");
     }
-    // A viewer reads; an operator changes.
+    // A viewer reads; an operator changes, and reads the content of a file of a generation.
     for route in &ROUTES {
-        let least = if route.method == Method::GET {
+        let least = if route.method == Method::GET && route.path != "/api/generations/*/file" {
             Role::Viewer
         } else {
             Role::Operator
@@ -1352,7 +1677,7 @@ fn the_table_gives_each_route_its_role_and_a_generation_in_a_path_is_a_star() {
         assert_eq!(route.least, Some(least), "{} {}", route.method, route.path);
         assert!(route.path.starts_with("/api/"));
     }
-    assert_eq!(ROUTES.len(), 9);
+    assert_eq!(ROUTES.len(), 10);
     // The server gives an answer the longer of an import with a trial that runs out all its times (5 s here) and two
     // waits for a switch (16 s), and a margin.
     let rig = rig(false);

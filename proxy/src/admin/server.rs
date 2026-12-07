@@ -309,9 +309,9 @@ fn routes() -> impl Iterator<Item = &'static Route> {
 }
 
 /// The path as the table has it: a path below `/api/generations/`, `/api/account/tokens/`, `/api/tokens/`,
-/// `/api/managed/versions/` or `/api/managed/certificates/` ends in `*`, `/api/users/<name>` with nothing, `password`
-/// or `mfa` after the name has `*` for the name, and so has `/api/upstreams/<name>` with nothing, `drain`, `weight` or
-/// `clear` after it.
+/// `/api/managed/versions/` or `/api/managed/certificates/` ends in `*`, but `/api/generations/<name>/file` has `*` for
+/// the name, `/api/users/<name>` with nothing, `password` or `mfa` after the name has `*` for the name, and so has
+/// `/api/upstreams/<name>` with nothing, `drain`, `weight` or `clear` after it.
 fn pattern(path: &str) -> &str {
     let rules = waf::pattern(path);
     if rules != path {

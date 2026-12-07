@@ -295,7 +295,7 @@ The body of `POST /api/generations` (import) is a large JSON document that holds
 ]
 ```
 
-- `path` does not end with `/`, so it matches only this path. `/api/generations/<fingerprint>` (reading and removing a generation) is inspected.
+- `path` does not end with `/`, so it matches only this path. `/api/generations/<fingerprint>` (reading and removing a generation) and `/api/generations/<fingerprint>/file` (reading a file of a generation) are inspected.
 - A bypass route is part of a generation, so put the same route into every generation of the engine that inspects requests for the admin screens. That engine is the default engine in a configuration that has `managed`, and the engine of the upstream that forwards to the admin process in a configuration without `managed` (see "Access from Outside" above). If you choose a generation that lacks the route, imports are inspected from that generation on. When the inspecting engine changes (for example, when you change the default engine), move the same route into a generation of the new engine before you change the engine (see "Choosing the Inspection Engine" in the [operator reference](operator-reference.md)).
 - This route takes effect only once the generation that holds it is in use, so import the first generation with this route from the command line (`rules import ... --routes <file>`). An import from the admin screens can also add it: write the host and the path in a row of the table (the body sent is JSON of the same form).
 
@@ -308,7 +308,7 @@ If the admin host is inspected with the CRS, the CRS's default settings block th
 
 Put the two tunings into the generation of the engine that inspects the admin host. That engine is the default engine in a configuration that has `managed`, and the engine of the upstream that forwards to the admin process in a configuration without `managed` (see "Access from Outside" above). It has been tested with ModSecurity as the default engine and a generation that has the two tunings of this section: login, creating users and API tokens, `GET /api/status`, importing rules, and displaying the admin screens (Overview, Upstreams, Rule import) pass. PUT and DELETE have not been tested with ModSecurity, so try them before you choose the generation, as the last item of this section says.
 
-Add the method tuning at the end of `crs-setup.conf` in the CRS directory, and then import the generation. It has no effect in the operator's rule files: they are loaded after the CRS rules (see "`rules`" in the [operator reference](operator-reference.md)), so the tuning would come after the method rule. When you use the CRS in an import from the admin screens, add it to `crs-setup.conf` in `admin.crs_dir`.
+Add the method tuning at the end of `crs-setup.conf` in the CRS directory, and then import the generation. It has no effect in the operator's rule files that are loaded after the CRS rules (`--rules`, and `rules` in the body of an import; see "`rules`" in the [operator reference](operator-reference.md)), so the tuning would come after the method rule. A rule that has to act before the CRS rules is given as a rule file before the CRS (`--rules-before`, and `rules_before` in the body of an import; see "Rules Read Before the CRS" in the operator reference). The admin screens have no field for such a file yet, so when you use the CRS in an import from the admin screens, add the tuning to `crs-setup.conf` in `admin.crs_dir`.
 
 ```text
 SecRule REQUEST_HEADERS:Host "@rx ^admin\.example\.com(?::[0-9]{1,5})?$" \
@@ -349,8 +349,8 @@ A user has a name, a role, and a password. A name is 1 to 32 bytes of lowercase 
 
 | Role | What it can do |
 |---|---|
-| `viewer` | Can read the state, the state of the upstream servers, the list and contents of generations, the switch history, and the logs. For the managed configuration, can read the state, the list of versions, the apply jobs, and the configuration history. Can manage their own password, two-factor authentication, and API tokens |
-| `operator` | Everything a viewer can do, plus reading the audit log, importing rules, choosing generations, rolling back, and removing generations. For the upstream servers, also draining them, overriding their weights, and clearing their failure counts. For the managed configuration, also reading the contents of versions, the certificate information, and the values in the configuration file, and checking, saving and applying, applying by name, rolling back, and removing |
+| `viewer` | Can read the state, the state of the upstream servers, the list of generations and the details of a generation (its list of files), the switch history, and the logs. For the managed configuration, can read the state, the list of versions, the apply jobs, and the configuration history. Can manage their own password, two-factor authentication, and API tokens |
+| `operator` | Everything a viewer can do, plus reading the audit log, reading the content of the files of a generation, importing rules, choosing generations, rolling back, and removing generations. For the upstream servers, also draining them, overriding their weights, and clearing their failure counts. For the managed configuration, also reading the contents of versions, the certificate information, and the values in the configuration file, and checking, saving and applying, applying by name, rolling back, and removing |
 | `owner` | Everything an operator can do, plus creating users, changing roles and the enabled or disabled state, resetting other users' passwords and two-factor authentication, and viewing and removing everyone's API tokens |
 
 - Create the first owner with `admin bootstrap`. After that, an owner creates users with `POST /api/users`. Up to 1000 users can be created. When the number reaches 1000, creating a user is refused with 409 `the store has too many users`. Users cannot be removed, so disabled users also count toward the limit.
@@ -459,7 +459,7 @@ API tokens let programs use the admin API.
   - `days`: 1 to 365. The token expires this many days after it is created.
   - One user can have up to 50 tokens (more is refused with 409 `the user has too many tokens`). Expired tokens count toward the 50. Expired tokens are not deleted automatically, so delete them with `DELETE /api/account/tokens/<id>`.
   - The response is the token's information (`id`, `owner`, `name`, `role`, `created`, `expires`, `expired`, `last_used`; the times are epoch milliseconds), plus `token` (the whole string).
-- APIs it can use: status, the state of the upstream servers, generations, import, choosing, rollback, removal, history, logs, the audit log, the managed configuration, and the values of the configuration file (those with "yes" in the "Token" column of "API Paths" below). It cannot be used for the account APIs or the user management APIs (403). This keeps an owner's token from being used to reset another user's password or two-factor authentication and log in as that user.
+- APIs it can use: status, the state of the upstream servers, generations (including the content of their files), import, choosing, rollback, removal, history, logs, the audit log, the managed configuration, and the values of the configuration file (those with "yes" in the "Token" column of "API Paths" below). It cannot be used for the account APIs or the user management APIs (403). This keeps an owner's token from being used to reset another user's password or two-factor authentication and log in as that user.
 - The request has the token's role (the owner's role or lower). A CSRF token is not needed. For a request that changes something, `Origin`, if present, must be the same as `admin.origin`.
 - Every time it is used, these are checked:
   - The form is correct, the store has that ID, and the SHA-256 of the secret matches
@@ -518,11 +518,11 @@ Passwords, API tokens, verification codes, recovery codes, two-factor authentica
 | `managed-apply`, `managed-activate`, `managed-rollback` | The "Save and apply", "Apply by name", and "Roll back" operations of the managed configuration (see "Managed Configuration Operations" below) |
 | `managed-remove` | Removing a managed configuration version |
 | `create`, `reset` | The commands `admin bootstrap` and `admin reset` |
-| `action` of each API | The name of an API that was refused; a `denied` line is written (see the note below). Besides the `action` values of the generation operations, the upstream server operations, and the managed configuration above, the names are `status`, `upstreams` (`GET /api/upstreams`), `upstream` (`GET /api/upstreams/<name>`), `generations`, `generation` (reading one generation), `history`, `records`, `audit`, `session`, `users`, `user_update` (`PUT /api/users/<name>`), `tokens`, `managed` (`GET /api/managed`), `managed-versions`, `managed-version` (reading one version), `managed-job`, `managed-history`, `managed-check`, `managed-certificates`, and `config` (`GET /api/config`) |
+| `action` of each API | The name of an API that was refused; a `denied` line is written (see the note below). Besides the `action` values of the generation operations, the upstream server operations, and the managed configuration above, the names are `status`, `upstreams` (`GET /api/upstreams`), `upstream` (`GET /api/upstreams/<name>`), `generations`, `generation` (reading one generation), `generation_file` (reading a file of one), `history`, `records`, `audit`, `session`, `users`, `user_update` (`PUT /api/users/<name>`), `tokens`, `managed` (`GET /api/managed`), `managed-versions`, `managed-version` (reading one version), `managed-job`, `managed-history`, `managed-check`, `managed-certificates`, and `config` (`GET /api/config`) |
 
 - A request refused by an API's checks gets a `denied` line if the user is known. `reason` is `origin`, `csrf`, `token` (an API that cannot use an API token), `role`, `state`, `second factor pending`, `password change`, or `second factor setup`.
 - A request refused before the user is known is not written: for example, a request with neither a session nor an API token, an API token that does not match, a login over the client's attempt limit, a login with a wrong `Origin`, and a path that does not exist. This keeps anyone who can send requests from pushing the old lines out.
-- A generation operation line has the target generation's fingerprint in `target`. An `ok` line for `activate` and `rollback` also has the previously chosen generation in `before` and the requested generation in `after`. An `ok` line is written before the change, so it does not show success; check how the operation ended from the `failed` line that follows it and from the switch history. The `reason` of `failed` is `expect`, `store`, `refused`, `failed`, `unconfirmed`, or `history` (the history line could not be written), and for an import, `store` and `trial`. When the operation was refused before the change, the line is `denied` and `reason` is `expect`, `engine`, `version` (a proxy that does not return the state of each engine), `busy`, or `unreachable`. For a removal, the `reason` is `chosen` for a chosen generation and `rollback target` for a rollback target.
+- A generation operation line has the target generation's fingerprint in `target`. An `ok` line for `activate` and `rollback` also has the previously chosen generation in `before` and the requested generation in `after`. An `ok` line for an `import` that is made from a generation (`base` in the body) has that generation in `before` and the new one in `after`; the files and their names are not written. Reading the content of a file (`generation_file`) writes no line when it succeeds, and a `denied` line with `reason` `role` when a viewer asks. An `ok` line is written before the change, so it does not show success; check how the operation ended from the `failed` line that follows it and from the switch history. The `reason` of `failed` is `expect`, `store`, `refused`, `failed`, `unconfirmed`, or `history` (the history line could not be written), and for an import, `store` and `trial`. When the operation was refused before the change, the line is `denied` and `reason` is `expect`, `engine`, `version` (a proxy that does not return the state of each engine), `busy`, or `unreachable`. For a removal, the `reason` is `chosen` for a chosen generation and `rollback target` for a rollback target.
 - An upstream server line has `<upstream>/<index> <address>` in `target` (the upstream's name, and the number and address of the server as the page showed them) and the requested value in `after`: `on` or `off` for `upstream_drain`, and the weight (1 to 100) or `none` for `upstream_weight`. `upstream_clear` has no `after`. The value before the change is not written. The `ok` line is written before the proxy is asked, so it does not show success. When the change is not made, a second line follows with `failed`, and `reason` is `configuration changed` or `server changed` (the page was old; 409), `version` (the proxy does not know the operation; 409), `unknown group` (the proxy does not have the upstream; 404), `busy` (the proxy had no room for the change twice; 503, and nothing was changed), or `unconfirmed` (the result is not known; 503. The change may have taken effect, except when the proxy answered `busy`: then it did not). A change that was made has no `failed` line.
 - A managed configuration line has the target version's name in `target`. An `ok` line for `managed-apply`, `managed-activate`, and `managed-rollback` is written before the apply job asks the proxy, with the version before the change in `before` and the version after it in `after`. It does not show success either, so check how the operation ended from the lines that follow and from the configuration history.
   - When the operation was refused before the change, the line is `denied`, and `reason` is `managed`, `configuration`, `expect`, `unreachable`, `busy`, `unmanaged`, `engine` (in `managed-activate` and `managed-rollback`, when the rules store has no chosen generation for the engine of one of the version's upstreams), or a word for the apply job's result (`current changed`, `no version`, `store`).
@@ -540,7 +540,7 @@ How it is written:
 
 ## Generation Operations
 
-A viewer can read the list and contents of generations. An operator or above can import, choose, roll back, and remove.
+A viewer can read the list of generations and the details of one (its list of files). An operator or above can also read the content of a file of a generation, import, choose, roll back, and remove.
 
 ### Listing and Contents
 
@@ -563,6 +563,11 @@ A viewer can read the list and contents of generations. An operator or above can
   - `crs`: `{"available", "files"}`. Whether `admin.crs_dir` exists, and the names of the CRS `.conf` files that an import can leave out
 - `GET /api/generations`: `{"reachable", "generations"}`. For each generation, newest first, it returns `fingerprint`, `made` (the time it was made, in seconds since the epoch), `mode` (`block`, `detect`, or `unknown` if the manifest cannot be read), `engine` (`coraza`, `modsecurity`, or `unknown` if the manifest cannot be read), `routes` (the number of bypass routes), `current` (whether the rules store has chosen it for any engine), and `serving` (whether it is running in the proxy for any engine).
 - `GET /api/generations/<fingerprint>`: in addition to the above, it returns `load` (the load order) and `files` (`path`, `size`, `sha256`). `routes` here is an array of routes (`host`, `path`, `action`), not a number. If a route has no `host`, `host` is not present. A generation that is not in the rules store gives 404.
+- `GET /api/generations/<fingerprint>/file?index=<n>` (operator or above, API tokens allowed): the content of the `n`th file in the `files` of the details of the generation, counted from 0. It returns `{"path", "size", "sha256", "encoding", "data"}`. When the file is UTF-8, `encoding` is `utf8` and `data` is the text as it is (line endings and NUL are not changed). Otherwise `encoding` is `base64` and `data` is the bytes in standard base64 (with padding). The file is checked against the size and the SHA-256 of the manifest before it is returned.
+  - A viewer cannot read it, because a rule file may hold a secret (a list of internal addresses, a header value). The refusal is written to the audit log (`action` is `generation_file`, `reason` is `role`).
+  - The query has `index` once and nothing else, as 1 to 4 digits without a leading `0` (`0` itself is allowed). Anything else is 400. A name is not used to ask for a file: a name that looks like an attack (the CRS has files with such names) would be blocked by the CRS that inspects the admin host.
+  - A path that does not name a generation, a generation that is not in the rules store, and an `n` that is not the number of a file give 404. A generation whose manifest cannot be read, or whose file cannot be read or differs from the manifest, gives 500. A success is not written to the audit log.
+  - The answer can be about 12 MB for a file of 2 MiB made of control characters, which JSON writes as `\u00XX`.
 
 The "Chosen" generation and the "Running" generation are different things, and each engine has one of each. A generation chosen in the rules store is not running if the proxy failed to switch to it, or if its engine is not running. The admin screens show a warning when the two differ for any engine while no switch is in progress, or when a generation is chosen but that engine is not running.
 
@@ -570,20 +575,40 @@ The "Chosen" generation and the "Running" generation are different things, and e
 
 `POST /api/generations` (operator or above, API tokens allowed) creates a generation in the same steps as `rules import`: it collects the files, puts them in the rules store temporarily, runs a trial with an inspector process, and, if the trial passes, makes them a generation. It does not choose the generation.
 
-The body is a JSON object, and all keys are optional.
+The body is a JSON object, and all keys are optional. An import is one of three kinds, depending on `base` and `crs`, as with the options of `rules import`.
+
+- A new generation (no `base`) is made from the files of the body.
+- An edit (`base`, and no `crs`) is made from the files of the generation `base`, with the changes in `put`, `remove`, `load`, `routes`, and `detect_only` (`rules import --base`).
+- An upgrade (`base` and `crs: true`) takes the CRS files from `admin.crs_dir` and keeps the rest of the generation `base` (`rules import --base --crs`). See "Making a Generation from Another Generation" in the [operator reference](operator-reference.md) for what each kind does.
 
 | Key | Content |
 |---|---|
-| `rules` | The rule files. An array of `{"name", "data"}`, loaded in the order written. `name` is a name without a directory (the same rule as `--rules`), and `data` is standard base64 (with padding) |
-| `data` | The data files. The form is the same as `rules` (it corresponds to `--data`) |
-| `crs` | `true` uses the CRS in `admin.crs_dir`. A request cannot give a path. If there is no `admin.crs_dir`, it gives 400 |
-| `crs_off` | An array of names of CRS `.conf` files not to load (it corresponds to `--crs-off`) |
-| `routes` | An array of bypass routes (the same form as a `--routes` file) |
-| `engine` | The name of the inspection engine (it corresponds to `--engine`). `coraza` or `modsecurity` (lowercase). If omitted, the admin process's default engine (the same value as `default_engine` in `GET /api/status`) |
-| `detect_only` | `true` makes a detect-only generation |
+| `rules` | The rule files. An array of `{"name", "data"}`, loaded in the order written. `name` is a name without a directory (the same rule as `--rules`), and `data` is standard base64 (with padding). New generation only |
+| `data` | The data files. The form is the same as `rules` (it corresponds to `--data`). New generation only |
+| `rules_before` | The rule files that are loaded before the rules of the CRS, after `crs/crs-setup.conf`. The form is the same as `rules` (it corresponds to `--rules-before`). They need `crs`. New generation only |
+| `crs` | `true` uses the CRS in `admin.crs_dir`. A request cannot give a path. If there is no `admin.crs_dir`, it gives 400. With `base`, it makes an upgrade |
+| `crs_off` | An array of names of CRS `.conf` files not to load (it corresponds to `--crs-off`). Needs `crs` |
+| `routes` | An array of bypass routes (the same form as a `--routes` file). With an edit, if omitted, the routes of the base, and `[]` leaves none. Not for an upgrade |
+| `engine` | The name of the inspection engine (it corresponds to `--engine`). `coraza` or `modsecurity` (lowercase). If omitted, the admin process's default engine (the same value as `default_engine` in `GET /api/status`); for an edit or an upgrade, the engine of the base |
+| `detect_only` | `true` makes a detect-only generation, and `false` one that blocks (`--detect-only` and `--block`). With an edit, if omitted, the mode of the base. Not for an upgrade |
 | `accept_block` | `true` keeps the import from failing even if a trial request is blocked |
+| `base` | The generation to make the new one from: 64 lowercase hexadecimal digits (it corresponds to `--base`) |
+| `put` | An array of `{"path", "data"}`: the files to put (it corresponds to `--put`). `path` is `rules/<name>` or `crs/crs-setup.conf`, and `data` is standard base64 (with padding). A file that replaces a file of the base keeps its place in the loading order, and a file with a `path` that the base does not have is not loaded unless `load` names it. Edit only |
+| `remove` | An array of the paths `rules/<name>` of the rule files to take out (it corresponds to `--remove`). Edit only |
+| `load` | The whole loading order, an array of paths (it corresponds to `--load`). If omitted, the order of the base without the files that are removed (refused if the order of the base does not have the form of a loading order). Edit only |
 
-- The limits and the rules for names are the same as for `rules import` (see "`rules`" in the [operator reference](operator-reference.md)). Up to 128 files, 2 MiB per file, and 8 MiB in all. A file over 2 MiB is refused before it is decoded.
+- The limits and the rules for names are the same as for `rules import` (see "`rules`" in the [operator reference](operator-reference.md)). Up to 128 files, 2 MiB per file, and 8 MiB in all. A file over 2 MiB is refused before it is decoded. `put`, `remove`, and `load` each have up to 128 entries (`the request has more than 128 entries in put, remove or load`), and `rules`, `data`, and `rules_before` together have up to 128 files. The counts are checked before anything is decoded.
+- A key that is given must not be `null`: it is refused with 400 for every key, and it is not read as a key that is left out, because for an edit it would keep the routes of the base when the request asked for none.
+- The keys that do not go with the kind are refused with 400 before the rules store is read, with these messages:
+  - `base is not 64 lowercase hexadecimal digits`
+  - `put, remove and load need base` (a new generation with one of them)
+  - `rules, data and rules_before cannot be given with base`
+  - `a rules_before file is given but no CRS is given` (`rules_before` without `crs`)
+  - `a file of the CRS is turned off but no CRS is given` (`crs_off` without `crs`, also with `base`)
+  - `a CRS upgrade takes no put, remove, load, routes or detect_only`
+- The changes themselves are refused with 400 and the path as `subject`: `a put names a path that may not be changed` (a path other than `rules/<name>` and the `crs/crs-setup.conf` of the base), `a remove names a path that is not a rules/ file of the base`, `a path is named twice in put and remove`. A `load` that does not have the form of a loading order, and an edit that leaves `load` out when the loading order of the base does not have that form (a generation made by hand), give `load does not start with crs/crs-setup.conf`, `load has a rules/ file among the files of crs/rules/`, `load does not keep the files of crs/rules/ in the order of their names`, or `load names a path that may not be loaded`. An upgrade of a generation that has no CRS gives `the base has no CRS to upgrade`, and of one whose loading order is not the one of a CRS generation, `the load order of the base is not the order of a CRS generation`. The routes that are not an array of routes give the same messages as for a new generation, with `subject` `routes`.
+- A `base` that the rules store does not have gives 404 `not found`, and one whose manifest or files cannot be read, or whose file differs from its manifest, gives 409 with the message of the rules store. Nothing is put in the rules store temporarily, no trial is run, and no audit log line is written for these.
+- An engine that cannot be used is refused with 400 after the `base` is found and before its files are read. The trial runs with the engine and the mode of the generation that is made.
 - If `engine` is not the name of an engine, or if that engine cannot be used, it is refused with 400 before the files are collected: nothing is put in the rules store temporarily, and no trial is run. The message is one of these:
   - `engine is not the name of an engine (coraza or modsecurity)`
   - `kernel.engines has no inspector for the engine of the generation` (the configuration has no inspector process for that engine)
@@ -594,9 +619,10 @@ The response:
 
 | Status code | Case | Body |
 |---|---|---|
-| 200 | A generation was created | `{"fingerprint", "result", "trial"}`. `result` is `created`, `existing` (the same generation was already there), or `repaired` (a damaged generation with the same fingerprint was made again) |
+| 200 | A generation was created | `{"fingerprint", "result", "trial"}`. `result` is `created`, `existing` (the same generation was already there), or `repaired` (a damaged generation with the same fingerprint was made again). An upgrade also has `crs_setup_differs`: `true` if `crs/crs-setup.conf` in `admin.crs_dir` is not the one of the base, which the new generation keeps |
 | 400 | The input was refused (including an engine that cannot be used) | `{"error"}`. If an input file's name applies, it is added as `subject` (bytes outside 0x20 to 0x7e are written as `\xNN`, up to 128 bytes) |
-| 409 | Refused by the rules store, or another change is in progress | `{"error"}` |
+| 404 | The generation `base` is not in the rules store | `{"error": "not found"}` |
+| 409 | Refused by the rules store (including a `base` that cannot be read), or another change is in progress | `{"error"}` |
 | 422 | The trial failed. No generation is created | `{"error": "the trial failed", "trial": {..}}` |
 | 500 | The trial could not be run | `{"error"}` |
 | 503 | The audit log line could not be written | `{"error": "unavailable"}` |
@@ -1213,6 +1239,7 @@ The "Token" column shows whether an API token can be used. The "State" column sh
 | POST | `/api/upstreams/<name>/clear` | operator | yes | Normal | Clear a server's failure counts. `{"index", "address", "replaced"}` |
 | GET | `/api/generations` | viewer | yes | Normal | List of generations |
 | GET | `/api/generations/<fingerprint>` | viewer | yes | Normal | Details of a generation |
+| GET | `/api/generations/<fingerprint>/file` | operator | yes | Normal | The content of a file of a generation. `?index=<n>` |
 | POST | `/api/generations` | operator | yes | Normal | Import |
 | DELETE | `/api/generations/<fingerprint>` | operator | yes | Normal | Remove a generation |
 | POST | `/api/activate` | operator | yes | Normal | Choose a generation and switch the proxy |

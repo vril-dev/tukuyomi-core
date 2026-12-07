@@ -112,7 +112,8 @@ tukuyomi-proxy config check <config>
 ### `rules`
 
 ```text
-tukuyomi-proxy rules import <config> [--crs <dir>] [--crs-off <name>]... [--rules <file>]... [--data <file>]... [--routes <file>] [--engine <name>] [--accept-block] [--detect-only]
+tukuyomi-proxy rules import <config> [--crs <dir>] [--crs-off <name>]... [--rules <file>]... [--data <file>]... [--rules-before <file>]... [--routes <file>] [--engine <name>] [--accept-block] [--detect-only | --block]
+tukuyomi-proxy rules import <config> --base <fingerprint> [--crs <dir> [--crs-off <name>]...] [--put <path>=<file>]... [--remove <path>]... [--load <path>]... [--routes <file>] [--engine <name>] [--accept-block] [--detect-only | --block]
 tukuyomi-proxy rules activate <config> <fingerprint>
 tukuyomi-proxy rules deactivate <config> <engine>
 tukuyomi-proxy rules remove <config> <fingerprint>
@@ -127,7 +128,7 @@ API は、[管理リファレンス](admin-reference.ja.md) を、依頼の仕�
 
 | コマンド | すること | 標準出力 |
 |---|---|---|
-| `import` | 入力からルールセットを作ってルールストアに置き、事前検証に通ったら世代にします。世代の選択はしません | `<fingerprint> created`、`<fingerprint> already exists`、`<fingerprint> recreated, the stored copy was broken` |
+| `import` | 入力（`--base` を付けたときは、元になる世代）からルールセットを作ってルールストアに置き、事前検証に通ったら世代にします。世代の選択はしません | `<fingerprint> created`、`<fingerprint> already exists`、`<fingerprint> recreated, the stored copy was broken` |
 | `activate` | 世代を選択します。選択できるのは、世代のエンジンごとに 1 つです（下の「エンジンごとの選択中の世代」）。選択した世代は、後で起動するプロキシと、SIGUSR1 を受けたプロキシが使います。世代のエンジンが使えないときは、選択せずに拒否します（exit 2） | `<fingerprint> current` |
 | `deactivate` | エンジンの選択中の世代を解除します。次に起動するプロキシはそのエンジンを起動しません。動作中のプロキシは起動したエンジンを止めません。デフォルトのエンジンと、アップストリームが使っているエンジンは、解除せずに拒否します（exit 1。下の「エンジンごとの選択中の世代」） | `<fingerprint> deactivated`（解除した世代） |
 | `remove` | どのエンジンでも選択中でなく、どのプロキシも使っていない世代を削除します | `<fingerprint> removed` |
@@ -141,17 +142,23 @@ API は、[管理リファレンス](admin-reference.ja.md) を、依頼の仕�
 | `--crs-off <name>` | `crs/rules/` の `.conf` のうち、読み込まないもの。何度でも指定できます。`--crs` が必要です |
 | `--rules <file>` | 運用者のルールのファイル。何度でも指定でき、CRS の後に、指定した順に読み込みます |
 | `--data <file>` | 運用者のルールが読むデータのファイル。ルールセットには入りますが、ルールとしては読み込みません |
-| `--routes <file>` | 検査除外のルート（bypass）のファイル（下の「検査除外のルート」） |
-| `--engine <name>` | 世代の検査エンジンの名前で、`coraza` か `modsecurity`（小文字）です。省略すると、設定の `kernel.default_engine` に書いたエンジンになります。`kernel.default_engine` を書いていなければ `coraza` になります。これ以外の名前は、何も置かずに受け付けません（exit 2）。設定の `kernel.engines` に検査プロセスが無いときの `modsecurity` も同じです |
+| `--rules-before <file>` | CRS のルールより前に読み込む、運用者のルールのファイル。`crs/crs-setup.conf` の直後に、指定した順に読み込みます（下の「CRS の前に読むルール」）。何度でも指定できます。`--crs` が必要です |
+| `--routes <file>` | 検査除外のルート（bypass）のファイル（下の「検査除外のルート」）。`--base` を付けたときは、元の世代のルートを置き換えます。`[]` だけのファイルを渡すと、ルートの無い世代になります |
+| `--engine <name>` | 世代の検査エンジンの名前で、`coraza` か `modsecurity`（小文字）です。省略すると、設定の `kernel.default_engine` に書いたエンジンになります。`kernel.default_engine` を書いていなければ `coraza` になります。`--base` と一緒に書くこともでき、省略すると元の世代のエンジンのままです。これ以外の名前は、何も置かずに受け付けません（exit 2）。設定の `kernel.engines` に検査プロセスが無いときの `modsecurity` も同じです |
 | `--accept-block` | 事前検証のリクエストがブロックされても、事前検証を失敗にしません。一致したルールは出力されます |
-| `--detect-only` | 検知のみの世代にします（下の「検知のみのモード」） |
+| `--detect-only` | 検知のみの世代にします（下の「検知のみのモード」）。`--base` を付けたときは、これか `--block` を付けない限り、元の世代のモードのままです |
+| `--block` | ブロックする世代にします。`--detect-only` を付けない `import` は、もともとブロックする世代を作ります。`--base` と一緒に使うと、検知のみの世代からブロックする世代を作れます。`--detect-only` とは一緒に指定できません |
+| `--base <fingerprint>` | ファイルではなく、このフィンガープリントの世代からルールセットを作ります（下の「元の世代から世代を作る」） |
+| `--put <path>=<file>` | `--base` と一緒に使います。`<file>` の内容を、ルールセットの `<path>` として入れます。何度でも指定できます |
+| `--remove <path>` | `--base` と一緒に使います。ルールのファイル `<path>` をルールセットから外します。何度でも指定できます |
+| `--load <path>` | `--base` と一緒に使います。読み込む順に並べるファイルを 1 つ指定します。読み込むファイルごとに、読み込む順に 1 回ずつ指定します |
 
 オプションのパスは、カレントディレクトリからの相対パスでも指定できます。
 
-- 読み込む順は、`crs/crs-setup.conf`、`crs/rules/` の `.conf`（名前のバイト順）、運用者のルールのファイル（指定した順）です。
-- `--rules` と `--data` のファイルは、ディレクトリの部分を除いた名前で、ルールセットの `rules/<name>` に入ります。
+- 読み込む順は、`crs/crs-setup.conf`、`--rules-before` のファイル（指定した順）、`crs/rules/` の `.conf`（名前のバイト順）、運用者のルールのファイル（指定した順）です。
+- `--rules`・`--rules-before`・`--data` のファイルは、ディレクトリの部分を除いた名前で、ルールセットの `rules/<name>` に入ります。
   - 名前は 1〜128 文字の英数字・`.`・`_`・`-` で、`.` で始まる名前は使えません。
-  - 同じ名前は、`--rules` と `--data` をまたいでも受け付けません。
+  - 同じ名前は、`--rules`・`--rules-before`・`--data` をまたいでも受け付けません。
   - 入力のファイルがシンボリックリンクのときと、`--crs` のディレクトリがシンボリックリンクのときも受け付けません。
 - 1 つのファイルは 2 MiB まで、ルールセット全体は 128 ファイル・8 MiB までです。
   ディレクトリは 1024 項目まで調べます。
@@ -170,11 +177,88 @@ API は、[管理リファレンス](admin-reference.ja.md) を、依頼の仕�
   事前検証が終わった後は、この 2 つのシグナルではコマンドは止まりません。
 - `import` は検査プロセスを起動するので、起動前の検証（[ビルドと配置](../build/binary-deployment.ja.md) の「起動前の検証」）も実行します。
 
+#### CRS の前に読むルール
+
+ルールはフェーズの順に動き、同じフェーズの中では読み込んだ順に動きます。
+`--rules` のファイルは CRS の後に読み込むので、そのファイルのフェーズ 1 のルールが動くとき、CRS のフェーズ 1 のルールはもう動いた後です。
+`--rules` のファイルから外せるのは、後のフェーズで動く CRS のルールだけです（`ctl:ruleRemoveById` など）。
+フェーズ 1 のルールは外せません。
+CRS がフェーズ 1 で読む値（たとえばパラノイアレベル）は、`--rules` のファイルの `setvar` では間に合いません。
+CRS のフェーズ 1 のルールには、911100（許可していないリクエストメソッド）、920350（`Host` が IP アドレス）、パラノイアレベル 2 以上の 920200（`Range` の欄が多すぎる）などがあります。
+
+`--rules-before` のファイルは CRS のルールより前に読み込むので、その中のルールは、CRS のフェーズ 1 のルールにも、後のフェーズのルールにも効きます。
+CRS のフェーズ 1 のルールを一部のリクエストだけ外したいときや、パスごとにパラノイアレベルを決めたいときに使います。
+
+```text
+SecRule REQUEST_URI "@beginsWith /legacy/" \
+    "id:1000201,phase:1,pass,nolog,ctl:ruleRemoveById=911100"
+```
+
+ルール ID は、ほかのルールが使っていない番号にします（検査プロセスが使う ID は、下の「検査プロセスが追加する設定とルール」にあります）。
+検査プロセスが受け付けないものは、これらのファイルでも受け付けません。
+
+ルールを読み込むときに決める除外（`SecRuleRemoveById 911100` など）は、CRS の後に読み込むファイル（`--rules`）に書きます。
+CRS の後に置くと、ModSecurity でも Coraza でも効きます。
+CRS の前に置くと、ModSecurity では効きますが、Coraza では効かないので、置かないでください。
+
+管理 API は、この位置のファイルを `rules_before` で受け取ります（[管理リファレンス](admin-reference.ja.md)）。
+管理画面には、まだこのファイルの欄がありません。
+管理画面からインポートするときは、CRS の前に必要な調整を `crs/crs-setup.conf` に書いてください。
+
+#### 元の世代から世代を作る
+
+`--base <fingerprint>` を付けると、ルールストアにある世代から新しい世代を作ります。
+ファイルを全部集め直さずに一部だけを変えられ、指定しなかったファイルは、元の世代のファイルを、マニフェストと照らして確かめてから使います。
+CRS はホストから読み直さないので、変更で CRS のバージョンが動くことはありません。
+元にできるのは、選択中かどうかを問わず、どのエンジンのものでもルールストアにある世代です。
+ルールストアに無い世代を指定すると、`rules import: the base generation is not in the store` を出して exit 1 になります。
+`--base` は、`--rules`・`--data`・`--rules-before` と一緒には指定できません。
+世代のファイルの中身は、管理 API で読めます（`GET /api/generations/<fingerprint>/file`、operator 以上。[管理リファレンス](admin-reference.ja.md)）。
+作り方は 2 つあります。
+
+編集は、`--crs` を付けない作り方です。
+
+- `--put <path>=<file>` は、最初の `=` より後のファイルの内容を、ルールセットの `<path>` として入れます。
+  元の世代に同じ名前のファイルがあれば、置き換えても、読み込む順の位置は変わりません。
+  元の世代に無い名前のファイルは、ルールセットには入りますが、`--load` で読み込む順の全体を書かない限り読み込みません（`--data` と同じです）。
+  `<path>` に書けるのは、`rules/<name>`（名前は 1 つで、名前の決まりは上のとおり）と、元の世代にある `crs/crs-setup.conf` だけです。
+  CRS の `.conf` と `.data`、ほかのディレクトリを含むパスは入れられません。
+- `--remove <path>` は、元の世代の `rules/<name>` のファイルを、ルールセットと読み込む順から外します。
+  CRS のファイルは外せません。
+- `--load <path>` は、読み込む順の全体を指定します。ファイルごとに 1 回ずつ付けます。
+  付けないときは、元の世代の読み込む順から、外したファイルを除いたものになります。
+  手で作った世代など、元の読み込む順が下の形でないときは、`--load` を付けない編集は受け付けません。
+  CRS の `.conf` を読み込む順から外すと、ルールセットには残り、読み込まなくなります。
+  もう一度読み込むには、名前の順の位置に書き戻します。
+- 読み込む順は、`import` が作る形でなければなりません。
+  先頭が `crs/crs-setup.conf`（読み込むときだけ）、次に CRS の前に読むルールのファイル、次に `crs/rules/` の `.conf`（名前のバイト順）、最後に CRS の後に読むルールのファイルです。
+  CRS の `.conf` の順を入れ替えたもの、CRS のファイルの間に入れたルールのファイル、`crs/crs-setup.conf`・`crs/rules/<name>.conf`・`rules/<name>` のどれでもないパスは受け付けません。
+  CRS のルールは、読み込む順を前提にしています（最初のファイルが、後のファイルが読む値を用意し、ブロックを決めるルールは最後にあります）。
+  順を変えた世代は、同じルールならブロックするリクエストを通すことがあり、事前検証ではそれが分かりません。
+  読み込む順に CRS の `.conf` が無いときは、ルールのファイルをどの順に並べてもかまいません。
+- `--routes <file>` は元の世代のルートを置き換え、`--detect-only` と `--block` はモードを決めます。指定しなかったものは、元の世代のままです。
+- 何も変わらなければ、元の世代と同じ世代になります。事前検証は実行し、出力は `<fingerprint> already exists` です。
+
+CRS のバージョンを上げるには、`--base` と `--crs` を一緒に付けます。
+`crs/rules/` の `.conf` と `.data` を CRS のディレクトリのものに替え、そのほかは元の世代のままにします。
+`crs/crs-setup.conf`、運用者のルールのファイルとその読み込む順の位置、モード、ルートは変わりません。
+
+- `--crs-off` は、新しい CRS の `.conf` のうち、読み込まないものを指定します。そのファイルもルールセットには残ります。
+  元の世代が読み込んでいなかった `.conf` は、`--crs-off` で指定しない限り、読み込むようになります。
+  新しい CRS の `.conf` にない名前は受け付けません。
+  `--crs-off` で作った世代には、外したファイルがルールセットに無いので、外した名前が残っていません。外したい名前は毎回書いてください。
+- 元の世代には、`crs/crs-setup.conf` が必要です。
+  また、上の形の読み込む順に、CRS の `.conf` が 1 つ以上必要です。
+- `--put`・`--remove`・`--load`・`--routes`・`--detect-only`・`--block` は一緒に指定できません（exit 2）。その変更は、もう 1 回のインポートで行います。
+- `crs/crs-setup.conf` は、運用者の設定が入っているので、元の世代のものを残します。
+  CRS のディレクトリのファイルと違うときは、世代を作った後で、標準エラーに `rules import: crs-setup.conf is the one of the base; the file in the CRS directory differs` を出します。
+  新しいファイルの設定を引き継ぐときは、直したファイルを `--put crs/crs-setup.conf=<file>` で入れてください。
+
 終了コードは次のとおりです。
 
 - 0: 成功
-- 1: それ以外の終了です。受け付けないルールストアや入力、失敗した事前検証、使用中のルールストア、`list` でマニフェストが読めない世代（一覧は最後まで出します）や選択中の世代を決められないルールストア、設定が使っているエンジンや選択中の世代が無いエンジンの `deactivate`、root での実行を含みます
-- 2: 引数のエラー、受け付けない設定ファイル（`deactivate` では、`managed` の選択中のバージョンも含みます）、または使えないエンジン（`import` と `activate`）
+- 1: それ以外の終了です。受け付けないルールストアや入力、ルールストアに無い `--base` の世代、失敗した事前検証、使用中のルールストア、`list` でマニフェストが読めない世代（一覧は最後まで出します）や選択中の世代を決められないルールストア、設定が使っているエンジンや選択中の世代が無いエンジンの `deactivate`、root での実行を含みます
+- 2: 引数のエラー（`--base` の無い `--put` など、一緒に指定できないオプションを含みます）、受け付けない設定ファイル（`deactivate` では、`managed` の選択中のバージョンも含みます）、または使えないエンジン（`import` と `activate`）
 
 選択中の世代が無いルールストアの `list` は、exit 0 です。
 

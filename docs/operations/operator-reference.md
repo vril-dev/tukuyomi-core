@@ -78,7 +78,8 @@ tukuyomi-proxy config check <config>
 ### `rules`
 
 ```text
-tukuyomi-proxy rules import <config> [--crs <dir>] [--crs-off <name>]... [--rules <file>]... [--data <file>]... [--routes <file>] [--engine <name>] [--accept-block] [--detect-only]
+tukuyomi-proxy rules import <config> [--crs <dir>] [--crs-off <name>]... [--rules <file>]... [--data <file>]... [--rules-before <file>]... [--routes <file>] [--engine <name>] [--accept-block] [--detect-only | --block]
+tukuyomi-proxy rules import <config> --base <fingerprint> [--crs <dir> [--crs-off <name>]...] [--put <path>=<file>]... [--remove <path>]... [--load <path>]... [--routes <file>] [--engine <name>] [--accept-block] [--detect-only | --block]
 tukuyomi-proxy rules activate <config> <fingerprint>
 tukuyomi-proxy rules deactivate <config> <engine>
 tukuyomi-proxy rules remove <config> <fingerprint>
@@ -89,7 +90,7 @@ Each of these is a short-lived command that runs as a process separate from the 
 
 | Command | What it does | Standard output |
 |---|---|---|
-| `import` | Builds a rule set from the input, puts it in the rules store, and makes it a generation if it passes the trial. It does not choose the generation | `<fingerprint> created`, `<fingerprint> already exists`, `<fingerprint> recreated, the stored copy was broken` |
+| `import` | Builds a rule set from the input, or from another generation with `--base`, puts it in the rules store, and makes it a generation if it passes the trial. It does not choose the generation | `<fingerprint> created`, `<fingerprint> already exists`, `<fingerprint> recreated, the stored copy was broken` |
 | `activate` | Chooses a generation. One generation can be chosen per engine (see "Chosen Generation per Engine" below). Proxies that start later, and proxies that receive SIGUSR1, use it. If the generation's engine cannot be used, the command refuses without choosing it (exit 2) | `<fingerprint> current` |
 | `deactivate` | Clears an engine's chosen generation. The next proxy to start does not start that engine. A running proxy does not stop an engine it has started. For the default engine and for an upstream engine, the command refuses without clearing the choice (exit 1; see "Chosen Generation per Engine" below) | `<fingerprint> deactivated` (the generation that is no longer chosen) |
 | `remove` | Deletes a generation that is not chosen for any engine and is not used by any proxy | `<fingerprint> removed` |
@@ -103,15 +104,21 @@ Each of these is a short-lived command that runs as a process separate from the 
 | `--crs-off <name>` | A `.conf` file in `crs/rules/` that is not loaded. It can be given any number of times. Requires `--crs` |
 | `--rules <file>` | An operator rule file. It can be given any number of times, and the files are loaded after the CRS, in the order given |
 | `--data <file>` | A data file that the operator rules read. It goes into the rule set but is not loaded as rules |
-| `--routes <file>` | The bypass route file (see "Bypass Routes" below) |
-| `--engine <name>` | The name of the generation's inspection engine: `coraza` or `modsecurity` (lowercase). If omitted, the engine of `kernel.default_engine` in the configuration (`coraza` if `kernel.default_engine` is not set). Any other name, and `modsecurity` when `kernel.engines` in the configuration has no inspector process, is rejected without storing anything (exit 2) |
+| `--rules-before <file>` | An operator rule file that is loaded before the rules of the CRS, right after `crs/crs-setup.conf` (see "Rules Read Before the CRS" below). It can be given any number of times, and the files are loaded in the order given. Requires `--crs` |
+| `--routes <file>` | The bypass route file (see "Bypass Routes" below). With `--base`, it replaces the routes of the base, and a file that holds `[]` leaves the generation with none |
+| `--engine <name>` | The name of the generation's inspection engine: `coraza` or `modsecurity` (lowercase). If omitted, the engine of `kernel.default_engine` in the configuration (`coraza` if `kernel.default_engine` is not set). With `--base` it can be written as well, and if it is omitted the generation keeps the engine of the base. Any other name, and `modsecurity` when `kernel.engines` in the configuration has no inspector process, is rejected without storing anything (exit 2) |
 | `--accept-block` | Does not fail the trial even if a trial request is blocked (the matched rules are printed) |
-| `--detect-only` | Makes a detect-only generation (see "Detect-Only Mode" below) |
+| `--detect-only` | Makes a detect-only generation (see "Detect-Only Mode" below). With `--base`, the mode of the base is kept unless this or `--block` is given |
+| `--block` | Makes a generation in block mode, which is what `import` makes without `--detect-only`. Use it with `--base` to change a detect-only generation into one that blocks. It cannot be given together with `--detect-only` |
+| `--base <fingerprint>` | Makes the generation from the generation with this fingerprint instead of from files (see "Making a Generation from Another Generation" below) |
+| `--put <path>=<file>` | With `--base`: puts the content of `<file>` into the rule set as `<path>`. It can be given any number of times |
+| `--remove <path>` | With `--base`: takes the rule file `<path>` out of the rule set. It can be given any number of times |
+| `--load <path>` | With `--base`: one file of the loading order. Give it once for each file that is loaded, in the order of loading |
 
-- The loading order is `crs/crs-setup.conf`, the `.conf` files in `crs/rules/` (in byte order of the names), and then the operator rule files (in the order given).
-- The `--rules` and `--data` files are stored in the rule set as `rules/<name>`, where the name is the file name without its directory.
+- The loading order is `crs/crs-setup.conf`, the `--rules-before` files (in the order given), the `.conf` files in `crs/rules/` (in byte order of the names), and then the operator rule files (in the order given).
+- The `--rules`, `--rules-before`, and `--data` files are stored in the rule set as `rules/<name>`, where the name is the file name without its directory.
   - A name is 1 to 128 characters of letters and digits, `.`, `_`, and `-`, and cannot start with `.`.
-  - The same name is rejected, even across `--rules` and `--data`.
+  - The same name is rejected, even across `--rules`, `--rules-before`, and `--data`.
   - An input file that is a symbolic link is rejected, and so is a `--crs` directory that is a symbolic link.
 - One file can be up to 2 MiB, and a whole rule set can have up to 128 files and 8 MiB. Up to 1024 directory entries are read. The manifest can be up to 64 KiB, and the file list and the bypass routes share that size.
 - The only files that rules can read (with `@pmFromFile` and the like) are files inside the rule set. In a rule, write them as paths inside the rule set (`rules/<name>` and so on).
@@ -122,7 +129,44 @@ Each of these is a short-lived command that runs as a process separate from the 
 - If SIGINT (Ctrl-C) or SIGTERM arrives during the trial, the command stops the trial, cleans up the inspector process and the work directory, and exits without making a generation. After the trial, these two signals do not stop the command.
 - `import` starts an inspector process, so it also runs the checks before start (see "Checks Before Start" in the [build and deployment guide](../build/binary-deployment.md)).
 
-The exit codes are as follows. 0 is success. 1 is any other exit (a rejected rules store or input, a failed trial, a rules store in use, a generation whose manifest cannot be read in `list` (the whole list is still written), a rules store whose chosen generation cannot be determined, `deactivate` for an engine that the configuration uses or an engine that has no chosen generation, and running as root). 2 is an argument error, a configuration file that was rejected (for `deactivate`, this includes the selected version of `managed`), or an engine that cannot be used (`import` and `activate`). `list` exits 0 for a rules store that has no chosen generation.
+#### Rules Read Before the CRS
+
+The rules of a request run phase by phase, and within a phase in the order in which they were loaded. A file given to `--rules` is loaded after the CRS, so by the time its first-phase rules run, the first-phase rules of the CRS have already run. Such a file can still take away rules of the CRS that run in a later phase (for example with `ctl:ruleRemoveById`), but not the first-phase rules of the CRS, and a `setvar` in it sets what the CRS reads in the first phase (the paranoia level, for example) too late. The first-phase rules of the CRS include 911100 (a request method that the policy does not allow), 920350 (a `Host` that is an IP address), and, at paranoia level 2 and above, 920200 (too many `Range` fields).
+
+A file given to `--rules-before` is loaded before the rules of the CRS, so a rule in it takes effect on the first-phase rules of the CRS and on the later ones alike. Use it to remove a first-phase rule of the CRS for some requests, or to set the paranoia level for a path:
+
+```text
+SecRule REQUEST_URI "@beginsWith /legacy/" \
+    "id:1000201,phase:1,pass,nolog,ctl:ruleRemoveById=911100"
+```
+
+Use a rule ID that no other rule has (the IDs that the inspector uses are in "Settings and Rules Added by the Inspector" below). What the inspector does not accept is not accepted in these files either.
+
+An exclusion that is made when the rule set is loaded, such as `SecRuleRemoveById 911100`, goes in a file that is loaded after the CRS (`--rules`), where it takes effect with both engines. In a file before the CRS it takes effect with ModSecurity but not with Coraza, so do not put it there.
+
+The admin API takes rule files for this position as `rules_before` (see the [admin reference](admin-reference.md)). The admin screens have no field for them yet, so for an import from the screens, put an adjustment that the CRS needs before it in `crs/crs-setup.conf`.
+
+#### Making a Generation from Another Generation
+
+`--base <fingerprint>` makes the generation from a generation that is in the rules store, so that you can change a part of it without collecting every file again. A file that you do not name is the file of the base as the rules store has it, checked against the manifest of the base. The CRS is not read from the host again, so a change does not move the version of the CRS. The base can be any generation of the store, chosen or not, and of either engine. If the rules store does not have it, the command writes `rules import: the base generation is not in the store` and exits 1. `--base` cannot be given together with `--rules`, `--data`, or `--rules-before`. To see what the files of a generation hold, read them through the admin API (`GET /api/generations/<fingerprint>/file`, operator or above; see the [admin reference](admin-reference.md)). There are two kinds.
+
+An edit has no `--crs`.
+
+- `--put <path>=<file>` puts the content of the file after the first `=` into the rule set as `<path>`, in place of the file if there is one. `<path>` is `rules/<name>` (one name, with the rules for a name above), or `crs/crs-setup.conf`, which the base must have. Nothing else can be put: not a `.conf` or `.data` file of the CRS, and not a path that has another directory. If the base has a file with the same name, replacing it does not change its place in the loading order. A file with a name that the base does not have goes into the rule set but is not loaded unless `--load` gives the whole loading order (as with `--data`).
+- `--remove <path>` takes a `rules/<name>` file of the base out of the rule set and out of the loading order. Files of the CRS cannot be removed.
+- `--load <path>` gives the whole loading order, one `--load` for each file. If it is left out, the loading order is the one of the base without the files that were removed (an edit without `--load` is rejected when the loading order of the base does not have the form below, as in a generation that was made by hand). A `.conf` file of the CRS that is left out of the loading order stays in the rule set and is not loaded. Name it again, in its place, to load it again.
+- The loading order must have the form in which `import` makes it: `crs/crs-setup.conf` first (if it is loaded), the rule files before the CRS, the `.conf` files of `crs/rules/` in byte order of their names, and the rule files after the CRS. A `.conf` file of the CRS that is out of order, a rule file among the files of the CRS, and a path that is none of `crs/crs-setup.conf`, `crs/rules/<name>.conf`, and `rules/<name>` are rejected. The CRS depends on its order (its first file sets up what the others read, and the rules that decide to block come last), and a generation with the files in another order can let through requests that the same rules would block, which the trial does not show. Without a `.conf` file of the CRS in the loading order, the rule files can be in any order.
+- `--routes <file>` replaces the routes of the base, and `--detect-only` or `--block` sets the mode. What is left out stays as the base has it.
+- The result is the same generation as the base if nothing changes. The trial still runs, and the output is `<fingerprint> already exists`.
+
+An upgrade has `--base` and `--crs`. It takes the `.conf` and `.data` files of `crs/rules/` from the CRS directory and keeps everything else of the base: `crs/crs-setup.conf`, the operator rule files and their places in the loading order, the mode, and the routes.
+
+- `--crs-off` names the `.conf` files of the new CRS that are not loaded. They stay in the rule set. A `.conf` file that the base did not load is loaded by the upgrade unless `--crs-off` names it, and a name that is not a `.conf` file of the new CRS is rejected. A generation that `--crs-off` made does not keep the names it left out, because those files are not in its rule set, so write them again.
+- The base must have `crs/crs-setup.conf` and must load at least one `.conf` file of the CRS in the form above.
+- `--put`, `--remove`, `--load`, `--routes`, `--detect-only`, and `--block` cannot be given with it (exit 2). Make that change in a second import.
+- `crs/crs-setup.conf` stays the one of the base, because the settings of an operator are in it. If the file in the CRS directory is not the same, the command writes `rules import: crs-setup.conf is the one of the base; the file in the CRS directory differs` to standard error after the generation is made. To take over a setting of the new file, put the changed file with `--put crs/crs-setup.conf=<file>`.
+
+The exit codes are as follows. 0 is success. 1 is any other exit (a rejected rules store or input, a base that the rules store does not have, a failed trial, a rules store in use, a generation whose manifest cannot be read in `list` (the whole list is still written), a rules store whose chosen generation cannot be determined, `deactivate` for an engine that the configuration uses or an engine that has no chosen generation, and running as root). 2 is an argument error (including options that do not go together, such as `--put` without `--base`), a configuration file that was rejected (for `deactivate`, this includes the selected version of `managed`), or an engine that cannot be used (`import` and `activate`). `list` exits 0 for a rules store that has no chosen generation.
 
 ### `managed`
 

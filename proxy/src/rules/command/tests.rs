@@ -1,5 +1,6 @@
 use super::*;
 use crate::managed::store::tests::Fixture;
+use crate::rules::bundle::Mode;
 use crate::rules::file_store::FileStore;
 use serde_json::json;
 
@@ -90,6 +91,171 @@ fn routes_names_one_file_wherever_it_stands() {
         refusal(&["import", config, "--routes"]),
         "an option needs a value that does not start with --"
     );
+}
+
+/// The options that `--base` and its changes name, and the rest of what the options name.
+fn based(text: &[&str]) -> (Base, Inputs, Option<Engine>) {
+    let mut all = vec!["import", "/etc/tukuyomi.json"];
+    all.extend_from_slice(text);
+    match parse(&args(&all)) {
+        Ok(Command::Import {
+            base: Some(base),
+            inputs,
+            engine,
+            ..
+        }) => (*base, inputs, engine),
+        other => panic!("{text:?}: {other:?}"),
+    }
+}
+
+#[test]
+fn the_options_of_a_base_name_the_changes_of_its_files_in_the_order_they_are_given() {
+    let (base, inputs, engine) = based(&[
+        "--base",
+        HEX,
+        "--put",
+        "rules/a.conf=dir/a=b.conf",
+        "--remove",
+        "rules/b.conf",
+        "--put",
+        "crs/crs-setup.conf=setup.conf",
+        "--load",
+        "crs/crs-setup.conf",
+        "--load",
+        "rules/a.conf",
+        "--routes",
+        "routes.json",
+        "--engine",
+        "modsecurity",
+        "--block",
+    ]);
+    assert_eq!(
+        base.fingerprint,
+        Fingerprint::from_hex(HEX.as_bytes()).unwrap()
+    );
+    // The file of a put is what follows the first `=`.
+    assert_eq!(
+        base.put,
+        [
+            ("rules/a.conf".to_owned(), PathBuf::from("dir/a=b.conf")),
+            ("crs/crs-setup.conf".to_owned(), PathBuf::from("setup.conf")),
+        ]
+    );
+    assert_eq!(base.remove, ["rules/b.conf"]);
+    assert_eq!(
+        base.load,
+        Some(vec![
+            "crs/crs-setup.conf".to_owned(),
+            "rules/a.conf".to_owned()
+        ])
+    );
+    assert_eq!(base.mode, Some(Mode::Block));
+    assert_eq!(inputs.routes, Some(PathBuf::from("routes.json")));
+    assert_eq!(engine, Some(Engine::ModSecurity));
+    // Left out, the order of loading and the mode are the ones of the base; an upgrade names a CRS.
+    let (base, _, _) = based(&["--base", HEX, "--remove", "rules/b.conf"]);
+    assert_eq!((base.load, base.mode), (None, None));
+    let (base, inputs, _) = based(&["--base", HEX, "--crs", "crs", "--crs-off", "A.conf"]);
+    assert!(base.put.is_empty() && base.remove.is_empty());
+    assert_eq!(
+        (inputs.crs, inputs.crs_off),
+        (Some(PathBuf::from("crs")), args(&["A.conf"]))
+    );
+}
+
+#[test]
+fn rules_before_and_block_are_read_for_a_new_generation_and_the_options_that_do_not_go_together_are_refused()
+ {
+    let config = "/etc/tukuyomi.json";
+    let (inputs, _) = import(&[
+        "--crs",
+        "crs",
+        "--rules-before",
+        "b.conf",
+        "--rules-before",
+        "c.conf",
+        "--block",
+    ]);
+    assert_eq!(
+        inputs.rules_before,
+        [PathBuf::from("b.conf"), PathBuf::from("c.conf")]
+    );
+    assert_eq!(inputs.mode, Mode::Block);
+    // `--detect-only` given twice is the same as once; `--block` and `--detect-only` together are refused (below).
+    assert_eq!(
+        import(&["--rules", "a.conf", "--detect-only", "--detect-only"])
+            .0
+            .mode,
+        Mode::Detect
+    );
+    let with = |text: &[&str]| {
+        let mut all = vec!["import", config];
+        all.extend_from_slice(text);
+        refusal(&all)
+    };
+    assert_eq!(
+        with(&["--block", "--detect-only"]),
+        "--block and --detect-only are both given"
+    );
+    assert_eq!(
+        with(&["--detect-only", "--block"]),
+        "--block and --detect-only are both given"
+    );
+    assert_eq!(
+        with(&["--rules-before", "b.conf"]),
+        "--rules-before needs --crs"
+    );
+    assert_eq!(
+        with(&["--base", HEX, "--base", HEX]),
+        "--base is given twice"
+    );
+    assert_eq!(
+        with(&["--base", &HEX[1..]]),
+        "the fingerprint is not 64 lowercase hexadecimal digits"
+    );
+    for changes in [
+        ["--put", "rules/a.conf=a.conf"],
+        ["--remove", "rules/a.conf"],
+        ["--load", "rules/a.conf"],
+    ] {
+        assert_eq!(with(&changes), "--put, --remove and --load need --base");
+    }
+    for files in [
+        ["--rules", "a.conf"],
+        ["--data", "a.data"],
+        ["--rules-before", "a.conf"],
+    ] {
+        let mut all = vec!["--base", HEX];
+        all.extend_from_slice(&files);
+        assert_eq!(
+            with(&all),
+            "--rules, --data and --rules-before cannot be given with --base"
+        );
+    }
+    for form in ["rules/a.conf", "=a.conf", "rules/a.conf="] {
+        assert_eq!(
+            with(&["--base", HEX, "--put", form]),
+            "--put is not of the form <path>=<file>"
+        );
+    }
+    assert_eq!(
+        with(&["--base", HEX, "--crs-off", "A.conf"]),
+        "--crs-off needs --crs"
+    );
+    // An upgrade takes a CRS and `--crs-off` and nothing else that changes the generation.
+    let upgrade = "a CRS upgrade (--base with --crs) takes no --put, --remove, --load, --routes or --detect-only";
+    for change in [
+        vec!["--put", "rules/a.conf=a.conf"],
+        vec!["--remove", "rules/a.conf"],
+        vec!["--load", "rules/a.conf"],
+        vec!["--routes", "r.json"],
+        vec!["--detect-only"],
+        vec!["--block"],
+    ] {
+        let mut all = vec!["--base", HEX, "--crs", "crs"];
+        all.extend(change);
+        assert_eq!(with(&all), upgrade);
+    }
 }
 
 #[test]

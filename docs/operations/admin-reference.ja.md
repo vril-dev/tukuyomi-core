@@ -448,7 +448,7 @@ TLS は使わず、HTTP/1.1 で応答します。
 ```
 
 - `path` は `/` で終わらないので、このパスだけに一致します。
-  `/api/generations/<fingerprint>`（世代の読み出しと削除）は検査されます。
+  `/api/generations/<fingerprint>`（世代の読み出しと削除）と `/api/generations/<fingerprint>/file`（世代のファイルの読み出し）は検査されます。
 - 検査除外のルートは世代の一部です。
   管理画面のリクエストを検査するエンジンのどの世代にも、同じルートを入れ続けてください。
   検査するエンジンは、`managed` のある設定ではデフォルトのエンジン、`managed` の無い設定では管理プロセスへ転送するアップストリームのエンジンです（上の「外部からの利用」）。
@@ -481,8 +481,10 @@ PUT と DELETE は、ModSecurity では確認していません。
 この節の最後の項目のとおり、世代を選択する前に試してください。
 
 メソッドの調整は、CRS のディレクトリにある `crs-setup.conf` の終わりに追加してから、世代をインポートします。
-運用者のルールのファイルに書いても効きません。
-運用者のルールのファイルは CRS のルールの後に読み込まれ（[運用リファレンス](operator-reference.ja.md) の「`rules`」）、メソッドのルールより後になるためです。
+CRS の後に読み込む運用者のルールのファイル（`--rules` と、インポートのボディの `rules`）に書いても効きません。
+このファイルは CRS のルールの後に読み込まれ（[運用リファレンス](operator-reference.ja.md) の「`rules`」）、メソッドのルールより後になるためです。
+CRS のルールより先に動かしたいルールは、CRS の前に読むルールのファイル（`--rules-before` と、インポートのボディの `rules_before`）として渡します（運用リファレンスの「CRS の前に読むルール」）。
+管理画面には、このファイルの欄がまだありません。
 管理画面のインポートで CRS を使うときは、`admin.crs_dir` にある `crs-setup.conf` に追加します。
 
 ```text
@@ -550,8 +552,8 @@ SecRule REQUEST_HEADERS:Host "@rx ^admin\.example\.com(?::[0-9]{1,5})?$" \
 
 | ロール | できること |
 |---|---|
-| `viewer` | 状態、アップストリームのサーバーの状態、世代の一覧と内容、切り替えの履歴、ログを読めます。managed 設定については、状態、バージョンの一覧、反映の処理、設定の変更履歴を読めます。自分のパスワード、二要素認証、API トークンを扱えます |
-| `operator` | viewer のすべてに加えて、監査ログを読めます。ルールのインポート、世代の選択、ロールバック、削除ができます。アップストリームのサーバーについては、drain、重みの上書き、失敗の数を消す操作もできます。managed 設定については、バージョンの内容と証明書の情報、設定ファイルの値を読めるほか、検証、保存して反映、名前で反映、ロールバック、削除ができます |
+| `viewer` | 状態、アップストリームのサーバーの状態、世代の一覧と詳細（ファイルの一覧）、切り替えの履歴、ログを読めます。managed 設定については、状態、バージョンの一覧、反映の処理、設定の変更履歴を読めます。自分のパスワード、二要素認証、API トークンを扱えます |
+| `operator` | viewer のすべてに加えて、監査ログと世代のファイルの内容を読めます。ルールのインポート、世代の選択、ロールバック、削除ができます。アップストリームのサーバーについては、drain、重みの上書き、失敗の数を消す操作もできます。managed 設定については、バージョンの内容と証明書の情報、設定ファイルの値を読めるほか、検証、保存して反映、名前で反映、ロールバック、削除ができます |
 | `owner` | operator のすべてに加えて、ユーザーの作成、ロールと有効・無効の変更、ほかのユーザーのパスワードと二要素認証の初期化、全員の API トークンの閲覧と削除ができます |
 
 - 最初の owner は `admin bootstrap` で作成します。
@@ -736,7 +738,7 @@ API トークンは、プログラムから管理 API を使うためのトー�
     50 個の数には、期限が切れたトークンも含まれます。
     期限が切れたトークンは自動では削除されないので、`DELETE /api/account/tokens/<id>` で削除します。
   - 応答は、トークンの情報（`id`、`owner`、`name`、`role`、`created`、`expires`、`expired`、`last_used`。時刻はミリ秒のエポック）に、`token`（全体の文字列）を加えたものです。
-- **使える API**: 状態、アップストリームのサーバーの状態、世代、インポート、選択、ロールバック、削除、履歴、ログ、監査ログ、managed 設定と設定ファイルの値の API です（下の「API のパスの一覧」で「トークン」が ○ のもの）。
+- **使える API**: 状態、アップストリームのサーバーの状態、世代（ファイルの内容を含みます）、インポート、選択、ロールバック、削除、履歴、ログ、監査ログ、managed 設定と設定ファイルの値の API です（下の「API のパスの一覧」で「トークン」が ○ のもの）。
   アカウントの API と、ユーザーの管理の API には使えません（403）。
   owner のトークンで、ほかのユーザーのパスワードや二要素認証を初期化し、そのユーザーとしてログインできてしまうのを防ぐためです。
 - **リクエストのロール**: トークンのロールです（所有者のロール以下）。
@@ -801,7 +803,7 @@ API トークンは、プログラムから管理 API を使うためのトー�
 | `managed-apply`、`managed-activate`、`managed-rollback` | managed 設定の「保存して反映」「名前で反映」「ロールバック」の操作（下の「managed 設定の操作」） |
 | `managed-remove` | managed 設定のバージョンの削除 |
 | `create`、`reset` | コマンド `admin bootstrap`、`admin reset` |
-| API ごとの `action` | 拒否した API の名前で、`denied` の行を書きます（下の注）。名前は、上の世代の操作、アップストリームのサーバーの操作、managed 設定の `action` のほかに、`status`、`upstreams`（`GET /api/upstreams`）、`upstream`（`GET /api/upstreams/<name>`）、`generations`、`generation`（世代 1 つの読み出し）、`history`、`records`、`audit`、`session`、`users`、`user_update`（`PUT /api/users/<name>`）、`tokens`、`managed`（`GET /api/managed`）、`managed-versions`、`managed-version`（バージョン 1 つの読み出し）、`managed-job`、`managed-history`、`managed-check`、`managed-certificates`、`config`（`GET /api/config`）です |
+| API ごとの `action` | 拒否した API の名前で、`denied` の行を書きます（下の注）。名前は、上の世代の操作、アップストリームのサーバーの操作、managed 設定の `action` のほかに、`status`、`upstreams`（`GET /api/upstreams`）、`upstream`（`GET /api/upstreams/<name>`）、`generations`、`generation`（世代 1 つの読み出し）、`generation_file`（世代のファイル 1 つの読み出し）、`history`、`records`、`audit`、`session`、`users`、`user_update`（`PUT /api/users/<name>`）、`tokens`、`managed`（`GET /api/managed`）、`managed-versions`、`managed-version`（バージョン 1 つの読み出し）、`managed-job`、`managed-history`、`managed-check`、`managed-certificates`、`config`（`GET /api/config`）です |
 
 - API ごとの検証で拒否したリクエストは、ユーザーが分かっていれば `denied` の行を書きます。
   `reason` は、`origin`、`csrf`、`token`（API トークンが使えない API）、`role`、`state`、`second factor pending`、`password change`、`second factor setup` です。
@@ -810,6 +812,9 @@ API トークンは、プログラムから管理 API を使うためのトー�
   誰でも送れるリクエストで、古い行が押し出されないようにするためです。
 - 世代の操作の行では、`target` に対象の世代のフィンガープリントを書きます。
   `activate` と `rollback` の `ok` の行には、`before` に選択中だった世代、`after` に依頼した世代も書きます。
+  世代から作る `import`（ボディに `base` がある）の `ok` の行には、`before` に元の世代、`after` に新しい世代を書きます。
+  ファイルとその名前は書きません。
+  世代のファイルの内容の読み出し（`generation_file`）は、成功したときは行を書かず、viewer が読もうとしたときは `denied`（`reason` は `role`）の行を書きます。
   - `ok` の行は変更の前に書くので、成功を示す行ではありません。
     どう終わったかは、後に続く `failed` の行と、切り替えの履歴で確認します。
   - `failed` の `reason` は、`expect`、`store`、`refused`、`failed`、`unconfirmed`、`history`（履歴の行を書き込めなかった）です。インポートでは `store` と `trial` です。
@@ -855,8 +860,8 @@ API トークンは、プログラムから管理 API を使うためのトー�
 
 ## 世代の操作
 
-世代の一覧と内容は viewer が読めます。
-インポート、選択、ロールバック、削除は operator 以上が行えます。
+世代の一覧と詳細（ファイルの一覧）は viewer が読めます。
+世代のファイルの内容の読み出し、インポート、選択、ロールバック、削除は operator 以上が行えます。
 
 ### 一覧と内容
 
@@ -904,6 +909,14 @@ API トークンは、プログラムから管理 API を使うためのトー�
   ここでは、`routes` は数ではなく、ルートの配列（`host`、`path`、`action`）です。
   `host` を持たないルートには、`host` は付きません。
   ルールストアに無い世代は 404 になります。
+- `GET /api/generations/<fingerprint>/file?index=<n>`（operator 以上、API トークン可）は、世代の詳細の `files` の `n` 番目（先頭は 0）のファイルの内容を、`{"path", "size", "sha256", "encoding", "data"}` で返します。
+  ファイルが UTF-8 のときは、`encoding` が `utf8` で、`data` はテキストのままです（改行や NUL は変えません）。そうでないときは、`encoding` が `base64` で、`data` は標準の base64（パディング付き）のバイト列です。
+  返す前に、マニフェストの大きさと SHA-256 に合っていることを確かめます。
+  - viewer は読めません。ルールのファイルに秘密（内部アドレスの一覧やヘッダーの値）が入ることがあるためです。拒否した行は監査ログに書きます（`action` は `generation_file`、`reason` は `role`）。
+  - クエリには `index` を 1 回だけ書き、ほかのフィールドは書けません。値は、先頭が `0` でない 1〜4 桁の数字です（`0` だけは書けます）。これ以外は 400 です。
+    ファイルは名前ではなく番号で指定します。攻撃のように見える名前（CRS のファイルにもあります）は、管理画面の Host を検査する CRS がブロックするためです。
+  - 世代を指さないパス、ルールストアに無い世代、ファイルの番号でない `n` は 404 です。マニフェストが読めない世代、読めないファイル、マニフェストと違うファイルは 500 です。成功は監査ログに書きません。
+  - 制御文字だけでできた 2 MiB のファイルは、JSON が `\u00XX` と書くので、応答が 12 MB ほどになります。
 
 「選択中」の世代と「稼働中」の世代は別のもので、どちらもエンジンごとに 1 つずつあります。
 プロキシが切り替えに失敗しているときや、世代のエンジンが稼働していないときは、ルールストアで選択中の世代でも稼働していません。
@@ -919,23 +932,54 @@ API トークンは、プログラムから管理 API を使うためのトー�
 作成した世代は選択しません。
 
 ボディは JSON のオブジェクトで、キーはすべて省略できます。
+`base` と `crs` で、インポートは次の 3 種類に分かれます（`rules import` のオプションと同じです）。
+
+- 新しい世代（`base` なし）は、ボディのファイルから作ります。
+- 編集（`base` があり、`crs` なし）は、`base` の世代のファイルから作ります。変更は `put`・`remove`・`load`・`routes`・`detect_only` で書きます（`rules import --base`）。
+- CRS のバージョンを上げる（`base` と `crs: true`）は、`admin.crs_dir` の CRS のファイルを取り込み、`base` の世代のそのほかを残します（`rules import --base --crs`）。
+  それぞれの動きは、[運用リファレンス](operator-reference.ja.md) の「元の世代から世代を作る」を参照してください。
 
 | キー | 内容 |
 |---|---|
-| `rules` | ルールのファイルです。`{"name", "data"}` の配列で、書いた順に読み込みます。`name` はディレクトリを除いた名前（`--rules` と同じ決まり）、`data` は標準の base64（パディング付き）です |
-| `data` | データのファイルで、形式は `rules` と同じです（`--data` に対応します） |
-| `crs` | `true` で、`admin.crs_dir` の CRS を使います。リクエストではパスを指定できません。`admin.crs_dir` が無いと 400 になります |
-| `crs_off` | 読み込まない CRS の `.conf` の名前の配列です（`--crs-off` に対応します） |
-| `routes` | 検査除外のルートの配列です（`--routes` のファイルと同じ形式） |
-| `engine` | 検査エンジンの名前です（`--engine` に対応します）。`coraza` か `modsecurity` を小文字で書きます。省略すると、管理プロセスのデフォルトのエンジン（`GET /api/status` の `default_engine` と同じ値）になります |
-| `detect_only` | `true` で、検知のみの世代にします |
+| `rules` | ルールのファイルです。`{"name", "data"}` の配列で、書いた順に読み込みます。`name` はディレクトリを除いた名前（`--rules` と同じ決まり）、`data` は標準の base64（パディング付き）です。新しい世代だけで使います |
+| `data` | データのファイルで、形式は `rules` と同じです（`--data` に対応します）。新しい世代だけで使います |
+| `rules_before` | CRS のルールより前に、`crs/crs-setup.conf` の後に読み込むルールのファイルです。形式は `rules` と同じです（`--rules-before` に対応します）。`crs` が必要です。新しい世代だけで使います |
+| `crs` | `true` で、`admin.crs_dir` の CRS を使います。リクエストではパスを指定できません。`admin.crs_dir` が無いと 400 になります。`base` と一緒に書くと、CRS のバージョンを上げる操作になります |
+| `crs_off` | 読み込まない CRS の `.conf` の名前の配列です（`--crs-off` に対応します）。`crs` が必要です |
+| `routes` | 検査除外のルートの配列です（`--routes` のファイルと同じ形式）。編集では、省略すると元の世代のルートのままで、`[]` だと、ルートの無い世代になります。CRS のバージョンを上げるときは書けません |
+| `engine` | 検査エンジンの名前です（`--engine` に対応します）。`coraza` か `modsecurity` を小文字で書きます。省略すると、管理プロセスのデフォルトのエンジン（`GET /api/status` の `default_engine` と同じ値）になります。編集と CRS のバージョンを上げる操作では、元の世代のエンジンです |
+| `detect_only` | `true` で検知のみの世代に、`false` でブロックする世代にします（`--detect-only` と `--block` に対応します）。編集では、省略すると元の世代のモードのままです。CRS のバージョンを上げるときは書けません |
 | `accept_block` | `true` で、事前検証のリクエストがブロックされても失敗にしません |
+| `base` | 新しい世代の元にする世代で、64 桁の小文字の 16 進数です（`--base` に対応します） |
+| `put` | 入れるファイルの `{"path", "data"}` の配列です（`--put` に対応します）。`path` は `rules/<name>` か `crs/crs-setup.conf`、`data` は標準の base64（パディング付き）です。元の世代にあるファイルを置き換えても、読み込む順の位置は変わりません。元の世代に無い `path` のファイルは、`load` で指定しない限り読み込みません。編集だけで使います |
+| `remove` | 外すルールのファイルのパス `rules/<name>` の配列です（`--remove` に対応します）。編集だけで使います |
+| `load` | 読み込む順の全体を、パスの配列で書きます（`--load` に対応します）。省略すると、元の世代の順から外したファイルを除いたものになります（元の世代の順が読み込む順の形でないときは受け付けません）。編集だけで使います |
 
 - 上限と名前の決まりは `rules import` と同じです（[運用リファレンス](operator-reference.ja.md) の「`rules`」）。
   ファイルは 128 個まで、1 つ 2 MiB まで、全体で 8 MiB までです。
   2 MiB を超えるファイルは、デコードする前に拒否します。
-- `engine` がエンジンの名前でないときと、そのエンジンが使えないときは、ファイルを集める前に 400 で拒否します。
+  `put`・`remove`・`load` は、それぞれ 128 個まで書けます（`the request has more than 128 entries in put, remove or load`）。
+  `rules`・`data`・`rules_before` は、合わせて 128 個までです。
+  個数は、デコードする前に確かめます。
+- `null` は、どのキーでも 400 で拒否します。キーを省略した扱いにはしません。編集で `routes: null` を省略と読むと、ルートを無くすつもりのリクエストで、元の世代のルートが残るためです。
+- 種類に合わないキーは、ルールストアを調べる前に 400 で拒否します。文は次のとおりです。
+  - `base is not 64 lowercase hexadecimal digits`
+  - `put, remove and load need base`（新しい世代に、このどれかを付けたとき）
+  - `rules, data and rules_before cannot be given with base`
+  - `a rules_before file is given but no CRS is given`（`crs` の無い `rules_before`）
+  - `a file of the CRS is turned off but no CRS is given`（`crs` の無い `crs_off`。`base` があっても同じです）
+  - `a CRS upgrade takes no put, remove, load, routes or detect_only`
+- 変更の内容の拒否も 400 で、パスが `subject` に付きます。
+  `a put names a path that may not be changed`（`rules/<name>` と、元の世代にある `crs/crs-setup.conf` 以外のパス）、`a remove names a path that is not a rules/ file of the base`、`a path is named twice in put and remove` です。
+  `load` が読み込む順の形でないとき（`load` を付けない編集で、元の世代の読み込む順が形でないときも同じです）は、`load does not start with crs/crs-setup.conf`、`load has a rules/ file among the files of crs/rules/`、`load does not keep the files of crs/rules/ in the order of their names`、`load names a path that may not be loaded` のどれかです。
+  CRS の無い世代では、CRS のバージョンを上げられません（`the base has no CRS to upgrade`）。読み込む順が CRS の世代の順でない世代でも上げられません（`the load order of the base is not the order of a CRS generation`）。
+  ルートが配列でないときの文は、新しい世代と同じで、`subject` は `routes` です。
+- ルールストアに無い `base` は 404 `not found` です。
+  マニフェストかファイルが読めない世代と、ファイルがマニフェストと違う世代は、ルールストアの文のまま 409 になります。
+  どちらも、何も仮に置かず、事前検証も実行せず、監査ログの行も書きません。
+- `engine` がエンジンの名前でないときと、そのエンジンが使えないときは、ファイルを集める前に 400 で拒否します（`base` があるときは、`base` を探した後、ファイルを読む前です）。
   何も仮に置かず、事前検証も実行しません。
+  事前検証は、作る世代のエンジンとモードで実行します。
   文は次のどちらかです。
   - `engine is not the name of an engine (coraza or modsecurity)`
   - `kernel.engines has no inspector for the engine of the generation`（設定に、そのエンジンの検査プロセスが無い）
@@ -951,9 +995,10 @@ API トークンは、プログラムから管理 API を使うためのトー�
 
 | ステータスコード | 場合 | ボディ |
 |---|---|---|
-| 200 | 世代を作成できたとき | `{"fingerprint", "result", "trial"}`。`result` は `created`、`existing`（同じ世代がすでにあった）、`repaired`（壊れていた同じフィンガープリントの世代を作り直した） |
+| 200 | 世代を作成できたとき | `{"fingerprint", "result", "trial"}`。`result` は `created`、`existing`（同じ世代がすでにあった）、`repaired`（壊れていた同じフィンガープリントの世代を作り直した）。CRS のバージョンを上げるときは `crs_setup_differs` も付き、`admin.crs_dir` の `crs/crs-setup.conf` が元の世代のものと違えば `true` です（新しい世代は元の世代のものを残します） |
 | 400 | 入力が拒否されたとき（使えないエンジンも含みます） | `{"error"}`。入力のファイルの名前があれば、`subject` に付きます（0x20〜0x7e 以外のバイトは `\xNN`、128 バイトまで） |
-| 409 | ルールストアで拒否されたとき、ほかの変更が進んでいるとき | `{"error"}` |
+| 404 | `base` の世代がルールストアに無いとき | `{"error": "not found"}` |
+| 409 | ルールストアで拒否されたとき（読めない `base` を含みます）、ほかの変更が進んでいるとき | `{"error"}` |
 | 422 | 事前検証が失敗したとき。世代は作成しません | `{"error": "the trial failed", "trial": {..}}` |
 | 500 | 事前検証を実行できないとき | `{"error"}` |
 | 503 | 監査ログの行を書けないとき | `{"error": "unavailable"}` |
@@ -2096,6 +2141,7 @@ managed 設定の画面:
 | POST | `/api/upstreams/<name>/clear` | operator | ○ | 通常 | サーバーの失敗の数を消す。`{"index", "address", "replaced"}` |
 | GET | `/api/generations` | viewer | ○ | 通常 | 世代の一覧 |
 | GET | `/api/generations/<fingerprint>` | viewer | ○ | 通常 | 世代の詳細 |
+| GET | `/api/generations/<fingerprint>/file` | operator | ○ | 通常 | 世代のファイルの内容。`?index=<n>` |
 | POST | `/api/generations` | operator | ○ | 通常 | インポート |
 | DELETE | `/api/generations/<fingerprint>` | operator | ○ | 通常 | 世代の削除 |
 | POST | `/api/activate` | operator | ○ | 通常 | 世代の選択とプロキシの切り替え |

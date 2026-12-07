@@ -941,10 +941,24 @@ fn the_routes_of_the_rules_are_in_the_table_with_the_roles_it_gives_them() {
         let viewer = rig.with(&vera, method, path, &[], "");
         assert_eq!(viewer.status, StatusCode::NOT_FOUND, "{name}");
     }
+    // The content of a file of a generation is for an operator: a viewer is refused, and the refusal is written.
+    let file = format!("{one}/file");
+    let viewer = rig.with(&vera, "GET", &file, &[], "");
+    assert_eq!(viewer.status, StatusCode::FORBIDDEN);
+    let last = rig.audit().pop().unwrap();
+    assert_eq!(
+        (last["action"].as_str(), last["reason"].as_str()),
+        (Some("generation_file"), Some("role"))
+    );
+    assert_eq!(
+        rig.with(&ola, "GET", &file, &[], "").status,
+        StatusCode::NOT_FOUND
+    );
     // A path below `/api/generations/` is the star of the table, and the table says which methods it has.
     for (method, path, allow) in [
         ("PUT", "/api/generations", "GET, HEAD, POST"),
         ("PUT", one.as_str(), "GET, HEAD, DELETE"),
+        ("DELETE", file.as_str(), "GET, HEAD"),
         ("POST", "/api/status", "GET, HEAD"),
     ] {
         let answer = rig.send(method, path, &[], "");

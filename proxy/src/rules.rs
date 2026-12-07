@@ -1,6 +1,7 @@
 pub mod bundle;
 pub mod collect;
 pub mod command;
+pub mod derive;
 pub mod file_store;
 pub mod routes;
 pub mod store;

@@ -12,7 +12,9 @@
 //! running proxy holds a shared lock on it (`File::try_lock_shared`) for as long as it uses the generation, and
 //! `remove` takes the exclusive lock without waiting, so it never removes a generation that a proxy holds. A proxy
 //! asks `generation_dir` after it took the lock: a removal that has finished is found there, and one that is
-//! going on holds the exclusive lock.
+//! going on holds the exclusive lock. `read` takes no lock on `using/`, which would make the file for a generation that
+//! has none: a generation that is removed while it is read makes the read fail, and what is read is the file that the
+//! manifest names, with its size and digest, or nothing.
 //!
 //! Only the store directory itself is examined (a real directory, owned by this process's user, no group or other
 //! bits): a user who cannot write there cannot make or replace a name inside it. What is read is opened without
@@ -32,7 +34,8 @@ use tukuyomi_kernel::Engine;
 
 use crate::config;
 use crate::rules::bundle::{
-    Bundle, Fingerprint, MANIFEST_NAME, MAX_MANIFEST_BYTES, Manifest, Mode, sha256,
+    Bundle, BundlePath, Entry, Fingerprint, MANIFEST_NAME, MAX_MANIFEST_BYTES, Manifest, Mode,
+    sha256,
 };
 use crate::rules::routes::Routes;
 use crate::rules::store::{
@@ -335,19 +338,28 @@ impl RuleStore for FileStore {
         let dir = self.generation_dir(generation)?;
         let manifest = read_manifest(&dir, generation)?;
         for entry in manifest.files() {
-            let data = read_regular(&dir.join(entry.path.as_str()), entry.size, None)
-                .map_err(|_| StoreError("a file of the generation cannot be read"))?;
-            if u64::try_from(data.len()).ok() != Some(entry.size) || sha256(&data) != entry.sha256 {
-                return Err(StoreError(
-                    "a file of the generation differs from its manifest",
-                ));
-            }
+            read_entry(&dir, entry)?;
         }
         Ok(())
     }
 
     fn manifest(&self, generation: Fingerprint) -> Result<Manifest, StoreError> {
         read_manifest(&self.generation_dir(generation)?, generation)
+    }
+
+    fn read(&self, generation: Fingerprint, path: &BundlePath) -> Result<Vec<u8>, StoreError> {
+        let dir = self.generation_dir(generation)?;
+        let manifest = read_manifest(&dir, generation)?;
+        // The files of a manifest are in the order of their paths.
+        match manifest
+            .files()
+            .binary_search_by(|entry| entry.path.cmp(path))
+        {
+            Ok(at) => read_entry(&dir, &manifest.files()[at]),
+            Err(_) => Err(StoreError(
+                "the manifest of the generation lists no such file",
+            )),
+        }
     }
 
     fn engine(&self, generation: Fingerprint) -> Result<Engine, StoreError> {
@@ -422,6 +434,19 @@ fn read_manifest(dir: &Path, generation: Fingerprint) -> Result<Manifest, StoreE
         ));
     }
     Manifest::parse(&bytes).map_err(|e| StoreError(e.0))
+}
+
+/// The content of the file that `entry` lists, in the generation directory `dir`: read like every file that is read,
+/// and as long as the manifest says and with its digest.
+fn read_entry(dir: &Path, entry: &Entry) -> Result<Vec<u8>, StoreError> {
+    let data = read_regular(&dir.join(entry.path.as_str()), entry.size, None)
+        .map_err(|_| StoreError("a file of the generation cannot be read"))?;
+    if u64::try_from(data.len()).ok() != Some(entry.size) || sha256(&data) != entry.sha256 {
+        return Err(StoreError(
+            "a file of the generation differs from its manifest",
+        ));
+    }
+    Ok(data)
 }
 
 /// Opens the file at `path` that a lock is taken on, and makes it (empty, 0600) when it is not there. It is opened

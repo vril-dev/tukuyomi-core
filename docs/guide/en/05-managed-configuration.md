@@ -151,8 +151,8 @@ If the admin host is inspected with the CRS, the PUT and DELETE methods and the 
 
 There are three roles, `viewer`, `operator`, and `owner`, and each can do more than the one before it.
 
-- **`viewer`**: can read the state, the state of the upstream servers, the list and contents of generations, the switch history, and the logs, as well as the state of the managed configuration, the list of versions, and the configuration history. A viewer can also manage their own password, two-factor authentication, and API tokens.
-- **`operator`**: everything a viewer can do, plus reading the audit log, importing rules, choosing generations, rolling back, and removing generations. For the managed configuration, an operator can check, save and apply, apply by name, roll back, and remove versions.
+- **`viewer`**: can read the state, the state of the upstream servers, the list of generations and the details of a generation (its list of files), the switch history, and the logs, as well as the state of the managed configuration, the list of versions, and the configuration history. A viewer can also manage their own password, two-factor authentication, and API tokens.
+- **`operator`**: everything a viewer can do, plus reading the audit log and the content of the files of a generation, importing rules, choosing generations, rolling back, and removing generations. For the managed configuration, an operator can check, save and apply, apply by name, roll back, and remove versions.
 - **`owner`**: everything an operator can do, plus creating users and changing their roles and whether they are enabled. An owner can also reset other users' passwords and two-factor authentication, and view and remove everyone's API tokens.
 
 Users are handled as follows.

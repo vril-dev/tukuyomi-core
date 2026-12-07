@@ -99,13 +99,23 @@ impl Routes {
     /// The table of the file that `rules import` takes: a JSON array of `{"host"?, "path", "action":"bypass"}`
     /// with at least one route.
     pub fn from_json(bytes: &[u8]) -> Result<Routes, BundleError> {
-        let raw: Vec<RawRoute> = serde_json::from_slice(bytes).map_err(|_| {
-            BundleError("the routes file is not a JSON array of routes of the expected form")
-        })?;
+        let raw = Routes::raw_json(bytes)?;
         if raw.is_empty() {
             return Err(BundleError("the routes file has no route"));
         }
         Routes::from_raw(raw)
+    }
+
+    /// The table that a change of a generation asks for: the array of `from_json`, which may be empty, and then the
+    /// generation has no route.
+    pub fn from_json_edit(bytes: &[u8]) -> Result<Routes, BundleError> {
+        Routes::from_raw(Routes::raw_json(bytes)?)
+    }
+
+    fn raw_json(bytes: &[u8]) -> Result<Vec<RawRoute>, BundleError> {
+        serde_json::from_slice(bytes).map_err(|_| {
+            BundleError("the routes file is not a JSON array of routes of the expected form")
+        })
     }
 
     pub fn len(&self) -> usize {
