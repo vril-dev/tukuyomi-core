@@ -5,11 +5,14 @@
 //! A request is malformed, and is refused with 400, if
 //! - a field name has an upper-case letter, or is not a field name, or a value has a byte that no value has (a CR, an
 //!   LF, a NUL);
-//! - a pseudo-header field is not one of `:method`, `:scheme`, `:authority` and `:path`, or comes after a field that is
-//!   not one, or comes twice (`:protocol` is one that is not known: the proxy does not tell that it takes an extended
-//!   CONNECT; `:status` is one of responses);
+//! - a pseudo-header field is not one of `:method`, `:scheme`, `:authority`, `:path` and `:protocol` (`:status` is one
+//!   of responses), or comes after a field that is not one, or comes twice, or is `:protocol` in a request whose method
+//!   is not `CONNECT`;
 //! - `:method` or `:scheme` or `:path` is missing, or `:path` is empty, or the method, the scheme, the authority or the
 //!   path is not what it is to be;
+//! - a `CONNECT` has a `:scheme` or a `:path` and no `:protocol`, or a `:protocol` and no `:scheme` or no `:path`: an
+//!   extended CONNECT (RFC 8441 and RFC 9220) is the one that has all of them, and it is a request like any
+//!   other in its target, with the protocol in its extensions as the HTTP/2 of hyper gives it;
 //! - a field belongs to one connection of HTTP/1.1 and not to a stream (`connection`, `proxy-connection`,
 //!   `keep-alive`, `transfer-encoding`, `upgrade`), or `te` has a value that is not `trailers`.
 //!
@@ -20,6 +23,7 @@ use http::header::{CONNECTION, HeaderName, HeaderValue, TE, TRANSFER_ENCODING, U
 use http::request::Parts;
 use http::uri::{Authority, PathAndQuery, Scheme};
 use http::{Method, Request, Uri};
+use hyper::ext::Protocol;
 
 /// The request is malformed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +52,7 @@ pub struct Builder {
     scheme: Option<Scheme>,
     authority: Option<Authority>,
     path: Option<PathAndQuery>,
+    protocol: Option<Protocol>,
     fields: Vec<(HeaderName, HeaderValue)>,
 }
 
@@ -76,6 +81,10 @@ impl Builder {
                 b"path" if self.path.is_none() => {
                     self.path = Some(PathAndQuery::try_from(value).map_err(|_| Malformed)?);
                 }
+                b"protocol" if self.protocol.is_none() => {
+                    let value = std::str::from_utf8(value).map_err(|_| Malformed)?;
+                    self.protocol = Some(Protocol::from(value));
+                }
                 _ => return Err(Malformed),
             }
             return Ok(());
@@ -97,7 +106,11 @@ impl Builder {
     /// The parts of the request, if the section had what a request has.
     pub fn finish(self) -> Result<Parts, Malformed> {
         let method = self.method.ok_or(Malformed)?;
-        let uri = if method == Method::CONNECT {
+        // Only a CONNECT has a protocol, and a CONNECT that has one is a request that has a target like any other.
+        if self.protocol.is_some() && method != Method::CONNECT {
+            return Err(Malformed);
+        }
+        let uri = if method == Method::CONNECT && self.protocol.is_none() {
             // A CONNECT has the authority and no scheme and no path (section 4.4); `head::fields` refuses it.
             if self.scheme.is_some() || self.path.is_some() {
                 return Err(Malformed);
@@ -117,6 +130,9 @@ impl Builder {
         let mut request = Request::new(());
         *request.method_mut() = method;
         *request.uri_mut() = uri;
+        if let Some(protocol) = self.protocol {
+            request.extensions_mut().insert(protocol);
+        }
         for (name, value) in self.fields {
             request.headers_mut().append(name, value);
         }

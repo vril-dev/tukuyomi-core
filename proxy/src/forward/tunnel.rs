@@ -18,6 +18,11 @@
 //! connection (see `http2::drive`), which aborts it when the connection ends: the end is then `stop`, whatever ended
 //! the connection. The times of the tunnel run from the 200.
 //!
+//! On an HTTP/3 connection the handshake is an extended CONNECT too, handled as on HTTP/2 up to the 200. The client
+//! side of the copy is then the stream of the request (see `http3::stream`), with nothing read ahead, and the tunnel
+//! runs in the task of the stream, which the connection drops when it ends: the end is then `stop`, or `error` if the
+//! copy sees the loss of the stream first. The times of the tunnel run from the 200.
+//!
 //! Each direction is copied through a buffer of 8 KiB, and the tunnel holds the share of the byte budget that these
 //! two buffers take for as long as it lives. It ends when:
 //! - both directions have ended, each by the end of the stream it reads (`closed`);
@@ -27,10 +32,11 @@
 //! - one direction has ended and the other has not within `idle` of it, however much it still moves (`idle`): a
 //!   client that stays silent, or sends a little now and then, cannot keep the tunnel and its share of the budget
 //!   after the upstream has gone, and the upstream cannot after the client has;
-//! - `total` has passed since the 101, or the 200 on HTTP/2 (`total`);
+//! - `total` has passed since the 101, or the 200 on HTTP/2 and HTTP/3 (`total`);
 //! - a read or a write fails otherwise, or the upstream connection cannot be taken over (`error`);
 //! - the proxy is stopped: the stop does not end a tunnel, the end of the time that the connections get to finish
-//!   aborts it like any other (`stop`); on HTTP/2 the end of the connection for any other reason aborts it too.
+//!   aborts it like any other (`stop`); on HTTP/2 and HTTP/3 the end of the connection for any other reason aborts it
+//!   too.
 //!
 //! The end is one record of the type `tunnel`, written when the tunnel is dropped, whatever became of it: it has the
 //! record from the moment it is made, so a tunnel that is dropped before it ran (the 101 could not be given:

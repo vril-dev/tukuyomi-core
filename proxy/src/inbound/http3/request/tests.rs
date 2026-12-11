@@ -48,7 +48,8 @@ fn a_request_has_its_pseudo_fields_and_its_fields_and_a_target_with_no_authority
 #[test]
 fn a_request_that_is_malformed_in_one_of_the_ways_of_the_rfc_is_refused() {
     let bad: Vec<Vec<(&str, &str)>> = vec![
-        // A pseudo-header field twice, after a field, that is not known, of a response, or of an extended CONNECT.
+        // A pseudo-header field twice, after a field, that is not known, of a response, or a protocol of a request that
+        // is not a CONNECT.
         [&GET[..], &[(":path", "/y")]].concat(),
         [&GET[..3], &[("a", "b"), (":path", "/")]].concat(),
         [&GET[..], &[(":foo", "b")]].concat(),
@@ -58,7 +59,7 @@ fn a_request_that_is_malformed_in_one_of_the_ways_of_the_rfc_is_refused() {
         GET[1..].to_vec(),
         [&GET[..1], &GET[2..]].concat(),
         [&GET[..3], &[(":path", "")]].concat(),
-        // A CONNECT has no scheme and no path.
+        // A CONNECT that has no protocol has no scheme and no path.
         vec![
             (":method", "CONNECT"),
             (":authority", "a.example"),
@@ -84,4 +85,32 @@ fn a_request_that_is_malformed_in_one_of_the_ways_of_the_rfc_is_refused() {
     let connect = made(&[(":method", "CONNECT"), (":authority", "a.example")]).unwrap();
     assert_eq!(connect.method, Method::CONNECT);
     assert!(connect.uri.path_and_query().is_none());
+}
+
+/// The lines of an extended CONNECT.
+const EXTENDED: [(&str, &str); 5] = [
+    (":method", "CONNECT"),
+    (":scheme", "https"),
+    (":authority", "a.example"),
+    (":path", "/chat"),
+    (":protocol", "websocket"),
+];
+
+#[test]
+fn an_extended_connect_has_its_protocol_in_its_extensions_and_needs_its_scheme_and_its_path() {
+    let parts = made(&EXTENDED).unwrap();
+    assert_eq!(parts.method, Method::CONNECT);
+    assert_eq!(parts.uri.to_string(), "https://a.example/chat");
+    assert_eq!(
+        parts.extensions.get::<Protocol>().map(Protocol::as_str),
+        Some("websocket")
+    );
+    // The scheme and the path are what a request has to have, and the protocol is one.
+    for lines in [
+        [&EXTENDED[..1], &EXTENDED[2..]].concat(),
+        [&EXTENDED[..3], &EXTENDED[4..]].concat(),
+        [&EXTENDED[..], &[(":protocol", "chat")]].concat(),
+    ] {
+        assert_eq!(made(&lines).err(), Some(Malformed), "{lines:?}");
+    }
 }

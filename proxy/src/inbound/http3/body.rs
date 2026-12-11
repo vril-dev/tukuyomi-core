@@ -25,6 +25,10 @@
 //! the whole connection, which is to be closed with the code of the fault (RFC 9114, section 7.1): the body tells it
 //! in a `Fault`, which the task of the stream reads once the request is over, and the reader of the body is told that
 //! the client is gone.
+//!
+//! The stream of an extended CONNECT is not a body: its request is given `H3Body::none()`, which has nothing to read,
+//! and its `Reader` is read as the bytes of the tunnel (see `stream::tunnel`), with no length. Such a stream is stopped
+//! with `H3_NO_ERROR` when its reader is dropped, as any other that is not read to its end.
 
 use std::future::Future;
 use std::mem;
@@ -55,7 +59,7 @@ pub struct Fault {
 }
 
 impl Fault {
-    fn set(&self, code: u32) {
+    pub(super) fn set(&self, code: u32) {
         let _ = self
             .code
             .compare_exchange(0, code, Ordering::AcqRel, Ordering::Acquire);
@@ -71,7 +75,7 @@ impl Fault {
 }
 
 /// What a read of the body found.
-enum Item {
+pub(super) enum Item {
     Data(Bytes),
     Trailers(Vec<u8>),
     /// A DATA frame that takes the body over its length: nothing of its payload was read.
@@ -79,7 +83,7 @@ enum Item {
     End,
 }
 
-type Step = Result<Item, Failure>;
+pub(super) type Step = Result<Item, Failure>;
 
 /// The stream of the request with the state of its frames, after its HEADERS frame.
 ///
@@ -136,7 +140,7 @@ impl Reader {
     }
 
     /// The next piece of the body, taking the reader with it: the future that it makes owns what it reads.
-    async fn step(mut self) -> (Reader, Step) {
+    pub(super) async fn step(mut self) -> (Reader, Step) {
         let item = loop {
             if let Some(item) = self.ahead.take() {
                 break Ok(item);
@@ -222,6 +226,15 @@ impl H3Body {
             },
             limit,
             fault,
+        }
+    }
+
+    /// The body of a request that has nothing to read from its stream: the stream is that of a tunnel (see `stream`).
+    pub fn none() -> H3Body {
+        H3Body {
+            state: State::Done,
+            limit: 0,
+            fault: Arc::default(),
         }
     }
 

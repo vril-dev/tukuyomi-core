@@ -18,7 +18,8 @@
 //! A WebSocket that the client opens with an extended CONNECT (see `head`) is a stream that hyper ends with the 200
 //! that answers it: it drops the body of the response unread, and the tunnel goes on over the `Upgraded` that it gives
 //! (the proxy tells it in `SETTINGS_ENABLE_CONNECT_PROTOCOL`, always: a route that does not let a WebSocket through
-//! answers the CONNECT with 400, see `conn`). The tunnel runs as a task of its own, which the connection holds (it
+//! answers the CONNECT with 400, see `conn`, and a `:protocol` other than `websocket` with 501, see
+//! `head::fields`). The tunnel runs as a task of its own, which the connection holds (it
 //! ends with the connection, or when the tunnel is over), and takes a second `Guard` of the stream, so that the stream
 //! counts as open for as long as the tunnel lives: without it the connection would be taken for idle, and wound down
 //! and dropped with the tunnel in it. The 200 puts the time of the connection off as the response of a route with a

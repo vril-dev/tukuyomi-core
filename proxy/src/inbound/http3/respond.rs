@@ -11,7 +11,14 @@
 //! for a whole one. The trailers and the responses of 1xx are not sent, as on a connection of HTTP/2.
 //!
 //! A stream that is dropped before its end is reset (`Sending`): quinn ends a stream that is dropped as if it had been
-//! finished, which would show a response that was cut as a whole one.
+//! finished, which would show a response that was cut as a whole one. The code is `H3_INTERNAL_ERROR`, and
+//! `H3_REQUEST_CANCELLED` for the response of a tunnel, which is the code that RFC 9220 gives to a tunnel
+//! that ends abnormally.
+//!
+//! The 200 of a tunnel (an extended CONNECT that the upstream answered with its 101) is written by `open`: its head
+//! alone, with no length, and the stream is left open and given back as a `Sending`, for the tunnel to write DATA
+//! frames to and to end (see `stream::tunnel`). The record of the response is written when the head is written, and the
+//! request stays open for as long as the tunnel lasts (see `stream`).
 //!
 //! The client may give up the response (a `STOP_SENDING`) or be lost while the body waits for the upstream, and not
 //! only while a chunk is written: the wait ends then, as hyper's wait for the body of a stream of HTTP/2 ends at the
@@ -61,13 +68,15 @@ const OF_THE_CONNECTION: [&str; 6] = [
 ];
 
 /// A stream that is reset if it is dropped before its end.
-struct Sending {
+pub(super) struct Sending {
     stream: SendStream,
     ended: bool,
+    /// The code that a drop before the end resets the stream with.
+    code: u32,
 }
 
 /// How a write to the stream ended.
-enum Sent {
+pub(super) enum Sent {
     Taken,
     /// The stream cannot take them: the client stopped it, or the connection is lost.
     Broken,
@@ -87,6 +96,14 @@ pub enum Written {
 }
 
 impl Sending {
+    fn new(stream: SendStream, code: u32) -> Sending {
+        Sending {
+            stream,
+            ended: false,
+            code,
+        }
+    }
+
     /// Writes the chunks in full, within `idle`.
     async fn write(&mut self, chunks: &mut [Bytes], idle: Duration) -> Sent {
         match timeout(idle, self.stream.write_all_chunks(chunks)).await {
@@ -96,8 +113,15 @@ impl Sending {
         }
     }
 
+    /// The same write, as a future that owns the stream and gives it back, for a caller that keeps the write it has
+    /// begun in a state of its own (see `stream::tunnel`). The stream is reset if the future is dropped before it ends.
+    pub(super) async fn send(mut self, mut chunks: [Bytes; 2], idle: Duration) -> (Sending, Sent) {
+        let sent = self.write(&mut chunks, idle).await;
+        (self, sent)
+    }
+
     /// Ends the stream: the client reads the end of the response.
-    fn finish(&mut self) -> bool {
+    pub(super) fn finish(&mut self) -> bool {
         self.ended = true;
         self.stream.finish().is_ok()
     }
@@ -106,7 +130,7 @@ impl Sending {
 impl Drop for Sending {
     fn drop(&mut self) {
         if !self.ended {
-            let _ = self.stream.reset(VarInt::from_u32(H3_INTERNAL_ERROR));
+            let _ = self.stream.reset(VarInt::from_u32(self.code));
         }
     }
 }
@@ -122,10 +146,7 @@ pub async fn write<G, O>(
 where
     G: Unpin + Progress,
 {
-    let mut sending = Sending {
-        stream,
-        ended: false,
-    };
+    let mut sending = Sending::new(stream, H3_INTERNAL_ERROR);
     let mut stopped = pin!(sending.stream.stopped());
     let (parts, mut body) = response.into_parts();
     let ended = body.is_end_stream();
@@ -181,6 +202,31 @@ where
     let _ = timeout(idle, stopped).await;
     drop(open);
     Written::Done
+}
+
+/// Writes the head of `response` to `stream` and leaves the stream open, for a response that starts a tunnel: it has no
+/// length and no end of its own (its body is over: it is that of the 101 of the upstream). The stream is given back as
+/// a `Sending`, to be ended by the one that takes it on; if that is dropped before it ends the stream, the stream is
+/// reset with `abort`. The record of the response is written as soon as the head is written, or has failed to be.
+pub async fn open<G>(
+    response: Response<Tracked<G>>,
+    stream: SendStream,
+    idle: Duration,
+    abort: u32,
+) -> Result<Sending, Written>
+where
+    G: Unpin + Progress,
+{
+    let mut sending = Sending::new(stream, abort);
+    let (parts, body) = response.into_parts();
+    let mut head = [Bytes::from(head_frame(&parts, None))];
+    match sending.write(&mut head, idle).await {
+        Sent::Taken => {}
+        Sent::Broken => return Err(Written::Reset),
+        Sent::Late => return Err(Written::Stalled),
+    }
+    drop(body);
+    Ok(sending)
 }
 
 /// The HEADERS frame of a response with the head `parts`. `length` is the length of the body, if it is not over and

@@ -11,6 +11,7 @@ pub const H3_ID_ERROR: u32 = 0x0108;
 pub const H3_SETTINGS_ERROR: u32 = 0x0109;
 pub const H3_MISSING_SETTINGS: u32 = 0x010a;
 pub const H3_REQUEST_REJECTED: u32 = 0x010b;
+pub const H3_REQUEST_CANCELLED: u32 = 0x010c;
 pub const H3_REQUEST_INCOMPLETE: u32 = 0x010d;
 pub const H3_MESSAGE_ERROR: u32 = 0x010e;
 pub const QPACK_DECOMPRESSION_FAILED: u32 = 0x0200;

@@ -131,10 +131,11 @@ async fn await_head(
 /// The connection is closed if this fails. It goes back to `pool` at the end of the body of the answer if nothing in
 /// the head ends it. If the request is the handshake of a WebSocket (`websocket`) and the answer is a 101, the
 /// connection is kept in the answer for a tunnel instead. A handshake that the proxy wrote for an extended CONNECT gets
-/// no other 2xx answer through: hyper makes a tunnel of any 2xx answer to a CONNECT, so the 101 that is checked and
-/// made a 200 is the only one that goes on, and any other 2xx is `Invalid`. If the rest of the body is read from the
-/// client as it is sent, the server answers only after it has read all of it, so the connection has no limit on its
-/// silence until the head is here, and is held to `response_idle` from then on.
+/// no other 2xx answer through: a client takes any 2xx answer to a CONNECT for the start of a tunnel (hyper makes one
+/// of it on HTTP/2), so the 101 that is checked and made a 200 is the only one that goes on, and any other 2xx is
+/// `Invalid`. If the rest of the body is read from the client as it is sent, the server answers only after it has read
+/// all of it, so the connection has no limit on its silence until the head is here, and is held to `response_idle` from
+/// then on.
 async fn exchange(
     mut lease: Lease,
     request: Request<Sent>,

@@ -3,12 +3,12 @@
 //!
 //! The proxy opens its control stream when the connection begins and does not wait for the client: the type of the
 //! stream, and a SETTINGS frame that says the size of a field section that it accepts, that its dynamic table of QPACK
-//! has no size and holds no stream back, and one setting that is reserved to be ignored. It opens no other stream:
-//! with no dynamic table the streams of QPACK would carry nothing. When the connection is wound down while a request
-//! is open, one GOAWAY frame is written to it, with the id that the connection decided on (see `drive`), and the
-//! connection is told when that is done; a frame that cannot be written is no fault, for the connection is on its way
-//! out. Both ends of a stream that the connection
-//! cannot do without are kept for as long as the connection lives, for the one that closes is a fault.
+//! has no size and holds no stream back, that it takes an extended CONNECT (RFC 9220), and one setting that is
+//! reserved to be ignored. It opens no other stream: with no dynamic table the streams of QPACK would carry nothing.
+//! When the connection is wound down while a request is open, one GOAWAY frame is written to it, with the id that the
+//! connection decided on (see `drive`), and the connection is told when that is done; a frame that cannot be written
+//! is no fault, for the connection is on its way out. Both ends of a stream that the connection cannot do without are
+//! kept for as long as the connection lives, for the one that closes is a fault.
 //!
 //! A unidirectional stream of the client begins with a number that says what it is, which has `head_read` to come. A
 //! stream that is too late, or ends or is reset before it, is stopped, as is one of a type that is not known or is

@@ -62,6 +62,7 @@ pub enum Reject {
     ContentTooLarge,
     ExpectationFailed,
     UnsupportedMedia,
+    NotImplemented,
     Timeout,
     Closed,
 }
@@ -76,6 +77,7 @@ impl Reject {
             Reject::ContentTooLarge => Some(413),
             Reject::ExpectationFailed => Some(417),
             Reject::UnsupportedMedia => Some(415),
+            Reject::NotImplemented => Some(501),
             Reject::Timeout => Some(408),
             Reject::Closed => None,
         }
@@ -91,6 +93,7 @@ impl Reject {
             Reject::ContentTooLarge => "413 Payload Too Large",
             Reject::ExpectationFailed => "417 Expectation Failed",
             Reject::UnsupportedMedia => "415 Unsupported Media Type",
+            Reject::NotImplemented => "501 Not Implemented",
             Reject::Timeout => "408 Request Timeout",
             Reject::Closed => return None,
         };
@@ -111,6 +114,7 @@ impl Reject {
             Reject::ContentTooLarge => "body over the limit",
             Reject::ExpectationFailed => "expectation not supported",
             Reject::UnsupportedMedia => "body type not supported",
+            Reject::NotImplemented => "protocol not supported",
             Reject::Timeout => "head not received in time",
             Reject::Closed => "closed before the head was complete",
         }
@@ -216,7 +220,8 @@ impl Head {
 
     /// There is an `Upgrade` line. The head is the last one of its connection: whatever the client sends behind it
     /// is not a request, whether the upstream switches protocols or not. In the head of a stream (see `from_stream`)
-    /// the line is one that the proxy wrote for an extended CONNECT: HTTP/2 refuses an `Upgrade` field of a client.
+    /// the line is one that the proxy wrote for an extended CONNECT: HTTP/2 and HTTP/3 refuse an `Upgrade` field of a
+    /// client.
     pub fn upgrade(&self) -> bool {
         self.upgrade
     }

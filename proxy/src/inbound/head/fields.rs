@@ -7,8 +7,11 @@
 //!   An extended CONNECT (RFC 8441) whose `:protocol` is `websocket` (ASCII case ignored, as the token of `Upgrade` is)
 //!   is written as the `GET` of the handshake of a WebSocket of HTTP/1.1: `Upgrade: websocket` and `Connection:
 //!   Upgrade` follow the `Host` line, so the rules see the same head as for the handshake of a connection of HTTP/1.1.
-//!   The `sec-websocket-key` and `sec-websocket-accept` fields are left out: a client of HTTP/2 sends neither, and the
-//!   proxy makes the key of the upstream itself (see `forward::origin`). Any other `:protocol` is refused with 400.
+//!   The `sec-websocket-key` and `sec-websocket-accept` fields are left out: a client of HTTP/2 or of HTTP/3 sends
+//!   neither, and the proxy makes the key of the upstream itself (see `forward::origin`). Such a request has no body: a
+//!   `content-length` that is not 0 is refused with 400. Any other `:protocol` that is a token is refused with 501, as
+//!   RFC 9220 asks of a server that tells the client that it takes an extended CONNECT, and one that is not a token (it
+//!   is empty, say) with 400.
 //! - The `Host` line comes first. It is the `:authority` if the stream has one, and then a `host` field has to be the
 //!   same name (ASCII case ignored) or be absent; a stream with no `:authority` needs exactly one `host` field. Two
 //!   `host` fields, a `host` that is not the `:authority`, no name at all, and an `:authority` with a user
@@ -93,20 +96,30 @@ pub(in crate::inbound) fn build(
         return Err(Reject::FieldsTooLarge);
     }
     match head::parse(&out, limits)? {
+        // The body of a CONNECT is the tunnel: it has no length.
+        Some(head) if websocket && head.content_length().is_some_and(|length| length != 0) => {
+            Err(Reject::BadRequest)
+        }
         Some(head) => Ok(head.into_stream(source)),
         None => Err(Reject::BadRequest),
     }
 }
 
 /// Whether the stream is an extended CONNECT for a WebSocket: the method is CONNECT and the `:protocol` is `websocket`
-/// (ASCII case ignored). A CONNECT with any other `:protocol` is refused. A stream that is not a CONNECT, or has no
-/// `:protocol`, is not one, and the rules of the head decide on it.
+/// (ASCII case ignored). A CONNECT with any other `:protocol` is refused: with 501 if the protocol is a token, and
+/// with 400 if it is not. A stream that is not a CONNECT, or has no `:protocol`, is not one, and the rules of the head
+/// decide on it.
 fn websocket(parts: &Parts) -> Result<bool, Reject> {
     match (&parts.method, parts.extensions.get::<Protocol>()) {
         (&Method::CONNECT, Some(protocol))
             if protocol.as_str().eq_ignore_ascii_case("websocket") =>
         {
             Ok(true)
+        }
+        (&Method::CONNECT, Some(protocol))
+            if !protocol.as_str().is_empty() && protocol.as_str().bytes().all(head::is_token) =>
+        {
+            Err(Reject::NotImplemented)
         }
         (&Method::CONNECT, Some(_)) => Err(Reject::BadRequest),
         _ => Ok(false),

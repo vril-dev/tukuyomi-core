@@ -129,8 +129,17 @@ impl Client {
     /// Sends an extended CONNECT for a WebSocket at `path`: the status and the fields of the response, and, if the
     /// status is a 2xx, the client's side of the tunnel.
     fn open_websocket(&mut self, path: &str) -> (u16, http::HeaderMap, Option<TokioIo<Upgraded>>) {
+        self.open_extended(path, "websocket")
+    }
+
+    /// The same for an extended CONNECT of the protocol `protocol`.
+    fn open_extended(
+        &mut self,
+        path: &str,
+        protocol: &'static str,
+    ) -> (u16, http::HeaderMap, Option<TokioIo<Upgraded>>) {
         let request = Request::connect(format!("https://www.a.example{path}"))
-            .extension(Protocol::from_static("websocket"))
+            .extension(Protocol::from_static(protocol))
             .header("sec-websocket-version", "13")
             .body(Full::new(Bytes::new()))
             .unwrap();
@@ -444,4 +453,28 @@ fn an_extended_connect_is_400_on_a_route_that_has_no_websocket_and_502_when_the_
     assert_eq!((status, tunnel.is_none()), (502, true));
     drop(client);
     proxy.finish(1);
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
+fn an_extended_connect_of_a_protocol_that_is_not_websocket_is_501_and_the_upstream_is_not_asked() {
+    let mut pki = Pki::new("h2_websocket_other");
+    let files = pki.issue("a", &["a.example", "*.a.example"]);
+    let port = free_port();
+    let knobs = Knobs {
+        forward: crate::websocket::open_route,
+        ..Knobs::quick()
+    };
+    let proxy = Proxy::start_with("h2_websocket_other", knobs, |root| {
+        add_listener(root, port, &files);
+    });
+    let mut client = Client::connect(&pki, port);
+    let (status, _, tunnel) = client.open_extended("/chat", "other");
+    assert_eq!((status, tunnel.is_none()), (501, true));
+    drop(client);
+    proxy.records.conn("the 501", |l| {
+        is_answer(l, "rejected", 501, "protocol not supported")
+    });
+    assert_eq!(proxy.upstream.connections(), 0);
+    proxy.finish(0);
 }

@@ -714,9 +714,14 @@ pub(crate) fn b64(data: &[u8]) -> String {
     out
 }
 
+/// The bytes that make the upstream of a WebSocket end the connection: when what it has read ends with them (whether
+/// one read has them or two), it sends that back and closes the connection, without waiting for the other side to end
+/// it.
+pub(crate) const ECHO_THEN_CLOSE: &[u8] = b"close-after-this";
+
 /// Switches to the WebSocket protocol, as far as the tests need it: the upstream says 101, with the accept of the key
 /// of the handshake (`wrong`: with another), and then sends back every byte it reads, those that came with the
-/// handshake first, until the other side ends the connection.
+/// handshake first, until the other side ends the connection (or sends `ECHO_THEN_CLOSE`).
 fn echo(sock: &mut TcpStream, request: &[u8], wrong: bool) {
     let mut behind = request[find(request, b"\r\n\r\n").map_or(0, |end| end + 4)..].to_vec();
     let key = Message::parse(request)
@@ -736,8 +741,16 @@ fn echo(sock: &mut TcpStream, request: &[u8], wrong: bool) {
         return;
     }
     let mut chunk = [0u8; 4096];
+    // The last bytes that were read, for the end of the connection that a read cuts the bytes of in two.
+    let mut tail: Vec<u8> = Vec::new();
     loop {
+        tail.extend_from_slice(&behind);
+        let last = tail.ends_with(ECHO_THEN_CLOSE);
+        tail.drain(..tail.len().saturating_sub(ECHO_THEN_CLOSE.len() - 1));
         if !behind.is_empty() && sock.write_all(&std::mem::take(&mut behind)).is_err() {
+            return;
+        }
+        if last {
             return;
         }
         match sock.read(&mut chunk) {

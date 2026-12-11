@@ -78,8 +78,8 @@
 //! and its `Connection` lists `upgrade`, the head goes on with those two fields as fixed values and without a
 //! length, and the connection to the upstream is not kept in the pool but handed over for a tunnel (`Switch`, see
 //! `tunnel`); any other 101 is refused. Any other answer to the handshake is an answer like that to any request,
-//! but for a handshake that the proxy wrote for an extended CONNECT of HTTP/2 (see `handshake`): its 101 must have
-//! the accept of the key of the proxy, and goes to the client as a 200, and any other 2xx answer is refused.
+//! but for a handshake that the proxy wrote for an extended CONNECT of HTTP/2 or HTTP/3 (see `handshake`): its 101 must
+//! have the accept of the key of the proxy, and goes to the client as a 200, and any other 2xx answer is refused.
 //!
 //! Every wait before the head of the answer ends at an absolute instant that is never extended, and a stage whose
 //! end has already been reached does not start (see `Stage`). Informational responses are read over and not passed

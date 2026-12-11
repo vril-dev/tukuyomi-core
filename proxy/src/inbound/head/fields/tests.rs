@@ -214,11 +214,16 @@ fn the_chunked_field_made_for_a_body_without_a_length_is_not_shown_to_the_inspec
     assert!(rep.fields.get(TRANSFER_ENCODING).is_none());
 }
 
-/// The head of an extended CONNECT as h2 and hyper give it: the method and the `:protocol`.
-fn connect(protocol: &str, fields: &[(&str, &str)]) -> Result<Head, Reject> {
+/// The head of an extended CONNECT of the protocol `source`, as h2 and hyper (or the proxy, for HTTP/3) give it: the
+/// method and the `:protocol`.
+fn connect_of(source: Source, protocol: &str, fields: &[(&str, &str)]) -> Result<Head, Reject> {
     let mut parts = parts("CONNECT", "https://a.example/chat?room=1", fields);
     parts.extensions.insert(Protocol::from(protocol));
-    build(&parts, true, &LIM, Source::Http2)
+    build(&parts, true, &LIM, source)
+}
+
+fn connect(protocol: &str, fields: &[(&str, &str)]) -> Result<Head, Reject> {
+    connect_of(Source::Http2, protocol, fields)
 }
 
 #[test]
@@ -275,14 +280,38 @@ fn an_extended_connect_for_a_websocket_is_the_handshake_of_http_1_1_and_any_othe
         assert_eq!(lines[2].1, "Upgrade");
         assert_eq!(lines[6].1, "a=1; b=2");
     }
-    // Any other `:protocol` is 400, and so is an empty one.
-    for protocol in ["websocket2", "web", "h2c", ""] {
+    // Any other `:protocol` is 501, but an empty one and one that is not a token, which are 400.
+    for protocol in ["websocket2", "web", "h2c"] {
+        assert_eq!(
+            connect(protocol, &[]).unwrap_err(),
+            Reject::NotImplemented,
+            "{protocol:?}"
+        );
+    }
+    for protocol in ["", "web socket"] {
         assert_eq!(
             connect(protocol, &[]).unwrap_err(),
             Reject::BadRequest,
             "{protocol:?}"
         );
     }
+}
+
+#[test]
+fn an_extended_connect_of_http_3_is_the_same_handshake_and_has_no_length_but_none() {
+    let head = connect_of(Source::Http3, "websocket", &[("cookie", "a=1")]).unwrap();
+    assert_eq!(
+        (head.method(), head.target(), head.proto()),
+        (&b"GET"[..], &b"/chat?room=1"[..], &b"HTTP/3.0"[..])
+    );
+    assert!(head.websocket() && head.upgrade() && head.from_stream());
+    // A length of 0 is a tunnel and a length of 1 is not: the tunnel is the body.
+    let head = connect_of(Source::Http3, "websocket", &[("content-length", "0")]).unwrap();
+    assert!(head.websocket());
+    assert_eq!(
+        connect_of(Source::Http3, "websocket", &[("content-length", "1")]).unwrap_err(),
+        Reject::BadRequest
+    );
 }
 
 #[test]

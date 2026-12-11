@@ -31,19 +31,18 @@
 //! edits of that route (see `rewrite`). If the route has a `stream` that lets a WebSocket through
 //! and the request is the handshake of one, the share of the byte budget that a tunnel holds is taken first (and the
 //! request is answered with 503 if it cannot be had, before anything is sent), and if the upstream answers with 101 the
-//! response comes with the tunnel (see `tunnel`). On an HTTP/2 connection the handshake is an extended CONNECT (see
-//! `head::fields`), which has no tunnel without such a route: it is answered with 400, for hyper makes a tunnel of any
-//! 2xx answer to a CONNECT. Any other response on a route with a `stream` comes marked as one
-//! that may take long, but not the answer to an extended CONNECT that is not a 101: that is an ordinary short one. A
-//! request under a rule that skips the inspection takes no inspection permit, no byte of the
+//! response comes with the tunnel (see `tunnel`). On an HTTP/2 or an HTTP/3 connection the handshake is an extended
+//! CONNECT (see `head::fields`), which has no tunnel without such a route: it is answered with 400, for a client takes
+//! any 2xx answer to a CONNECT for a tunnel (hyper makes one of it). Any other response on a route with a `stream`
+//! comes marked as one that may take long, but not the answer to an extended CONNECT that is not a 101: that is an
+//! ordinary short one. A request under a rule that skips the inspection takes no inspection permit, no byte of the
 //! kernel's copy and no place in the driver's channel, so it goes on also when the inspection is full or the inspector
 //! is down. What is inspected and what is forwarded is the same request, in the form that `represent` builds it: the
 //! decoded body, without its `Content-Encoding`, with its decoded length, or, for a body that goes on past the
-//! inspected bytes or is not decoded, the body as the client sent it with its own framing. The edits of the route
-//! come after the inspection. The other difference is the `Transfer-Encoding` that an HTTP/1.1 client sent with a
-//! chunked body that goes on: the inspection gets it, and the upstream gets the body chunked by the client side of
-//! the proxy. The record gives the length of the body: its `Content-Length` if it has one, and otherwise the bytes
-//! read so far.
+//! inspected bytes or is not decoded, the body as the client sent it with its own framing. The edits of the route come
+//! after the inspection. The other difference is the `Transfer-Encoding` that an HTTP/1.1 client sent with a chunked
+//! body that goes on: the inspection gets it, and the upstream gets the body chunked by the client side of the proxy.
+//! The record gives the length of the body: its `Content-Length` if it has one, and otherwise the bytes read so far.
 //!
 //! A request whose `Host` is the host of the way to the admin process asks only the access list of the way (`admin`).
 //!
@@ -391,7 +390,7 @@ impl Conn {
         // A tunnel holds its share of the budget from before the handshake is sent.
         let websocket = self.websocket(&route);
         // The head of a stream has an `Upgrade` line only when `head::fields` wrote it for an extended CONNECT, which
-        // is not sent as an ordinary request: that would be answered with a 2xx, which hyper makes a tunnel of.
+        // is not sent as an ordinary request: that would be answered with a 2xx, which a client takes for a tunnel.
         let connect = self.head.from_stream() && self.head.upgrade();
         if connect && websocket.is_none() {
             return Err(Reply::rejected(400, "websocket not allowed for the route").into());

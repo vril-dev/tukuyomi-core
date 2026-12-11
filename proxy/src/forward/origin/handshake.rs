@@ -2,11 +2,11 @@
 //!
 //! The upstream speaks HTTP/1.1 only. A client of HTTP/1.1 sends the handshake itself (`Upgrade: websocket` and a
 //! `Sec-WebSocket-Key`), and it is sent on as the client wrote it: the client has the key, and it is the client that
-//! checks the `Sec-WebSocket-Accept` of the 101. A client of HTTP/2 opens the WebSocket with an extended CONNECT
-//! (RFC 8441), which has no key and takes no accept, so for it the proxy writes the handshake: it makes the key, and
-//! it checks the accept of the 101 itself, for the 101 is the only answer to a CONNECT that the client is given a 2xx
-//! for (see `check_switch`). The key is made once for a request, before the first try, so a try on another server
-//! sends the same key.
+//! checks the `Sec-WebSocket-Accept` of the 101. A client of HTTP/2 or of HTTP/3 opens the WebSocket with an extended
+//! CONNECT (RFC 8441, RFC 9220), which has no key and takes no accept, so for it the proxy writes the handshake: it
+//! makes the key, and it checks the accept of the 101 itself, for the 101 is the only answer to a CONNECT that the
+//! client is given a 2xx for (see `check_switch`). The key is made once for a request, before the first try, so a try
+//! on another server sends the same key.
 
 use aws_lc_rs::digest::{Context, SHA1_FOR_LEGACY_USE_ONLY};
 use http::HeaderValue;
@@ -25,7 +25,7 @@ const GUID: &[u8] = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 pub enum Websocket {
     /// The handshake of HTTP/1.1 (`Upgrade`), which goes on as the client wrote it.
     Upgrade,
-    /// An extended CONNECT of HTTP/2, which the proxy turns into a handshake of its own.
+    /// An extended CONNECT of HTTP/2 or of HTTP/3, which the proxy turns into a handshake of its own.
     Connect,
 }
 

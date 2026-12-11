@@ -10,8 +10,10 @@
 //!   decodes to may be);
 //! - SETTINGS: 256 bytes, and GOAWAY, CANCEL_PUSH and MAX_PUSH_ID: 8 bytes, which holds the one integer that each has;
 //! - the frames of a type that is not known, which are read and thrown away (RFC 9114, section 9). On a request
-//!   stream, all of them together, their heads included, may not come to more than `max_header_list`. On the control
-//!   stream each is no more than that, and the number of them is bounded by a `Credit`;
+//!   stream, all of them together, their heads included, may not come to more than `max_header_list`, and the DATA
+//!   frames with no payload are counted with them (they carry nothing either, and a stream of them would be read for
+//!   as long as the client sends). On the control stream each is no more than that, and the number of them is bounded
+//!   by a `Credit`;
 //! - DATA: none. Its payload is handed over in the pieces that the caller asks for (`Frames::read_data`).
 //!
 //! The order of the frames is that of RFC 9114. On a request stream (`Stream::Request`): a HEADERS frame first, then
@@ -50,6 +52,7 @@ const HTTP2_TYPES: [u64; 4] = [0x02, 0x06, 0x08, 0x09];
 const QPACK_MAX_TABLE_CAPACITY: u64 = 0x01;
 const MAX_FIELD_SECTION_SIZE: u64 = 0x06;
 const QPACK_BLOCKED_STREAMS: u64 = 0x07;
+const ENABLE_CONNECT_PROTOCOL: u64 = 0x08;
 
 /// The most bytes of the payload of a SETTINGS frame.
 const SETTINGS_MAX: u64 = 256;
@@ -280,6 +283,11 @@ impl Frames {
                     return Ok(Some(Frame::Trailers(payload)));
                 }
                 Kind::Data => {
+                    // A DATA frame with no payload carries nothing, as a frame of a type that is not known does not:
+                    // it is counted with them, so that a stream that sends nothing else comes to the end of it.
+                    if length == 0 {
+                        self.allow_unknown(head_len, length)?;
+                    }
                     self.data_left = length;
                     return Ok(Some(Frame::Data(length)));
                 }
@@ -316,7 +324,8 @@ impl Frames {
         }
     }
 
-    /// Whether a frame of an unknown type with this head and payload may be thrown away.
+    /// Whether a frame with this head and payload that carries nothing (a frame of an unknown type, or a DATA frame
+    /// with no payload) may be thrown away.
     fn allow_unknown(&mut self, head_len: u64, length: u64) -> Result<(), Failure> {
         // The head counts too, so that frames with no payload end somewhere.
         let size = head_len.saturating_add(length);
@@ -524,8 +533,9 @@ pub fn goaway(id: u64) -> Vec<u8> {
 }
 
 /// What the proxy sends as the start of its control stream: the type of the stream, and a SETTINGS frame with the size
-/// of a field section that it accepts (`max_header_list`), a dynamic table of no size of QPACK, and a setting that is
-/// reserved to be ignored (`reserved`, a number that picks one of them; section 7.2.4.1).
+/// of a field section that it accepts (`max_header_list`), a dynamic table of no size of QPACK, the setting that tells
+/// the client that it takes an extended CONNECT (RFC 9220), and a setting that is reserved to be ignored
+/// (`reserved`, a number that picks one of them; section 7.2.4.1).
 pub fn control_start(max_header_list: usize, reserved: u64) -> Vec<u8> {
     let mut settings = Vec::new();
     for (id, value) in [
@@ -535,6 +545,7 @@ pub fn control_start(max_header_list: usize, reserved: u64) -> Vec<u8> {
             MAX_FIELD_SECTION_SIZE,
             u64::try_from(max_header_list).unwrap_or(u64::MAX),
         ),
+        (ENABLE_CONNECT_PROTOCOL, 1),
     ] {
         write_varint(&mut settings, id);
         write_varint(&mut settings, value);

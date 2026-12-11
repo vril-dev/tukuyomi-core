@@ -319,6 +319,35 @@ fn frames_of_unknown_types_that_are_skipped_are_counted_with_their_heads_up_to_t
 }
 
 #[test]
+fn data_frames_with_no_payload_are_counted_with_the_frames_of_unknown_types() {
+    // Each costs its head, as a frame of an unknown type with no payload does: 5 of 2 bytes fit 10, and the 6th does
+    // not. The ones that came before are of the total as well.
+    let nothing = frame(DATA, b"");
+    let at = |frames: &[u8], limit: usize| read_all(Stream::Request, limit, 16, frames).2;
+    assert_eq!(
+        at(&[frame(HEADERS, b"h"), nothing.repeat(5)].concat(), 10),
+        Ok(())
+    );
+    assert_eq!(
+        at(&[frame(HEADERS, b"h"), nothing.repeat(6)].concat(), 10),
+        Err(Failure::Excessive)
+    );
+    assert_eq!(
+        at(
+            &[frame(HEADERS, b"h"), grease(b""), nothing.repeat(5)].concat(),
+            10
+        ),
+        Err(Failure::Excessive)
+    );
+    // A DATA frame that has a payload costs nothing.
+    let data = frame(DATA, b"x");
+    assert_eq!(
+        at(&[frame(HEADERS, b"h"), data.repeat(20)].concat(), 10),
+        Ok(())
+    );
+}
+
+#[test]
 fn a_frame_of_a_known_type_that_does_not_belong_and_a_type_of_http2_are_invalid() {
     let headers = frame(HEADERS, b"h");
     let trailers = [headers.clone(), frame(HEADERS, b"t")].concat();
@@ -615,9 +644,15 @@ fn the_start_of_the_control_stream_is_read_back_as_a_stream_that_has_no_fault() 
     let (frames, _, end) = read_all(Stream::Control, 1000, 16, &start[1..]);
     assert_eq!(frames, [Frame::Settings]);
     assert_eq!(end, Ok(()));
-    // The settings: a table that has no size, no stream that waits for it, the size of a field section, and one that
-    // is reserved (0x1f * 7 + 0x21).
-    let payload = pairs(&[(0x01, 0), (0x07, 0), (0x06, 16384), (0x1f * 7 + 0x21, 0)]);
+    // The settings: a table that has no size, no stream that waits for it, the size of a field section, the extended
+    // CONNECT, and one that is reserved (0x1f * 7 + 0x21).
+    let payload = pairs(&[
+        (0x01, 0),
+        (0x07, 0),
+        (0x06, 16384),
+        (0x08, 1),
+        (0x1f * 7 + 0x21, 0),
+    ]);
     assert_eq!(&start[1..], frame(SETTINGS, &payload));
 }
 
