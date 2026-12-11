@@ -736,7 +736,7 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
     "gomaxprocs": 1,
     "gomemlimit": 268435456,
     "slots": 2,
-    "wait_queue": 16,
+    "wait_queue": 62,
     "records": 64,
     "discard_limit": 8,
     "tick_ms": 20,
@@ -1764,7 +1764,7 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
 | `gomaxprocs` | 1〜65535 | 検査プロセスの `GOMAXPROCS`。ModSecurity の検査プロセスは 1 つのスレッドで動くので、この値を使いません。受け取った値を最初のメッセージで返すだけです |
 | `gomemlimit` | 1〜9223372036854775807（バイト） | 検査プロセスの `GOMEMLIMIT`。ModSecurity の検査プロセスはこの値を使いません。受け取った値を最初のメッセージで返すだけで、メモリの上限にはなりません |
 | `slots` | 1〜4 | 同時に検査するリクエストの数 |
-| `wait_queue` | 1 以上、`max_conns` 以下 | 検査のスロットを待つリクエストの数 |
+| `wait_queue` | 1 以上、`max_conns` 以下 | 検査のスロットを待つリクエストの数。エンジンごとに、検査中のリクエストと検査のスロットを待つリクエストを合わせて、この数まで受け付けます。超えたリクエストは 503 になります（ログの `reason` は `no inspection permit`）。管理画面は、プロキシ経由で最初に読み込むとき、約 50 のファイルを 1 本の HTTP/2 または HTTP/3 の接続で一度に要求します。これより小さい値では、一部が 503 になることがあります（例では 62 にしています） |
 | `records` | `slots + wait_queue` 以上 | 同時に持つリクエストのレコードの数。最上位の `records`（ログファイル）とは別の設定キーです |
 | `discard_limit` | `u32` の最大値より小さい | 検査プロセスの 1 回の起動で、捨ててよい応答の数。超えると接続のエラーとします |
 | `tick_ms` | 1 s まで、かつ、ほかのどの時間以下 | 1 ステップで待つ時間の最長 |

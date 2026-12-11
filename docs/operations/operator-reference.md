@@ -481,7 +481,7 @@ This example shows a TLS listener (with HTTP/2, HTTP/3, and an ACME certificate)
     "gomaxprocs": 1,
     "gomemlimit": 268435456,
     "slots": 2,
-    "wait_queue": 16,
+    "wait_queue": 62,
     "records": 64,
     "discard_limit": 8,
     "tick_ms": 20,
@@ -1096,7 +1096,7 @@ There is one inspection kernel for each engine that has started. `slots`, `wait_
 | `gomaxprocs` | 1 to 65535 | The inspector process's `GOMAXPROCS`. The ModSecurity inspector process runs in one thread and does not use it (it only returns the received value in the first message) |
 | `gomemlimit` | 1 to 9223372036854775807 (bytes) | The inspector process's `GOMEMLIMIT`. The ModSecurity inspector process does not use it (it only returns the received value in the first message, and it is not a memory limit) |
 | `slots` | 1 to 4 | The number of requests inspected at the same time |
-| `wait_queue` | 1 or more, at most `max_conns` | The number of requests waiting for an inspection slot |
+| `wait_queue` | 1 or more, at most `max_conns` | The number of requests waiting for an inspection slot. For each engine, the proxy lets at most this many requests be in inspection or waiting at the same time, and a request beyond that gets 503 (`no inspection permit` in the `reason` of its log line). When the admin screens first load through the proxy, they request about 50 files at once over one HTTP/2 or HTTP/3 connection, so a smaller value can make some of them fail with 503 (the example uses 62) |
 | `records` | At least `slots + wait_queue` | The number of request records held at the same time. This is a different setting key from the top-level `records` (the log files) |
 | `discard_limit` | Less than the maximum value of `u32` | The number of responses that may be discarded in one run of an inspector process. Beyond it, it is treated as a connection error |
 | `tick_ms` | Up to 1 s, and at most any other time | The longest wait in one step |

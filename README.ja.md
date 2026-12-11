@@ -4,6 +4,8 @@ Coraza/ModSecurity 搭載の WAF リバースプロキシ
 
 [English](README.md) | [日本語](README.ja.md)
 
+![管理画面の概要](docs/images/ui-samples/01-overview.png)
+
 ## 概要
 
 `tukuyomi-core` は、WAF（Web Application Firewall）を組み込んだ HTTP/HTTPS のリバースプロキシです。
@@ -38,8 +40,8 @@ Coraza/ModSecurity 搭載の WAF リバースプロキシ
 チェックサムを確認してから、展開してください。
 
 ```bash
-sha256sum -c tukuyomi-core_v0.2.2_linux_amd64.tar.gz.sha256
-tar -xzf tukuyomi-core_v0.2.2_linux_amd64.tar.gz
+sha256sum -c tukuyomi-core_v0.3.0_linux_amd64.tar.gz.sha256
+tar -xzf tukuyomi-core_v0.3.0_linux_amd64.tar.gz
 ```
 
 CRS は同梱していません。`scripts/fetch-crs.sh` でダウンロードしてください。

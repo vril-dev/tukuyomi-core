@@ -7,6 +7,7 @@ tukuyomi-proxy and tukuyomi-records-ship (Rust):
 - http, serde, serde_json, flate2         MIT / Apache 2.0
 - rustls                                  Apache 2.0 / ISC / MIT
 - aws-lc-rs, aws-lc-sys (AWS-LC)          ISC, Apache 2.0, MIT, BSD-style
+- quinn, quinn-proto, quinn-udp           MIT / Apache 2.0
 
 tukuyomi-records-ship also includes:
 - tokio-postgres, mysql_async             MIT / Apache 2.0

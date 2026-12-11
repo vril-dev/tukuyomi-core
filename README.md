@@ -4,6 +4,8 @@ WAF reverse proxy with Coraza / ModSecurity
 
 [English](README.md) | [日本語](README.ja.md)
 
+![Admin screen: Overview](docs/images/ui-samples/01-overview.png)
+
 ## Overview
 
 `tukuyomi-core` is an HTTP/HTTPS reverse proxy with a built-in WAF (Web Application Firewall). It inspects incoming requests with Coraza or ModSecurity v3 and forwards them to upstreams. Inspection uses rule sets such as the OWASP Core Rule Set (CRS). It is derived from [tukuyomi](https://github.com/vril-dev/tukuyomi) and aims to be a product focused on the WAF.
@@ -33,8 +35,8 @@ Requirements:
 Download the tarball and its checksum file from the [GitHub releases](https://github.com/vril-dev/tukuyomi-core/releases), verify the checksum, and extract the tarball.
 
 ```bash
-sha256sum -c tukuyomi-core_v0.2.2_linux_amd64.tar.gz.sha256
-tar -xzf tukuyomi-core_v0.2.2_linux_amd64.tar.gz
+sha256sum -c tukuyomi-core_v0.3.0_linux_amd64.tar.gz.sha256
+tar -xzf tukuyomi-core_v0.3.0_linux_amd64.tar.gz
 ```
 
 The CRS is not bundled. Fetch it with `scripts/fetch-crs.sh`.

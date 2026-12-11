@@ -1228,6 +1228,42 @@ Upstream status screen:
 - When the proxy cannot be reached, the screen shows "The proxy cannot be reached. Check that it is running." For a proxy of an earlier version (`older`), it shows "This proxy does not report the state of its upstreams. Use the same build for the admin process and the proxy." When the proxy has no room to answer, it shows "The proxy is too busy to report its status right now. Wait a moment and reload." In each case there is no table.
 - For an upstream that the running configuration does not have (404), the screen shows "This upstream is not in the running configuration." and the link "Back to the list".
 
+### Screen Samples
+
+These are samples of the main screens, shown in English with the light theme. The host names, addresses, and data in them are examples.
+
+**Log in**
+
+![Log in screen](../images/ui-samples/00-login.png)
+
+**Overview**
+
+![Overview screen](../images/ui-samples/01-overview.png)
+
+**Rule generations**
+
+![Rule generations screen](../images/ui-samples/02-rule-generations.png)
+
+**Edit rules**
+
+![Edit rules screen](../images/ui-samples/03-edit-rules.png)
+
+**Access log**
+
+![Access log screen](../images/ui-samples/04-access-log.png)
+
+**Upstream status**
+
+![Upstream status screen](../images/ui-samples/05-upstream-status.png)
+
+**Sites**
+
+![Sites screen](../images/ui-samples/06-sites.png)
+
+**Routes**
+
+![Routes screen](../images/ui-samples/07-routes.png)
+
 ## API Paths
 
 The "Token" column shows whether an API token can be used. The "State" column shows the session states in which the API can be used ("Normal" means that the state does not restrict the API; for the states, see "Login and Two-Factor Authentication" above).

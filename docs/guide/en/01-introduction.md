@@ -1,6 +1,6 @@
 # Chapter 1. Introduction to tukuyomi core
 
-This chapter explains what kind of product tukuyomi core is. It looks at the processes that make it up, what each of them is responsible for, and what each of them does not have. It also lists what 0.2.2 implements, what it does not implement, and what is not decided.
+This chapter explains what kind of product tukuyomi core is. It looks at the processes that make it up, what each of them is responsible for, and what each of them does not have. It also lists what 0.3.0 implements, what it does not implement, and what is not decided.
 
 Concrete settings and commands come from Chapter 2 on. The goal here is to get the overall picture and the main terms.
 
@@ -71,7 +71,7 @@ The records shipper reads the log files that the proxy writes and ships their li
 
 All the processes run as the same OS user as the proxy, and none of them runs as root. The start and every command are refused if any of the user IDs is 0.
 
-Running the inspector processes and the records shipper as different OS users or as different services is not implemented in 0.2.2, so the processes are separate but share one OS user. Where each process keeps its files, and with what permissions, is decided on this basis (see Chapter 3).
+Running the inspector processes and the records shipper as different OS users or as different services is not implemented in 0.3.0, so the processes are separate but share one OS user. Where each process keeps its files, and with what permissions, is decided on this basis (see Chapter 3).
 
 ## 1.3 How a Request Is Handled
 
@@ -87,7 +87,7 @@ Keep the following in mind when you run tukuyomi core:
 
 - **A request that cannot be inspected is not allowed**: when inspection fails for a technical reason, such as an unavailable inspector process or a full inspection queue, the proxy responds with 503 and does not forward the request. Not inspecting on purpose, as on a bypass route, is handled separately from failing to inspect.
 - **Only the start of the body is inspected**: the proxy inspects the body up to the configured number of bytes (at most 1 MiB), and after allowing the request, passes the rest to the upstream without inspection. The body types that can be inspected are also limited. For details, see "Request Body Limits and Inspected Length" and "Body Types" in Appendix A (Operator Reference).
-- **Responses are not inspected**: 0.2.2 has no feature that inspects what comes back from the upstream.
+- **Responses are not inspected**: 0.3.0 has no feature that inspects what comes back from the upstream.
 - **Upstream failures get 502**: for example, when the proxy cannot connect to the upstream, the response is invalid, or the upstream times out.
 
 ## 1.4 The Configuration File and the Processes
@@ -138,13 +138,13 @@ To decide whether to use the managed configuration or run with the configuration
 
 tukuyomi core is derived from tukuyomi (the tukuyomi WAF) and aims to be a product focused on the WAF. The main implementation language is Rust.
 
-However, the documentation states that the criteria for which tukuyomi features to keep and which to remove are undecided. Until the criteria are decided, no decision is made to keep or remove any individual feature. The version of tukuyomi to port from is also undecided.
+However, the documentation states that the criteria for which tukuyomi features to keep and which to remove are only partly decided: the Center of tukuyomi is out of scope, and the other features are decided one by one. Section 1.7 shows what is implemented now. The version of tukuyomi to port from is decided (see the table of open points in System Overview).
 
 To find out whether a feature or setting of tukuyomi exists in tukuyomi core, check section 1.7 and "Current Status" in System Overview (`docs/detailed-design/00_overview/system-overview.md`). The product code covers only the scope listed in section 1.7.
 
 ## 1.7 What Is Implemented and What Is Not
 
-This section summarizes what 0.2.2 implements, following the items of "Current Status" in System Overview. For each implemented part, the documentation notes that it "does not mean the WAF is complete".
+This section summarizes what 0.3.0 implements, following the items of "Current Status" in System Overview. For each implemented part, the documentation notes that it "does not mean the WAF is complete".
 
 ### Implemented
 
@@ -152,7 +152,7 @@ This section summarizes what 0.2.2 implements, following the items of "Current S
 |---|---|
 | Request inspection | The inspection kernel inspects the URI, the headers, and the start of the body of each received request. The body types that can be inspected are limited |
 | Rule generations | Importing rule sets, choosing and switching generations for each engine, choosing the inspection engine for each upstream, detect-only mode, and bypass routes. The admin API and the admin screens can also import, choose, switch, and roll back, and make a new generation from a generation by editing its files or upgrading its CRS |
-| HTTP/HTTPS receiving and forwarding | Listeners for plain HTTP, TLS, and redirect to https. A TLS listener can also receive HTTP/2 and HTTP/3 (HTTP/3 over QUIC, on a UDP socket at the address and port of the listener), and the responses of a listener that receives HTTP/3 carry an `Alt-Svc` header that names the port of HTTP/3. A listener can also be one that a TCP load balancer sends its connections to with the PROXY protocol (`proxy_protocol`), and it takes the client address from the header. TLS connections to each upstream, server selection by weight, marking failing servers as failed, and forwarding of WebSocket (opened with `Upgrade` on HTTP/1.1, and on HTTP/2 and HTTP/3 with an extended CONNECT, which the proxy always tells clients that it accepts; frames are not inspected) |
+| HTTP/HTTPS receiving and forwarding | Listeners for plain HTTP, TLS, and redirect to https. A TLS listener can also receive HTTP/2 and HTTP/3 (HTTP/3 over QUIC, on a UDP socket at the address and port of the listener), and the responses of a listener that receives HTTP/3 carry an `Alt-Svc` header that names the port of HTTP/3. A listener can also be one that a TCP load balancer sends its connections to with the PROXY protocol (`proxy_protocol`), and it takes the client address from the header. TLS connections to each upstream, server selection by weight, marking failing servers as failed, and forwarding of WebSocket (opened with `Upgrade` on HTTP/1.1, and on HTTP/2 and HTTP/3 with an extended CONNECT, which the proxy always tells clients that it accepts; frames are not inspected). An upstream can choose how a server is picked (`balance`: `round_robin`, `least_conn`, or `hash`), keep a client on one server (`sticky`), and check its servers (`health`), and an operator can drain a server and override its weight while the proxy runs. A route can match the path with a regular expression (`path_regex`) and can have a `priority` |
 | Access control and rate limits | Global allow and deny by IP address and country, and per-client rate limits. Both can be set differently for each host with host policies. The country database is not bundled; the operator provides it |
 | Managed configuration | Sites and certificates, upstreams, routes, and so on are saved as versions. They are changed from the admin screens and the admin API and applied without stopping the proxy |
 | Logs | One JSON object per line is written to standard error and, if configured, also to log files. The records shipper can ship the lines to PostgreSQL or MySQL. The admin API and the admin screens can search the log files |
@@ -183,13 +183,13 @@ For the changes since 0.1.0, see Appendix C (Release Notes).
 
 ### Not Decided
 
-The documentation states that these are undecided, and the 0.2.2 implementation does not settle them.
+The documentation states that these are undecided, and the 0.3.0 implementation does not settle them.
 
-- The criteria for which features to keep and which to remove. The version of tukuyomi to port from
+- The criteria for which features to keep and which to remove (partly decided: the Center of tukuyomi is out of scope, and the other features are decided one by one)
 - Whether to inspect responses, and if so, the scope
 - How far to reuse and improve the admin screens, and which version to base them on
 - The distribution form, the supported environments, and the deployment structure
-- How settings, rules, and logs are stored. The policy on how long logs are kept and how much space they use
+- How settings, rules, and logs are stored (partly decided: the rules store and the admin store are files for now, and the kinds of database for them are undecided). The policy on how long logs are kept and how much space they use
 - The security of the product as a whole (it has not been evaluated)
 
 The current implementation runs on a single Linux host, and a systemd example is provided (see Chapter 3).

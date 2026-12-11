@@ -2187,6 +2187,42 @@ managed 設定の画面:
   どの場合も、表は表示しません。
 - 稼働中の設定に無いアップストリーム（404）には、「このアップストリームは、稼働中の設定にありません。」と、リンク「一覧に戻る」を表示します。
 
+### 画面の例
+
+主な画面の例です。英語の表示と明るいテーマで撮りました。写っているホスト名、アドレス、データは例です。
+
+**ログイン**
+
+![ログインの画面](../images/ui-samples/00-login.png)
+
+**概要**
+
+![概要の画面](../images/ui-samples/01-overview.png)
+
+**ルールの世代**
+
+![ルールの世代の画面](../images/ui-samples/02-rule-generations.png)
+
+**ルールの編集**
+
+![ルールの編集の画面](../images/ui-samples/03-edit-rules.png)
+
+**アクセスログ**
+
+![アクセスログの画面](../images/ui-samples/04-access-log.png)
+
+**アップストリームの状態**
+
+![アップストリームの状態の画面](../images/ui-samples/05-upstream-status.png)
+
+**サイト**
+
+![サイトの画面](../images/ui-samples/06-sites.png)
+
+**ルート**
+
+![ルートの画面](../images/ui-samples/07-routes.png)
+
 ## API のパスの一覧
 
 「トークン」の列は、API トークンで使えるかどうかを示します。
