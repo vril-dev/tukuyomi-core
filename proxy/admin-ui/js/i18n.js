@@ -11,6 +11,7 @@ import { en as routeEnglish, ja as routeJapanese } from './managed/edit/route-wo
 import { en as editEnglish, ja as editJapanese } from './managed/edit/words.js';
 import { en as managedEnglish, ja as managedJapanese } from './managed/words.js';
 import { en as upstreamEnglish, ja as upstreamJapanese } from './upstreams/words.js';
+import { en as ruleEditEnglish, ja as ruleEditJapanese } from './waf/edit/words.js';
 import { en as wafEnglish, ja as wafJapanese } from './waf/words.js';
 
 export const LANGUAGES = ['ja', 'en'];
@@ -374,8 +375,8 @@ const en = {
 };
 
 export const dictionaries = {
-  ja: { ...ja, ...wafJapanese, ...accountJapanese, ...managedJapanese, ...editJapanese, ...routeJapanese, ...upstreamJapanese },
-  en: { ...en, ...wafEnglish, ...accountEnglish, ...managedEnglish, ...editEnglish, ...routeEnglish, ...upstreamEnglish },
+  ja: { ...ja, ...wafJapanese, ...ruleEditJapanese, ...accountJapanese, ...managedJapanese, ...editJapanese, ...routeJapanese, ...upstreamJapanese },
+  en: { ...en, ...wafEnglish, ...ruleEditEnglish, ...accountEnglish, ...managedEnglish, ...editEnglish, ...routeEnglish, ...upstreamEnglish },
 };
 
 let current = 'en';

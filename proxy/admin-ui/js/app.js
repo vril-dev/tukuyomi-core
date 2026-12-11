@@ -16,6 +16,8 @@ import { Api, ApiError, gateOf } from './api.js';
 import { badge, button, el, mount, notice, retranslate } from './dom.js';
 import { LANGUAGES, language, lazy, pickLanguage, sentence, setLanguage, t, w } from './i18n.js';
 import { forgetEnded } from './waf/import.js';
+import { forgetRuleDraft } from './waf/edit/draft.js';
+import { forgetSaved } from './waf/edit/save.js';
 import { forgetDraft } from './managed/edit/draft.js';
 import { screens as managedScreens } from './managed/managed.js';
 import { Field, checkFields, clock, emptyField, hashOf, keepFocus, textInput } from './parts.js';
@@ -37,7 +39,7 @@ const CODE_WAIT_MS = 5 * 60 * 1000;
  */
 const GROUPS = [
   { label: null, screens: ['overview'] },
-  { label: w('nav.group.waf'), screens: ['generations', 'import', 'history'] },
+  { label: w('nav.group.waf'), screens: ['generations', 'import', 'edit', 'history'] },
   { label: w('nav.group.records'), screens: ['records', 'audit'] },
   { label: w('nav.group.forward'), screens: ['upstream-state', 'sites', 'upstreams', 'routes'] },
   { label: w('nav.group.policy'), screens: ['policy'] },
@@ -320,7 +322,9 @@ class App {
     this.leave();
     forgetHeld();
     forgetEnded();
-    const draftDropped = forgetDraft();
+    forgetSaved();
+    // A draft of either kind that held what was not saved is told once.
+    const draftDropped = [forgetDraft(), forgetRuleDraft()].some(Boolean);
     this.user = null;
     this.api.csrf = null;
     this.status = { data: null, error: null, at: null, busy: false };

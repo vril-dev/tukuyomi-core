@@ -5,7 +5,8 @@
 // generation before and after), holds the buttons while it runs, and tells how it ended: the words of the proxy's
 // answer (see `switchOutcome`), and when no answer came, what the status and the history show now. A screen is `{ id, title, least, mount }`;
 // `mount(ctx, root, route)` draws into `root` and gives back `{ stop, show }`; `show(route)` is called when the
-// address changes inside the screen. Nothing runs when the module is loaded.
+// address changes inside the screen. An operator reads the content of the files of a generation here, makes a draft of an
+// edit from it (see `edit/edit.js`) and upgrades its CRS (see `edit/save.js`). Nothing runs when the module is loaded.
 
 import { badge, button, buttonClass, el, mount, notice, result } from '../dom.js';
 import { lazy, t, w } from '../i18n.js';
@@ -46,6 +47,9 @@ import {
   working,
 } from '../parts.js';
 import { Table } from '../table.js';
+import { RuleDraft, heldRuleDraft, holdRuleDraft, startProblem } from './edit/draft.js';
+import { Teller, upgradeCrs, upgradeProblem } from './edit/save.js';
+import { ContentReads, contentView, failureWords } from './files.js';
 
 const KINDS = {
   activate: () => t('history.kind.activate'),
@@ -62,6 +66,7 @@ const STATES = {
   serving: { tone: 'ok', words: () => w('badge.serving'), text: () => t('badge.serving') },
   rollback: { tone: 'muted', words: () => w('badge.rollback'), text: () => t('badge.rollback') },
   unstarted: { tone: 'warn', words: () => w('badge.unstarted'), text: () => t('badge.unstarted') },
+  unused: { tone: 'muted', words: () => w('badge.unused'), text: () => t('badge.unused') },
 };
 /** The words of the button that changes the proxy for a generation, by what it does; a row of the list has the short words for choosing, so that the table fits a wide screen. */
 const CHOOSE = {
@@ -260,6 +265,9 @@ class GenerationsScreen extends Screen {
     /** The detail that is open: `{ fingerprint, data, error, panel }`, or null. */
     this.detail = null;
     this.notes = el('div', { class: 'tc-stack' });
+    /** The button that sends the request of a saving again with a block accepted, and where the content of a file is shown. */
+    this.offer = el('div', { class: 'tc-stack' });
+    this.contentBox = el('div', { class: 'tc-stack', 'aria-live': 'polite' });
     this.detailBox = el('div');
     this.detailStates = el('span');
     this.detailActions = el('div', { class: 'tc-panel__foot' });
@@ -290,8 +298,16 @@ class GenerationsScreen extends Screen {
         { key: 'actions', label: w('col.actions'), value: () => '', sortable: false, filter: false, cell: (item) => this.actions(item) },
       ],
     });
-    mount(this.body, this.notes, this.detailBox, this.table.node);
+    mount(this.body, this.notes, this.offer, this.detailBox, this.table.node);
+    this.teller = new Teller(ctx, { results: this.results, offer: this.offer, layer: this.layer, alive: () => this.alive });
     this.show(route, true);
+    this.teller.tell();
+  }
+
+  stop() {
+    super.stop();
+    this.teller.stop();
+    this.detail?.reads?.forget();
   }
 
   /** The generations of the list, the newest first. */
@@ -317,6 +333,7 @@ class GenerationsScreen extends Screen {
     const previous = this.detail?.fingerprint ?? null;
     this.route = route;
     if (route.id === null) {
+      this.detail?.reads?.forget();
       this.detail = null;
       mount(this.detailBox);
       this.table.update({ selected: null });
@@ -327,8 +344,10 @@ class GenerationsScreen extends Screen {
   }
 
   async openDetail(fingerprint, focus) {
-    const detail = { fingerprint, data: null, error: null };
+    this.detail?.reads?.forget();
+    const detail = { fingerprint, data: null, error: null, reads: null, indexOf: new Map(), content: null };
     this.detail = detail;
+    mount(this.contentBox);
     this.table.update({ selected: fingerprint });
     this.drawDetail(false);
     try {
@@ -337,6 +356,8 @@ class GenerationsScreen extends Screen {
       detail.error = error;
     }
     if (!this.alive || this.detail !== detail) return;
+    // The files are read by their places in the list, one at a time, and only for a user who may read them.
+    if (detail.data !== null && canChange(this.ctx.user.role) && Array.isArray(detail.data.files)) detail.reads = new ContentReads(this.ctx.api, fingerprint, detail.data.files);
     this.drawDetail(focus);
   }
 
@@ -353,6 +374,9 @@ class GenerationsScreen extends Screen {
     const files = Array.isArray(item.files) ? item.files : [];
     const load = Array.isArray(item.load) ? item.load : [];
     const routes = Array.isArray(item.routes) ? item.routes : [];
+    const mayRead = canChange(this.ctx.user.role);
+    // The place of a file in the list is what a read names it by, and the table may be sorted in another order.
+    detail.indexOf = new Map(files.map((file, at) => [String(file.path), at]));
     const filesTable = new Table({
       caption: w('gen.files'),
       rowKey: (file) => String(file.path),
@@ -361,6 +385,9 @@ class GenerationsScreen extends Screen {
         { key: 'path', label: w('col.path'), value: (file) => String(file.path), mono: true, long: true },
         { key: 'size', label: w('col.size'), value: (file) => file.size, text: (file) => bytesText(file.size), num: true, tight: true, cell: (file) => bytesText(file.size) },
         { key: 'sha256', label: w('col.sha256'), value: (file) => String(file.sha256), text: (file) => fingerprintText(file.sha256), mono: true, cell: (file) => fingerprintView(file.sha256, { copy: false }) },
+        ...(mayRead
+          ? [{ key: 'content', label: w('redit.file.column'), value: () => '', sortable: false, filter: false, cell: (file) => button('small', w('redit.file.show'), () => this.showFile(String(file.path)), { 'aria-label': w('redit.file.show_of', { path: String(file.path) }) }) }]
+          : []),
       ],
     });
     filesTable.update({ rows: files });
@@ -387,6 +414,7 @@ class GenerationsScreen extends Screen {
       ),
       el('h3', {}, w('gen.files')),
       filesTable.node,
+      mayRead ? this.contentBox : el('p', { class: 'tc-muted tc-small' }, w('redit.file.role')),
       el('h3', {}, w('gen.load')),
       load.length === 0 ? el('p', { class: 'tc-muted' }, w('status.none')) : el('ol', { class: 'tc-list tc-mono' }, load.map((path) => el('li', {}, String(path)))),
       el('h3', {}, w('gen.routes')),
@@ -396,6 +424,56 @@ class GenerationsScreen extends Screen {
     mount(this.detailBox, node);
     this.drawDetailLive();
     if (focus) heading.focus();
+  }
+
+  /** Reads the file at `path` of the open generation and shows its content under the list of files. */
+  async showFile(path) {
+    const detail = this.detail;
+    const index = detail?.indexOf.get(path);
+    if (detail?.reads === null || index === undefined) return;
+    detail.content = { path, state: 'loading' };
+    this.drawContent();
+    try {
+      detail.content = { path, state: 'done', reply: await detail.reads.read(index) };
+    } catch (error) {
+      detail.content = { path, state: 'failed', error };
+    }
+    if (this.alive && this.detail === detail) this.drawContent();
+  }
+
+  drawContent() {
+    const content = this.detail?.content ?? null;
+    if (content === null) {
+      mount(this.contentBox);
+      return;
+    }
+    const close = button('small quiet', w('redit.file.close'), () => {
+      this.detail.content = null;
+      this.drawContent();
+    });
+    const title = el('span', { class: 'tc-mono' }, content.path);
+    const body = content.state === 'loading' ? notice('info', w('gen.loading')) : content.state === 'failed' ? notice('bad', failureWords(content.error, this.ctx.describe, { read: true })) : contentView(content.reply);
+    mount(this.contentBox, panelWith(title, [close], body).node);
+  }
+
+  /** Makes the draft of an edit from the generation that is open, and goes to the screen that edits it. */
+  async startDraft() {
+    const data = this.detail?.data;
+    if (data === null || data === undefined || startProblem(data) !== null) return;
+    const held = heldRuleDraft();
+    if (held !== null && held.changed) {
+      const yes = await confirmChange(this.layer, { title: w('redit.replace_ask'), lines: [el('p', {}, w('redit.replace_what'))], confirm: w('redit.replace'), tone: 'danger' });
+      if (!yes || !this.alive) return;
+    }
+    holdRuleDraft(new RuleDraft({ detail: data, session: () => this.ctx.api.call('GET', '/api/session') }));
+    this.ctx.navigate(hashOf('edit', { id: data.fingerprint }));
+  }
+
+  /** The generation that is open has its CRS upgraded to the one of the host, after the user confirms. */
+  async upgrade() {
+    const data = this.detail?.data;
+    if (data === null || data === undefined || upgradeProblem(data, this.data?.status ?? null) !== null) return;
+    await upgradeCrs(this.ctx, this.layer, data, this.data.status);
   }
 
   /** The part of the detail that follows the list: the states of the generation and the buttons, as the list shows them now. */
@@ -416,6 +494,9 @@ class GenerationsScreen extends Screen {
     if (item.serving === true) names.push('serving');
     if (engines.some((one) => one.rollbackTo === item.fingerprint)) names.push('rollback');
     if (item.current === true && engines.find((one) => one.engine === item.engine)?.running === false) names.push('unstarted');
+    // A generation that is chosen, served, or what a rollback goes back to is in use; any other is told as unused, when
+    // the proxy has said what it serves (a proxy that has not does not say that a generation is not served).
+    if (names.length === 0 && this.data !== null && engines.every((one) => one.state !== 'unknown')) names.push('unused');
     return names;
   }
 
@@ -447,11 +528,27 @@ class GenerationsScreen extends Screen {
     const can = actionsOf(this.ctx.user.role, item, this.state());
     const busy = working.name !== null;
     const buttons = [
+      ...(inDetail ? this.detailTools() : []),
       can.choose === null ? null : button(inDetail ? 'primary' : 'small', CHOOSE[can.choose](inDetail), () => this.choose(item, can.choose), { disabled: busy }),
       can.remove ? el('span', { class: 'tc-actions--apart' }, button(inDetail ? 'danger' : 'small danger', w('gen.remove'), () => this.remove(item), { disabled: busy })) : null,
       can.kept === null ? null : el('span', { class: 'tc-muted tc-small' }, KEPT[can.kept]()),
     ];
     return buttons.every((one) => one === null) ? null : el('div', { class: 'tc-actions' }, buttons);
+  }
+
+  /** The buttons of the detail that start a draft of an edit and upgrade the CRS; an operator's, with why one is off. */
+  detailTools() {
+    const data = this.detail?.data;
+    if (!canChange(this.ctx.user.role) || data === null || data === undefined) return [];
+    const busy = working.name !== null;
+    const start = startProblem(data);
+    const upgrade = upgradeProblem(data, this.data?.status ?? null);
+    return [
+      button('', w('redit.start'), () => this.startDraft(), { disabled: busy || start !== null }),
+      start === null ? null : el('span', { class: 'tc-muted tc-small' }, start === 'frame' ? w('redit.start.frame') : w('redit.start.unreadable')),
+      button('', w('redit.upgrade'), () => this.upgrade(), { disabled: busy || upgrade !== null }),
+      upgrade === null ? null : el('span', { class: 'tc-muted tc-small' }, upgrade),
+    ];
   }
 
   itemOf(fingerprint) {

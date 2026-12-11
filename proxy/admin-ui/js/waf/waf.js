@@ -2,14 +2,15 @@
 // engine the rule generation that the rules store chooses and the one that the proxy serves (with a warning when they
 // differ), the generation that a rollback would choose, the settings file that is in force, and the card of the managed
 // configuration (made in `../managed/managed.js`). The other screens are in `generations.js` (the generations, the
-// history and the rollback), `import.js` and `records.js` (the records and the
-// audit log); `app.js` puts them in the order of the menu. A screen is `{ id, title, least, mount }`; `mount(ctx, root)`
+// history and the rollback), `import.js` and `edit/edit.js` (the import, and the edit of a generation) and `records.js`
+// (the records and the audit log); `app.js` puts them in the order of the menu. A screen is `{ id, title, least, mount }`; `mount(ctx, root)`
 // draws into `root` and gives back `{ stop }` (and `show(route)` when the address of the screen can change in it). Nothing runs when the
 // module is loaded.
 
 import { badge, button, el, mount, notice } from '../dom.js';
 import { engineHeading, screens as generationScreens, shownEngines } from './generations.js';
 import { formatNumber, lazy, t, w } from '../i18n.js';
+import { screens as editScreens } from './edit/edit.js';
 import { screens as importScreens } from './import.js';
 import { managedCard } from '../managed/managed.js';
 import { defaultEngine, engineStates, fingerprintView, generationState, hashOf, isFingerprint, kv, modeBadge, oldProxy, pageHead, panel, row, setBusy, stat, timeView } from '../parts.js';
@@ -211,5 +212,6 @@ export const screens = [
   { id: 'overview', title: w('nav.overview'), least: 'viewer', mount: mountOverview },
   ...generationScreens,
   ...importScreens,
+  ...editScreens,
   ...recordScreens,
 ];

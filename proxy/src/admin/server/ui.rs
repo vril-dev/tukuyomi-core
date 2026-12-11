@@ -74,7 +74,7 @@ static INDEX: File = File {
 };
 
 /// The other files, below `/ui/<version>/`.
-static FILES: [File; 39] = [
+static FILES: [File; 46] = [
     File {
         name: "app.css",
         kind: CSS,
@@ -139,6 +139,41 @@ static FILES: [File; 39] = [
         name: "waf/words.js",
         kind: JAVASCRIPT,
         bytes: include_bytes!("../../../admin-ui/js/waf/words.js"),
+    },
+    File {
+        name: "waf/files.js",
+        kind: JAVASCRIPT,
+        bytes: include_bytes!("../../../admin-ui/js/waf/files.js"),
+    },
+    File {
+        name: "waf/route-rows.js",
+        kind: JAVASCRIPT,
+        bytes: include_bytes!("../../../admin-ui/js/waf/route-rows.js"),
+    },
+    File {
+        name: "waf/edit/draft.js",
+        kind: JAVASCRIPT,
+        bytes: include_bytes!("../../../admin-ui/js/waf/edit/draft.js"),
+    },
+    File {
+        name: "waf/edit/edit.js",
+        kind: JAVASCRIPT,
+        bytes: include_bytes!("../../../admin-ui/js/waf/edit/edit.js"),
+    },
+    File {
+        name: "waf/edit/save.js",
+        kind: JAVASCRIPT,
+        bytes: include_bytes!("../../../admin-ui/js/waf/edit/save.js"),
+    },
+    File {
+        name: "waf/edit/diff.js",
+        kind: JAVASCRIPT,
+        bytes: include_bytes!("../../../admin-ui/js/waf/edit/diff.js"),
+    },
+    File {
+        name: "waf/edit/words.js",
+        kind: JAVASCRIPT,
+        bytes: include_bytes!("../../../admin-ui/js/waf/edit/words.js"),
     },
     File {
         name: "managed/managed.js",

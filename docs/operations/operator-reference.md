@@ -144,7 +144,7 @@ Use a rule ID that no other rule has (the IDs that the inspector uses are in "Se
 
 An exclusion that is made when the rule set is loaded, such as `SecRuleRemoveById 911100`, goes in a file that is loaded after the CRS (`--rules`), where it takes effect with both engines. In a file before the CRS it takes effect with ModSecurity but not with Coraza, so do not put it there.
 
-The admin API takes rule files for this position as `rules_before` (see the [admin reference](admin-reference.md)). The admin screens have no field for them yet, so for an import from the screens, put an adjustment that the CRS needs before it in `crs/crs-setup.conf`.
+The admin API takes rule files for this position as `rules_before` (see the [admin reference](admin-reference.md)). The Rule import screen has the field "Rules read before the CRS" for them, and the Edit rules screen can put them in a generation that is made from another generation (see the admin reference).
 
 #### Making a Generation from Another Generation
 

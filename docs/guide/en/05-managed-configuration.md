@@ -152,7 +152,7 @@ If the admin host is inspected with the CRS, the PUT and DELETE methods and the 
 There are three roles, `viewer`, `operator`, and `owner`, and each can do more than the one before it.
 
 - **`viewer`**: can read the state, the state of the upstream servers, the list of generations and the details of a generation (its list of files), the switch history, and the logs, as well as the state of the managed configuration, the list of versions, and the configuration history. A viewer can also manage their own password, two-factor authentication, and API tokens.
-- **`operator`**: everything a viewer can do, plus reading the audit log and the content of the files of a generation, importing rules, choosing generations, rolling back, and removing generations. For the managed configuration, an operator can check, save and apply, apply by name, roll back, and remove versions.
+- **`operator`**: everything a viewer can do, plus reading the audit log and the content of the files of a generation, importing rules, making a new generation from a generation by editing its files or upgrading its CRS, choosing generations, rolling back, and removing generations. For the managed configuration, an operator can check, save and apply, apply by name, roll back, and remove versions.
 - **`owner`**: everything an operator can do, plus creating users and changing their roles and whether they are enabled. An owner can also reset other users' passwords and two-factor authentication, and view and remove everyone's API tokens.
 
 Users are handled as follows.
@@ -408,7 +408,7 @@ Which screens you can use depends on the role, and the menu shows only the scree
 | Menu | Screen (role) | Content |
 |---|---|---|
 | (no name) | Overview (viewer or above) | The numbers and state of the proxy, the state of the generations for each engine, and the SHA-256 of the configuration file. When the managed configuration is used, the selected and running versions |
-| WAF | Rule generations (viewer or above), Rule import (operator or above), Switch history (viewer or above) | The list and detail of generations, import, choosing, switching the proxy, starting an engine, removal, and rollback (operator or above) |
+| WAF | Rule generations (viewer or above), Rule import (operator or above), Edit rules (operator or above), Switch history (viewer or above) | The list and detail of generations, import, choosing, switching the proxy, starting an engine, removal, and rollback (operator or above). An operator or above can also show the content of a file, edit the draft of a generation and save it as a new generation, and upgrade the CRS (see "Editing Rules on the Admin Screens" in section 4.2) |
 | Logs | Access log (viewer or above), Audit log (operator or above) | Searching the logs with conditions. The newest 200 lines of the audit log |
 | Proxy | Upstream status (viewer or above), Sites, Upstreams, Routes (operator or above) | The state of each upstream's servers in the running configuration (weights, usable, draining, unhealthy (a server that fails its health check), or excluded, failures, and requests in progress). An operator or above can also drain a server, override its weight, and clear its failure counts (see section 9.5). Editing the draft of the managed configuration |
 | Policy | Access control and rate limits (operator or above) | Editing the global settings and the host policies of the draft (see Chapter 6) |

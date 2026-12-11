@@ -59,6 +59,10 @@ test('a file name must be a name the API takes, once, and some rule file or the 
   assert.deepEqual(codes(checkFiles({ rules: [], data: [], crs: true })), []);
   // Data files alone are no rules.
   assert.deepEqual(codes(checkFiles({ rules: [], data: [file('a.data', 1)], crs: false })), ['none']);
+  // Rule files that are read before the CRS count with the others, and need the CRS.
+  assert.deepEqual(codes(checkFiles({ rules: [file('a.conf', 1)], data: [], rulesBefore: [file('a.conf', 1)], crs: true })), ['twice']);
+  assert.deepEqual(codes(checkFiles({ rules: [file('a.conf', 1)], data: [], rulesBefore: [file('b.conf', 1)], crs: false })), ['before']);
+  assert.deepEqual(codes(checkFiles({ rules: [file('a.conf', 1)], data: [], rulesBefore: [file('b.conf', 1)], crs: true })), []);
 });
 
 test('the routes are checked in the form of a file of routes before they are sent, and the lines of the table make them', () => {
@@ -106,6 +110,9 @@ test('the bytes of a file go as the standard base64 with padding, and the body l
     routes: [{ path: '/x', action: 'bypass' }],
     detect_only: true,
   });
+  // The files that are read before the CRS go only with the CRS.
+  assert.deepEqual(importBody({ ...plain, rulesBefore: [part] }), { engine: 'coraza', rules: [part] });
+  assert.deepEqual(importBody({ ...plain, crs: true, rulesBefore: [part] }).rules_before, [part]);
   assert.equal(importBody({ ...plain, acceptBlock: true }).accept_block, true);
   assert.throws(() => importBody({ ...plain, engine: undefined }), RangeError);
   assert.throws(() => importBody({ ...plain, engine: 'Coraza' }), RangeError);

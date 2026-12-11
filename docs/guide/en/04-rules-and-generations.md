@@ -81,7 +81,7 @@ With `--base <fingerprint>`, you can make a new generation from a generation in 
 - A file that you do not name is the file of the base as the rules store has it. The CRS is not read from the host again, so the version of the CRS does not change.
 - `--base` cannot be given together with `--rules`, `--data`, or `--rules-before`.
 - Without `--engine`, the generation has the engine of the base. If you give another engine, the files that you did not change are also checked by the rules of that engine, so the trial can fail (see section 4.7).
-- The files of a generation can be read through the admin API (`GET /api/generations/<fingerprint>/file`, operator or above). The commands cannot read them.
+- The files of a generation can be read through the admin API (`GET /api/generations/<fingerprint>/file`, operator or above), and the Rule generations screen shows them to an operator or above. The commands cannot read them.
 
 There are two kinds, and with both, only a rule set that passes the trial becomes a generation.
 
@@ -103,7 +103,16 @@ The following example upgrades the CRS of the base to the one in a new CRS direc
 sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy rules import /etc/tukuyomi-core/config.json --base <fingerprint> --crs <crs-dir>
 ```
 
-For the details, such as the form of the loading order and the bases that an upgrade of the CRS refuses, see "Making a Generation from Another Generation" in Appendix A (Operator Reference). The admin API does the same with `base` and the other keys in the body of `POST /api/generations` (see "Import" in Appendix B (Admin Reference)). The admin screens cannot yet import from a base generation.
+For the details, such as the form of the loading order and the bases that an upgrade of the CRS refuses, see "Making a Generation from Another Generation" in Appendix A (Operator Reference). The admin API does the same with `base` and the other keys in the body of `POST /api/generations` (see "Import" in Appendix B (Admin Reference)).
+
+### Editing Rules on the Admin Screens
+
+The admin screens make a generation from a base generation too, for an operator or above. You start from the details of the base on the Rule generations screen, not from the Rule import screen.
+
+- To edit, press "Create a draft from this generation". The Edit rules screen shows the files by the place where they are loaded. Change, add, and delete rule files, change where and in what order they are loaded (a file that you add goes to the place that you choose, so you do not write the loading order yourself), and turn the CRS rule files on and off. Check what the draft changes under "Changes", and press "Run the trial and save". As with the command, a generation is made only if the trial passes. The base can be any generation, chosen or not. When it is not the chosen one, the screen warns that the new generation does not have what was changed in the chosen one. The draft exists only in the memory of the page, so it is lost when you log out, when the session ends, and when you close the tab.
+- To upgrade the CRS, press "Upgrade the CRS". The files of `crs/rules/` are taken from the CRS in `admin.crs_dir` on the host, and the confirmation lets you choose the CRS rule files to turn off. The `crs-setup.conf` of the base stays, as with the command.
+
+In both cases the new generation is not chosen. For the files that cannot be edited on the screen, the confirmation, and the other rules, see "Edit rules screen" under "Admin Screens" in Appendix B (Admin Reference).
 
 ## 4.3 Listing, Choosing, Deactivating, and Removing Generations
 
@@ -140,7 +149,7 @@ We recommend running in detect-only mode first. Check for false positives and ad
 2. Choose it with `rules activate <config> <fingerprint>`, and switch with SIGUSR1.
 3. A detect-only generation lets through even the requests that match a rule. For such a request, the request log shows `class` as `forwarded` and `reason` as `detected by a rule`, and `rule` holds the ID of the matching rule (for logs, see Chapter 7).
 4. Look at `rule` in the log to find false positives, and write exclusions for those rules (see "Adding Rule Exclusions" below).
-5. Import a generation in block mode again, with the files that hold the exclusions and without `--detect-only`. Choose it with `rules activate` and switch with SIGUSR1.
+5. Import a generation in block mode again, with the files that hold the exclusions and without `--detect-only`. Choose it with `rules activate` and switch with SIGUSR1. On the admin screens, import it on the Rule import screen, or make it from the detect-only generation on the Edit rules screen (see "Changing Exclusions from a Base Generation" below).
 
 A detect-only generation and a generation in block mode use the same rule files and differ only in whether they block. Note the following:
 
@@ -170,7 +179,7 @@ sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy rules import /etc/tukuyom
 
 - Give the rule an ID that no other rule uses.
 - The same goes for a `setvar` that sets a value the CRS reads in the first phase (the paranoia level for a path, for example): put it in a file read before the CRS, because it is too late in a file read after the CRS.
-- The admin screens have no field yet for the files read before the CRS. Give them with `--rules-before` of the command, or with `rules_before` of the admin API (see "Import" in Appendix B (Admin Reference)).
+- Give the files read before the CRS with `--rules-before` of the command, with `rules_before` of the admin API (see "Import" in Appendix B (Admin Reference)), or in the field "Rules read before the CRS" of the Rule import screen, which needs the CRS. To put them into a generation that already exists, use the Edit rules screen (see "Changing Exclusions from a Base Generation" below).
 
 For the constraints on the rules read before the CRS, see "Rules Read Before the CRS" in Appendix A (Operator Reference).
 
@@ -186,6 +195,8 @@ sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy rules import /etc/tukuyom
 - The mode stays that of the base. To change a detect-only generation into one in block mode, add `--block`. To change a generation in block mode into a detect-only one, add `--detect-only`.
 - If the replacement does not change the content, `<fingerprint> already exists` is written and no generation is added.
 - As with any other generation, the new one is not used until you choose it and switch with SIGUSR1 (see section 4.1).
+
+On the admin screens, the Edit rules screen does the same: create a draft of the base generation, change or add the file that holds the exclusions under "Rules read before the CRS" or "Rules read after the CRS", and press "Run the trial and save" (see "Editing Rules on the Admin Screens" in section 4.2). To change a detect-only generation into one in block mode at the same time, clear "Detect only (do not block)".
 
 If there were no false positives and no exclusions are needed, you can make a generation in block mode from the detect-only generation without changing any file (`--base <fingerprint> --block`).
 
