@@ -40,7 +40,8 @@ The `/metrics` values are held in the proxy's memory, so they start again from 0
 - **Inspector processes and rule generations**: `tukuyomi_inspector_up` (1 if the inspection kernels of all started engines are ready, 0 otherwise), `tukuyomi_inspector_restarts_total`, `tukuyomi_inspector_engine_up` and `tukuyomi_inspector_engine_restarts_total` for each engine, and `tukuyomi_rules_generation_info`, which shows the generation that is receiving requests
 - **Results of operations (the `result` label)**: `tukuyomi_rules_switches_total` (generation switches by SIGUSR1 and by the control socket), `tukuyomi_certificate_reloads_total` (SIGUSR2), `tukuyomi_config_reloads_total` (SIGHUP and `reload` on the control socket)
 - **Logs**: `tukuyomi_records_dropped_total`, `tukuyomi_record_write_errors_total`, `tukuyomi_record_file_errors_total`, `tukuyomi_records_refused_total`, `tukuyomi_records_healthy`, `tukuyomi_records_admitting`, `tukuyomi_records_unshipped_bytes` (see Chapter 7)
-- **Connections and upstreams**: `tukuyomi_connections_open`, `tukuyomi_tls_handshake_failures_total`, `tukuyomi_proxy_protocol_refusals_total` (connections closed for the PROXY protocol header, counted by `reason`), `tukuyomi_upstream_failures_total` (reset to 0 on a configuration reload), `tukuyomi_upstream_server_usable`, `tukuyomi_upstream_server_draining`, `tukuyomi_upstream_server_excluded`, `tukuyomi_upstream_server_unhealthy`, and `tukuyomi_upstream_server_requests_in_progress` (one value for each server of each upstream, with the labels `group` and `server`), and others
+- **Connections and upstreams**: `tukuyomi_connections_open` (QUIC connections included), `tukuyomi_tls_handshake_failures_total`, `tukuyomi_proxy_protocol_refusals_total` (connections closed for the PROXY protocol header, counted by `reason`), `tukuyomi_upstream_failures_total` (reset to 0 on a configuration reload), `tukuyomi_upstream_server_usable`, `tukuyomi_upstream_server_draining`, `tukuyomi_upstream_server_excluded`, `tukuyomi_upstream_server_unhealthy`, and `tukuyomi_upstream_server_requests_in_progress` (one value for each server of each upstream, with the labels `group` and `server`), and others
+- **QUIC (HTTP/3)**: `tukuyomi_quic_retries_total` (connection attempts of clients whose address was not verified, answered with a Retry), `tukuyomi_quic_refusals_total` (connection attempts that were refused), and `tukuyomi_quic_handshake_failures_total` (handshakes that failed or were not finished in time)
 
 For the names, types, and labels of all metrics, see "Metrics (`/metrics`)" in Appendix A (Operator Reference).
 
@@ -86,7 +87,7 @@ When the admin process applies a managed configuration version, it sends a `relo
 
 A configuration reload can change the following.
 
-- The setting keys of `proxy` (except the setting keys that cannot change, listed below), and the listeners (adding, removing, reordering, TLS and certificates, `http2`, `redirect`, `proxy_protocol`)
+- The setting keys of `proxy` (except the setting keys that cannot change, listed below), and the listeners (adding, removing, reordering, TLS and certificates, `http2`, `http3`, `redirect`, `proxy_protocol`)
 - `forward` (the upstreams and the routes; with `managed`, the sites, upstreams, routes, and default upstream of the version). The `engine` of an upstream can change if the new engine is running.
 - The `ca_file` of an upstream, the certificates and keys of the listeners, and the ACME challenges
 - The global `access` and `rate_limit`, `host_policies`, and `geo`
@@ -105,11 +106,14 @@ Connections accepted after the switch use the new configuration. Open connection
 
 - HTTP/1.1: a connection waiting for its next request after a response is closed at once. A connection in the middle of a response gets `Connection: close` on that response and is then closed.
 - HTTP/2: the proxy sends `GOAWAY` and closes the connection after the open streams end.
+- HTTP/3: a connection that has no open request is closed at once, without `GOAWAY`. On a connection that has open requests, the proxy sends `GOAWAY` once, and closes the connection after the client has received the responses (for each response, at most `response_idle_ms` after the proxy has written it to its end).
 - WebSocket tunnels and responses of routes with `stream` continue with the previous configuration, up to their own timeouts.
 
 When the listeners change, the proxy first binds every address in the new configuration that it is not listening on now, and then switches. If even one cannot be bound, the whole configuration is refused (`reload: configuration refused: listener <number> cannot be bound`).
 
 An address that overlaps one that is being listened on now (for example, `127.0.0.1:8080` while `0.0.0.0:8080` is being listened on) cannot be bound, so the whole configuration is refused. In that case, split the change into one reload that removes the listener and another that adds the new one, or restart.
+
+A listener with `http3` also has a UDP socket. The proxy binds the new UDP addresses before switching in the same way, and refuses the whole configuration if one cannot be bound (`reload: configuration refused: listener <number> cannot be bound (udp)`). The socket of an address that is removed, or that loses `http3`, stays open until its QUIC connections have ended, and refuses new connection attempts in the meantime (see `http3` under "`proxy.listeners`" in Appendix A (Operator Reference)).
 
 ### What Is Carried Over and What Is Left Alone
 
@@ -132,7 +136,7 @@ The admin process and the records shipper do not reload the configuration. For b
 
 The proxy stops when it receives SIGTERM or SIGINT. Let t0 be the time when the first reason to stop occurs (a signal, or a failure at start or in the driver). The stop proceeds in the following order.
 
-1. The proxy closes the listeners and refuses new requests. It also closes the control socket and deletes its file, and closes the connections that are waiting for the next request. `/readyz` starts returning 503 `stopping`, and if `NOTIFY_SOCKET` is set, the proxy sends `STOPPING=1`.
+1. The proxy closes the listeners and refuses new requests. It also closes the control socket and deletes its file, and closes the connections that are waiting for the next request. A QUIC connection (HTTP/3) that has no open request is closed at once, and one that has open requests gets `GOAWAY` once and is closed after the client has received the responses (for each response, at most `response_idle_ms` after the proxy has written it to its end). The UDP sockets of listeners with `http3` stay open until their QUIC connections have ended (see `http3` under "`proxy.listeners`" in Appendix A (Operator Reference)). `/readyz` starts returning 503 `stopping`, and if `NOTIFY_SOCKET` is set, the proxy sends `STOPPING=1`.
 2. Inspection ends by `t0 + stop_inspect`.
 3. The proxy waits for connections until `t0 + stop_wait` and then cuts off any that remain. WebSocket tunnels do not end when a stop begins; they are cut off at this point. The proxy then closes the monitoring listener.
 4. It waits until `t0 + stop_wait + kill_grace` for the inspection kernels of all the running engines to end.

@@ -149,7 +149,7 @@ WantedBy=multi-user.target
 - Make `TimeoutStopSec` longer than the sum of `stop_wait_ms`, `kill_grace_ms`, and the 200 ms for writing out the logs. If it is shorter, systemd sends SIGKILL before the stop finishes. For the stop sequence, see "Stopping" in Appendix A (Operator Reference).
 - Specify `LogRateLimitIntervalSec=0`. With journald's default rate limit, request logs are lost before they reach the journal when many requests arrive at once.
 - Logs go to the journal. If the configuration has `records`, the same logs are also written to files. The retention period and size are set in the journald configuration (`SystemMaxUse`, `MaxRetentionSec`, and so on in `/etc/systemd/journald.conf`). The logs contain client addresses and paths, so keep the number of OS users in the groups that can read the journal (`adm` and `systemd-journal` on Ubuntu) to a minimum. For the log format, see Chapter 7.
-- Listening on ports 80 and 443 requires `CAP_NET_BIND_SERVICE`. The ambient capability is inherited by the inspector processes too, but an inspector process discards all capabilities at start.
+- Listening on ports 80 and 443 (and on UDP port 443, with `http3`) requires `CAP_NET_BIND_SERVICE`. The ambient capability is inherited by the inspector processes too, but an inspector process discards all capabilities at start.
 - Make `LimitNOFILE` larger than the sum of the accepted connections (`max_conns`) and the connections to upstreams, because each connection uses a file descriptor.
 - Place the log directory, the directory for the control socket, the admin store, and the managed store inside `ReadWritePaths` (under `/var/lib/tukuyomi-core` in the example above). If you place them elsewhere, add them to `ReadWritePaths`.
 - When the start is refused because of a configuration error or the like, `Restart=on-failure` restarts the proxy every `RestartSec`.
@@ -277,6 +277,16 @@ WantedBy=timers.target
 - Do not run two `acme renew` commands with the same configuration at the same time; nothing prevents concurrent runs. systemd timers do not overlap, but if you run it from cron or the like, make sure the runs do not overlap.
 - When you apply a managed configuration version that changes the hosts of an ACME site, run this service with `systemctl start tukuyomi-core-acme.service` without waiting for the timer.
 - For the steps of the first issue, see Chapter 8.
+
+### Receiving HTTP/3 (the UDP Port)
+
+A TLS listener also receives HTTP/3 when its `tls` has `http3`. A listener without `http3` opens no UDP socket, and nothing in this subsection applies to it.
+
+- **The UDP port**: a listener with `http3` opens a UDP socket at its own address and port. Allow that UDP port in the firewall of the host and in any load balancer in front of the proxy.
+- **The settings**: there are no defaults, so write every setting key of `http3`. For the ranges and the relations between values, see `http3` under "`proxy.listeners`" in Appendix A (Operator Reference). The example under "Configuration File" there includes `http3`.
+- **The same build**: the proxy, the admin process, and the records shipper read the same configuration file, and an earlier build rejects `http3` as an unknown setting key. Replace all three executables with the same build before you write `http3` (see Chapter 9).
+- **Checking**: send a request to the listener over TCP, for example with `curl -I https://www.example.com/`. The response has exactly one `Alt-Svc` header, such as `h3=":443"; ma=86400`. When a client does use HTTP/3, its requests appear in the request log with `"proto":"h3"` (see section 7.2).
+- **Behind a load balancer**: the port in `Alt-Svc` is the port of the listener, so clients must reach the listener at that port number. A deployment in which a NAT or a load balancer changes the port cannot use HTTP/3. A listener with `proxy_protocol` cannot have `http3` (see section 3.9).
 
 ## 3.6 Checks Before Start
 
@@ -406,6 +416,7 @@ The listener works as follows.
 - **Health checks**: a connection that the load balancer makes itself, such as a health check, has no client. The proxy accepts both forms of a header that has no address (version 2 with the command LOCAL, and with the command PROXY and the family UNSPEC). Which of the two an AWS Network Load Balancer writes for its health check is not confirmed, because AWS does not document it and it has not been tried against a real load balancer. After you deploy, check that the health check of the load balancer passes.
 - **A connection that closes after the header**: a health check of the load balancer that sends only the header and then closes the connection is not refused, because the header is accepted and nothing follows it. On a plain listener, that is one `connection` log with the `reason` `closed before the head was complete`. On a listener with `tls`, it is one `connection` log with the `reason` `tls handshake failed`, and it is counted in `tukuyomi_tls_handshake_failures_total`. Neither is counted in `tukuyomi_proxy_protocol_refusals_total`. This happens at every interval of the health check, so the number and the logs grow with it.
 - **Changing the setting**: a change of `proxy_protocol` in a configuration reload (section 3.7) is used by the connections accepted after the switch. Because the header is required, the load balancer's connections are closed between the change of the proxy and the change of the load balancer. To avoid the gap, add a listener with `proxy_protocol` at a new port, point the load balancer at the new port, and then remove the old listener.
+- **HTTP/3**: a listener with `proxy_protocol` cannot have `http3` in its `tls`, because the PROXY protocol does not go over UDP.
 - **ACME**: if a plain listener or a redirect listener has `proxy_protocol`, the connection of the certificate authority for a challenge must also come through the load balancer (see Chapter 8).
 
 For the rest of the rules (the headers that are accepted, the size and time limits, the `reason` of the log lines, and how the client address is decided), see "PROXY Protocol (`proxy_protocol`)" and "Client Address" in Appendix A (Operator Reference).
@@ -419,4 +430,5 @@ To close the chapter, here are the points to watch when you deploy and run the p
 - **Send signals only to the main process of the proxy**: with `systemctl kill`, add `--kill-whom=main`.
 - **The admin process and the records shipper do not reload the configuration**: restart them when you change a setting key that they read.
 - **On a Linux without Landlock or seccomp filters, neither the inspector process nor the proxy starts**: check the conditions in section 3.2 before you deploy.
+- **HTTP/3 connections**: with `http3`, a restart or a stop of the proxy ends the QUIC connections, because the UDP sockets are not handed over to a new process.
 - **Behind a load balancer**: write only the networks of the load balancers in `trusted_cidrs`, and with an AWS Network Load Balancer, turn client IP preservation off. After you deploy, check that the health check of the load balancer passes (see section 3.9).

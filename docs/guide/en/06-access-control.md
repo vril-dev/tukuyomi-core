@@ -134,7 +134,7 @@ This example lets one client make up to 50 requests per second. A client that ha
 
 Counting works as follows.
 
-- **Unit of counting**: requests are counted one by one, not connections. In HTTP/2, each stream is counted.
+- **Unit of counting**: requests are counted one by one, not connections. In HTTP/2 and HTTP/3, each stream is counted.
 - **Requests that pass**: a client that has been idle gets up to `burst + 1` requests through back to back, and the next one is refused. After that, one more request passes for each 1/`rate` seconds of waiting. A refused request does not change that client's count.
 - **Unit of a client**: clients are counted per address for IPv4 and per upper 64 bits (/64) for IPv6. Changing the address within the same /64 does not increase the count.
 - **Refusing response**: 429 with an empty body and a `Retry-After` whose value is always `1`.

@@ -51,7 +51,8 @@
 - **検査プロセスとルールの世代**: `tukuyomi_inspector_up`（起動しているエンジンの検査カーネルがすべて準備できていれば 1、そうでなければ 0）、`tukuyomi_inspector_restarts_total`、エンジンごとの `tukuyomi_inspector_engine_up` と `tukuyomi_inspector_engine_restarts_total`、リクエストを受けている世代を示す `tukuyomi_rules_generation_info`
 - **操作の結果（`result` ラベル）**: `tukuyomi_rules_switches_total`（SIGUSR1 と制御ソケットによる世代の切り替え）、`tukuyomi_certificate_reloads_total`（SIGUSR2）、`tukuyomi_config_reloads_total`（SIGHUP と制御ソケットの `reload`）
 - **ログ**: `tukuyomi_records_dropped_total`、`tukuyomi_record_write_errors_total`、`tukuyomi_record_file_errors_total`、`tukuyomi_records_refused_total`、`tukuyomi_records_healthy`、`tukuyomi_records_admitting`、`tukuyomi_records_unshipped_bytes`（第7章）
-- **接続とアップストリーム**: `tukuyomi_connections_open`、`tukuyomi_tls_handshake_failures_total`、`tukuyomi_proxy_protocol_refusals_total`（PROXY protocol のヘッダーのために閉じた接続で、`reason` ごとに数えます）、`tukuyomi_upstream_failures_total`（設定のリロードで 0 から数え直します）、`tukuyomi_upstream_server_usable`、`tukuyomi_upstream_server_draining`、`tukuyomi_upstream_server_excluded`、`tukuyomi_upstream_server_unhealthy`、`tukuyomi_upstream_server_requests_in_progress`（アップストリームのサーバーごとの値で、ラベルは `group` と `server`）など
+- **接続とアップストリーム**: `tukuyomi_connections_open`（QUIC の接続も含みます）、`tukuyomi_tls_handshake_failures_total`、`tukuyomi_proxy_protocol_refusals_total`（PROXY protocol のヘッダーのために閉じた接続で、`reason` ごとに数えます）、`tukuyomi_upstream_failures_total`（設定のリロードで 0 から数え直します）、`tukuyomi_upstream_server_usable`、`tukuyomi_upstream_server_draining`、`tukuyomi_upstream_server_excluded`、`tukuyomi_upstream_server_unhealthy`、`tukuyomi_upstream_server_requests_in_progress`（アップストリームのサーバーごとの値で、ラベルは `group` と `server`）など
+- **QUIC（HTTP/3）**: `tukuyomi_quic_retries_total`（送信元のアドレスを確かめていないクライアントからの試みに、Retry を送った数）、`tukuyomi_quic_refusals_total`（拒否した接続の試みの数）、`tukuyomi_quic_handshake_failures_total`（失敗したか、時間内に終わらなかったハンドシェイクの数）
 
 すべてのメトリクスの名前、型、ラベルは、付録A 運用リファレンスの「メトリクス（`/metrics`）」を参照してください。
 
@@ -105,7 +106,7 @@ SIGHUP を受けると、プロキシは起動のときと同じパスの設定�
 
 設定のリロードで変更できるものは次のとおりです。
 
-- `proxy` の設定キーと、リスナー（追加、削除、並べ替え、TLS と証明書、`http2`、`redirect`、`proxy_protocol`）。
+- `proxy` の設定キーと、リスナー（追加、削除、並べ替え、TLS と証明書、`http2`、`http3`、`redirect`、`proxy_protocol`）。
   `proxy` の設定キーのうち、下に挙げる変更できない設定キーは除きます。
 - `forward`（アップストリームとルート）。
   `managed` のある設定では、バージョンのサイト、アップストリーム、ルート、デフォルトのアップストリームがこれに当たります。
@@ -132,6 +133,8 @@ SIGHUP を受けると、プロキシは起動のときと同じパスの設定�
 - HTTP/1.1 では、応答した後で次のリクエストを待っている接続は、すぐに閉じます。
   応答の途中の接続は、その応答に `Connection: close` を付けて閉じます。
 - HTTP/2 では、`GOAWAY` を送り、開いているストリームが終了してから閉じます。
+- HTTP/3 では、処理中のリクエストが無い接続は、`GOAWAY` を送らずにすぐ閉じます。
+  処理中のリクエストがある接続には、`GOAWAY` を 1 回送り、クライアントが応答を受け取ってから閉じます（応答ごとに、書き終えてから最長 `response_idle_ms` 待ちます）。
 - WebSocket のトンネルとルートの `stream` の応答は、前の設定のまま、それぞれのタイムアウトまで続きます。
 
 リスナーを変更するときは、切り替える前に、新しい設定のアドレスのうち今は待ち受けていないものをすべてバインドします。
@@ -140,6 +143,10 @@ SIGHUP を受けると、プロキシは起動のときと同じパスの設定�
 今も待ち受けているアドレスと重なるアドレスはバインドできないため、全体を拒否します。
 たとえば、`0.0.0.0:8080` で待ち受けている間は、`127.0.0.1:8080` をバインドできません。
 このようなときは、リスナーを削除するリロードと追加するリロードに分けるか、再起動します。
+
+`http3` のあるリスナーは UDP のソケットも持ちます。
+UDP のアドレスも切り替える前にバインドし、バインドできないときは全体を拒否します（`reload: configuration refused: listener <number> cannot be bound (udp)`）。
+無くなったアドレスのソケットと、`http3` が無くなったアドレスのソケットは、QUIC の接続がすべて終わるまで開いたままにし、その間の新しい接続の試みは拒否します（付録A 運用リファレンスの「`proxy.listeners`」の `http3`）。
 
 ### 持ち越すもの、触れないもの
 
@@ -195,6 +202,8 @@ SIGHUP を受けると、プロキシは起動のときと同じパスの設定�
 1. リスナーを閉じ、新しいリクエストを拒否します。
    制御ソケットも閉じて、そのファイルを削除します。
    次のリクエストを待っている接続は閉じます。
+   処理中のリクエストが無い QUIC の接続はすぐに閉じ、あるものには `GOAWAY` を 1 回送って、クライアントが応答を受け取ってから閉じます（応答ごとに、書き終えてから最長 `response_idle_ms` 待ちます）。
+   `http3` のあるリスナーの UDP のソケットは、QUIC の接続がすべて終わるまで開いたままにします（付録A 運用リファレンスの「`proxy.listeners`」の `http3`）。
    `/readyz` は 503 `stopping` を返すようになり、`NOTIFY_SOCKET` があれば `STOPPING=1` を送ります。
 2. 検査は `t0 + stop_inspect` までに終えます。
 3. 接続は `t0 + stop_wait` まで待ち、残った接続は打ち切ります。

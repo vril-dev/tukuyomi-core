@@ -44,6 +44,7 @@ The inspector processes, the admin process, and the records shipper run as the s
   - While an engine's generation is being switched, that engine temporarily has one more inspector process. Only one switch can run at a time across the whole proxy.
   - For each import trial, the admin process starts one inspector process (the `rules import` command does the same).
   - For memory estimates, see "Choosing the Inspection Engine" in the [operator reference](../operations/operator-reference.md).
+- If a listener has `http3` (see `http3` under `proxy.listeners` in the [operator reference](../operations/operator-reference.md)), the proxy also takes UDP packets at the address and port of that listener. Allow that UDP port in the firewall of the host and in any load balancer in front of it.
 - Needed for the build:
   - Rust 1.94.1 or later (`rust-version` in `proxy/Cargo.toml`)
   - A C compiler (aws-lc-rs, the TLS library, builds C code)
@@ -359,7 +360,8 @@ WantedBy=multi-user.target
   SIGUSR1 switches each engine to its chosen generation, one engine at a time, in order. An engine that has a chosen generation but is not running is started (see "SIGUSR1 (Generation Switch)" in the [operator reference](../operations/operator-reference.md)).
 
 - Place the log directory, the directory for the control socket, the admin store, and the managed store inside `ReadWritePaths` (under `/var/lib/tukuyomi-core` in the example above). If you place them elsewhere, add them to `ReadWritePaths`.
-- Listening on ports 80 and 443 requires `CAP_NET_BIND_SERVICE`. The ambient capability is inherited by the inspector processes too, but an inspector process discards all capabilities at start.
+- Listening on ports 80 and 443 (and on UDP port 443, with `http3`) requires `CAP_NET_BIND_SERVICE`. The ambient capability is inherited by the inspector processes too, but an inspector process discards all capabilities at start.
+- With `http3`, a restart or a stop also ends the QUIC connections. The UDP sockets are not handed over to a new process.
 - Make `LimitNOFILE` larger than the sum of the accepted connections (`max_conns`) and the connections to upstreams. Each connection uses a file descriptor.
 - When the start is refused because of a configuration error or a similar problem, `Restart=on-failure` restarts it every `RestartSec`. Check the configuration with `config check` before you change it.
 

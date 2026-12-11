@@ -10,7 +10,7 @@ tukuyomi core is an HTTP/HTTPS reverse proxy with a built-in WAF. It inspects in
 
 Main features:
 
-- Receiving HTTP/1.1 and HTTP/2 (over TLS) requests and forwarding them to upstreams
+- Receiving HTTP/1.1 requests, and HTTP/2 and HTTP/3 requests over TLS, and forwarding them to upstreams
 - Request inspection with Coraza or ModSecurity v3 (managing rule set generations, and a detect-only mode)
 - Access control by IP address and country, and rate limiting (global and per host)
 - Certificate issuance and renewal with ACME (HTTP-01)
@@ -33,7 +33,7 @@ tukuyomi core runs not as one process but as several processes, each with its ow
 
 ### Proxy
 
-The proxy is the main part: it receives requests and forwards them to upstreams. It has 1 to 8 listeners, of three kinds: plain HTTP, TLS (1.2 and 1.3), and redirect to https. TLS listeners can also handle HTTP/2. The proxy connects to upstreams with HTTP/1.1.
+The proxy is the main part: it receives requests and forwards them to upstreams. It has 1 to 8 listeners, of three kinds: plain HTTP, TLS (1.2 and 1.3), and redirect to https. TLS listeners can also handle HTTP/2 and HTTP/3. The proxy connects to upstreams with HTTP/1.1.
 
 The proxy embeds a part called the inspection kernel (a Rust library), which starts, stops, and restarts the inspector processes. For each request, the inspection kernel asks an inspector process to inspect it and receives one of three results: allow, block, or uninspectable.
 
@@ -152,7 +152,7 @@ This section summarizes what 0.2.2 implements, following the items of "Current S
 |---|---|
 | Request inspection | The inspection kernel inspects the URI, the headers, and the start of the body of each received request. The body types that can be inspected are limited |
 | Rule generations | Importing rule sets, choosing and switching generations for each engine, choosing the inspection engine for each upstream, detect-only mode, and bypass routes. The admin API and the admin screens can also import, choose, switch, and roll back, and make a new generation from a generation by editing its files or upgrading its CRS |
-| HTTP/HTTPS receiving and forwarding | Listeners for plain HTTP, TLS, and redirect to https. A listener can also be one that a TCP load balancer sends its connections to with the PROXY protocol (`proxy_protocol`), and it takes the client address from the header. TLS connections to each upstream, server selection by weight, marking failing servers as failed, and forwarding of WebSocket (opened with `Upgrade` on HTTP/1.1, and on HTTP/2 with an extended CONNECT, which the proxy always tells clients that it accepts; frames are not inspected) |
+| HTTP/HTTPS receiving and forwarding | Listeners for plain HTTP, TLS, and redirect to https. A TLS listener can also receive HTTP/2 and HTTP/3 (HTTP/3 over QUIC, on a UDP socket at the address and port of the listener), and the responses of a listener that receives HTTP/3 carry an `Alt-Svc` header that names the port of HTTP/3. A listener can also be one that a TCP load balancer sends its connections to with the PROXY protocol (`proxy_protocol`), and it takes the client address from the header. TLS connections to each upstream, server selection by weight, marking failing servers as failed, and forwarding of WebSocket (opened with `Upgrade` on HTTP/1.1, and on HTTP/2 with an extended CONNECT, which the proxy always tells clients that it accepts; frames are not inspected) |
 | Access control and rate limits | Global allow and deny by IP address and country, and per-client rate limits. Both can be set differently for each host with host policies. The country database is not bundled; the operator provides it |
 | Managed configuration | Sites and certificates, upstreams, routes, and so on are saved as versions. They are changed from the admin screens and the admin API and applied without stopping the proxy |
 | Logs | One JSON object per line is written to standard error and, if configured, also to log files. The records shipper can ship the lines to PostgreSQL or MySQL. The admin API and the admin screens can search the log files |
@@ -166,7 +166,8 @@ For the changes since 0.1.0, see Appendix C (Release Notes).
 
 ### Not Implemented
 
-- Parts of HTTP receiving and forwarding outside the scope above (HTTP/3, plain HTTP/2, HTTP/2 to the upstream, request trailers, relaying of 1xx responses (except the 101 of WebSocket), response caching)
+- Parts of HTTP receiving and forwarding outside the scope above (plain HTTP/2, HTTP/2 and HTTP/3 to the upstream, request trailers, relaying of 1xx responses (except the 101 of WebSocket), response caching)
+- In HTTP/3: WebSocket (a request that has `:protocol` is refused with 400), 0-RTT, datagrams, WebTransport, and server push
 - Inspection of the following bodies: XML bodies, JSON types other than `application/json` and `application/<name>+json` (such as `text/json`), and bodies with a Content-Encoding other than `gzip`
 - Response inspection
 - Editing the configuration file itself through the admin API or the admin screens. What the admin screens can edit is the managed configuration; the configuration file is only displayed
@@ -186,7 +187,6 @@ The documentation states that these are undecided, and the 0.2.2 implementation 
 
 - The criteria for which features to keep and which to remove. The version of tukuyomi to port from
 - Whether to inspect responses, and if so, the scope
-- The supported HTTP versions and kinds of communication
 - How far to reuse and improve the admin screens, and which version to base them on
 - The distribution form, the supported environments, and the deployment structure
 - How settings, rules, and logs are stored. The policy on how long logs are kept and how much space they use

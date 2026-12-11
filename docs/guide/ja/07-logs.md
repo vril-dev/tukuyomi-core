@@ -43,6 +43,7 @@ Coraza の世代（`engine` が `coraza`、`mode` が `block`）が、このリ�
 まず見るとよい項目は次のとおりです。
 
 - `id`: リクエスト ID で、応答の `X-Request-ID` とも、アップストリームへ送る `X-Request-ID` とも同じ値です。リクエストとログを結び付けるときに使います。
+- `proto`: リクエストのプロトコルで、`h1`（HTTP/1.1 と HTTP/1.0）、`h2`（HTTP/2）、`h3`（HTTP/3）のどれかです。
 - `client`、`method`、`host`、`path`: 順に、クライアントのアドレス、メソッド、`Host`、リクエストターゲットのうち `?` より前の部分です。
 - `class`、`status`、`reason`: リクエストの結果です。
 - `rule`、`rules`、`severity`、`score`: 順に、ブロックしたルールの ID、ほかに一致したルールの ID、重大度、CRS の anomaly score です。
@@ -76,7 +77,8 @@ Coraza の世代（`engine` が `coraza`、`mode` が `block`）が、このリ�
 
 リクエストのログのほかに、次のログがあります。
 
-- `connection`: 応答を書かずに終わった接続（リクエストの前に閉じた、TLS のハンドシェイクに失敗した、など）と、HTTP/2 の接続が終わったときのログです。
+- `connection`: 応答を書かずに終わった接続（リクエストの前に閉じた、TLS のハンドシェイクに失敗した、など）と、HTTP/2 か QUIC（HTTP/3）の接続が終わったときのログです。
+  QUIC の接続の `reason` は、付録A 運用リファレンスの「`proxy.listeners`」の `http3` を参照してください。
 - `tunnel`: WebSocket のトンネルが終わったときのログです。
 - `line`: 動作を示す文のログです。
   文は 512 バイトまでで、それより長い文は切ります。

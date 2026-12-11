@@ -413,7 +413,7 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 - 切り替えても拒否しても、`tukuyomi_config_reloads_total` に数えます（`replaced`、`refused`）。
   制御ソケットの `reload` で始めたリロードも、同じように数えます。
 - 動作中に変更できるのは、次のものです。
-  - `proxy` の設定キーと、リスナー（追加、削除、並べ替え、TLS と証明書、`http2`、`redirect`、`proxy_protocol`）。
+  - `proxy` の設定キーと、リスナー（追加、削除、並べ替え、TLS と証明書、`http2`、`http3`、`redirect`、`proxy_protocol`）。
     `proxy` の設定キーのうち、下の変更できない設定キーは除きます。
   - `forward`（アップストリームとルート）。
     `managed` のある設定では、バージョンのサイト、アップストリーム、ルート、デフォルトのアップストリームがこれに当たります。
@@ -436,6 +436,8 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
     応答の途中の接続は、その応答に `Connection: close` を付けて閉じます。
     受け付けたばかりの接続と、次のリクエストのヘッダー部を受信している途中の接続は、そのリクエストに応答してから閉じます。
   - HTTP/2: `GOAWAY` を送り、開いているストリームが終了してから閉じます。
+  - HTTP/3: 処理中のリクエストが無い接続は、すぐに閉じます。
+    処理中のリクエストがある接続には `GOAWAY` を送り、クライアントがそれらの応答を受け取ってから閉じます（応答ごとに、書き終えてから最長 `response_idle_ms` 待ちます。下の `proxy.listeners` の `http3`）。
   - WebSocket のトンネルとルートの `stream` の応答は、前の設定のまま、それぞれのタイムアウトまで続きます。
 - リスナーの扱いは次のとおりです。
   - 切り替える前に、新しい設定のアドレスのうち今は待ち受けていないものをすべてバインドします。
@@ -450,6 +452,15 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
     このように変更するときは、削除するリロードと追加するリロードに分けるか、再起動してください。
   - ログの `listener` は、その接続を受け付けたときの設定での番号です。
     並びを変更した後は、同じ番号が別のリスナーを指すことがあります。
+  - `http3` のあるリスナーは UDP のソケットも持ち、次のように扱います。
+    - 今は待ち受けていない UDP のアドレスは、切り替える前に、TCP のアドレスの後でバインドします。
+      1 つでもバインドできなければ、全体を拒否します（`reload: configuration refused: listener <number> cannot be bound (udp)`）。
+      システムが乱数を返さず、QUIC に必要な鍵を作れないときも、同じように拒否します（`reload: configuration refused: the keys of QUIC cannot be made`）。
+    - 新しい設定にも `http3` を付けて残るアドレスは、UDP のソケットをそのまま使い続け、そのアドレスへの新しい接続の試みも拒否しません。
+      開いている QUIC の接続は上のとおりに閉じ、切り替えた後に始まる接続は、新しい設定を使います。
+    - 無くなったアドレスの UDP のソケットと、`http3` が無くなったアドレスの UDP のソケットは、QUIC の接続がすべて終わるまで開いたままにし、その間の新しい接続の試みは拒否します。
+      ハンドシェイクの途中の接続は続けます。
+      それまでに同じアドレスで `http3` のあるリスナーが戻ったときは、同じソケットを再び使います。
 - 持ち越すものと、作り直すものは次のとおりです。
   - レート制限のテーブルは、テーブルごとに持ち越します（下の「レート制限（`rate_limit`）」と「ホストごとの設定（`host_policies`）」）。
     全体のテーブルが続くのは、新旧の両方に全体の `rate_limit` があり、`keys`・`rate`・`burst` がどれも同じときです。`exempt_cidrs` は新しい値を使います。
@@ -539,7 +550,7 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 
 - 再読み込みしたすべての証明書と鍵が検証に通ったときだけ、まとめて入れ替えます。
   検証の内容は、下の `proxy.listeners` の `cert_file`・`key_file` を参照してください。
-  新しいものを使うのは、入れ替えた後に始まるハンドシェイクからです。開いている接続はそれまでのものを使い続けます。
+  新しいものを使うのは、入れ替えた後に始まるハンドシェイクからです。QUIC のハンドシェイクも同じです。開いている接続はそれまでのものを使い続けます。
 - `managed` のある設定では、`admin.route` の `cert_file`・`key_file` と、managed ストアのサイトの証明書を再読み込みします。
   ACME のサイトでは、`acme/` にあるその時点のファイルを読み込みます。
   この設定のリスナーには、`certificates` がありません。
@@ -569,6 +580,9 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 1. リスナーを閉じ、新しいリクエストを拒否します。
    制御ソケットも閉じて、そのファイルを削除します。応答を待っていたクライアントは、応答を受け取りません。
    次のリクエストを待っている接続は閉じます。
+   `http3` のあるリスナーの UDP のソケットは、QUIC の接続がすべて終わるまで開いたままにし、その間の新しい接続の試みは拒否します。
+   処理中のリクエストが無い QUIC の接続は、すぐに閉じます。
+   あるものには `GOAWAY` を送り、クライアントが応答を受け取ってから閉じます（応答ごとに、書き終えてから最長 `response_idle_ms` 待ちます。下の `proxy.listeners` の `http3`）。
    `/readyz` は 503 `stopping` になります。
    `NOTIFY_SOCKET` があれば、`STOPPING=1` を送ります。
 2. 検査は `t0 + stop_inspect` までに終えます。
@@ -625,7 +639,7 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 
 ### 例
 
-次の例は、TLS のリスナー（HTTP/2 と ACME の証明書）、https へのリダイレクトのリスナー、1 つのアップストリーム、ログファイル、レート制限を持つ設定です。
+次の例は、TLS のリスナー（HTTP/2、HTTP/3、ACME の証明書）、https へのリダイレクトのリスナー、1 つのアップストリーム、ログファイル、レート制限を持つ設定です。
 
 ```json
 {
@@ -650,6 +664,16 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
             "connection_window": 262144,
             "max_header_list": 32768,
             "send_buffer": 16384
+          },
+          "http3": {
+            "max_streams": 128,
+            "stream_window": 65535,
+            "connection_window": 262144,
+            "max_header_list": 32768,
+            "send_buffer": 16384,
+            "idle_timeout_ms": 30000,
+            "max_unvalidated_handshakes": 64,
+            "alt_svc_max_age_ms": 86400000
           }
         }
       }
@@ -754,7 +778,7 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 | 設定キー | 範囲 | 意味 |
 |---|---|---|
 | `listeners` | 1〜8 個 | リスナー（下の `proxy.listeners`） |
-| `max_conns` | 1〜65536 | 同時に持つクライアントの接続の数。すべてのリスナーを合わせて数えます |
+| `max_conns` | 1〜65536 | 同時に持つクライアントの接続の数。すべてのリスナーを合わせて数えます。`http3` のあるリスナーの QUIC の接続も数えます。枠が残っていないときは、新しい QUIC の接続を待たせずにすぐ拒否します（下の `http3`） |
 | `max_head_bytes` | 1024〜32768 | リクエストのヘッダー部の上限（バイト数）。超えると 431 です。リクエストラインの終わりが現れないまま上限に達したときは、414 です |
 | `max_body` | 1 KiB〜4 GiB | リクエストのボディの上限（伸長した後の長さ）。超えると 413 です。検査するルートの gzip のボディは、`inspect_body` までです（下の「リクエストボディの上限と検査する長さ」）。検査除外のルートの gzip のボディは伸長しないので、送られたままの長さで数えます |
 | `inspect_body` | 1 KiB〜1 MiB、かつ `max_body` 以下 | ボディの先頭から検査するバイト数。これより長いボディは、残りを検査せずに流します |
@@ -766,8 +790,8 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 | `trusted_proxies` | 0〜256 個のネットワーク | `X-Forwarded-For` を信頼する相手（下の「クライアントのアドレス」）。空なら、接続の相手がいつもクライアントです。ホスト部が 0 の `address/prefix` で書きます。`10.1.2.3/24` や、プレフィックスの無いアドレスは受け付けません |
 | `upstream_keepalive` | 0〜1024 | アップストリームごとの、再利用を待つ接続の数。アップストリームのサーバーすべてを合わせて数えます。0 なら、応答の後に閉じます |
 | `upstream_keepalive_requests` | 1〜1000000 | アップストリームへの 1 本の接続で送るリクエストの数の上限 |
-| `keepalive_requests` | 1〜1000000 | クライアントの 1 本の接続で受け付けるリクエストの数の上限。最後のリクエストの応答で、接続を閉じます。HTTP/2 では目安です（下の `http2`） |
-| `lingering_bytes` | 1〜4 MiB | 接続を閉じる前に、読み込んで捨てるバイト数の上限 |
+| `keepalive_requests` | 1〜1000000 | クライアントの 1 本の接続で受け付けるリクエストの数の上限。最後のリクエストの応答で、接続を閉じます。HTTP/2 と HTTP/3 では目安です（下の `http2` と `http3`） |
+| `lingering_bytes` | 1〜4 MiB | 接続を閉じる前に、読み込んで捨てるバイト数の上限。HTTP/3 では使いません |
 
 ### `proxy`: 時間
 
@@ -777,20 +801,20 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 |---|---|
 | `drive_slice_ms` | 検査のドライバーが、仕事のあるエンジンの検査カーネルを 1 回に動かす時間。仕事の無いエンジンの検査カーネルは、最短のステップ（1 ms）で動かします。新しいリクエストは動かす回と回の間に受け付けます。ほかのリクエストがあるとき、新しいリクエストが待つ最長の時間の目安は、この時間に仕事のあるエンジンの数を掛けた時間です。推奨値は 1 です |
 | `ready_wait_ms` | 検査カーネルの準備を待つ時間（起動、世代の切り替え、`rules import` の事前検証） |
-| `head_read_ms` | リクエストのヘッダー部を読み終える時間。接続の最初のヘッダー部は `accept` から数えます（TLS のハンドシェイクと、`proxy_protocol` のあるリスナーの PROXY protocol のヘッダーを含みます）。2 つ目以降のヘッダー部は、その最初のバイトから数えます。HTTP/2 のヘッダーブロックは、`HEADERS` フレームの最初のバイトから数えます |
-| `body_read_ms` | ボディの先頭（`inspect_body` まで、またはボディ全体）を読み終える時間。ヘッダー部の終わりから数えます。それより長いボディの残りでは、読み込みと読み込みの間がこの時間を超えると切断します |
+| `head_read_ms` | リクエストのヘッダー部を読み終える時間。接続の最初のヘッダー部は `accept` から数えます（TLS のハンドシェイクと、`proxy_protocol` のあるリスナーの PROXY protocol のヘッダーを含みます）。2 つ目以降のヘッダー部は、その最初のバイトから数えます。HTTP/2 のヘッダーブロックは、`HEADERS` フレームの最初のバイトから数えます。HTTP/3 では、QUIC のハンドシェイクと、リクエストが 1 つも来ていない接続を、`accept` から数えます。リクエストのストリームの `HEADERS` フレームは、プロキシがそのストリームを受け取った時点から数えます（下の `http3`） |
+| `body_read_ms` | ボディの先頭（`inspect_body` まで、またはボディ全体）を読み終える時間。ヘッダー部の終わりから数えます。それより長いボディの残りでは、読み込みと読み込みの間がこの時間を超えると切断します。HTTP/3 では、`content-length: 0` のある `HEADERS` フレームの後に、ストリームの終わりを待つ時間にもなります（下の `http3`） |
 | `inspect_wait_ms` | リクエストが検査の結果を待つ時間 |
 | `upstream_connect_ms` | アップストリームへの接続を作る時間（TLS のハンドシェイクを含みます） |
 | `upstream_header_ms` | リクエストをアップストリームへ送り始めてから、応答のヘッダー部を受信するまでの時間。送信の時間を含みます。ボディを流すリクエストでは、最後の断片をアップストリームの接続へ渡したときから数えます |
-| `request_total_ms` | リクエストの始めから応答のヘッダー部までにかかる時間の上限。ボディを受信する時間と検査の時間も含みます。応答のボディを流す時間は含みません。接続の最初のリクエストは `accept` から数えます（TLS のハンドシェイクを含みます）。2 つ目以降のリクエストは、最初のバイトと前の応答のうち、遅い方から数えます |
+| `request_total_ms` | リクエストの始めから応答のヘッダー部までにかかる時間の上限。ボディを受信する時間と検査の時間も含みます。応答のボディを流す時間は含みません。接続の最初のリクエストは `accept` から数えます（TLS のハンドシェイクを含みます）。2 つ目以降のリクエストは、最初のバイトと前の応答のうち、遅い方から数えます。HTTP/2 ではヘッダーブロックを読み終えた時点から、HTTP/3 ではプロキシがそのリクエストのストリームを受け取った時点から数えます |
 | `response_idle_ms` | アップストリームへの接続で通信が無くてよい時間と、クライアントが受信しない時間の上限。応答のボディの間だけでなく、アップストリームの応答のヘッダー部を待つ間にも効きます。ボディを流すリクエストでは、応答のヘッダー部が来るまでは効きません。ボディをバッファリングするリクエストでは、ヘッダー部を待つ間にもこの上限があるため、`upstream_header_ms` をこれより長くしても効きません |
 | `conn_total_ms` | クライアントの 1 本の接続が続く時間の上限（`accept` から数えます）。これを超えて続けられるのは、`stream` を持つルートの応答だけです |
 | `stop_inspect_ms` | 停止のときに、検査を終えるまでの時間（上の「停止」） |
 | `stop_wait_ms` | 停止のときに、接続の終了を待つ時間 |
-| `keepalive_timeout_ms` | 応答の後に、次のリクエストを待つ時間。0 なら、応答のたびに閉じます |
-| `keepalive_time_ms` | 接続を再利用できる時間（`accept` から数えます）。この時間を過ぎてから応答するリクエストでは、その応答で接続を閉じます |
-| `lingering_time_ms` | 接続を閉じる前に、クライアントがまだ送るものを読み込んで捨てる時間の上限 |
-| `lingering_timeout_ms` | 接続を閉じる前に、次の読み込みを待つ時間の上限。HTTP/2 では、`GOAWAY` の後にクライアントを待つ時間と、ストリームの無い接続を残す時間にもなります |
+| `keepalive_timeout_ms` | 応答の後に、次のリクエストを待つ時間。0 なら、応答のたびに閉じます。HTTP/3 では、最後のリクエストが終わってから数え、`idle_timeout_ms` の方が短ければ、先にそちらで閉じます（下の `http3`） |
+| `keepalive_time_ms` | 接続を再利用できる時間（`accept` から数えます）。この時間を過ぎてから応答するリクエストでは、その応答で接続を閉じます。HTTP/2 と HTTP/3 では目安です（下の `http2` と `http3`） |
+| `lingering_time_ms` | 接続を閉じる前に、クライアントがまだ送るものを読み込んで捨てる時間の上限。HTTP/3 では使いません |
+| `lingering_timeout_ms` | 接続を閉じる前に、次の読み込みを待つ時間の上限。HTTP/2 では、`GOAWAY` の後にクライアントを待つ時間と、ストリームの無い接続を残す時間にもなります。HTTP/3 では使いません |
 | `upstream_keepalive_timeout_ms` | アップストリームへの接続が、再利用を待つ時間 |
 
 ### `proxy.listeners`
@@ -806,24 +830,26 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 - `proxy_protocol` があるとき: ロードバランサーの接続だけを受け付けるリスナーです。
   ロードバランサーは、接続ごとの先頭に PROXY protocol のヘッダーを付けます（下の「PROXY protocol（`proxy_protocol`）」）。
   通常のリスナー、`tls`、`redirect` のどれとも一緒に書けます。
+  なお、`http3` のある `tls` とは一緒に書けません（下の `http3`）。
 - リスナーどうしには、次の決まりがあります。
   - 通常のリスナーか `tls` のリスナーが、少なくとも 1 つ必要です。
   - `redirect` のリスナーがあるなら、`tls` のリスナーも必要です。
   - 2 つのリスナーに、同じアドレスは書けません。
     片方が `0.0.0.0` や `::` で、もう片方と同じポートのものも書けません。
 
-`tls` は `{"min_version", "certificates", "http2"?}` です。
-`managed` のある設定ファイルでは、`{"min_version", "http2"?}` になり、`certificates` を書くと受け付けません（`a tls listener has certificates while the configuration has managed`）。
+`tls` は `{"min_version", "certificates", "http2"?, "http3"?}` です。
+`managed` のある設定ファイルでは、`{"min_version", "http2"?, "http3"?}` になり、`certificates` を書くと受け付けません（`a tls listener has certificates while the configuration has managed`）。
 この場合、証明書は managed 設定のバージョンのサイトと `admin.route` に書きます（下の「managed 設定」）。
 
 | 設定キー | 範囲 | 意味 |
 |---|---|---|
-| `min_version` | `"1.2"`、`"1.3"` | 受け付ける TLS の最も古いバージョン。TLS 1.3 はいつも受け付けます |
+| `min_version` | `"1.2"`、`"1.3"` | 受け付ける TLS の最も古いバージョン。TLS 1.3 はいつも受け付けます。QUIC は、いつも TLS 1.3 を使います（下の `http3`） |
 | `certificates` | 1〜16 個 | `{"cert_file", "key_file", "hosts", "acme"?}` |
 | `cert_file`、`key_file` | 絶対パス、3840 バイトまで | 証明書のチェーンと秘密鍵のファイル。読み込むのは、起動のとき、SIGHUP と制御ソケットの `reload` によるリロードのとき、SIGUSR2 による再読み込みのときです |
 | `hosts` | 1〜64 個 | 証明書に含まれる名前（小文字の英字・数字・`-`・`.`）か、`*.` と名前。IP リテラルは書けません。1 つのリスナーの中で、同じホストは 1 回だけ書けます |
 | `acme` | `{"renew_before_days"}`（1〜60） | `acme renew` で発行・更新する証明書であることを示す設定。ホストに `*.` は書けません。ファイルは起動のときに無くてもかまいません |
 | `http2` | オブジェクト | HTTP/2 を受け付けます（下の `http2`）。無ければ、HTTP/1.1 だけを受け付けます |
+| `http3` | オブジェクト | リスナーの UDP のポートで、QUIC の上の HTTP/3 を受け付けます（下の `http3`）。無ければ、UDP のソケットを開きません |
 
 - `cert_file` と `key_file` は、読み込むたびに次を検証します（起動のとき、SIGHUP と制御ソケットの `reload` によるリロード、SIGUSR2 による再読み込み）。
   - どちらも 1 MiB までの通常のファイルです。
@@ -866,6 +892,148 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
   これに設定キーはありません。
   WebSocket を通すかどうかはルートが決め、通さないルートは 400 で応答します（下の「ストリーミング応答と WebSocket（`stream`）」）。
   拡張 CONNECT を使わない HTTP/2 のクライアントには、影響しません。
+
+`http3` の 8 つの設定キーは、すべて書きます。
+`http3` のあるリスナーは、リスナーのアドレスで UDP のソケットも開き、そこで HTTP/3（QUIC の上の HTTP）の接続を受け付けます。
+
+| 設定キー | 範囲 | 意味 |
+|---|---|---|
+| `max_streams` | 1〜256 | クライアントが同時に開けるリクエストのストリームの数。これを超えてストリームを開いたクライアントの接続は、QUIC のエラーで閉じます |
+| `stream_window` | 65535〜1 MiB | ストリームの受信ウィンドウ |
+| `connection_window` | 65535〜4 MiB | 接続の受信ウィンドウ |
+| `max_header_list` | 1 KiB〜`4 × max_head_bytes` | リクエストのヘッダーフィールドを展開した後のサイズ。プロキシはこのサイズを `SETTINGS` でクライアントに伝えます。これより大きい `HEADERS` フレームは読み込まず、431 で応答します |
+| `send_buffer` | 1 KiB〜1 MiB | ストリームごとに、送信を待つ応答のバイト数 |
+| `idle_timeout_ms` | 1 ms〜3600 s | クライアントから何も届かないまま接続を保つ時間。これを過ぎると、プロキシは接続を閉じます |
+| `max_unvalidated_handshakes` | 0〜65535 | 送信元のアドレスを確かめていないクライアントとのハンドシェイクを、リスナーが同時に持てる数。これを使い切ったときは、新しいクライアントに Retry を送ります（下）。0 なら、新しいクライアントにはいつも Retry を送ります |
+| `alt_svc_max_age_ms` | 1 s〜30 日、秒の倍数 | 応答の `Alt-Svc` ヘッダーを見たクライアントが、リスナーのポートで HTTP/3 を試し続けてよい時間（`Alt-Svc` ヘッダーの `ma`。ここではミリ秒で書きます） |
+
+- 1 本の接続が保持できる量にも、`http2` と同じ上限があります。
+  - `connection_window + max_streams × (send_buffer + 32 KiB)` は、16 MiB までです（`http3 windows and buffers can hold more than 16 MiB`）。
+  - さらに、ストリームごとに `max_header_list` と `upstream_max_head_bytes` を加えても、16 MiB までです（`http3 streams with their fields and a response chunk can hold more than 16 MiB`）。
+- この量は、`http2` と同じく `max_buffered_bytes` には入りません。
+  接続ごとにこれだけ持てるので、全体では `max_conns` 倍になります。
+  たとえば、上の例の値では 1 本あたり約 12.3 MiB で、256 本なら約 3 GiB になる可能性があります。
+  これらの値は `max_conns` と合わせて決めてください。
+- このほかに、次の 2 つの関係を検証し、どちらかが成り立たない設定は受け付けません。
+  - `max_header_list` は、`4 × max_head_bytes` 以下です（`http3 max_header_list is above four times max_head_bytes`）。
+  - すべてのリスナーの `max_unvalidated_handshakes` の合計は、`max_conns` より小さい必要があります（`http3 max_unvalidated_handshakes of the listeners add up to max_conns or more`）。
+    送信元を確かめたクライアントと TCP の接続のために、`max_conns` の枠が少なくとも 1 つ残ります。
+- `proxy_protocol` のあるリスナーには、`http3` を書けません。
+  PROXY protocol は UDP を通らないためです（`a listener with proxy_protocol has tls http3`）。
+- UDP と TLS は次のとおりです。
+  - UDP のソケットは、リスナーと同じアドレスとポートを使います。
+    リスナーどうしの決まり（上）は、UDP のアドレスにも、そのまま当てはまります。
+    ファイアウォールと、プロキシの前にあるロードバランサーで、この UDP のポートを通してください（[ビルドと配置](../build/binary-deployment.ja.md) の「必要な環境」）。
+  - 受け付ける QUIC のバージョンは、1 だけです。
+    `min_version` が `"1.2"` でも、QUIC は TLS 1.3 だけを使います。ALPN は `h3` です。
+    0-RTT（early data）は受け付けません。
+  - 証明書は、TCP と同じように、サーバー名で選びます。合うホストの無いハンドシェイクは失敗します。
+    `Host` が証明書のホストに入っていないリクエストには、TCP と同じように 421 で応答します。
+    SIGUSR2 は、QUIC のハンドシェイクで使う証明書も入れ替えます。
+- 接続とハンドシェイクは次のとおりです。
+  - QUIC の接続は、TCP の接続と同じように、`max_conns` の枠を 1 つ使います。
+    枠が残っていないとき、TCP の接続は待ちます。
+    QUIC の接続の試みは待たせずに拒否し（CONNECTION_REFUSED）、`tukuyomi_quic_refusals_total` に数えます。
+  - 最初のパケットに、プロキシが発行したトークンが無いクライアントは、送信元のアドレスをプロキシが確かめていないクライアントです。
+    このようなクライアントは、ハンドシェイクの間、`max_unvalidated_handshakes` の枠を 1 つ使います。
+    枠が残っていなければ、そのクライアントに Retry を送ります。
+    クライアントは、Retry に入っているトークンを付けてやり直す必要があります。これで、クライアントが送信元のアドレスでパケットを受け取れることを確かめます。
+    `max_unvalidated_handshakes` が 0 なら、新しいクライアントにはいつも Retry を送り、新しい接続のたびに往復が 1 回増えます。Retry は `tukuyomi_quic_retries_total` に数えます。
+  - Retry と拒否は、ログに書きません。UDP のパケットの送信元のアドレスは偽装できるためです。
+    失敗したハンドシェイクは、ログに書きます（下の表）。
+    最初のパケットで失敗が分かり、クライアントのアドレスも確かめていないときは、ログに書かず、数えるだけです。たとえば、どの証明書にも無いサーバー名のときです。
+- `Alt-Svc`: `http3` のある TLS のリスナーの応答は、TCP（HTTP/1.1 と HTTP/2）でも QUIC でも、`Alt-Svc` ヘッダーをちょうど 1 つ持ちます。
+  値は `h3=":<port>"; ma=<seconds>` です（例: `h3=":443"; ma=86400`）。
+  `<port>` はリスナーのポート、`<seconds>` は `alt_svc_max_age_ms` を秒にした値です。
+  アップストリームの `Alt-Svc` ヘッダーと、ルートの `response_headers` で設定した `Alt-Svc` ヘッダーは、置き換えます。
+  `http3` の無いリスナーは、アップストリームの `Alt-Svc` ヘッダーをそのまま通します。
+  - `Alt-Svc` ヘッダーが付かない応答は、次の 2 つです。
+    - HTTP/1.1 の接続の最初のリクエストで、ヘッダー部を拒否したときの応答（下の「ヘッダー部の検証」）
+    - リクエストがプロキシの処理に届く前に、プロキシの HTTP/2 の実装が拒否したストリームへの応答（`max_header_list` を超えるヘッダーブロックや、`max_streams` を超えるストリームなど）
+  - それ以外の応答には、ステータスコードにかかわらず付きます。421 や `HEAD` への応答にも付きます。
+  - `Alt-Svc` ヘッダーのポートは、リスナーのポートです。
+    クライアントがリスナーへ別のポートで届く構成（NAT や、ポートを付け替えるロードバランサー）では、HTTP/3 を使えません。
+  - HTTP/3 の案内をやめるときは、先に `alt_svc_max_age_ms` を短くしてリロードします。
+    前の `alt_svc_max_age_ms` と同じ時間がたってから、`http3` を外します。
+    クライアントは最後に `Alt-Svc` ヘッダーを見てから、`ma` 秒の間 HTTP/3 を試し続けることがあるためです。
+    `alt_svc_max_age_ms` に 0 は書けません。案内をやめるには、この手順にします。
+- リクエストは次のとおりです。
+  - リクエストのヘッダーフィールドは、HTTP/2 と同じように、HTTP/1.1 のヘッダー部の形に書き直し、下の「ヘッダー部の検証」の決まりで検証します。
+    拒否するときは、そのストリームにだけ応答します。
+    `max_header_list` より長い `HEADERS` フレームは、読み込まずに 431 で応答します。
+    `head_read_ms` の間に `HEADERS` フレームがそろわないリクエストには、408 で応答します。
+    フィールドが不正なリクエストは 400 です。
+    フレームやヘッダーの圧縮（QPACK）にエラーがあれば、接続を閉じます。
+  - アップストリームへは、いつも HTTP/1.1 で送ります。
+    `priority` フィールドはそのままアップストリームへ渡します。
+    プロキシが知らない種類のフレーム（優先度の更新を含みます）は、読み込んで捨てます。
+  - `content-length` で宣言した長さより後ろに DATA フレームが来たときと、`content-length: 0` の後ろにペイロードのある DATA フレームが来たときは、400（`malformed body`）で応答します。
+    `content-length: 0` を付けたまま、ストリームを終えず何も送らないリクエストには、`body_read_ms` が過ぎると 408（`body not received in time`）で応答します。
+  - `content-length` が無く、ストリームの終わりが `HEADERS` フレームと一緒にプロキシへ届かなかったリクエストは、ボディのあるリクエストとして扱います。
+    HTTP/2 で `HEADERS` フレームに END_STREAM が付かなかったときと同じです。
+    ボディが空だったときは、アップストリームへ送るリクエストに `GET` でも `Content-Length: 0` が付くことがあります。
+  - 拡張 CONNECT は受け付けません。
+    プロキシは拡張 CONNECT を受け付けることを `SETTINGS` で伝えず、`:protocol` のあるリクエストは 400 で拒否します。`CONNECT` も 400 で拒否します。
+    0-RTT、データグラム、WebTransport も受け付けず、サーバープッシュもしません。
+- 接続が続く時間は次のとおりです。
+  - `keepalive_requests`・`keepalive_time_ms`・`keepalive_timeout_ms`・`conn_total_ms` は、QUIC の接続にも、TCP の接続と同じように当てはまります。
+    `keepalive_requests` と `keepalive_time_ms` は目安です。クライアントが上限に達したストリームと同時に開いたストリームにも、応答します。
+    `HEADERS` フレームが届く前に終わったストリームも、`keepalive_requests` に数えます。厳密な上限は `max_streams` です。
+    `keepalive_requests` は、ブラウザーが並列に送るリクエストの数より十分に大きくしてください。
+    値が小さいと、閉じかけの接続に届いた並列のリクエストの一部が、ブラウザーの側で失敗することがあります。
+  - `head_read_ms` は、QUIC のハンドシェイクが終わるまでの時間で、`accept` から数えます。
+    処理中のリクエストが無く、これまでに `HEADERS` フレームまで届いたリクエストも無い接続は、`accept` からこの時間が過ぎると閉じます。
+    リクエストのストリームは、プロキシがそのストリームを受け取ってから、この時間の間に `HEADERS` フレームを送る必要があります。
+    リクエストが来た後は、最後のリクエストが終わってから `keepalive_timeout_ms` が過ぎた時点で、処理中のリクエストが無い接続を閉じます。
+  - `idle_timeout_ms` が `keepalive_timeout_ms` より短いときは、`idle_timeout_ms` で待機中の接続を閉じます。
+    そうでないときは、`keepalive_timeout_ms` で閉じます。
+    どちらで閉じたかは、`connection` のログの `reason`（`quic idle timeout` か `quic closed by the proxy`）で分かります。
+  - プロキシは PING のパケットを送りません。
+    クライアントが `idle_timeout_ms` の間何も送らない接続は、終了します。
+    アップストリームの応答に `idle_timeout_ms` より長くかかり、その間クライアントが何も送らないと、リクエストは応答が無いまま終わります。
+    `idle_timeout_ms` は、最も遅い応答より長くしてください。
+  - クライアントは、応答の各部分（`HEADERS` フレームと、ボディの各断片）を、`response_idle_ms`（ルートに `stream` があれば、その `idle_ms`）以内に受け取る必要があります。
+    受け取らないと、プロキシは接続を閉じます（`closed while the response was sent`）。
+    応答を最後まで書き終えた後は、クライアントがそれを全部受け取るまで、最長で `response_idle_ms` の間、そのリクエストを処理中として数えます。この時間が過ぎると、処理中として数えるのをやめます。
+  - `stream` を持つルートの応答は、HTTP/1.1 や HTTP/2 と同じく、その接続の最後の応答になります。
+  - プロキシは、次のときに接続を閉じます。
+    - リロードで設定が入れ替わったとき
+    - 停止のとき
+    - TCP の接続が `max_conns` の枠を待っていて、この接続に処理中のリクエストが無いとき
+    - `keepalive_requests`・`keepalive_time_ms`・`keepalive_timeout_ms` に達したとき
+    - `stream` を持つルートの応答が始まるとき
+  - 接続の閉じ方は次のとおりです。
+    - 処理中のリクエストが無い接続は、`GOAWAY` を送らずに、すぐに閉じます。
+      接続を閉じた瞬間にクライアントが送ったリクエストが処理されたかどうかは、クライアントには分かりません。
+    - 処理中のリクエストがある接続には、`GOAWAY` を 1 回だけ送ります。
+      処理中のリクエストには応答し、クライアントがそれらの応答を受け取ってから、接続を閉じます（応答ごとに、書き終えてから最長 `response_idle_ms` 待ちます）。
+      `GOAWAY` の後にクライアントが開いたストリームは、読み込まずに拒否します（`H3_REQUEST_REJECTED`）。クライアントはそのリクエストを別の接続で送り直せます。
+      停止のときは、長くても `stop_wait_ms` まで待ちます。
+- ログは次のとおりです。
+  - リクエストの `request` のログは、`proto` が `h3` になります。
+  - QUIC の接続が終わるときは、`connection` のログを 1 行出します。
+    `streams` は、`HEADERS` フレームまで届いたリクエストのストリームの数です。`HEADERS` フレームが大きすぎて 431 で応答したストリームと、フレームが時間内に届かず 408 で応答したストリームも数えます。
+    `HEADERS` フレームが届く前にクライアントが終えたストリームとリセットしたストリームは、数えません。
+  - `connection` のログの `reason` は次のどれかです（下の「ほかのログ」も参照してください）。
+
+| ログの `reason` | 場合 |
+|---|---|
+| `quic handshake failed` | ハンドシェイクに失敗した（どの証明書にも無いサーバー名など）。`tukuyomi_quic_handshake_failures_total` に数えます |
+| `quic handshake not finished in time` | `accept` から `head_read_ms` の間に、ハンドシェイクが終わらなかった。`tukuyomi_quic_handshake_failures_total` に数えます |
+| `quic closed by the client` | クライアントが接続を閉じた |
+| `quic idle timeout` | `idle_timeout_ms` の間、クライアントから何も届かなかった |
+| `quic closed by the proxy` | プロキシが接続を閉じた（上）。または、接続が使っているリスナーの UDP のソケットが閉じた |
+| `quic connection error` | QUIC の層のエラー |
+| `h3 protocol error` | HTTP/3 のフレーム、QPACK、ストリームのエラーで、プロキシが接続を閉じた |
+| `connection time limit` | `conn_total_ms` が過ぎた |
+| `closed while the response was sent` | クライアントが応答のどれかの部分を `response_idle_ms` の間に受け取らなかった |
+
+- `http3` を書く前に、管理プロセス、プロキシ、ログ送信プロセスを同じリリースにそろえてください。
+  以前のビルドは、`http3` を未知の設定キーとみなして、設定ファイルを受け付けません（`configuration has an unknown key`。下の「バージョンの更新」）。
+- 制限: QUIC はプロキシのプロセスの中で処理します。
+  QUIC を扱うコードが内部のロックを持ったまま panic すると、TCP の接続を含むプロキシのプロセス全体が止まることがあります。
+  その場合は、`quic: a task panicked` の行も出ないことがあります。
+  ユニットに `Restart=on-failure` があれば、systemd がプロキシを再起動します（[ビルドと配置](../build/binary-deployment.ja.md) の「systemd」）。
 
 `redirect` は `{"https_port"}`（1〜65535）です。
 
@@ -952,6 +1120,7 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
 - リクエストのログに、ロードバランサーのアドレスは残りません。
 - `proxy_protocol` を持てるのは、`proxy.listeners` のリスナーだけです。
   監視用のリスナー（`status`）と管理プロセスのリスナーは、ヘッダーを読みません。
+- `proxy_protocol` のあるリスナーには、`tls` の `http3` を書けません。PROXY protocol は UDP を通らないためです（上の `http3`）。
 - AWS の Network Load Balancer のヘルスチェックのヘッダーが、LOCAL なのか、ファミリーが UNSPEC の PROXY なのかは、確認していません。
   AWS が文書にしておらず、実際のロードバランサーでは試していないためです。プロキシは、どちらも受け付けます。
 - 設定のリロード（SIGHUP）で `proxy_protocol` を変えると、切り替えた後に受け付けた接続から効きます（上の「SIGHUP（設定のリロード）」）。
@@ -1095,7 +1264,7 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
   - キーは、次のものから作ります。
     - `client_ip`: クライアントのアドレス（下の「クライアントのアドレス」）。IPv6 のアドレスは先頭の 64 ビットを使うので、同じ /64 のネットワークのアドレスは、どれも同じキーになります。
     - `header`: その名前の最初のフィールドの値。クライアントが送ったとおりに読みます（ルートの書き換えの前です）。名前に `_` を使えないのは、名前に `_` を含むヘッダーを検査も転送もしないためです（下の「ヘッダー部の検証」）。
-    - `cookie`: その名前のクッキーの値。リクエストのすべての `Cookie` フィールド（HTTP/1.1 はすべての行、HTTP/2 はすべてのフィールド）から探し、前後の空白は除きます。同じ名前が複数あれば、最初のものを使います。
+    - `cookie`: その名前のクッキーの値。リクエストのすべての `Cookie` フィールド（HTTP/1.1 はすべての行、HTTP/2 と HTTP/3 はすべてのフィールド）から探し、前後の空白は除きます。同じ名前が複数あれば、最初のものを使います。
   - キーが無いとき（そのフィールドやクッキーが無いとき）、キーが空のとき、キーが 1024 バイトを超えるときは、`round_robin` と同じく、重みでサーバーを選びます。
   - サーバーごとに、キーとそのサーバーから点数を出し、点数がいちばん良いサーバーを選びます（rendezvous hash）。
     重みが大きいサーバーは、キーの割合も大きくなります。
@@ -1513,6 +1682,7 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
     接続が終わる前に、クライアントがトンネルのストリームを終えたりリセットしたりしたときの `end` は、上の `RST_STREAM` の項のとおりです。ストリームを終えたときは `closed`、リセットしたときは `error` か `idle` です。
   - `Content-Length` が 0 でない `CONNECT` は、プロキシの HTTP/2 の実装が受け付けません。
     ストリームをリセットして、接続全体を終えます。リクエストがルールに届く前です。これは、どの `CONNECT` でも同じです。
+- HTTP/3 の接続では、WebSocket を拡張 CONNECT で開けません。プロキシは拡張 CONNECT を受け付けることを `SETTINGS` で伝えず、`:protocol` のあるリクエストは 400 で拒否します（上の `http3`）。
 
 ### クライアントのアドレス
 
@@ -1527,6 +1697,9 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
   ヘッダーにアドレスが無いときは、接続してきた相手です。上の規則は、この相手に対して適用します。
   `trusted_proxies` もこの相手に対して判定し、アップストリームが受け取る `X-Forwarded-For` の最後の項目もこの相手です。
   クライアントが CDN の後ろにいて、リクエストが PROXY protocol のヘッダーを付けるロードバランサーを通って届くときは、`trusted_proxies` に CDN のネットワークを書くと、CDN が送ってくる `X-Forwarded-For` を読みます。
+- HTTP/3 の接続では、リクエストの相手のアドレスは、プロキシがそのリクエストのストリームを受け取ったときにクライアントが使っているアドレスです。
+  クライアントは 1 本の接続の途中で別のアドレスに移ることがあるので、同じ接続のリクエストでも `client` が違うことがあります。
+  `connection` のログの `client` は、接続が始まったときのアドレスです。
 - こうして決めたクライアントのアドレスを、検査、全体の `access`、`rate_limit`、国の判定、ルートの `access`、`balance` が `hash` で `hash_policy` が `client_ip` のアップストリームのキー、ログに使います。
 
 アップストリームへ送るリクエストには、次のヘッダーを付けます。
@@ -1879,9 +2052,10 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
 | `max_body ≤ max_body_wire ≤ 2 × max_body + 4 MiB` | chunked のボディは、チャンクのサイズ行と区切りの分も回線に載ります |
 | `max_buffered_bytes ≥ 2 × inspect_body + 24 KiB + 32 KiB` | 1 つのリクエストがバッファリングする最大の量です。内訳は、検査する先頭、検査カーネル用のコピー、ヘッダーフィールド、流している途中の断片です |
 | `routes[].max_body ≤ max_body` | ルートでは、下げることしかできません |
-| `http2.max_header_list ≤ 4 × max_head_bytes` | 展開した後のヘッダーフィールドのサイズ |
-| `connection_window + max_streams × (send_buffer + 32 KiB) ≤ 16 MiB` | 1 本の HTTP/2 の接続が保持できる量 |
+| `http2.max_header_list ≤ 4 × max_head_bytes`（`http3.max_header_list` も同じ） | 展開した後のヘッダーフィールドのサイズ |
+| `connection_window + max_streams × (send_buffer + 32 KiB) ≤ 16 MiB`（`http2` と `http3` のそれぞれ） | 1 本の HTTP/2 か HTTP/3 の接続が保持できる量 |
 | 上に `max_streams × (max_header_list + upstream_max_head_bytes)` を加えても 16 MiB 以下 | 同上（ストリームごとのヘッダーフィールドと、アップストリームから読み込む断片） |
+| すべてのリスナーの `http3.max_unvalidated_handshakes` の合計は `max_conns` より小さい | 送信元を確かめたクライアントと TCP のために、`max_conns` の枠が少なくとも 1 つ残ります |
 | `upstream_head_wire ≥ 2 × upstream_max_head_bytes` | アップストリームのヘッダー部の読み込み |
 | `drive_slice ≤ tick` | ドライバーの 1 回は、検査カーネルの 1 ステップより短くします |
 | `ready_wait ≥ hello_wait` | 準備の待ち時間は、検査プロセスの最初のメッセージを待つ時間を含みます |
@@ -1947,7 +2121,7 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
     予算は同時に来ると見込む最大の数に合わせて決めます。
   - 予算とは別に、アップストリームの接続の読み込みバッファー（`upstream_max_head_bytes` まで）にも、流しているボディが入ります。
     この量はボディが長くても増えませんが、同時に流すリクエストの数だけ増えます。
-  - HTTP/2 のウィンドウとバッファーも、予算の外です（上の `http2`）。
+  - HTTP/2 と HTTP/3 のウィンドウとバッファーも、予算の外です（上の `http2` と `http3`）。
 - 大きなリクエストの送信時間に関わる設定は、次のとおりです。
   - `request_total_ms` は応答のヘッダー部が来るまでの時間の上限で、ボディを受ける時間も含みます。
     たとえば、100 MiB を 60 秒（`request_total_ms` 60000）で受けるには、約 14 Mbit/s が必要です。
@@ -2554,7 +2728,7 @@ ACME のサイトについては、下の「ACME のサイト」を参照して�
    ```
 
    - `proxy` は `listeners` 以外の設定キーを省略して示しています。
-     TLS のリスナーには `certificates` を書きません。`http2` は書けます。
+     TLS のリスナーには `certificates` を書きません。`http2` と `http3` は書けます。
    - `forward` には、`resolve_timeout_ms` だけを書きます。
      全体の `access`・`rate_limit` と `host_policies` は、バージョンに書きます。
    - `admin.route.access` の `allow_cidrs` には、管理画面を使う人のネットワークを書きます。
@@ -2715,7 +2889,7 @@ ACME のサイトについては、下の「ACME のサイト」を参照して�
   設定ファイルを書き換えてまだ SIGHUP を送っていなければ、管理画面から反映したときに、その書き換えも効きます。
   設定ファイルにエラーがあれば、反映も拒否されます（`configuration`）。
 - 同じバージョンでもリロードします。
-  そのときも SIGHUP と同じく、待機中の keep-alive の接続を閉じ、HTTP/2 の接続には `GOAWAY` を送ります。
+  そのときも SIGHUP と同じく、待機中の keep-alive の接続を閉じ、HTTP/2 と HTTP/3 の接続には `GOAWAY` を送ります。
   アップストリームのサーバーの除外と失敗の数は、SIGHUP と同じ条件で持ち越すので、除外しているサーバーは、同じバージョンを反映しても除外を続けます（上の「SIGHUP（設定のリロード）」）。
   運用者が設定した drain と重みの上書きも持ち越し、ヘルスチェックの結果も、上の条件で持ち越します。
 - ログには、`reload: control reload <version>`、SIGHUP と同じ `reload:` の行、`control: reload <version>: <result> (<reason>)` が出ます（下の「ほかのログ」）。
@@ -2846,7 +3020,7 @@ ACME のチャレンジのディレクトリ、managed ストア、証明書の�
 - HTTP/1.1 の接続の最初のリクエストを拒否するときは、応答を返して接続を閉じます。
 - 2 つ目からのリクエストのヘッダー部を拒否するときは、応答を返さず、前の応答を送り終えてから接続を閉じます。
   ログは `class` が `closed`、`status` が 0 の接続のログになります。
-- HTTP/2 のストリームのヘッダーフィールドも、HTTP/1.1 のヘッダー部の形に書き直してから、同じ決まりで検証します。
+- HTTP/2 と HTTP/3 のストリームのヘッダーフィールドも、HTTP/1.1 のヘッダー部の形に書き直してから、同じ決まりで検証します。
   拒否するときは、そのストリームにだけ応答を返し、接続は続けます。
 
 ヘッダーについてのほかの決まりは次のとおりです。
@@ -2857,6 +3031,8 @@ ACME のチャレンジのディレクトリ、managed ストア、証明書の�
 - `Expect: 100-continue` は受け付けますが、検査する形にも、アップストリームへ送るリクエストにも入れません。
   プロキシはボディを読み始めるときに 100 を返します。
 - リクエストのトレーラーは受け付けません（400）。
+  例外は、`Content-Length` が 0 か `inspect_body` より大きい、HTTP/2 と HTTP/3 のリクエストです。
+  このようなリクエストのボディの後ろは読み込まないので、トレーラーは捨て、転送もしません。
 - HTTP/1.1 の接続では、次のリクエストがその接続の最後のリクエストになります。
   - chunked のリクエスト、`Upgrade` を持つリクエスト
   - HTTP/1.0 のリクエスト（応答も HTTP/1.0 で返します）
@@ -2914,6 +3090,10 @@ ACME のチャレンジの 200 は、チャレンジのファイルをボディ�
 アップストリームの応答に同じ名前のヘッダーがあれば、置き換えます。
 リクエスト ID はそのリクエストのログの `id` と同じなので、拒否された人から ID を伝えてもらえば、ログを検索できます。
 
+`http3` のあるリスナーの応答は、`Alt-Svc` ヘッダーもちょうど 1 つ持ちます。
+アップストリームやルートが `Alt-Svc` を設定していれば、置き換えます。
+`Alt-Svc` が付かない応答は、上の `http3` を参照してください。
+
 ## アクセス制御とレート制限
 
 設定ファイルの最上位にある `access`、`rate_limit`、`host_policies`、`geo` は、ルートを探す前にリクエストを拒否するポリシーを決めます。
@@ -2948,7 +3128,7 @@ ACME のチャレンジの 200 は、チャレンジのファイルをボディ�
 
 - 3 に当たるリクエストは 4〜9 を通らずに管理プロセスへ転送しますが、WAF の検査は受けます。
   ボディの上限は `proxy.max_body` です。
-  - 3 で 421 になるのは、HTTP/2 のクライアントが別のサイトの証明書（`*.example.com` など）の接続で、管理画面のホストへのリクエストを送ったときです。
+  - 3 で 421 になるのは、HTTP/2 か HTTP/3 のクライアントが別のサイトの証明書（`*.example.com` など）の接続で、管理画面のホストへのリクエストを送ったときです。
     クライアントは正しい SNI で接続し直します。
   - リダイレクトのリスナーは、ポリシーを適用せずに、管理画面のルートのホストへのリクエストを https へリダイレクトします。
 - 4 と 5 で適用される設定は、リクエストの `Host` で決まります（下の「ホストごとの設定（`host_policies`）」）。
@@ -2960,7 +3140,7 @@ ACME のチャレンジの 200 は、チャレンジのファイルをボディ�
 - 1 で拒否したリクエストと、2 で応答したチャレンジは、アクセス制御にもレート制限にも数えません。
 - 3〜9 で拒否したリクエストには、ボディを読む前に応答します。
   HTTP/1.1 の接続では、ボディを持つリクエストを拒否すると応答の後に接続を閉じ、ボディの無いリクエストなら接続は続きます。
-  HTTP/2 では、そのストリームだけが終わります。
+  HTTP/2 と HTTP/3 では、そのストリームだけが終わります。
 - 拒否したリクエストはログに出ます。ログの `class` は `rejected` です。
   4 と 5 で拒否したリクエストは、全体の設定でもホストごとの設定でも、`/metrics` の `tukuyomi_policy_refusals_total` に数えます。
 
@@ -3031,7 +3211,7 @@ ACME のチャレンジと管理画面のルートには効きません。
 | `exempt_cidrs` | 0〜256 個のネットワーク | 数えないクライアント（除外するネットワーク）。書き方は `trusted_proxies` と同じ。省略すると空 |
 
 - **数え方**
-  - 接続ではなく、リクエストを 1 件ずつ数えます。HTTP/2 では、ストリームごとに数えます。
+  - 接続ではなく、リクエストを 1 件ずつ数えます。HTTP/2 と HTTP/3 では、ストリームごとに数えます。
   - 休んでいたクライアントは間を空けずに `burst + 1` 件まで通り、次の 1 件は拒否します。
     その後は、待った時間が 1/`rate` 秒になるごとに 1 件通ります。
   - 1/`rate` 秒はナノ秒に切り上げるので、クライアントが `rate` を超えて通ることはありません。
@@ -3245,13 +3425,13 @@ ACME のチャレンジと管理画面のルートには効きません。
 
 | 項目 | 内容 |
 |---|---|
-| `id` | リクエスト ID。応答の `X-Request-ID` と、アップストリームへ送る `X-Request-ID` と同じです。起動ごとの乱数 16 桁と、リクエストごとの通し番号を `-` でつないだものです。HTTP/2 ではストリームごとに 1 つです |
+| `id` | リクエスト ID。応答の `X-Request-ID` と、アップストリームへ送る `X-Request-ID` と同じです。起動ごとの乱数 16 桁と、リクエストごとの通し番号を `-` でつないだものです。HTTP/2 と HTTP/3 ではストリームごとに 1 つです |
 | `conn` | 接続の番号 |
 | `listener` | 受けたリスナーの番号（設定の `listeners` の順で、0 から） |
-| `proto` | `h1` か `h2` |
+| `proto` | `h1`、`h2`、`h3` のどれか |
 | `tls` | TLS のリスナーか |
 | `client` | 上の「クライアントのアドレス」で決めたアドレス。ヘッダー部を読む前の応答では、接続の相手のアドレス（`proxy_protocol` のあるリスナーでは、PROXY protocol のヘッダーの送信元のアドレス。ヘッダーにアドレスが無いときは、接続してきた相手のアドレス） |
-| `method`、`host`、`path` | リクエストのメソッド、`Host`（HTTP/2 では `:authority`）、リクエストターゲットの `?` より前（受けたまま）。WebSocket のための拡張 CONNECT のメソッドは、検査して送った形の `GET` です。ヘッダー部の検証に通らなかったリクエストにはありません |
+| `method`、`host`、`path` | リクエストのメソッド、`Host`（HTTP/2 と HTTP/3 では `:authority`）、リクエストターゲットの `?` より前（受けたまま）。WebSocket のための拡張 CONNECT のメソッドは、検査して送った形の `GET` です。ヘッダー部の検証に通らなかったリクエストにはありません |
 | `cut` | 上限で切った項目の名前の一覧（例: `["path"]`） |
 | `class` | 下の表 |
 | `status` | 応答したステータスコード（何も応答しなかったときは 0） |
@@ -3300,7 +3480,7 @@ ACME のチャレンジと管理画面のルートには効きません。
 
 | `type` | 項目 | 場合 |
 |---|---|---|
-| `connection` | `conn`、`listener`、`client`、`class`、`status`、`reason`、`ms`、`streams` | 応答を書かずに終わった接続（リクエストの前に閉じた、2 つ目からのヘッダー部を拒否した、TLS のハンドシェイクに失敗した、PROXY protocol のヘッダーを受け付けなかったなど）と、HTTP/2 の接続の終わり（`streams` は受けたストリームの数） |
+| `connection` | `conn`、`listener`、`client`、`class`、`status`、`reason`、`ms`、`streams` | 応答を書かずに終わった接続（リクエストの前に閉じた、2 つ目からのヘッダー部を拒否した、TLS のハンドシェイクに失敗した、PROXY protocol のヘッダーを受け付けなかったなど）と、HTTP/2 か QUIC の接続の終わり（`streams` は受けたストリームの数。QUIC の場合は、上の `http3` の `reason` の表と、その前の箇条を参照） |
 | `tunnel` | `id`（トンネルを開いたリクエストの ID）、`conn`、`client`、`upstream`、`server`、`end`、`ms`、`to_upstream`、`from_upstream` | WebSocket のトンネルが終わった場合（動く前に終わったときも出ます）。`end` は `closed`（両方の向きが終わった）、`idle`、`total`、`error`、`stop`（停止で打ち切った。HTTP/2 のトンネルは、動いている間に接続が終わったときも）のどれか。バイト数はハンドシェイクの後に各向きで読んだ量 |
 | `line` | `line` | 下の表の文。512 バイトまでで、長い文は切ります。制御文字は空白にします |
 | `audit` | （[管理リファレンス](admin-reference.ja.md) を参照） | 管理プロセスの監査ログ。管理プロセスだけが出します。プロキシのログファイルには入りません |
@@ -3317,7 +3497,9 @@ ACME のチャレンジと管理画面のルートには効きません。
 | `driver: stop, engine <engine>, records <count>, held <count>, waiting <count>` | 停止の始めに、起動しているエンジンごとに 1 つ出ます（上の「停止」） |
 | `conn <number>: internal fault: <reason>` | プロキシの内部の不整合 |
 | `notify: <notice> not sent ...` | systemd への通知を送れなかった場合 |
-| `stop: ...` | 停止の理由と、最後の停止の結果 |
+| `stop: ...` | 停止の理由と、最後の停止の結果（起動できないとき、バインドできない TCP か UDP のアドレスがある場合の `stop: a listen address cannot be bound` と、システムが乱数を返さず QUIC に必要な鍵を作れない場合の `stop: the keys of QUIC cannot be made` を含みます） |
+| `accept: the quic endpoint at <address> ended` | `<address>` のリスナーの UDP のソケットが終わった場合。プロキシは動作を続けますが、設定のリロードでバインドし直すまで、このアドレスで QUIC の接続を受け付けません |
+| `quic: a task panicked` | QUIC を扱うコードのタスクが panic した場合。この行が出たときは、プロキシは動作を続けます（上の `http3` の最後の制限を参照） |
 
 - `<sha256>` は設定ファイルの SHA-256、`<version>` は managed 設定のバージョン（どちらも 64 桁の 16 進数）、`<fingerprint>` はルールの世代のフィンガープリントです。
   `<place>` は、`managed` の無い設定では `listener <number>, certificate <number>`、`managed` のある設定では `admin route` か `site <name>` です。
@@ -3460,7 +3642,7 @@ ACME のチャレンジと管理画面のルートには効きません。
 
 どれもルートを決める前に応答するか、ボディを読まずに応答するもので、アップストリームへは何も送りません。
 
-受け付けた後で応答の前に切れたリクエスト（HTTP/1.1 でクライアントが接続を閉じた、HTTP/2 でストリームをリセットした）と、ボディの途中でクライアントが切断したリクエストのログは、どのルートでも書きます。アップストリームに届いたかもしれないためです。
+受け付けた後で応答の前に切れたリクエスト（HTTP/1.1 でクライアントが接続を閉じた、HTTP/2 でストリームをリセットした、HTTP/3 でクライアントがリクエストを取り消した、または QUIC の接続が切れた）と、ボディの途中でクライアントが切断したリクエストのログは、どのルートでも書きます。アップストリームに届いたかもしれないためです。
 
 ### ログを読めるユーザー
 
@@ -3497,7 +3679,7 @@ tukuyomi-records-ship <config>
   無ければ、`records-ship: configuration refused: there is no records.ship object` の行を出して終わります。
 - 読むのは設定ファイルだけで、managed ストアのバージョンと国のデータベースは読みません。
 - 未知の設定キーのある設定ファイルは受け付けません。
-  設定に新しい設定キー（`managed`、`host_policies`、`kernel.default_engine`、アップストリームの `engine` など）を書く前に、ログ送信プロセスをプロキシと同じビルドに入れ替えてください（[ビルドと配置](../build/binary-deployment.ja.md) の「ログ送信プロセスのユニット」）。
+  設定に新しい設定キー（`managed`、`host_policies`、`kernel.default_engine`、アップストリームの `engine`、`http3` など）を書く前に、ログ送信プロセスをプロキシと同じビルドに入れ替えてください（[ビルドと配置](../build/binary-deployment.ja.md) の「ログ送信プロセスのユニット」）。
 - プロキシと同じ OS ユーザーで動かします。
   root では動きません。ユーザー ID の 4 つのどれかが 0 なら、起動しません。
   ログのディレクトリについても、この OS ユーザーのディレクトリであること、シンボリックリンクではないこと、グループとその他のユーザーに権限が無いことを検証します。
@@ -3703,10 +3885,13 @@ DB に接続したとき、ログ送信プロセスはテーブルを探し、�
 | `tukuyomi_proxy_protocol_refusals_total` | `counter` | `reason`（`untrusted`、`invalid`、`timeout`、`closed`） | `proxy_protocol` のあるリスナーで、リクエストの前に閉じた接続。相手が `trusted_cidrs` に入らない、ヘッダーを受け付けない、時間内にヘッダーがそろわない、ヘッダーがそろう前に接続が閉じた、のどれかです（上の「PROXY protocol（`proxy_protocol`）」）。リスナーごとには分けません |
 | `tukuyomi_rate_limit_keys` | `gauge` | | レート制限が今数えているクライアントの数。全体とホストごとの設定のすべてのテーブルの合計（`keys` のうち使っている分）。レート制限が無ければ 0 |
 | `tukuyomi_rate_limit_evicted_total` | `counter` | | カウントが残っているのに、場所を空けるためにテーブルから外したクライアントの数。すべてのテーブルの合計で、設定のリロードでテーブルが切り替わっても減りません。レート制限が無ければ 0 |
-| `tukuyomi_connections_accepted_total` | `counter` | | 受け付けた接続 |
-| `tukuyomi_connections_open` | `gauge` | | 開いている接続 |
-| `tukuyomi_connection_permit_waits_total` | `counter` | | 接続を受け付けるときに接続の枠を待った回数（`max_conns` に達した回数の目安） |
-| `tukuyomi_tls_handshake_failures_total` | `counter` | | TLS のハンドシェイクの失敗とタイムアウト |
+| `tukuyomi_connections_accepted_total` | `counter` | | 受け付けた接続（QUIC の接続を含みます） |
+| `tukuyomi_connections_open` | `gauge` | | 開いている接続（QUIC の接続を含みます） |
+| `tukuyomi_connection_permit_waits_total` | `counter` | | 接続を受け付けるときに接続の枠を待った回数（`max_conns` に達した回数の目安）。QUIC の接続の試みは待たないので、ここには数えません（`tukuyomi_quic_refusals_total` を参照） |
+| `tukuyomi_tls_handshake_failures_total` | `counter` | | TCP 上の TLS のハンドシェイクの失敗とタイムアウト。QUIC のハンドシェイクの失敗は `tukuyomi_quic_handshake_failures_total` に入ります |
+| `tukuyomi_quic_retries_total` | `counter` | | 送信元のアドレスを確かめていないクライアントから来た QUIC の接続の試みのうち、Retry を送ったもの |
+| `tukuyomi_quic_refusals_total` | `counter` | | 拒否した QUIC の接続の試み。`max_conns` の枠が残っていなかったとき、または Retry を送れなかったときです |
+| `tukuyomi_quic_handshake_failures_total` | `counter` | | 失敗した、または時間内に終わらなかった QUIC のハンドシェイク |
 | `tukuyomi_body_buffer_bytes` | `gauge` | | ボディなどのバッファリングに使っている予算のバイト数（`max_buffered_bytes` のうち使っている分） |
 | `tukuyomi_inspections_waiting` | `gauge` | | 検査のスロットを待っているリクエスト（エンジンごとの `wait_queue` のうち使っている分の、全エンジンの合計） |
 | `tukuyomi_inspector_up` | `gauge` | | 起動しているエンジンの検査カーネルがすべて準備できていれば 1、そうでなければ 0 |

@@ -262,7 +262,7 @@ Earlier versions stop when they receive SIGHUP. When upgrading from such a versi
 - The proxy also refuses, changing nothing, when an upstream engine in the new configuration is not running or not ready (`reload: configuration refused: the engine of an upstream is not ready (upstream <name>)`, where `<name>` is the name of that upstream). A reload does not start inspector processes, so start that engine first with SIGUSR1 (see "SIGUSR1 (Generation Switch)" and "Chosen Generation per Engine" below). For a `reload` request on the control socket, this refusal has `reason` `fixed`.
 - Both a switch and a refusal are counted in `tukuyomi_config_reloads_total` (`replaced`, `refused`). A reload started with `reload` on the control socket is counted in the same way.
 - What can change:
-  - The `proxy` setting keys (except those that cannot change, below), and the listeners (adding, removing, reordering, TLS and certificates, `http2`, `redirect`, `proxy_protocol`)
+  - The `proxy` setting keys (except those that cannot change, below), and the listeners (adding, removing, reordering, TLS and certificates, `http2`, `http3`, `redirect`, `proxy_protocol`)
   - `forward` (the upstreams and the routes). The names of the upstream servers are resolved again at every reload. An upstream's `engine` can change if the new engine is running. With `managed`, this means the version's sites, upstreams, routes, and default upstream
   - An upstream's `ca_file`, the listeners' certificates and keys, and the ACME challenges
   - The global `access` and `rate_limit`, `host_policies`, and `geo` (the country database is loaded)
@@ -274,6 +274,7 @@ Earlier versions stop when they receive SIGHUP. When upgrading from such a versi
   - Connections accepted after the switch use the new configuration. Open connections keep using the configuration they were accepted with, and are closed as follows. Requests are not refused.
   - HTTP/1.1: a connection that is waiting for the next request after a response is closed at once. A connection in the middle of a response is closed with `Connection: close` added to that response. A connection that has just been accepted, or that is in the middle of receiving the header section of the next request, gets a response to that request and is then closed.
   - HTTP/2: the proxy sends `GOAWAY` and closes the connection after the open streams end.
+  - HTTP/3: a connection that has no open request is closed at once. On a connection that has open requests, the proxy sends `GOAWAY`, and closes the connection after the client has received their responses (for each response, at most `response_idle_ms` after the proxy has written it to its end) (see `http3` under "`proxy.listeners`" below).
   - WebSocket tunnels and the responses of routes with `stream` continue under the previous configuration until their own timeouts.
 - Listeners:
   - Before switching, the proxy binds every address in the new configuration that it is not listening on now. If even one cannot be bound, the whole configuration is refused (`reload: configuration refused: listener <number> cannot be bound`; the number is the position in the new configuration, counted from 1).
@@ -281,6 +282,10 @@ Earlier versions stop when they receive SIGHUP. When upgrading from such a versi
   - An address that no longer exists is closed after the switch. Connections that have not started there yet (those in the system backlog, and those waiting for a connection slot) are disconnected. Open connections continue as described above.
   - An address that overlaps an address the proxy is listening on now cannot be bound, so the whole configuration is refused. For example, `127.0.0.1:8080` while `0.0.0.0:8080` is being listened on (and the reverse), or `[::ffff:127.0.0.1]:8080` while `127.0.0.1:8080` is being listened on. To make such a change, split it into one reload that removes the address and another that adds the new one, or restart.
   - `listener` in the log is the listener's number in the configuration under which the connection was accepted. After the order changes, the same number can point to a different listener.
+  - A listener with `http3` also has a UDP socket, which is handled as follows.
+    - The UDP addresses that the proxy is not listening on now are bound after the TCP addresses, before switching. If one cannot be bound, the whole configuration is refused (`reload: configuration refused: listener <number> cannot be bound (udp)`). The proxy refuses the configuration in the same way if it cannot make the keys that QUIC needs because the system gives it no random numbers (`reload: configuration refused: the keys of QUIC cannot be made`).
+    - An address that stays in the new configuration with `http3` keeps its UDP socket, and new connection attempts to it are not refused. The QUIC connections that are open are closed as described above, and connections that start after the switch use the new configuration.
+    - The UDP socket of an address that no longer exists, or that no longer has `http3`, stays open until its QUIC connections have ended, and refuses new connection attempts in the meantime. A handshake that is in progress goes on. If a listener with `http3` comes back at that address before then, it uses the same socket again.
 - What is carried over:
   - The rate limit tables are carried over table by table (see "Rate Limits (`rate_limit`)" and "Host Policies (`host_policies`)" below). The global table continues if both the old and the new configuration have a global `rate_limit` and `keys`, `rate`, and `burst` are all the same (`exempt_cidrs` uses the new value). If any of them differs, or only one side has it, the new table counts from 0 and the proxy writes a `reload: rate limit table started anew` line.
   - The failure counts of the upstream servers are carried over server by server, and with them which servers are excluded (marked as failed). See "`forward`" below.
@@ -321,7 +326,7 @@ Earlier versions stop when they receive SIGHUP. When upgrading from such a versi
 
 ### SIGUSR2 (Certificate Reload)
 
-- The proxy replaces the certificates and keys all at once, and only when every reloaded certificate and key passes the checks (for the checks, see `cert_file` and `key_file` under `proxy.listeners` below). Handshakes that start after the replacement use the new ones. Open connections keep using the current ones.
+- The proxy replaces the certificates and keys all at once, and only when every reloaded certificate and key passes the checks (for the checks, see `cert_file` and `key_file` under `proxy.listeners` below). Handshakes that start after the replacement use the new ones, QUIC handshakes included. Open connections keep using the current ones.
 - With `managed`, it reloads the `cert_file` and `key_file` of `admin.route` and the certificates of the sites in the managed store (for an ACME site, the current files under `acme/`). Listeners in such a configuration do not have `certificates`.
 - If even one fails, none is replaced, and the log lines show which ones failed.
 - If the files of a certificate that has `acme` do not exist, that is not a reason to refuse the replacement. The proxy writes a line, leaves the certificate out of the handshakes, and starts using it at the first SIGUSR2 after the files exist. If you delete the files while running and then send SIGUSR2, that certificate is also left out of the handshakes, and connections to that host fail.
@@ -340,7 +345,7 @@ The following are read at start and stay as they are until the proxy is restarte
 
 Here, t0 is the time of the first reason to stop (a signal, or a failure at start or in the driver).
 
-1. The proxy closes the listeners and refuses new requests. It also closes the control socket and deletes its file (a client that was waiting for a response does not receive it). It closes the connections that are waiting for the next request. `/readyz` becomes 503 `stopping`, and if `NOTIFY_SOCKET` is set, the proxy sends `STOPPING=1`.
+1. The proxy closes the listeners and refuses new requests. It also closes the control socket and deletes its file (a client that was waiting for a response does not receive it). It closes the connections that are waiting for the next request. The UDP sockets of listeners with `http3` stay open until their QUIC connections have ended, and refuse new connection attempts in the meantime. A QUIC connection that has no open request is closed at once. One that has open requests is sent `GOAWAY`, and is closed after the client has received their responses (for each response, at most `response_idle_ms` after the proxy has written it to its end) (see `http3` under "`proxy.listeners`" below). `/readyz` becomes 503 `stopping`, and if `NOTIFY_SOCKET` is set, the proxy sends `STOPPING=1`.
 2. Inspection ends by `t0 + stop_inspect`.
 3. The proxy waits until `t0 + stop_wait` for connections to finish, and cuts off the rest. WebSocket tunnels do not end when a stop begins, so they are cut off at this point. After this, it closes the monitoring listener.
 4. It waits until `t0 + stop_wait + kill_grace` for the inspection kernels of all running engines to end.
@@ -379,7 +384,7 @@ At the end, a `stop: kernel ..., engine <engine>, bye ..., exit_confirmed ..., d
 
 ### Example
 
-This example shows a TLS listener (with HTTP/2 and an ACME certificate), a listener that redirects to https, one upstream, a log file, and a rate limit. Of the optional setting keys, the example includes only `acme`, `records`, and `rate_limit`. For the other setting keys, see the sections below. The values are a starting point for running the proxy; the accepted ranges are in the tables below.
+This example shows a TLS listener (with HTTP/2, HTTP/3, and an ACME certificate), a listener that redirects to https, one upstream, a log file, and a rate limit. Of the optional setting keys, the example includes only `acme`, `records`, and `rate_limit`. For the other setting keys, see the sections below. The values are a starting point for running the proxy; the accepted ranges are in the tables below.
 
 ```json
 {
@@ -404,6 +409,16 @@ This example shows a TLS listener (with HTTP/2 and an ACME certificate), a liste
             "connection_window": 262144,
             "max_header_list": 32768,
             "send_buffer": 16384
+          },
+          "http3": {
+            "max_streams": 128,
+            "stream_window": 65535,
+            "connection_window": 262144,
+            "max_header_list": 32768,
+            "send_buffer": 16384,
+            "idle_timeout_ms": 30000,
+            "max_unvalidated_handshakes": 64,
+            "alt_svc_max_age_ms": 86400000
           }
         }
       }
@@ -504,7 +519,7 @@ This example shows a TLS listener (with HTTP/2 and an ACME certificate), a liste
 | Setting key | Range | Meaning |
 |---|---|---|
 | `listeners` | 1 to 8 | The listeners (see `proxy.listeners` below) |
-| `max_conns` | 1 to 65536 | The number of client connections held at the same time. All listeners are counted together |
+| `max_conns` | 1 to 65536 | The number of client connections held at the same time. All listeners are counted together. A QUIC connection of a listener with `http3` is counted too, and a new QUIC connection that finds no slot left is refused at once instead of waiting (see `http3` below) |
 | `max_head_bytes` | 1024 to 32768 | The maximum size of the request header section (in bytes). Beyond it, 431 (414 if the limit is reached before the end of the request line appears) |
 | `max_body` | 1 KiB to 4 GiB | The maximum size of the request body (the length after decompression). Beyond it, 413. A gzip body on a route that is inspected can be up to `inspect_body` (see "Request Body Limits and Inspected Length" below). A gzip body on a bypass route is not decompressed, so it is counted at the length as sent |
 | `inspect_body` | 1 KiB to 1 MiB, and at most `max_body` | How many bytes from the start of the body are inspected. For a longer body, the rest is passed on without inspection |
@@ -516,8 +531,8 @@ This example shows a TLS listener (with HTTP/2 and an ACME certificate), a liste
 | `trusted_proxies` | 0 to 256 networks | The peers whose `X-Forwarded-For` is trusted (see "Client Address" below). If empty, the peer is always the client. Write each as an `address/prefix` whose host part is 0 (`10.1.2.3/24`, and an address without a prefix, are rejected) |
 | `upstream_keepalive` | 0 to 1024 | The number of connections per upstream that wait to be reused (counted over all of the upstream's servers). If 0, connections are closed after the response |
 | `upstream_keepalive_requests` | 1 to 1000000 | The maximum number of requests sent on one connection to an upstream |
-| `keepalive_requests` | 1 to 1000000 | The maximum number of requests accepted on one client connection. The connection is closed with the response to the last request. With HTTP/2 it is approximate (see `http2` below) |
-| `lingering_bytes` | 1 to 4 MiB | The maximum number of bytes read and discarded before a connection is closed |
+| `keepalive_requests` | 1 to 1000000 | The maximum number of requests accepted on one client connection. The connection is closed with the response to the last request. With HTTP/2 and HTTP/3 it is approximate (see `http2` and `http3` below) |
+| `lingering_bytes` | 1 to 4 MiB | The maximum number of bytes read and discarded before a connection is closed. Not used with HTTP/3 |
 
 ### `proxy`: Times
 
@@ -527,20 +542,20 @@ Every range is 1 ms to 3600 s, except that `keepalive_timeout_ms` can also be 0 
 |---|---|
 | `drive_slice_ms` | The time the inspection driver spends in one turn running the inspection kernels of engines that have work. The inspection kernel of an engine that has no work runs at the shortest step (1 ms). New requests are accepted between turns, so when other requests are in progress, a new request waits at most roughly this time multiplied by the number of engines that have work. The recommended value is 1 |
 | `ready_wait_ms` | The time to wait for an inspection kernel to be ready (start, a generation switch, the `rules import` trial) |
-| `head_read_ms` | The time to finish reading the request header section. The first header section on a connection is counted from `accept` (including the TLS handshake, and the PROXY protocol header of a listener that has `proxy_protocol`), and later ones from their first byte. An HTTP/2 header block is counted from the first byte of the `HEADERS` frame |
-| `body_read_ms` | The time to finish reading the first part of the body (up to `inspect_body`, or the whole body), counted from the end of the header section. For the rest of a longer body, the connection is cut when the time between reads exceeds this time |
+| `head_read_ms` | The time to finish reading the request header section. The first header section on a connection is counted from `accept` (including the TLS handshake, and the PROXY protocol header of a listener that has `proxy_protocol`), and later ones from their first byte. An HTTP/2 header block is counted from the first byte of the `HEADERS` frame. With HTTP/3, the QUIC handshake and a connection that has had no request yet are counted from `accept`, and the `HEADERS` frame of a request stream is counted from the moment the proxy takes the stream (see `http3` below) |
+| `body_read_ms` | The time to finish reading the first part of the body (up to `inspect_body`, or the whole body), counted from the end of the header section. For the rest of a longer body, the connection is cut when the time between reads exceeds this time. With HTTP/3, it is also the time to wait for the end of a stream after a `HEADERS` frame that has `content-length: 0` (see `http3` below) |
 | `inspect_wait_ms` | The time a request waits for the inspection result |
 | `upstream_connect_ms` | The time to connect to an upstream (including the TLS handshake) |
 | `upstream_header_ms` | The time from the start of sending the request to the upstream until the response header section is received. It includes the time to send. For a request whose body is streamed, it is counted from when the last piece is handed to the upstream connection |
-| `request_total_ms` | The maximum time from the start of a request to the response header section. It includes receiving the body and inspection. It does not include the time to stream the response body. For the first request on a connection it is counted from `accept` (including the TLS handshake), and for later requests from the later of the first byte and the previous response |
+| `request_total_ms` | The maximum time from the start of a request to the response header section. It includes receiving the body and inspection. It does not include the time to stream the response body. For the first request on a connection it is counted from `accept` (including the TLS handshake), and for later requests from the later of the first byte and the previous response. With HTTP/2 it is counted from the moment the header block has been read, and with HTTP/3 from the moment the proxy takes the stream of the request |
 | `response_idle_ms` | The maximum time a connection to an upstream can go without traffic, and the maximum time the client can go without receiving. It applies not only during the response body but also while waiting for the response header section from the upstream (for a request whose body is streamed, it does not apply until the response header section arrives). So for a request whose body is buffered, making `upstream_header_ms` longer than this has no effect |
 | `conn_total_ms` | The maximum time one client connection can last (from `accept`). Only the response of a route that has `stream` can continue beyond it |
 | `stop_inspect_ms` | At a stop, the time to finish inspection (see "Stopping" above) |
 | `stop_wait_ms` | At a stop, the time to wait for connections to end |
-| `keepalive_timeout_ms` | After a response, the time to wait for the next request. If 0, the connection is closed after every response |
-| `keepalive_time_ms` | The time during which a connection can be reused (from `accept`). For a request whose response is sent after this time has passed, the connection is closed with that response |
-| `lingering_time_ms` | The maximum time spent reading and discarding what the client is still sending before a connection is closed |
-| `lingering_timeout_ms` | Likewise, the maximum time to wait for the next read before a connection is closed. With HTTP/2, it is also the time to wait for the client after `GOAWAY` and the time to keep a connection that has no streams |
+| `keepalive_timeout_ms` | After a response, the time to wait for the next request. If 0, the connection is closed after every response. With HTTP/3, it is counted from the end of the last request, and `idle_timeout_ms` closes the connection first if it is shorter (see `http3` below) |
+| `keepalive_time_ms` | The time during which a connection can be reused (from `accept`). For a request whose response is sent after this time has passed, the connection is closed with that response. With HTTP/2 and HTTP/3 it is approximate (see `http2` and `http3` below) |
+| `lingering_time_ms` | The maximum time spent reading and discarding what the client is still sending before a connection is closed. Not used with HTTP/3 |
+| `lingering_timeout_ms` | Likewise, the maximum time to wait for the next read before a connection is closed. With HTTP/2, it is also the time to wait for the client after `GOAWAY` and the time to keep a connection that has no streams. Not used with HTTP/3 |
 | `upstream_keepalive_timeout_ms` | The time a connection to an upstream waits to be reused |
 
 ### `proxy.listeners`
@@ -552,22 +567,23 @@ A listener is `{"address", "tls"?, "redirect"?, "proxy_protocol"?}`.
 - `tls` present: it terminates TLS and then does the same.
 - `redirect` present: it responds to every request with a redirect to https (308) or 404, and forwards nothing. A client refused by the global `access` or `rate_limit`, or by a host policy, gets 403 or 429 (see "Access Control and Rate Limits" below).
 - `tls` and `redirect` cannot be written together.
-- `proxy_protocol` present: the listener takes the connections of load balancers that start each connection with a PROXY protocol header (see "PROXY Protocol (`proxy_protocol`)" below). It can be written with a normal listener, with `tls`, and with `redirect`.
+- `proxy_protocol` present: the listener takes the connections of load balancers that start each connection with a PROXY protocol header (see "PROXY Protocol (`proxy_protocol`)" below). It can be written with a normal listener, with `tls` (but not when the `tls` has `http3`, see `http3` below), and with `redirect`.
 - Rules between listeners:
   - At least one normal listener or `tls` listener is needed.
   - If there is a `redirect` listener, a `tls` listener is also needed.
   - Two listeners cannot have the same address. Nor can two listeners have the same port when one of them has `0.0.0.0` or `::`.
 
-`tls` is `{"min_version", "certificates", "http2"?}`. With `managed`, it is `{"min_version", "http2"?}`, and writing `certificates` is rejected (`a tls listener has certificates while the configuration has managed`). In that case, write the certificates in the sites of the managed configuration version and in `admin.route` (see "Managed Configuration" below).
+`tls` is `{"min_version", "certificates", "http2"?, "http3"?}`. With `managed`, it is `{"min_version", "http2"?, "http3"?}`, and writing `certificates` is rejected (`a tls listener has certificates while the configuration has managed`). In that case, write the certificates in the sites of the managed configuration version and in `admin.route` (see "Managed Configuration" below).
 
 | Setting key | Range | Meaning |
 |---|---|---|
-| `min_version` | `"1.2"`, `"1.3"` | The oldest TLS version accepted. TLS 1.3 is always accepted |
+| `min_version` | `"1.2"`, `"1.3"` | The oldest TLS version accepted. TLS 1.3 is always accepted. QUIC always uses TLS 1.3 (see `http3` below) |
 | `certificates` | 1 to 16 | `{"cert_file", "key_file", "hosts", "acme"?}` |
 | `cert_file`, `key_file` | Absolute path, up to 3840 bytes | The files of the certificate chain and the private key. They are read at start, at a reload by SIGHUP or by `reload` on the control socket, and at a reload by SIGUSR2 |
 | `hosts` | 1 to 64 | Names contained in the certificate (lowercase letters, digits, `-`, `.`), or `*.` and a name. IP literals cannot be written. Within one listener, the same host can appear only once |
 | `acme` | `{"renew_before_days"}` (1 to 60) | Marks the certificate as one that `acme renew` issues and renews. `*.` cannot be written in the hosts. The files do not have to exist at start |
 | `http2` | Object | Accepts HTTP/2 (see `http2` below). If absent, HTTP/1.1 only |
+| `http3` | Object | Accepts HTTP/3 over QUIC, on the UDP port of the listener (see `http3` below). If absent, the listener opens no UDP socket |
 
 - `cert_file` and `key_file` are checked as follows at start, at a reload by SIGHUP or by `reload` on the control socket, and at a reload by SIGUSR2.
   - Both are regular files of up to 1 MiB.
@@ -597,6 +613,84 @@ All five setting keys of `http2` must be written.
   - Even after `GOAWAY`, new streams are accepted for `lingering_timeout_ms`.
 - HTTP/2 is handled only on TLS listeners, when the client chooses `h2` in the handshake. Plaintext HTTP/2 (h2c) is not handled.
 - The proxy always tells the client, in its `SETTINGS` (`SETTINGS_ENABLE_CONNECT_PROTOCOL`, RFC 8441), that it accepts an extended CONNECT, with which a browser opens a WebSocket on an HTTP/2 connection that it already has to the host. There is no setting key for this. A route decides whether a WebSocket goes through, and a route that does not let one through answers it with 400 (see "Streaming Responses and WebSocket (`stream`)" below). An HTTP/2 client that does not use an extended CONNECT is not affected.
+
+All eight setting keys of `http3` must be written. A listener with `http3` also opens a UDP socket at its address, and takes HTTP/3 connections (over QUIC) there.
+
+| Setting key | Range | Meaning |
+|---|---|---|
+| `max_streams` | 1 to 256 | The number of request streams a client can open at the same time. The proxy closes the connection of a client that opens more, with a QUIC error |
+| `stream_window` | 65535 to 1 MiB | The receive window of a stream |
+| `connection_window` | 65535 to 4 MiB | The receive window of a connection |
+| `max_header_list` | 1 KiB to `4 × max_head_bytes` | The size of the request header fields after expansion. The proxy tells the client this size in its `SETTINGS`. A `HEADERS` frame larger than this is not read, and the response is 431 |
+| `send_buffer` | 1 KiB to 1 MiB | The number of response bytes per stream waiting to be sent |
+| `idle_timeout_ms` | 1 ms to 3600 s | The time a connection can go without receiving anything from the client. After this time, the proxy closes the connection |
+| `max_unvalidated_handshakes` | 0 to 65535 | The number of handshakes that the listener holds at the same time with clients whose address it has not verified. When all of them are taken, the proxy sends a Retry to a new client (see below). If 0, it sends a Retry to every new client |
+| `alt_svc_max_age_ms` | 1 s to 30 days, in whole seconds | How long a client that has seen the `Alt-Svc` header of a response can go on trying HTTP/3 at the port of the listener (the `ma` of the `Alt-Svc` header, written here in milliseconds) |
+
+- There is a limit on how much one connection can hold, the same as for `http2`.
+  - `connection_window + max_streams × (send_buffer + 32 KiB)` is at most 16 MiB (`http3 windows and buffers can hold more than 16 MiB`).
+  - With `max_header_list` and `upstream_max_head_bytes` added for each stream, the total is still at most 16 MiB (`http3 streams with their fields and a response chunk can hold more than 16 MiB`).
+- As with `http2`, this amount is not included in `max_buffered_bytes`. Each connection can hold this much, so in total it is `max_conns` times as much. For example, with the values in the example above it is about 12.3 MiB per connection, and 256 connections could reach about 3 GiB. Decide these values together with `max_conns`.
+- Two more relations are checked, and a configuration that breaks one is rejected.
+  - `max_header_list` is at most `4 × max_head_bytes` (`http3 max_header_list is above four times max_head_bytes`).
+  - The `max_unvalidated_handshakes` of all the listeners add up to less than `max_conns` (`http3 max_unvalidated_handshakes of the listeners add up to max_conns or more`). This leaves at least one slot for clients whose address is verified and for TCP.
+- A listener with `proxy_protocol` cannot have `http3`, because the PROXY protocol does not work over UDP (`a listener with proxy_protocol has tls http3`).
+- UDP and TLS:
+  - The UDP socket has the same address and port as the listener, and the rules between listeners above apply to the UDP address in the same way. Allow the UDP port in the firewall and in any load balancer in front of the proxy (see "Requirements" in the [build and deployment guide](../build/binary-deployment.md)).
+  - The proxy supports only QUIC version 1. QUIC uses TLS 1.3 only, even when `min_version` is `"1.2"`, and the ALPN is `h3`. 0-RTT (early data) is not accepted.
+  - The certificate is chosen as for TCP, by the server name, and a handshake with no matching host fails. A request whose `Host` is not among the hosts of the certificate gets 421, as over TCP. SIGUSR2 replaces the certificates for QUIC handshakes as well.
+- Connections and handshakes:
+  - A QUIC connection takes a slot of `max_conns`, as a TCP connection does. A TCP connection waits when no slot is left, but a QUIC connection attempt is refused at once (with CONNECTION_REFUSED) and is counted in `tukuyomi_quic_refusals_total`.
+  - While its handshake goes on, a client whose address the proxy has not verified (its first packet has no token that the proxy issued) takes one of the `max_unvalidated_handshakes` slots. If none is left, the proxy sends the client a Retry, and the client has to try again with the token in it, which shows that the client can receive packets at the address it sends from. If `max_unvalidated_handshakes` is 0, the proxy sends a Retry to every new client, and each new connection takes one more round trip. A Retry is counted in `tukuyomi_quic_retries_total`.
+  - A Retry and a refusal are not written to the log, because the source address of a UDP packet can be forged. A handshake that fails is logged (see the table below). If the first packet already shows the failure (a server name that matches no certificate, for example) and the client's address is not verified, the failure is only counted.
+- `Alt-Svc`: every response of a TLS listener that has `http3` has exactly one `Alt-Svc` header, over TCP (HTTP/1.1 and HTTP/2) and over QUIC. Its value is `h3=":<port>"; ma=<seconds>` (for example `h3=":443"; ma=86400`), where `<port>` is the port of the listener and `<seconds>` is `alt_svc_max_age_ms` in seconds. An `Alt-Svc` header from the upstream, or one set in the `response_headers` of a route, is replaced. A listener without `http3` leaves the `Alt-Svc` header of the upstream as it is.
+  - The following responses do not have an `Alt-Svc` header.
+    - The response that refuses the header section of the first request on an HTTP/1.1 connection (see "Header Checks" below).
+    - The response to a stream that the HTTP/2 implementation of the proxy refuses before the request reaches the proxy's request handling (a header block over `max_header_list`, or a stream beyond `max_streams`, for example).
+  - Every other response has it, whatever its status, including a 421 and the response to a `HEAD`.
+  - The port in the `Alt-Svc` header is the port of the listener. A deployment where clients reach the listener at another port (a NAT, or a load balancer that changes the port) cannot use HTTP/3.
+  - To stop advertising HTTP/3, first shorten `alt_svc_max_age_ms` and reload. Then wait as long as the previous value, and remove `http3`. A client can go on trying HTTP/3 for `ma` seconds after it last saw the `Alt-Svc` header. `alt_svc_max_age_ms` cannot be 0, so this is how to stop advertising HTTP/3.
+- Requests:
+  - The header fields of a request are converted into an HTTP/1.1 header section and checked with the rules in "Header Checks" below, as for HTTP/2. A refused request is answered on its own stream only. The proxy answers 431 without reading a `HEADERS` frame longer than `max_header_list`. A request whose `HEADERS` frame is not complete within `head_read_ms` gets 408. A request with an invalid field gets 400. An error in the frames or in the header compression (QPACK) closes the connection.
+  - The proxy always speaks HTTP/1.1 to the upstream. The `priority` field goes to the upstream as it is. Frames of types that the proxy does not know, which include priority updates, are read and discarded.
+  - If a DATA frame comes after the length that `content-length` declares, or a DATA frame with a payload comes after `content-length: 0`, the proxy answers 400 (`malformed body`). A request that has `content-length: 0`, does not end its stream, and sends nothing gets 408 (`body not received in time`) after `body_read_ms`.
+  - The proxy treats a request as one that has a body if it has no `content-length` and its end of stream does not arrive together with its `HEADERS` frame. HTTP/2 does the same when the `HEADERS` frame does not carry END_STREAM. If the body turns out to be empty, the request to the upstream, even a `GET`, can have `Content-Length: 0`.
+  - An extended CONNECT is not accepted: the proxy does not announce it in its `SETTINGS`, and a request that has `:protocol` is refused with 400. A `CONNECT` is refused with 400 too. 0-RTT, datagrams, and WebTransport are not accepted either, and the proxy sends no server push.
+- How long a connection lives:
+  - `keepalive_requests`, `keepalive_time_ms`, `keepalive_timeout_ms`, and `conn_total_ms` apply to a QUIC connection as to a TCP connection. `keepalive_requests` and `keepalive_time_ms` are approximate: the streams that the client opened together with the one that reached the limit are served, and a stream that ends before its `HEADERS` frame also counts toward `keepalive_requests`. The hard limit is `max_streams`. Make `keepalive_requests` clearly larger than the number of requests that a browser sends in parallel, because with a small value some of the parallel requests that arrive at a connection that is closing can fail in the browser.
+  - `head_read_ms` is the time for the QUIC handshake, counted from `accept`. A connection that has no open request, and on which no request has ever reached its `HEADERS` frame, is closed when this time has passed since `accept`. A request stream has this long from the moment the proxy takes the stream to send its `HEADERS` frame. After a request, a connection with no open request is closed `keepalive_timeout_ms` after the end of the last one.
+  - If `idle_timeout_ms` is shorter than `keepalive_timeout_ms`, `idle_timeout_ms` closes an idle connection, and otherwise `keepalive_timeout_ms` does. The `reason` of the `connection` log shows which: `quic idle timeout` or `quic closed by the proxy`.
+  - The proxy does not send PING packets. A connection on which the client sends nothing for `idle_timeout_ms` ends. If the upstream takes longer than that to answer and the client sends nothing in the meantime, the request ends with no response. Make `idle_timeout_ms` longer than the slowest response.
+  - A client has `response_idle_ms` (the `idle_ms` of the route's `stream`, if it has one) to take in each part of a response, which is the `HEADERS` frame and each piece of the body. If it does not take one in, the proxy closes the connection (`closed while the response was sent`). After the response has been written to its end, the request counts as open until the client has received all of it, for `response_idle_ms` at most. When that time has passed, the request is no longer counted as open.
+  - The response of a route that has `stream` is the last response on its connection, as with HTTP/1.1 and HTTP/2.
+  - The proxy closes a connection in these cases.
+    - After a reload that replaces the configuration
+    - At a stop
+    - While a TCP connection waits for a slot of `max_conns`, if the connection has no open request
+    - At `keepalive_requests`, `keepalive_time_ms`, or `keepalive_timeout_ms`
+    - When the response of a route that has `stream` begins
+  - A connection is closed as follows.
+    - A connection that has no open request is closed at once, without `GOAWAY`. The client cannot tell whether a request that it sent just as the connection was closed was handled.
+    - The proxy sends `GOAWAY` once to a connection that has open requests. It serves the open requests, and closes the connection after the client has received their responses (for each response, at most `response_idle_ms` after the proxy has written it to its end). A stream that the client opens after the `GOAWAY` is refused without being read (`H3_REQUEST_REJECTED`), so the client can send that request again on another connection. At a stop, the proxy waits at most `stop_wait_ms` for this.
+- Logs:
+  - A `request` log has `proto` `h3`.
+  - A QUIC connection has one `connection` log when it ends. `streams` is the number of request streams that reached their `HEADERS` frame, including those answered with 431 (the frame is too large) or 408 (it did not come in time). A stream that the client ended or reset before its `HEADERS` frame is not counted.
+  - The `reason` of the `connection` log is one of the following (see also "Other Log Lines" below).
+
+| Log `reason` | Case |
+|---|---|
+| `quic handshake failed` | The handshake failed (a server name that no certificate has, for example). It is counted in `tukuyomi_quic_handshake_failures_total` |
+| `quic handshake not finished in time` | The handshake did not finish within `head_read_ms` of `accept`. It is counted in `tukuyomi_quic_handshake_failures_total` |
+| `quic closed by the client` | The client closed the connection |
+| `quic idle timeout` | Nothing came from the client for `idle_timeout_ms` |
+| `quic closed by the proxy` | The proxy closed the connection (see above), or the UDP socket of the listener was closed while the connection was open |
+| `quic connection error` | An error in the QUIC layer |
+| `h3 protocol error` | The proxy closed the connection because of an error in the frames, QPACK, or the streams of HTTP/3 |
+| `connection time limit` | `conn_total_ms` passed |
+| `closed while the response was sent` | The client did not take in a part of a response within `response_idle_ms` |
+
+- Before you write `http3`, replace the admin process, the proxy, and the records shipper with the same build. An earlier build rejects a configuration file that has `http3`, as one with an unknown setting key (`configuration has an unknown key`) (see "Version Updates" below).
+- Limitation: QUIC is handled inside the proxy process. If the code that handles QUIC panics while it holds one of its internal locks, the whole proxy process can stop, TCP connections included. In that case, the `quic: a task panicked` line may not be written. With `Restart=on-failure` in the unit, systemd starts the proxy again (see "systemd" in the [build and deployment guide](../build/binary-deployment.md)).
 
 `redirect` is `{"https_port"}` (1 to 65535).
 
@@ -649,6 +743,7 @@ The listener works as follows.
 - A health check of the load balancer that sends the header (LOCAL, or PROXY with the family UNSPEC) and then closes the connection is not refused: the header is accepted, and nothing follows it. On a plain listener that is one `connection` log with the `reason` `closed before the head was complete`. On a listener with `tls` it is one `connection` log with the `reason` `tls handshake failed`, and it is counted in `tukuyomi_tls_handshake_failures_total`. None of them is counted in `tukuyomi_proxy_protocol_refusals_total`. They come at every interval of the health check, so the number and the logs grow with it.
 - The address of the load balancer is not written in the logs of the requests.
 - Only the listeners of `proxy.listeners` can have `proxy_protocol`. The monitoring listener (`status`) and the listener of the admin process do not read a header.
+- A listener with `proxy_protocol` cannot have `http3` in its `tls`, because the PROXY protocol does not work over UDP (see `http3` above).
 - Whether the header of a health check of an AWS Network Load Balancer is LOCAL or PROXY with the family UNSPEC is not confirmed, because AWS does not document it and it has not been tried against a real load balancer. The proxy accepts both.
 - At a configuration reload (SIGHUP), a change of `proxy_protocol` is used by the connections that are accepted after the switch (see "SIGHUP (Configuration Reload)" above). Because the header is required, a connection of the load balancer is closed in the time between the change of the proxy and the change of the load balancer. To avoid the gap, add a listener with `proxy_protocol` at a new port, point the load balancer at the new port, and then remove the old listener.
 - On a normal listener or a redirect listener that has `proxy_protocol`, the connection of the certificate authority for the ACME challenge must also reach the proxy through the load balancer. A connection that comes without the header, or from a peer that is not trusted, is closed (see "ACME" below).
@@ -738,7 +833,7 @@ An upstream's `balance` is how the server for a request is chosen. `hash_policy`
   - The key is made of the following.
     - `client_ip`: the client address (see "Client Address" below). An IPv6 address is taken by its first 64 bits, so all the addresses of a /64 network have the same key.
     - `header`: the value of the first field with that name, as the client sent it (before the edits of the route). The name cannot contain `_`, because a header whose name contains `_` is neither inspected nor forwarded (see "Header Checks" below).
-    - `cookie`: the value of the cookie with that name, read from all the `Cookie` fields of the request (every line of an HTTP/1.1 request, and every field of an HTTP/2 request), without the blanks around it. If the name is written more than once, the first is used.
+    - `cookie`: the value of the cookie with that name, read from all the `Cookie` fields of the request (every line of an HTTP/1.1 request, and every field of an HTTP/2 or HTTP/3 request), without the blanks around it. If the name is written more than once, the first is used.
   - A request that has no key (no such field or cookie), an empty key, or a key of more than 1024 bytes is given a server by weight, as with `round_robin`.
   - Each server gets a score from the key and from the server, and the server with the best score is chosen (rendezvous hashing). A server with a greater weight has a greater share of the keys. A server is told from the others by its address and port and its place among the servers at the same address, and not by the name of the upstream or its position in the file.
   - When the server that a key goes to cannot be used (it is excluded, drained, or unhealthy, for example), the key goes to the server with the next best score. Only the keys that server had move, and they come back when it can be used again. A `backup` server is chosen only when no other server can be used.
@@ -959,6 +1054,7 @@ Notes on using `access`:
   - The client ends its side of a tunnel with the end of the stream (`END_STREAM`). A `RST_STREAM` with `NO_ERROR` or `CANCEL` is read as the same end of the client's side, but the writes to the client fail after it, so the `end` of the `tunnel` log may be `error` (the upstream sends something or closes) or `idle` (the upstream stays silent) rather than `closed`. When the proxy ends a tunnel, whatever the reason, the client may see the end of the stream and a `RST_STREAM` with `NO_ERROR`, and the proxy cannot send `CANCEL`. Neither has been tried with a client that does it; they are what the code reads.
   - If the HTTP/2 connection ends while a tunnel is running, whatever the reason (the client closes the connection, an HTTP/2 error, `conn_total_ms`, and so on), the connection cuts the tunnel off, so the `end` of its `tunnel` log is `stop`. On HTTP/1.1 the same events give `closed` or `error`. If the client ends or resets the stream of the tunnel before the connection ends, the `end` is as in the paragraph above on `RST_STREAM`: `closed` when it ends the stream, and `error` or `idle` when it resets it.
   - A `CONNECT` that has a `Content-Length` other than 0 is not accepted by the HTTP/2 implementation of the proxy: it resets the stream and ends the whole connection, before the request reaches the rules. This is so for any `CONNECT`.
+- On an HTTP/3 connection, a WebSocket cannot be opened with an extended CONNECT: the proxy does not announce it in its `SETTINGS`, and a request that has `:protocol` is refused with 400 (see `http3` above).
 
 ### Client Address
 
@@ -969,6 +1065,7 @@ Notes on using `access`:
 - For a request from a peer that is not trusted, the peer is the client. Claims such as its `X-Forwarded-For` are discarded.
 - Even for a trusted peer, if the request has no `X-Forwarded-For` line, the peer is the client.
 - On a listener with `proxy_protocol`, the peer is the source address in the PROXY protocol header, or the address that the connection came from if the header has no address. The rules above apply to that peer: `trusted_proxies` is checked against it, and the last item of the `X-Forwarded-For` that the upstream gets is it. For a client behind a CDN and a load balancer that sends the header, write the networks of the CDN in `trusted_proxies`, so that the `X-Forwarded-For` of the CDN is read.
+- On an HTTP/3 connection, the peer address of a request is the address that the client is using when the proxy takes the stream of the request. A client can move to another address during one connection, so the `client` of the requests on one connection can differ. The `client` of the `connection` log is the address at the start of the connection.
 - This client address is used for inspection, the global `access`, `rate_limit`, the country lookup, route `access`, the key of an upstream whose `balance` is `hash` and `hash_policy` is `client_ip`, and logs.
 
 The following headers are added to the request sent to the upstream.
@@ -1230,9 +1327,10 @@ Besides the range of each value, start and `config check` check the following re
 | `max_body ≤ max_body_wire ≤ 2 × max_body + 4 MiB` | A chunked body also carries the chunk size lines and delimiters on the wire |
 | `max_buffered_bytes ≥ 2 × inspect_body + 24 KiB + 32 KiB` | The most that one request buffers: the first part to be inspected, the copy for the inspection kernel, the header fields, and the piece being streamed |
 | `routes[].max_body ≤ max_body` | A route can only lower it |
-| `http2.max_header_list ≤ 4 × max_head_bytes` | The size of the header fields after expansion |
-| `connection_window + max_streams × (send_buffer + 32 KiB) ≤ 16 MiB` | The amount that one HTTP/2 connection can hold |
+| `http2.max_header_list ≤ 4 × max_head_bytes`, and the same for `http3.max_header_list` | The size of the header fields after expansion |
+| `connection_window + max_streams × (send_buffer + 32 KiB) ≤ 16 MiB`, for `http2` and for `http3` | The amount that one HTTP/2 or HTTP/3 connection can hold |
 | The above plus `max_streams × (max_header_list + upstream_max_head_bytes)` is also at most 16 MiB | Same as above (the header fields of each stream, and the piece read from the upstream) |
+| The sum of `http3.max_unvalidated_handshakes` over all the listeners is less than `max_conns` | At least one slot of `max_conns` is left for the clients whose address is verified and for TCP |
 | `upstream_head_wire ≥ 2 × upstream_max_head_bytes` | Reading the header section from the upstream |
 | `drive_slice ≤ tick` | One turn of the driver is shorter than one step of the inspection kernel |
 | `ready_wait ≥ hello_wait` | The wait for readiness includes waiting for the inspector process's first message |
@@ -1281,7 +1379,7 @@ Besides the range of each value, start and `config check` check the following re
   - A request that streams its body holds the following. During inspection: the first `inspect_body` bytes, the inspection kernel's copy (the first part and the header fields), and a small buffer for streaming (32 KiB). After the verdict: only the first `inspect_body` bytes and the 32 KiB buffer. This does not grow with the length of the body. A bypass route has no copy for the inspection kernel.
   - This amount is needed for each request in progress at the same time, so size the budget for the largest number of simultaneous requests you expect.
   - Outside the budget, the streamed body also occupies the upstream connection's read buffer (up to `upstream_max_head_bytes`). It does not grow with the length of the body, but it grows with the number of requests streamed at the same time.
-  - The HTTP/2 windows and buffers are also outside the budget (see `http2` above).
+  - The HTTP/2 and HTTP/3 windows and buffers are also outside the budget (see `http2` and `http3` above).
 - Time to send large requests:
   - `request_total_ms` covers the time until the response header section arrives, including the time to receive the body. For example, receiving 100 MiB in 60 seconds (`request_total_ms` 60000) requires about 14 Mbit/s. If you accept large requests, set it larger to match the line speed.
   - `upstream_header_ms` is counted from the moment the last piece of the body is handed to the upstream. Set it larger if the upstream takes a long time to process large requests.
@@ -1655,7 +1753,7 @@ The example has a redirect listener, a TLS listener, one site with a certificate
    }
    ```
 
-   - `proxy` shows only `listeners`; its other setting keys are left out here. Do not write `certificates` in a TLS listener (`http2` can be written).
+   - `proxy` shows only `listeners`; its other setting keys are left out here. Do not write `certificates` in a TLS listener (`http2` and `http3` can be written).
    - Write only `resolve_timeout_ms` in `forward`. Write the global `access` and `rate_limit` and `host_policies` in the version.
    - In the `allow_cidrs` of `admin.route.access`, write the networks that the people who use the admin screens connect from.
 4. Write the version document (for example, `/etc/tukuyomi-core/managed-import.json`). Place it where the OS user of the service can read it.
@@ -1779,7 +1877,7 @@ There are two ways to make the running proxy use another version.
 Both ways work as follows.
 
 - A reload also reads the configuration file together with the version. If you have rewritten the configuration file and have not yet sent SIGHUP, applying from the admin screens also puts that rewrite into effect. If the configuration file has an error, applying is also refused (`configuration`).
-- The proxy reloads even for the same version. As with SIGHUP, it closes idle keep-alive connections, sends `GOAWAY` to HTTP/2 connections, and carries over which upstream servers are marked as failed, with their failure counts, under the same conditions (see "SIGHUP (Configuration Reload)" above), so a server that is excluded stays excluded even when the same version is applied. The drains and weights that an operator set are carried over too, and so is what the health check found of a server, under the conditions given there.
+- The proxy reloads even for the same version. As with SIGHUP, it closes idle keep-alive connections, sends `GOAWAY` to HTTP/2 and HTTP/3 connections, and carries over which upstream servers are marked as failed, with their failure counts, under the same conditions (see "SIGHUP (Configuration Reload)" above), so a server that is excluded stays excluded even when the same version is applied. The drains and weights that an operator set are carried over too, and so is what the health check found of a server, under the conditions given there.
 - The log shows `reload: control reload <version>` (when the reload was started by a request on the control socket), the same `reload:` lines as for SIGHUP, and `control: reload <version>: <result> (<reason>)` (see "Other Log Lines" below).
 
 If applying stops halfway:
@@ -1852,11 +1950,11 @@ Other violations get 400. A response that refuses a request has no body.
 
 - For the first request of an HTTP/1.1 connection, the proxy returns the response and closes the connection.
 - When the proxy refuses the header section of the second or a later request, it returns no response. It closes the connection after it has finished sending the previous response, and logs a connection log with `class` `closed` and `status` 0.
-- The header fields of an HTTP/2 stream are also converted into an HTTP/1.1 header section and then checked with the same rules. When the proxy refuses one, it returns a response only for that stream, and the connection continues.
+- The header fields of an HTTP/2 or HTTP/3 stream are also converted into an HTTP/1.1 header section and then checked with the same rules. When the proxy refuses one, it returns a response only for that stream, and the connection continues.
 
 - A header whose name contains `_` is neither inspected nor forwarded. Many upstream servers read `X_Forwarded_For` and `X-Forwarded-For` as the same variable, so this keeps a client from using such a name to pose as the address that the proxy adds.
 - `Expect: 100-continue` is accepted, but it is left out of what is inspected and of the request sent to the upstream. The proxy returns 100 when it starts reading the body.
-- Request trailers are rejected (400).
+- Request trailers are rejected (400). The exception is an HTTP/2 or HTTP/3 request whose `Content-Length` is 0 or is greater than `inspect_body`: the proxy does not read what follows the body of such a request, so it drops its trailers and does not forward them.
 - On an HTTP/1.1 connection, the following requests are the last request of the connection.
   - A chunked request, and a request with `Upgrade`
   - An HTTP/1.0 request (the response is also returned as HTTP/1.0)
@@ -1898,6 +1996,8 @@ A response that the proxy creates itself has an empty body and `Content-Length: 
 
 Every response that the proxy returns (including upstream responses, blocks, refusals of the header section, and redirects) has exactly one `X-Request-ID` header that carries the request ID. If the upstream response has a header with the same name, the proxy replaces it. The request ID is the same as the `id` in the log of that request, so if someone whose request was refused tells you the ID, you can find the request in the log.
 
+A response from a listener that has `http3` also has exactly one `Alt-Svc` header. If the upstream or a route sets `Alt-Svc`, the proxy replaces it (see `http3` above for the responses that do not have it).
+
 ## Access Control and Rate Limits
 
 The top-level `access`, `rate_limit`, `host_policies`, and `geo` of the configuration file define the policies that refuse requests before a route is looked up. `access` and `rate_limit` are the global settings (the global access control and the global rate limit), and `host_policies` holds the host policies, which apply to each host instead of the global settings. All of them are optional, and a policy that is omitted is not applied. In a configuration with `managed`, `access`, `rate_limit`, and `host_policies` are written in the version, not in the configuration file (see "Managed Store and Versions" above). The values are read at start and at a configuration reload (see "SIGHUP (Configuration Reload)" above). No policy applies to the admin route (`admin.route`).
@@ -1921,12 +2021,12 @@ A request is checked in the following order. The first check that refuses it dec
 
 Check 10 is done before the body is read for a body with `Content-Length`, and after the body is read for a chunked body. After that, the proxy inspects and forwards the request. The redirect listener responds with a redirect or 404 after check 5 and does not read the body.
 
-- A request that check 3 applies to skips checks 4 to 9 and is forwarded to the admin process (it is still inspected by the WAF, and the body limit is `proxy.max_body`). The 421 in check 3 happens when an HTTP/2 client sends a request for the host of the admin screens on a connection made for another site's certificate (such as `*.example.com`). The client reconnects with the correct SNI. The redirect listener redirects the host of the admin route to https without applying policies.
+- A request that check 3 applies to skips checks 4 to 9 and is forwarded to the admin process (it is still inspected by the WAF, and the body limit is `proxy.max_body`). The 421 in check 3 happens when an HTTP/2 or HTTP/3 client sends a request for the host of the admin screens on a connection made for another site's certificate (such as `*.example.com`). The client reconnects with the correct SNI. The redirect listener redirects the host of the admin route to https without applying policies.
 - The settings that apply in checks 4 and 5 are decided by the `Host` of the request (see "Host Policies (`host_policies`)" below).
 - Checks 4 and 5 work the same way for requests that match a bypass route and on the redirect listener, and they refuse with the same response even when the inspector process is stopped. They do not apply to the monitoring listener.
 - Requests are refused after their header section has been read. Connections from clients that will be refused are still accepted and go through the TLS handshake, and in the meantime they use a `max_conns` slot.
 - A request refused in check 1 and a challenge responded to in check 2 are not counted by either the access control or the rate limit.
-- A request refused in checks 3 to 9 gets its response before the body is read. On an HTTP/1.1 connection, when a request with a body is refused, the connection is closed after the response. If the request has no body, the connection continues. In HTTP/2, only that stream ends.
+- A request refused in checks 3 to 9 gets its response before the body is read. On an HTTP/1.1 connection, when a request with a body is refused, the connection is closed after the response. If the request has no body, the connection continues. In HTTP/2 and HTTP/3, only that stream ends.
 - A refused request appears in the log (`class` is `rejected`). A request refused in check 4 or 5 is counted in `tukuyomi_policy_refusals_total` of `/metrics`, whether by the global settings or by a host policy.
 
 ### Client and Country
@@ -1984,7 +2084,7 @@ This is the global rate limit. If a host policy has its own `rate_limit`, reques
 | `exempt_cidrs` | 0 to 256 networks | Clients that are not counted (excluded networks). Written in the same way as `trusted_proxies`. Empty if omitted |
 
 - How counting works:
-  - Requests are counted one by one (not connections; in HTTP/2, per stream).
+  - Requests are counted one by one (not connections; in HTTP/2 and HTTP/3, per stream).
   - A client that has been idle passes up to `burst + 1` requests without a gap. The next one is refused. After that, one more request passes for every 1/`rate` seconds of waiting.
   - 1/`rate` seconds is rounded up to nanoseconds, so a client never exceeds `rate`.
   - A refused request does not change the count of that client.
@@ -2118,13 +2218,13 @@ One line is written for each request whose response was written to the client. T
 
 | Field | Content |
 |---|---|
-| `id` | The request ID. The same as the `X-Request-ID` of the response and the `X-Request-ID` sent to the upstream. It is a 16-digit random number chosen at each start and a per-request serial number, joined with `-`. In HTTP/2, there is one for each stream |
+| `id` | The request ID. The same as the `X-Request-ID` of the response and the `X-Request-ID` sent to the upstream. It is a 16-digit random number chosen at each start and a per-request serial number, joined with `-`. In HTTP/2 and HTTP/3, there is one for each stream |
 | `conn` | The connection number |
 | `listener` | The number of the listener that received the request (its position in `listeners` in the configuration, from 0) |
-| `proto` | `h1` or `h2` |
+| `proto` | `h1`, `h2`, or `h3` |
 | `tls` | Whether the listener is a TLS listener |
 | `client` | The address decided in "Client Address" above. For a response given before the header section was read, the address of the connection's peer (on a listener with `proxy_protocol`, the source address in the PROXY protocol header, or the address that the connection came from if the header has no address) |
-| `method`, `host`, `path` | The method of the request, `Host` (`:authority` in HTTP/2), and the request target before the `?` (as received; for an extended CONNECT of a WebSocket the method is `GET`, as it was inspected and sent). Not present for a request that did not pass the header section checks |
+| `method`, `host`, `path` | The method of the request, `Host` (`:authority` in HTTP/2 and HTTP/3), and the request target before the `?` (as received; for an extended CONNECT of a WebSocket the method is `GET`, as it was inspected and sent). Not present for a request that did not pass the header section checks |
 | `cut` | The names of the fields that were cut at their limit (example: `["path"]`) |
 | `class` | See the table below |
 | `status` | The status code of the response (0 if nothing was returned) |
@@ -2168,7 +2268,7 @@ The query, the body, headers other than `Host` (`User-Agent`, `Cookie`, and so o
 
 | `type` | Fields | Case |
 |---|---|---|
-| `connection` | `conn`, `listener`, `client`, `class`, `status`, `reason`, `ms`, `streams` | A connection that ended without a response being written (closed before a request, the header section of the second or a later request was refused, the TLS handshake failed, the PROXY protocol header was refused, and so on), and the end of an HTTP/2 connection (`streams` is the number of streams received) |
+| `connection` | `conn`, `listener`, `client`, `class`, `status`, `reason`, `ms`, `streams` | A connection that ended without a response being written (closed before a request, the header section of the second or a later request was refused, the TLS handshake failed, the PROXY protocol header was refused, and so on), and the end of an HTTP/2 or a QUIC connection (`streams` is the number of streams received; for QUIC, see the `reason` table under `http3` above and the bullet before it) |
 | `tunnel` | `id` (the ID of the request that opened the tunnel), `conn`, `client`, `upstream`, `server`, `end`, `ms`, `to_upstream`, `from_upstream` | A WebSocket tunnel ended (this is also written if it ended before it started to work). `end` is one of `closed` (both directions ended), `idle`, `total`, `error`, and `stop` (cut off when the proxy stopped; a tunnel on HTTP/2 also when its connection ended while the tunnel was running). The byte counts are the amounts read in each direction after the handshake |
 | `line` | `line` | A message from the table below. Up to 512 bytes, and a longer message is cut. Control characters become spaces |
 | `audit` | (see the [admin reference](admin-reference.md)) | The audit log of the admin process. Only the admin process writes it. It does not go into the proxy's log file |
@@ -2185,7 +2285,9 @@ The `line` messages are as follows.
 | `driver: stop, engine <engine>, records <count>, held <count>, waiting <count>` | One line for each running engine, written when a stop begins (see "Stopping" above) |
 | `conn <number>: internal fault: <reason>` | An inconsistency inside the proxy |
 | `notify: <notice> not sent ...` | A notification to systemd could not be sent |
-| `stop: ...` | The reason for the stop and the result of the last stop |
+| `stop: ...` | The reason for the stop and the result of the last stop (when the proxy cannot start, `stop: a listen address cannot be bound` for a TCP or UDP address that cannot be bound, and `stop: the keys of QUIC cannot be made` when the system gives no random numbers for the keys that QUIC needs) |
+| `accept: the quic endpoint at <address> ended` | The UDP socket of the listener at `<address>` has ended. The proxy goes on, and takes no QUIC connection at this address until a configuration reload binds it again |
+| `quic: a task panicked` | A task of the code that handles QUIC panicked. When this line is written, the proxy goes on (see the last limitation under `http3` above) |
 
 - `<sha256>` is the SHA-256 of the configuration file, `<version>` is a managed configuration version (both are 64 hexadecimal digits), and `<fingerprint>` is the fingerprint of a rule generation. `<place>` is `listener <number>, certificate <number>` in a configuration without `managed`, and `admin route` or `site <name>` in a configuration with `managed`.
 
@@ -2277,7 +2379,7 @@ The following requests are decided before the route is chosen, or responded to w
 - The 403 of the `access` of a route and the 413 of the `max_body` of a route
 - Connection logs (`connection`) and tunnel logs (`tunnel`)
 
-A request that was cut after being accepted and before the response (on HTTP/1.1 the client closed the connection, on HTTP/2 the stream was reset) and a request whose client disconnected in the middle of the body are logged on every route, because they may have reached the upstream.
+A request that was cut after being accepted and before the response (on HTTP/1.1 the client closed the connection, on HTTP/2 the stream was reset, on HTTP/3 the client cancelled the request or the QUIC connection was lost) and a request whose client disconnected in the middle of the body are logged on every route, because they may have reached the upstream.
 
 ### Users Who Can Read the Logs
 
@@ -2294,7 +2396,7 @@ tukuyomi-records-ship <config>
 ```
 
 - `<config>` is the same configuration file as the proxy's, written as an absolute path. It is read with the same checks as the proxy, and `records.ship` is required. If it is missing, the records shipper writes a `records-ship: configuration refused: there is no records.ship object` line and exits.
-- It reads only the configuration file, not the versions in the managed store or the country database. It rejects a configuration file with unknown setting keys, so before you write a new setting key (`managed`, `host_policies`, `kernel.default_engine`, the `engine` of an upstream, and so on) in the configuration, replace the records shipper with the same build as the proxy (see "Records Shipper Unit" in the [build and deployment guide](../build/binary-deployment.md)).
+- It reads only the configuration file, not the versions in the managed store or the country database. It rejects a configuration file with unknown setting keys, so before you write a new setting key (`managed`, `host_policies`, `kernel.default_engine`, the `engine` of an upstream, `http3`, and so on) in the configuration, replace the records shipper with the same build as the proxy (see "Records Shipper Unit" in the [build and deployment guide](../build/binary-deployment.md)).
 - Run it as the same OS user as the proxy. It does not run as root (it does not start if any of its four user IDs is 0). Because it writes `ship.state` in the log directory, it also checks that the directory belongs to this OS user, is not a symbolic link, and has no permissions for the group and other users.
 - The file system of the log directory must return the creation time of files (the btime of `statx`). The records shipper identifies log files by their inode and creation time together (a file system reuses the inode number of a deleted file right away). With a file system that does not return it, the records shipper does not start, and the proxy treats the delay as "unknown" and refuses `required` requests.
 - At start, it handles the configuration, the log directory, the connection string file (below), signal handling, and `READY=1` (if there is `NOTIFY_SOCKET`), in this order. It connects to the DB in its first round of work. If the DB cannot be reached, the records shipper waits and retries, just as when the DB stops while it is running.
@@ -2432,10 +2534,13 @@ The metric values are kept in the proxy's memory and start again from 0 after a 
 | `tukuyomi_proxy_protocol_refusals_total` | `counter` | `reason` (`untrusted`, `invalid`, `timeout`, `closed`) | Connections of a listener with `proxy_protocol` that were closed before they had a request: the peer is not in `trusted_cidrs`, the header is not accepted, it was not whole in time, and the connection closed before it was whole (see "PROXY Protocol (`proxy_protocol`)" above). It is not divided by listener |
 | `tukuyomi_rate_limit_keys` | `gauge` | | The number of clients that the rate limit is counting now. The total over the global table and all the tables of host policies (the part of `keys` that is in use). 0 if there is no rate limit |
 | `tukuyomi_rate_limit_evicted_total` | `counter` | | The number of clients that were removed from a table to make room although their count was still left. The total over all tables, and it does not decrease even when a configuration reload replaces the tables. 0 if there is no rate limit |
-| `tukuyomi_connections_accepted_total` | `counter` | | Accepted connections |
-| `tukuyomi_connections_open` | `gauge` | | Open connections |
-| `tukuyomi_connection_permit_waits_total` | `counter` | | The number of times a connection waited for a connection slot when it was accepted (a guide to how often `max_conns` was reached) |
-| `tukuyomi_tls_handshake_failures_total` | `counter` | | Failures and timeouts of the TLS handshake |
+| `tukuyomi_connections_accepted_total` | `counter` | | Accepted connections (QUIC connections included) |
+| `tukuyomi_connections_open` | `gauge` | | Open connections (QUIC connections included) |
+| `tukuyomi_connection_permit_waits_total` | `counter` | | The number of times a connection waited for a connection slot when it was accepted (a guide to how often `max_conns` was reached). A QUIC connection attempt does not wait, so it is not counted here (see `tukuyomi_quic_refusals_total`) |
+| `tukuyomi_tls_handshake_failures_total` | `counter` | | Failures and timeouts of the TLS handshake over TCP. The failures of QUIC handshakes are in `tukuyomi_quic_handshake_failures_total` |
+| `tukuyomi_quic_retries_total` | `counter` | | QUIC connection attempts by clients whose address was not verified, answered with a Retry |
+| `tukuyomi_quic_refusals_total` | `counter` | | QUIC connection attempts that were refused: no slot of `max_conns` was left, or a Retry could not be sent |
+| `tukuyomi_quic_handshake_failures_total` | `counter` | | QUIC handshakes that failed or were not finished in time |
 | `tukuyomi_body_buffer_bytes` | `gauge` | | The bytes of the budget in use for buffering bodies and so on (the part of `max_buffered_bytes` that is in use) |
 | `tukuyomi_inspections_waiting` | `gauge` | | Requests waiting for an inspection slot (the part of the `wait_queue` of each engine that is in use, totaled over all engines) |
 | `tukuyomi_inspector_up` | `gauge` | | 1 if the inspection kernels of all the engines that have started are ready, 0 otherwise |

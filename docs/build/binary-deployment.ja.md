@@ -60,6 +60,8 @@
     切り替えはプロキシ全体で同時に 1 つまでです。
   - 管理プロセスはインポートの事前検証のたびに、検査プロセスを 1 つ起動します。コマンドの `rules import` も同じです。
   - メモリの目安は、[運用リファレンス](../operations/operator-reference.ja.md) の「検査エンジンの選択」を参照してください。
+- リスナーに `http3` があるときは、そのリスナーのアドレスとポートで、プロキシが UDP のパケットも受け取ります（[運用リファレンス](../operations/operator-reference.ja.md) の `proxy.listeners` の `http3`）。
+  ホストのファイアウォールと、プロキシの前にあるロードバランサーで、この UDP のポートを通してください。
 - ビルドに必要なもの:
   - Rust 1.94.1 以上（`proxy/Cargo.toml` の `rust-version`）
   - C コンパイラ（TLS に使う aws-lc-rs が C のコードをビルドします）
@@ -516,8 +518,9 @@ WantedBy=multi-user.target
 
 - ログのディレクトリ、制御ソケットを置くディレクトリ、管理データの保存先、managed ストアは、`ReadWritePaths` の中に置きます（上の例では `/var/lib/tukuyomi-core` の下）。
   別の場所に置く場合は、`ReadWritePaths` に追加してください。
-- ポート 80・443 で待ち受けるには、`CAP_NET_BIND_SERVICE` が必要です。
+- ポート 80・443 で待ち受けるには、`CAP_NET_BIND_SERVICE` が必要です。`http3` を使うときは、UDP のポート 443 も同じです。
   ambient ケーパビリティは検査プロセスにも引き継がれますが、検査プロセスは起動時にすべてのケーパビリティを破棄します。
+- `http3` を使うときは、再起動と停止で QUIC の接続も終わります。UDP のソケットは、新しいプロセスへ引き継ぎません。
 - `LimitNOFILE` は、受け付ける接続（`max_conns`）とアップストリームへの接続を合わせた数より大きくします。
   接続ごとにファイルディスクリプターを使います。
 - 設定のエラーなどで起動が拒否されると、`Restart=on-failure` により `RestartSec` ごとに再起動します。

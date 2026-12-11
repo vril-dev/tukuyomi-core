@@ -10,7 +10,7 @@ WAF reverse proxy with Coraza / ModSecurity
 
 Main features:
 
-- Receiving HTTP/1.1 and HTTP/2 (over TLS) requests and forwarding them to upstreams
+- Receiving HTTP/1.1 requests, and HTTP/2 and HTTP/3 requests over TLS, and forwarding them to upstreams
 - Request inspection with Coraza or ModSecurity v3 (rule set generations and a detect-only mode)
 - Access control by IP address and country, and rate limiting (global and per host)
 - Certificate issuance and renewal with ACME (HTTP-01)

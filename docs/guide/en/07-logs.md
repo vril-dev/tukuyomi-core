@@ -33,6 +33,7 @@ This example is the line for a `GET` request (path `/q`) from `192.0.2.10`. A Co
 Start with these fields.
 
 - `id`: the request ID, the same value as the `X-Request-ID` of the response and the `X-Request-ID` sent to the upstream. Use it to match a request with its log.
+- `proto`: the protocol of the request, which is `h1` (HTTP/1.1 and HTTP/1.0), `h2` (HTTP/2), or `h3` (HTTP/3).
 - `client`, `method`, `host`, `path`: the client address, the method, the `Host`, and the part of the request target before the `?`, in that order.
 - `class`, `status`, `reason`: the result of the request.
 - `rule`, `rules`, `severity`, `score`: the ID of the rule that blocked the request (in detect-only mode, the ID of the rule that matched), the IDs of the other rules that matched, the severity, and the CRS anomaly score, in that order.
@@ -61,7 +62,7 @@ For all the fields, and for the cases that each `class` covers, see "Request Log
 
 Besides the request log, there are the following logs.
 
-- `connection`: written for a connection that ended without a response being written (closed before a request, a failed TLS handshake, and so on), and when an HTTP/2 connection ends.
+- `connection`: written for a connection that ended without a response being written (closed before a request, a failed TLS handshake, and so on), and when an HTTP/2 connection or a QUIC connection (HTTP/3) ends. For the `reason` of a QUIC connection, see `http3` under "`proxy.listeners`" in Appendix A (Operator Reference).
 - `tunnel`: written when a WebSocket tunnel ends.
 - `line`: a log with a message about what the proxy is doing. A message is up to 512 bytes; a longer one is cut. Messages from the records shipper start with `records-ship:` (see section 7.7).
 - `audit`: the audit log, which only the admin process writes. It does not go into the proxy's log file (see Chapter 5).
