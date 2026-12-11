@@ -6,14 +6,15 @@
 //! another request after the answer.
 
 use http::header::{
-    CONNECTION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, TRANSFER_ENCODING,
-    UPGRADE,
+    CONNECTION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE,
+    SEC_WEBSOCKET_ACCEPT, TRANSFER_ENCODING, UPGRADE,
 };
 use http::response::Parts;
 use http::{Extensions, HeaderMap, HeaderName, HeaderValue, StatusCode, Version};
 
 use super::OriginError;
 use super::fields::{RESPONSE_HOP, listed};
+use super::handshake::Handshake;
 use crate::inbound::head::trim_ows;
 
 /// Digits only and a value that fits in 64 bits (a leading `+` is not a digit).
@@ -95,8 +96,11 @@ pub(super) fn check_head(parts: &mut Parts, head_request: bool) -> Result<(), Or
 /// Checks the head of the 101 that answers the handshake of a WebSocket, and makes it the head that the client gets:
 /// `Connection: upgrade` and `Upgrade: websocket` as fixed values, no length, the other fields as they are. The
 /// answer must have exactly one `Upgrade` line that is `websocket` (ASCII case ignored) and list `upgrade` in its
-/// `Connection` lines; any other 101 is refused.
-pub(super) fn check_switch(parts: &mut Parts) -> Result<(), OriginError> {
+/// `Connection` lines; any other 101 is refused. For a handshake that the proxy wrote (`Handshake::Connect`) it must
+/// also have exactly one `Sec-WebSocket-Accept` line that is the accept of the key, and the client gets a 200 in
+/// its place, as RFC 8441 (5) has it: without `Connection`, `Upgrade` and `Sec-WebSocket-Accept`, and with the
+/// `Sec-WebSocket-Protocol` and `Sec-WebSocket-Extensions` of the upstream as they are.
+pub(super) fn check_switch(parts: &mut Parts, handshake: &Handshake) -> Result<(), OriginError> {
     let headers = &mut parts.headers;
     let websocket = single(headers, &UPGRADE)?
         .is_some_and(|line| trim_ows(line.as_bytes()).eq_ignore_ascii_case(b"websocket"));
@@ -108,10 +112,24 @@ pub(super) fn check_switch(parts: &mut Parts) -> Result<(), OriginError> {
     if !websocket || !upgrades {
         return Err(OriginError::Invalid);
     }
+    if let Handshake::Connect(key) = handshake
+        && !key.accepts(single(headers, &SEC_WEBSOCKET_ACCEPT)?)
+    {
+        return Err(OriginError::Invalid);
+    }
     unlist(headers)?;
     headers.remove(CONTENT_LENGTH);
-    headers.insert(CONNECTION, HeaderValue::from_static("upgrade"));
-    headers.insert(UPGRADE, HeaderValue::from_static("websocket"));
+    match handshake {
+        Handshake::Upgrade => {
+            headers.insert(CONNECTION, HeaderValue::from_static("upgrade"));
+            headers.insert(UPGRADE, HeaderValue::from_static("websocket"));
+        }
+        Handshake::Connect(_) => {
+            // `unlist` has taken out `Connection` and `Upgrade` with the other fields of the hop.
+            headers.remove(SEC_WEBSOCKET_ACCEPT);
+            parts.status = StatusCode::OK;
+        }
+    }
     parts.version = Version::HTTP_11;
     parts.extensions = Extensions::new();
     Ok(())

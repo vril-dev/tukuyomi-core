@@ -2,25 +2,29 @@
 //! requests that a client library sends are sent with the HTTP/2 client of hyper; what none would send (a crowd of
 //! streams, resets, the frames themselves) is written as frames, with the fields in the plain form of HPACK.
 
+use std::sync::atomic::AtomicUsize;
 use std::time::{Duration, Instant as StdInstant};
 
 use bytes::Bytes;
 use http::Request;
 use http_body_util::{BodyExt, Full};
 use hyper::client::conn::http2::{self, SendRequest};
+use hyper::ext::Protocol;
 use rustls::pki_types::ServerName;
 use rustls::version;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::runtime::Builder;
 use tokio::time::{sleep, timeout};
+use tukuyomi_kernel::Verdict;
 
 use super::*;
 use crate::config::{ForwardConfig, ListenerConfig, MinVersion, RouteConfig, Stream};
 use crate::inbound::conn::tests::{BLOCK, FORM, Mode, Rig, routed_to_h_test, run};
-use crate::inbound::session::tests::{ALLOW, OK, Raw, kept, reply};
+use crate::inbound::session::tests::{ALLOW, OK, Raw, accepting, kept, reply, stream, streaming};
 use crate::inbound::transport::tls::tests::{Pki, listener as tls_listener, with_http2};
 use crate::inbound::transport::tls::{Files, Tls};
+use crate::inspect::driver::Outcome;
 use crate::log::{is_answer, recording};
 use crate::route::{Rule, Table};
 
@@ -980,6 +984,277 @@ fn an_upstream_that_is_silent_in_the_middle_of_a_body_fails_that_stream_and_not_
         assert!(
             ended[0]["reason"] != "closed while the response was sent" && ended[0]["streams"] == 3,
             "{ended:?}"
+        );
+    });
+}
+
+/// The extended CONNECT for a WebSocket at `path`, as the client of hyper sends it.
+fn connect(path: &str) -> http::request::Builder {
+    Request::connect(format!("https://www.a.example{path}"))
+        .extension(Protocol::from_static("websocket"))
+        .header("sec-websocket-version", "13")
+        .header("sec-websocket-protocol", "chat")
+}
+
+/// The response to the extended CONNECT `request`.
+async fn open(
+    send: &mut SendRequest<Full<Bytes>>,
+    request: http::request::Builder,
+) -> Response<Incoming> {
+    let request = request.body(Full::new(Bytes::new())).unwrap();
+    timeout(30 * SEC, async {
+        send.ready().await.unwrap();
+        send.send_request(request).await
+    })
+    .await
+    .expect("a response came")
+    .expect("the request was sent")
+}
+
+#[test]
+fn a_websocket_opened_with_an_extended_connect_is_a_tunnel_that_the_connection_keeps_past_its_idle_times()
+ {
+    run(async {
+        let pki = Pki::new();
+        let up = Raw::start(accepting).await;
+        let forward = streaming(up.addr, stream(5_000, 20_000, true));
+        // With no other stream open, the connection would be wound down after 300 ms and dropped 300 ms later.
+        let cfg = ProxyConfig {
+            keepalive_timeout: Duration::from_millis(300),
+            lingering_timeout: Duration::from_millis(300),
+            ..kept()
+        };
+        let rig = h2_rig(&pki, cfg, Mode::Answer(ALLOW), &forward).await;
+        let lines = rig.lines.clone();
+        let (tcp, task) = rig.connect_on(0).await;
+        let mut send = client(shake(&pki, tcp).await).await;
+        // The 200 has none of the fields of the handshake, no length (hyper makes the tunnel of a 200 that has none),
+        // and the protocol that the upstream chose.
+        let response = open(&mut send, connect("/ws/chat")).await;
+        assert_eq!(response.status().as_u16(), 200);
+        let fields = response.headers();
+        for name in [
+            "connection",
+            "upgrade",
+            "sec-websocket-accept",
+            "content-length",
+        ] {
+            assert!(fields.get(name).is_none(), "{name}");
+        }
+        assert_eq!(fields.get("sec-websocket-protocol").unwrap(), "chat");
+        assert!(fields.get("x-request-id").is_some());
+        let mut tunnel = TokioIo::new(
+            timeout(10 * SEC, hyper::upgrade::on(response))
+                .await
+                .expect("the tunnel")
+                .expect("the client's side of the tunnel"),
+        );
+
+        // The tunnel goes on, with a round trip every 100 ms, for 1.5 s: two and a half times what the connection
+        // waits for a stream before it is wound down and dropped.
+        let began = StdInstant::now();
+        let mut rounds = 0usize;
+        while began.elapsed() < Duration::from_millis(1500) {
+            tunnel.write_all(b"tick").await.unwrap();
+            let mut back = [0u8; 4];
+            timeout(10 * SEC, tunnel.read_exact(&mut back))
+                .await
+                .expect("an echo")
+                .unwrap();
+            assert_eq!(&back, b"tick");
+            rounds += 1;
+            sleep(Duration::from_millis(100)).await;
+        }
+        // The connection was not wound down: another stream of it is answered.
+        let (status, body) = fetch(&mut send, empty(get("https://www.a.example/ok"))).await;
+        assert_eq!((status, body.as_slice()), (200, &b"ok"[..]));
+
+        // The client ends its side; the upstream ends its own, and the tunnel is over.
+        tunnel.shutdown().await.unwrap();
+        let mut seen_lines = Vec::new();
+        let waited = StdInstant::now();
+        while !seen_lines
+            .iter()
+            .any(|l: &serde_json::Value| l["type"] == "tunnel")
+        {
+            assert!(waited.elapsed() < 10 * SEC, "no record of the tunnel");
+            seen_lines.extend(lines.take());
+            sleep(Duration::from_millis(10)).await;
+        }
+        drop(tunnel);
+        drop(send);
+        let seen = rig.finish(task).await;
+        seen_lines.extend(lines.take());
+        // The handshake was inspected as the GET of HTTP/2 that it is sent as.
+        assert_eq!(seen.len(), 2);
+        assert_eq!(
+            (
+                seen[0].method.as_str(),
+                seen[0].uri.as_str(),
+                seen[0].proto.as_str()
+            ),
+            ("GET", "/ws/chat", "HTTP/2.0")
+        );
+        // The upstream got a handshake of HTTP/1.1 with a key that the proxy made.
+        let asked = up.seen().to_ascii_lowercase();
+        assert!(asked.starts_with("get /ws/chat http/1.1\r\n"), "{asked}");
+        assert!(
+            asked.contains("\r\nupgrade: websocket\r\n")
+                && asked.contains("\r\nconnection: upgrade\r\n")
+        );
+        assert_eq!(asked.matches("sec-websocket-key:").count(), 1);
+        // One record for the request, which says what the client was given, and one for the tunnel.
+        let requests: Vec<&serde_json::Value> = seen_lines
+            .iter()
+            .filter(|l| l["type"] == "request" && l["path"] == "/ws/chat")
+            .collect();
+        assert_eq!(requests.len(), 1, "{seen_lines:?}");
+        assert!(
+            is_answer(requests[0], "forwarded", 200, "forwarded")
+                && requests[0]["method"] == "GET"
+                && requests[0]["proto"] == "h2",
+            "{requests:?}"
+        );
+        let tunnels: Vec<&serde_json::Value> = seen_lines
+            .iter()
+            .filter(|l| l["type"] == "tunnel")
+            .collect();
+        assert_eq!(tunnels.len(), 1, "{seen_lines:?}");
+        assert!(
+            tunnels[0]["end"] == "closed"
+                && tunnels[0]["to_upstream"] == 4 * rounds
+                && tunnels[0]["from_upstream"] == 4 * rounds,
+            "{tunnels:?}"
+        );
+    });
+}
+
+#[test]
+fn a_connection_that_is_cut_off_takes_its_tunnels_with_it_and_their_share_of_the_budget_comes_back()
+{
+    run(async {
+        let pki = Pki::new();
+        let up = Raw::start(accepting).await;
+        let forward = streaming(up.addr, stream(5_000, 20_000, true));
+        let rig = h2_rig(&pki, kept(), Mode::Answer(ALLOW), &forward).await;
+        let lines = rig.lines.clone();
+        let (tcp, task) = rig.connect_on(0).await;
+        let mut send = client(shake(&pki, tcp).await).await;
+        let response = open(&mut send, connect("/ws/chat")).await;
+        assert_eq!(response.status().as_u16(), 200);
+        let mut tunnel = TokioIo::new(hyper::upgrade::on(response).await.unwrap());
+        tunnel.write_all(b"ping").await.unwrap();
+        let mut back = [0u8; 4];
+        timeout(10 * SEC, tunnel.read_exact(&mut back))
+            .await
+            .expect("an echo")
+            .unwrap();
+        // The tunnel is open and quiet, and the budget has its share. The connection is cut off, as the stop does
+        // when the time to finish is over: the tunnel goes with it, and says that it was cut off.
+        let budget = &rig.ctx.shared.budget;
+        assert!(budget.available_permits() < rig.ctx.setup.cfg.max_buffered_bytes);
+        task.abort();
+        let waited = StdInstant::now();
+        let mut seen_lines: Vec<serde_json::Value> = Vec::new();
+        while !seen_lines.iter().any(|l| l["type"] == "tunnel") {
+            assert!(waited.elapsed() < 10 * SEC, "no record of the tunnel");
+            seen_lines.extend(lines.take());
+            sleep(Duration::from_millis(10)).await;
+        }
+        let tunnels: Vec<&serde_json::Value> = seen_lines
+            .iter()
+            .filter(|l| l["type"] == "tunnel")
+            .collect();
+        assert!(
+            tunnels.len() == 1 && tunnels[0]["end"] == "stop",
+            "{seen_lines:?}"
+        );
+        while budget.available_permits() != rig.ctx.setup.cfg.max_buffered_bytes {
+            assert!(waited.elapsed() < 10 * SEC, "the budget did not come back");
+            sleep(Duration::from_millis(10)).await;
+        }
+    });
+}
+
+const FORBIDDEN: &[u8] = b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n";
+
+#[test]
+fn an_extended_connect_that_the_upstream_answers_with_a_403_gets_it_as_an_ordinary_answer_and_the_connection_goes_on()
+ {
+    run(async {
+        let pki = Pki::new();
+        // The first request that the upstream gets is the handshake, and it says 403; the next ones are answered.
+        let asked = Arc::new(AtomicUsize::new(0));
+        let up = Raw::start(move |sock, seen| {
+            let answer = if asked.fetch_add(1, Ordering::SeqCst) == 0 {
+                FORBIDDEN
+            } else {
+                OK
+            };
+            reply(sock, seen, answer)
+        })
+        .await;
+        let forward = streaming(up.addr, stream(5_000, 20_000, true));
+        let rig = h2_rig(&pki, kept(), Mode::Answer(ALLOW), &forward).await;
+        let (tcp, task) = rig.connect_on(0).await;
+        let mut send = client(shake(&pki, tcp).await).await;
+        let response = open(&mut send, connect("/ws/chat")).await;
+        assert_eq!(response.status().as_u16(), 403);
+        drop(response);
+        // It is a short answer, not the response of a route with a stream: the connection, which a browser puts other
+        // requests on, is not wound down for it, so it is not closed (for 300 ms) and takes the next request.
+        for _ in 0..30 {
+            assert!(!send.is_closed());
+            sleep(Duration::from_millis(10)).await;
+        }
+        let (status, body) = fetch(&mut send, empty(get("https://www.a.example/ok"))).await;
+        assert_eq!((status, body.as_slice()), (200, &b"ok"[..]));
+        drop(send);
+        rig.finish(task).await;
+    });
+}
+
+#[test]
+fn an_extended_connect_that_a_rule_blocks_with_a_2xx_is_reset_and_not_answered_with_it_and_the_connection_goes_on()
+ {
+    run(async {
+        let pki = Pki::new();
+        let up = Raw::start(accepting).await;
+        let forward = streaming(up.addr, stream(5_000, 20_000, true));
+        // A rule whose block has the status 200, which hyper would make a tunnel of.
+        let block = Outcome::Verdict(Verdict::Block {
+            phase: 2,
+            rule_id: 9202,
+            status: 200,
+        });
+        let rig = h2_rig(&pki, kept(), Mode::Answer(block), &forward).await;
+        let lines = rig.lines.clone();
+        let (tcp, task) = rig.connect_on(0).await;
+        let mut send = client(shake(&pki, tcp).await).await;
+        let request = connect("/ws/chat").body(Full::new(Bytes::new())).unwrap();
+        let answered = timeout(30 * SEC, async {
+            send.ready().await.unwrap();
+            send.send_request(request).await
+        })
+        .await
+        .expect("an end of the stream");
+        assert!(answered.is_err(), "the client got an answer");
+        // The connection goes on (the same rule answers the next request with its 200), and the upstream was not asked.
+        let (status, _) = fetch(&mut send, empty(get("https://www.a.example/ok"))).await;
+        assert_eq!(status, 200);
+        assert!(up.seen().is_empty());
+        drop(send);
+        rig.finish(task).await;
+        // One record for the request that was reset, which says what it came to.
+        let records = lines.take();
+        let blocked: Vec<&serde_json::Value> = records
+            .iter()
+            .filter(|l| l["type"] == "request" && l["path"] == "/ws/chat")
+            .collect();
+        assert_eq!(blocked.len(), 1, "{records:?}");
+        assert!(
+            is_answer(blocked[0], "blocked", 200, "blocked by a rule"),
+            "{blocked:?}"
         );
     });
 }

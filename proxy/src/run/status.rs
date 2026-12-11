@@ -36,7 +36,7 @@ use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, watch};
 use tokio::task::{JoinHandle, JoinSet};
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, timeout};
 
 mod metrics;
 
@@ -155,6 +155,7 @@ impl Source for View {
                 .saturating_sub(shared.budget.available_permits()),
             inspections_waiting: shared.gates.waiting(self.wait_queue),
             upstream_failures: setup.upstreams.failures().collect(),
+            upstream_servers: setup.upstreams.states(Instant::now()).collect(),
             rate_limit_keys: setup.scopes.keys(),
             rate_limit_evicted: setup.scopes.evicted(),
             records_dropped: shared.log.dropped(),

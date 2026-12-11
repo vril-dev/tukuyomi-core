@@ -18,6 +18,7 @@ use tukuyomi_kernel::{Engine, Matched, Reason, Verdict};
 
 use super::*;
 use crate::config::{ForwardConfig, Keep, PolicyConfig, ProxyConfig, RouteConfig};
+use crate::forward::group::Secret;
 use crate::inbound::challenge::Challenge;
 use crate::inbound::http1::run as run_session;
 use crate::inbound::session::{RequestIds, serve, serve_on};
@@ -265,8 +266,10 @@ impl Rig {
                 None,
                 PolicyConfig::default(),
                 Keep::BestEffort,
+                &Secret::fixed(),
                 None,
             )),
+            sticky: Secret::fixed(),
         });
         let ctx = Arc::new(Ctx {
             setup: shared.setup.current(),
@@ -310,6 +313,7 @@ impl Rig {
             ids,
             counters,
             setup: current,
+            sticky,
         } = shared;
         // The shared state held the setup too; with it gone, the context holds the setup alone.
         drop(current);
@@ -324,6 +328,7 @@ impl Rig {
             ids,
             counters,
             setup: SharedSetup::new(setup),
+            sticky,
         });
         self.ctx = Arc::new(Ctx {
             setup: shared.setup.current(),
@@ -344,7 +349,14 @@ impl Rig {
             .unwrap();
         let (sock, peer) = self.listener.accept().await.unwrap();
         let local = sock.local_addr().unwrap();
-        let task = tokio::spawn(serve(sock, peer, local, self.ctx.clone(), 0));
+        let task = tokio::spawn(serve(
+            sock,
+            peer,
+            local,
+            self.ctx.clone(),
+            0,
+            Instant::now(),
+        ));
         (client, task)
     }
 
@@ -354,6 +366,21 @@ impl Rig {
             .await
             .unwrap();
         let (sock, peer) = self.listener.accept().await.unwrap();
+        let local = sock.local_addr().unwrap();
+        let task = tokio::spawn(serve_on(sock, peer, local, self.ctx.clone(), listener));
+        (client, task)
+    }
+
+    /// The same as `connect_on`, for a connection that is served as if `peer` were the address it came from.
+    pub(in crate::inbound) async fn connect_from(
+        &self,
+        peer: SocketAddr,
+        listener: usize,
+    ) -> (TcpStream, Served<()>) {
+        let client = TcpStream::connect(self.listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (sock, _) = self.listener.accept().await.unwrap();
         let local = sock.local_addr().unwrap();
         let task = tokio::spawn(serve_on(sock, peer, local, self.ctx.clone(), listener));
         (client, task)

@@ -13,13 +13,13 @@
 //!
 //! The bytes are not trusted. `Mmdb::parse` checks the metadata, the length of the tree against the length of the file,
 //! the place that every record of the tree refers to, and that no walk of the tree goes round or passes more nodes than
-//! an address has bits (so a lookup always ends in a record). `Value::check` goes through a value of the data section and
-//! everything its pointers lead to, and refuses a value that is cut short, a pointer outside the section or to another
-//! pointer (the specification forbids it, and it is how a loop would be made), a size that does not fit the type, a
-//! text that is not UTF-8, a key that is not a text, nesting deeper than `MAX_DEPTH`, and a value that costs more than
-//! `MAX_VALUES` units (each value is one unit, each key or text is one unit more for every `TEXT_UNIT` bytes of it, and
-//! what a pointer leads to is counted each time it is met). Every read is a bounds-checked `get`, so bad data gives a
-//! `Fault` and never a panic.
+//! an address has bits (so a lookup always ends in a record). `Value::check` goes through a value of the data section
+//! and everything its pointers lead to, and refuses a value that is cut short, a pointer outside the section or to
+//! another pointer (the specification forbids it, and it is how a loop would be made), a size that does not fit the
+//! type, a text that is not UTF-8, a key that is not a text, nesting deeper than `MAX_DEPTH`, and a value that costs
+//! more than `MAX_VALUES` units (each value is one unit, each key or text is one unit more for every `TEXT_UNIT` bytes
+//! of it, and what a pointer leads to is counted each time it is met). Every read is a bounds-checked `get`, so bad
+//! data gives a `Fault` and never a panic.
 //! Checking every record that the tree leads to (`for_each_record` and `Value::check`) takes at most `MAX_VALUES` units
 //! for each distinct record, so it validates at most `MAX_VALUES * TEXT_UNIT` bytes of text for each. A lookup that
 //! comes after the check does not validate a key again: `get` compares the keys as bytes.

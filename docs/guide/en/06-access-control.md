@@ -55,6 +55,8 @@ How the client address is decided depends on the peer that sent the request.
 - For a request from a peer in `trusted_proxies`, it is decided from `X-Forwarded-For`.
 - For a request from a peer that is not trusted, that peer is the client. What that peer claims in `X-Forwarded-For` and similar headers is discarded.
 
+On a listener with `proxy_protocol`, the peer is the source address in the PROXY protocol header, or the address that the connection came from when the header has no address. `trusted_proxies` is checked against that peer (see section 3.9).
+
 For the full rules, see "Client Address" in Appendix A (Operator Reference).
 
 The case that needs care is an intermediary placed in front of the proxy.
@@ -132,7 +134,7 @@ This example lets one client make up to 50 requests per second. A client that ha
 
 Counting works as follows.
 
-- **Unit of counting**: requests are counted one by one, not connections. In HTTP/2, each stream is counted.
+- **Unit of counting**: requests are counted one by one, not connections. In HTTP/2 and HTTP/3, each stream is counted.
 - **Requests that pass**: a client that has been idle gets up to `burst + 1` requests through back to back, and the next one is refused. After that, one more request passes for each 1/`rate` seconds of waiting. A refused request does not change that client's count.
 - **Unit of a client**: clients are counted per address for IPv4 and per upper 64 bits (/64) for IPv6. Changing the address within the same /64 does not increase the count.
 - **Refusing response**: 429 with an empty body and a `Retry-After` whose value is always `1`.

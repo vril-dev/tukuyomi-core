@@ -3,7 +3,7 @@ title: "tukuyomi core"
 subtitle: "運用ガイド ── 日本語版"
 language: ja
 audience: "tukuyomi core を導入・運用するエンジニア（インフラ／SRE／プラットフォーム担当）"
-version: "0.2.2 ベース"
+version: "0.3.0 ベース"
 build: "pandoc → EPUB 3、pandoc → HTML → Chrome → PDF"
 ---
 
@@ -20,7 +20,7 @@ build: "pandoc → EPUB 3、pandoc → HTML → Chrome → PDF"
 - **構成**: 各章は「概要 → 仕組み → 設定例 → 運用上の注意」の流れにそろえます。
 - **整合**: 設定キー、コマンド、ログの文、画面の語は、ドキュメントと一致させます。
   本書に書く事実は、ドキュメントと、公開したリリースノート（付録C）にあるものだけです。
-- **範囲**: 0.2.2 で実装している機能だけを扱います。
+- **範囲**: 0.3.0 で実装している機能だけを扱います。
   実装していない機能や決まっていないことは、そうと分かるように書きます。
 
 ## 目次
@@ -30,8 +30,8 @@ build: "pandoc → EPUB 3、pandoc → HTML → Chrome → PDF"
   （source: docs/detailed-design/00_overview/system-overview.ja.md、README.ja.md）
 - **第2章　クイックスタート** — リリースの tarball から最初の世代で起動し、ブロックされることを確認するまで
   （source: README.ja.md、docs/build/binary-deployment.ja.md の「初回起動の手順」）
-- **第3章　systemd での配置** — OS ユーザーとディレクトリ、ユニット、起動前の検証、検査プロセスの権限の制限
-  （source: docs/build/binary-deployment.ja.md）
+- **第3章　systemd での配置** — OS ユーザーとディレクトリ、ユニット、起動前の検証、検査プロセスの権限の制限、ロードバランサーの後ろに置くときの設定
+  （source: docs/build/binary-deployment.ja.md、docs/operations/operator-reference.ja.md の「PROXY protocol（`proxy_protocol`）」）
 - **第4章　ルールセットと世代** — インポート、選択と切り替え、検知のみのモード、検査除外のルート、検査エンジンの選択
   （source: docs/operations/operator-reference.ja.md の「コマンド」「シグナル」「ルールセットと世代」）
 - **第5章　managed 設定と管理画面** — 管理プロセスの用意、ユーザーとロール、managed 設定のバージョンと反映、管理画面
@@ -42,11 +42,11 @@ build: "pandoc → EPUB 3、pandoc → HTML → Chrome → PDF"
   （source: docs/operations/operator-reference.ja.md の「ログ」「ログ送信プロセス」）
 - **第8章　ACME による証明書** — 必要なもの、初回の発行、更新
   （source: docs/operations/operator-reference.ja.md の「ACME」「ACME のサイト」）
-- **第9章　運用** — 監視、設定のリロード、停止、バージョンの更新と切り戻し
+- **第9章　運用** — 監視、設定のリロード、停止、バージョンの更新と切り戻し、アップストリームのサーバーを止めずに外す手順、ヘルスチェックで異常になったサーバーの見方、クライアントを同じサーバーに送り続ける方法、新しいバージョンのサーバーに少しずつリクエストを送る方法
   （source: docs/operations/operator-reference.ja.md の「シグナル」「停止」「監視」「バージョンの更新」）
 - **付録A　運用リファレンス** — 本を作るときに、docs/operations/operator-reference.ja.md を取り込みます
 - **付録B　管理リファレンス** — 本を作るときに、docs/operations/admin-reference.ja.md を取り込みます
-- **付録C　リリースノート** — 0.2.2、0.2.1、0.2.0、0.1.0
+- **付録C　リリースノート** — 0.3.0、0.2.2、0.2.1、0.2.0、0.1.0
 
 ## ファイル配置
 

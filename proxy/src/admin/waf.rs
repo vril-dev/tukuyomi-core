@@ -6,12 +6,12 @@
 //!
 //! The parts, one file each: `control` (the control socket of the proxy), `history` (what is kept of each switch),
 //! `import` (the body of an import and the trial), `records` (reading the record files), `status` (the status
-//! route), `generations` (the list of the generations, one generation and the removal) and `activate` (the switch to
-//! a generation and the way back).
+//! route), `generations` (the list of the generations, one generation, a file of one and the removal) and `activate`
+//! (the switch to a generation and the way back).
 //!
-//! The routes (a viewer may use the status, the generations, the history and the records, an operator the import, the
-//! switch, the rollback and the removal as well; a body is JSON of at most 64 KiB, the one of the import 12 MiB; the
-//! answers are JSON, and `error` is a fixed sentence):
+//! The routes (a viewer may use the status, the generations, the history and the records, an operator the reading of a
+//! file of a generation, the import, the switch, the rollback and the removal as well; a body is JSON of at most 64
+//! KiB, the one of the import 12 MiB; the answers are JSON, and `error` is a fixed sentence):
 //! - `GET /api/status`: `{"current", "reachable", "proxy", "rollback_to", "default_engine", "engines", "crs"}`: the
 //!   generation the rules store chooses for the default engine, the state of the proxy from its control socket (`proxy`
 //!   is `null` when the state could not be read, and `reachable` is false when the proxy cannot be reached; a proxy
@@ -26,9 +26,12 @@
 //!   engine) and `serving`.
 //! - `GET /api/generations/<fingerprint>`: that, and the `load` order, the `files` (path, size, SHA-256) and the
 //!   `routes` of its manifest. 404 for a generation the store does not have.
+//! - `GET /api/generations/<fingerprint>/file?index=<n>`: the content of the file that is `n`th in the `files` of the
+//!   generation (see `generations`); an operator or more, because a rule file may hold a secret.
 //! - `POST /api/generations`: the import (see `import`): the same steps as `rules import`: the files are collected
-//!   from the body, staged, tried with an inspector, and made a generation only if the trial passes. 200 with the
-//!   `fingerprint`, `result` (`created`, `existing` or `repaired`) and the `trial`; 400 for input that is refused; 422
+//!   from the body, or the bundle is made from another generation (`base`), staged, tried with an inspector, and made
+//!   a generation only if the trial passes. 200 with the `fingerprint`, `result` (`created`, `existing` or
+//!   `repaired`) and the `trial`; 400 for input that is refused; 404 for a `base` that the store does not have; 422
 //!   when the trial fails; 409 when the rules store refuses or is in use. The generation is not chosen.
 //! - `POST /api/activate` with `{"generation", "expect"}` and `POST /api/rollback` with `{"engine", "expect"}` (the
 //!   engine to roll back, which is the default engine when `engine` is left out): see below.
@@ -95,10 +98,10 @@ use tukuyomi_kernel::Engine;
 use self::control::Control;
 use self::import::{Inspector, Trial};
 use super::audit::{AuditLog, Event, Outcome};
-use super::auth::{Cx, Who};
 use super::server::{Answer, Gate, Handler, Req, Route};
 use super::store::AdminStore;
 use super::users::Role;
+use super::users::auth::{Cx, Who};
 use crate::config::{AdminConfig, MainFile, ProxyConfig, Records, StoreConfig};
 use crate::log::escaped;
 use crate::rules::collect::CollectError;
@@ -122,6 +125,7 @@ pub enum Op {
     Status,
     Generations,
     Generation,
+    File,
     Import,
     Activate,
     Rollback,
@@ -137,6 +141,7 @@ impl Op {
             Op::Status => "status",
             Op::Generations => "generations",
             Op::Generation => "generation",
+            Op::File => "generation_file",
             Op::Import => "import",
             Op::Activate => "activate",
             Op::Rollback => "rollback",
@@ -160,7 +165,7 @@ const fn route(method: Method, path: &'static str, least: Role, op: Op) -> Route
 }
 
 /// The routes of the rules. A `*` at the end of a path stands for the rest of the path of a request.
-pub(super) static ROUTES: [Route; 9] = [
+pub(super) static ROUTES: [Route; 10] = [
     route(Method::GET, "/api/status", Role::Viewer, Op::Status),
     route(
         Method::GET,
@@ -176,6 +181,12 @@ pub(super) static ROUTES: [Route; 9] = [
         Op::Generation,
     ),
     route(
+        Method::GET,
+        "/api/generations/*/file",
+        Role::Operator,
+        Op::File,
+    ),
+    route(
         Method::DELETE,
         "/api/generations/*",
         Role::Operator,
@@ -187,12 +198,16 @@ pub(super) static ROUTES: [Route; 9] = [
     route(Method::GET, "/api/records", Role::Viewer, Op::Records),
 ];
 
-/// The path as the table has it: a path below `/api/generations/` is `/api/generations/*`.
+/// The path as the table has it: a path below `/api/generations/` is `/api/generations/*`, or, with `file` after the
+/// name, `/api/generations/*/file`. Any other path below it is the star of the generation, which names no generation.
 pub(super) fn pattern(path: &str) -> &str {
-    if path.starts_with(GENERATION) {
-        "/api/generations/*"
-    } else {
-        path
+    match path
+        .strip_prefix(GENERATION)
+        .map(|rest| rest.split_once('/'))
+    {
+        Some(Some((_, "file"))) => "/api/generations/*/file",
+        Some(_) => "/api/generations/*",
+        None => path,
     }
 }
 
@@ -376,6 +391,7 @@ impl Waf {
             Op::Status => self.status(),
             Op::Generations => self.generations(),
             Op::Generation => self.generation(&req.path),
+            Op::File => self.file(&req.path, &req.query),
             Op::Import => self.import(req, &caller),
             Op::Activate => self.activate(req, &caller),
             Op::Rollback => self.rollback(req, &caller),

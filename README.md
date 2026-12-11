@@ -4,13 +4,15 @@ WAF reverse proxy with Coraza / ModSecurity
 
 [English](README.md) | [日本語](README.ja.md)
 
+![Admin screen: Overview](docs/images/ui-samples/01-overview.png)
+
 ## Overview
 
 `tukuyomi-core` is an HTTP/HTTPS reverse proxy with a built-in WAF (Web Application Firewall). It inspects incoming requests with Coraza or ModSecurity v3 and forwards them to upstreams. Inspection uses rule sets such as the OWASP Core Rule Set (CRS). It is derived from [tukuyomi](https://github.com/vril-dev/tukuyomi) and aims to be a product focused on the WAF.
 
 Main features:
 
-- Receiving HTTP/1.1 and HTTP/2 (over TLS) requests and forwarding them to upstreams
+- Receiving HTTP/1.1 requests, and HTTP/2 and HTTP/3 requests over TLS, and forwarding them to upstreams
 - Request inspection with Coraza or ModSecurity v3 (rule set generations and a detect-only mode)
 - Access control by IP address and country, and rate limiting (global and per host)
 - Certificate issuance and renewal with ACME (HTTP-01)
@@ -23,18 +25,18 @@ For what is and is not implemented, see "Current Status" in the [system overview
 
 ## Installation
 
-It has been tested only on Linux x86_64 with Landlock enabled.
+It has been tested only on Linux x86_64 with Landlock and seccomp filters enabled.
 
 Requirements:
 
-- Linux 5.13 or later, with Landlock enabled
+- Linux 5.13 or later, with Landlock and seccomp filters enabled
 - glibc 2.39 or later (for the release binaries; the ModSecurity inspector also needs libstdc++)
 
 Download the tarball and its checksum file from the [GitHub releases](https://github.com/vril-dev/tukuyomi-core/releases), verify the checksum, and extract the tarball.
 
 ```bash
-sha256sum -c tukuyomi-core_v0.2.2_linux_amd64.tar.gz.sha256
-tar -xzf tukuyomi-core_v0.2.2_linux_amd64.tar.gz
+sha256sum -c tukuyomi-core_v0.3.0_linux_amd64.tar.gz.sha256
+tar -xzf tukuyomi-core_v0.3.0_linux_amd64.tar.gz
 ```
 
 The CRS is not bundled. Fetch it with `scripts/fetch-crs.sh`.

@@ -112,7 +112,7 @@ Logs (DP-10):
 - Logs may contain values sent by an attacker and sensitive data such as credentials and personal information. Decide what to record, how to hide sensitive data (masking and so on), how to handle control characters and the like in storage and display, who may view logs, their size, retention period, and capacity, and what to do when logs cannot be recorded.
 - Treat log information, including what the inspector process returns, as input and validate it at the Rust proxy's boundary (AR-13).
 - A candidate check is that log output does not become a way to leak information or to inject input into whatever views and analyzes the logs.
-- The values, the storage method (OV-07), and the display method are undecided.
+- The values, the kinds of database (OV-07), and the display method are undecided.
 
 Management functions (if adopted; OV-03, AR-05):
 
@@ -124,7 +124,7 @@ Management functions (if adopted; OV-03, AR-05):
 
 The policy in this section is a candidate. How precedents are handled as a whole is covered by DP-06.
 
-- The version to port from (OV-02) and the criteria for which features to keep (OV-01) are undecided. Until they are decided, no decision is made to keep, remove, or move any individual feature.
+- The version to port from is decided (OV-02), and the criteria for which features to keep (OV-01) are partly decided: the Center of tukuyomi is out of scope. Whether to keep, remove, or move each of the other features of tukuyomi is decided one by one.
 - If matching the behavior of the port's source is the only acceptance condition, that behavior becomes the specification without being checked. The proposal is to write the inspection scope down explicitly as a specification and to verify against it.
 - For the behaviors of the port's source that need checking, the proposal is to record which to "copy", which to "fix", and which to "decide whether to adopt".
 - Treat adding or removing features separately from the connection work needed to run the existing inspection scope correctly.

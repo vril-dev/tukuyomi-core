@@ -319,7 +319,7 @@ fn an_import_that_names_no_engine_is_for_the_default_engine_of_the_configuration
 
 /// A request as the trial of an import sends it: with a name as `Host`, and a `User-Agent` and an `Accept`, which the
 /// Core Rule Set looks for. A body has its type and its length.
-fn browser_request(start: &str, body: Option<(&str, &[u8])>) -> Vec<u8> {
+pub(crate) fn browser_request(start: &str, body: Option<(&str, &[u8])>) -> Vec<u8> {
     let mut head = format!(
         "{start} HTTP/1.1\r\nHost: example.test\r\nUser-Agent: Mozilla/5.0 (X11; Linux x86_64)\r\nAccept: */*\r\n"
     );

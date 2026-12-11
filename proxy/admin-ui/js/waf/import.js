@@ -1,8 +1,9 @@
-// The import screen: the user chooses rule files and data files in the browser, says whether the CRS of the host is
-// used (and which of its files are left out), lists the routes that are not inspected, and imports them as a new
+// The import screen: the user chooses rule files (those that are read after the CRS, and those that are read before it)
+// and data files in the browser, says whether the CRS of the host is used (and which of its files are left out), lists the routes that are not inspected, and imports them as a new
 // generation. The files are counted against the limits of the API before anything is sent. The API tries the new
 // rules with an inspector first; a trial that reports a block is shown, and the user may accept the block through a
-// second confirmation. The new generation is not chosen. How an import ended waits in `ended` for the screen that is
+// second confirmation. The table of the routes that are not inspected is `route-rows.js`, which the edit of a generation
+// uses too. The new generation is not chosen. How an import ended waits in `ended` for the screen that is
 // shown, which may not be the one that sent it. Nothing runs when the module is loaded.
 
 import { ApiError } from '../api.js';
@@ -28,30 +29,34 @@ import {
   row,
   runningNotice,
   shortOf,
-  textInput,
   timeCell,
   timeLabel,
   working,
 } from '../parts.js';
+import { RouteRows, routesOfRows } from './route-rows.js';
 import { Table } from '../table.js';
+
+export { routesOfRows };
 
 /** The limits of the API: files in all, bytes of a file, bytes of all the files, routes. */
 export const LIMITS = { files: 128, file: 2 * 1024 * 1024, total: 8 * 1024 * 1024, routes: 256 };
 /** The name of a file as a bundle holds it: one name, no path, letters, digits and `._-`, not starting with a dot. */
-const NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$/;
+export const NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$/;
 const ROUTE_KEYS = ['host', 'path', 'action'];
 /** How the trial reports a probe that the rules blocked (see `trialBlocked`). */
 const BLOCKED = /: blocked by rule -?\d+ in phase \d+, status \d+$/;
 
 /**
- * The files chosen for an import (`rules` and `data`: lists of `{ name, size }`) counted against the limits of the
- * API: their number, their bytes, the largest, and what is wrong (`problems`, each with a `code`: `none`, `count`,
- * `total`, `size`, `name`, `twice`; the last three name the file). The files of the CRS count towards the limits as
- * well, but their sizes are not known here, so the API has the last word.
+ * The files chosen for an import (`rules`, `data` and `rulesBefore`, the rule files that are read before the CRS: lists
+ * of `{ name, size }`) counted against the limits of the API: their number, their bytes, the largest, and what is wrong
+ * (`problems`, each with a `code`: `none`, `before` (files that are read before the CRS and no CRS), `count`, `total`,
+ * `size`, `name`, `twice`; the last three name the file). The files of the CRS count towards the limits as well, but
+ * their sizes are not known here, so the API has the last word.
  */
-export function checkFiles({ rules, data, crs }) {
-  const files = [...rules, ...data];
+export function checkFiles({ rules, data, rulesBefore = [], crs }) {
+  const files = [...rules, ...data, ...rulesBefore];
   const problems = [];
+  if (rulesBefore.length > 0 && !crs) problems.push({ code: 'before' });
   if (rules.length === 0 && !crs) problems.push({ code: 'none' });
   if (files.length > LIMITS.files) problems.push({ code: 'count' });
   const seen = new Set();
@@ -92,23 +97,6 @@ export function checkRouteList(value) {
   return { value, count: value.length, problem: null };
 }
 
-/**
- * The routes of the lines of the table of routes (`{ host, path }` as typed): a line with neither is left out, a line
- * with a host and no path is a problem (`missing`, the places of such lines), and the others are routes.
- */
-export function routesOfRows(lines) {
-  const routes = [];
-  const missing = [];
-  lines.forEach((line, at) => {
-    const host = line.host.trim();
-    const path = line.path.trim();
-    if (host === '' && path === '') return;
-    if (path === '') missing.push(at);
-    else routes.push(host === '' ? { path, action: 'bypass' } : { host, path, action: 'bypass' });
-  });
-  return { routes, missing };
-}
-
 /** `bytes` in the standard base64 with padding. */
 export function toBase64(bytes) {
   // A multiple of 3 bytes at a time, so that the padding comes only at the end.
@@ -120,8 +108,8 @@ export function toBase64(bytes) {
   return out;
 }
 
-/** The body of the request to import. `rules` and `data` hold `{ name, data }` with the data in base64. */
-export function importBody({ engine, rules, data, crs, crsOff, routes, detectOnly, acceptBlock }) {
+/** The body of the request to import. `rules`, `data` and `rulesBefore` hold `{ name, data }` with the data in base64. */
+export function importBody({ engine, rules, data, rulesBefore = [], crs, crsOff, routes, detectOnly, acceptBlock }) {
   // A missing engine would be left out of the JSON, and the server would take its default engine for it, whatever
   // engine the screen shows.
   if (!ENGINE_IDS.includes(engine)) throw new RangeError(`not an engine: ${engine}`);
@@ -130,6 +118,7 @@ export function importBody({ engine, rules, data, crs, crsOff, routes, detectOnl
   if (data.length > 0) body.data = data;
   if (crs) {
     body.crs = true;
+    if (rulesBefore.length > 0) body.rules_before = rulesBefore;
     if (crsOff.length > 0) body.crs_off = crsOff;
   }
   if (routes !== null) body.routes = routes;
@@ -186,7 +175,8 @@ export function forgetEnded() {
   ended.clear();
 }
 
-function readBytes(file) {
+/** The bytes of a file that the user chose. */
+export function readBytes(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(new Uint8Array(reader.result));
@@ -198,6 +188,7 @@ function readBytes(file) {
 /** What to write for each problem of the files. */
 const PROBLEMS = {
   none: () => w('import.p.none'),
+  before: () => w('redit.import.before'),
   count: () => w('import.p.count'),
   total: () => w('import.p.total'),
   size: () => w('import.p.size'),
@@ -209,7 +200,7 @@ const ROUTE_PROBLEMS = {
   many: () => w('import.r.many'),
   form: () => w('import.r.form'),
 };
-const RESULTS = {
+export const RESULTS = {
   created: () => w('import.result.created'),
   existing: () => w('import.result.existing'),
   repaired: () => w('import.result.repaired'),
@@ -220,7 +211,7 @@ const KINDS = {
 };
 
 /** What a trial says: whether it passed, why it did not, what it accepted. */
-function trialView(trial) {
+export function trialView(trial) {
   const accepted = Array.isArray(trial.accepted) ? trial.accepted : [];
   const table = new Table({
     caption: w('import.accepted'),
@@ -246,6 +237,37 @@ function trialView(trial) {
   );
 }
 
+/**
+ * No answer came: reads the list of generations and adds the newest of them to `into`, which is the new one if the import
+ * ended. `alive` says whether the screen that asked is still there.
+ */
+export async function findNewest(api, into, alive) {
+  let list = null;
+  try {
+    list = await api.call('GET', '/api/generations');
+  } catch {
+    list = null;
+  }
+  if (!alive()) return;
+  const items = Array.isArray(list?.generations) ? list.generations.slice(0, 3) : null;
+  if (items === null) {
+    into.append(notice('bad', w('found.failed')));
+    return;
+  }
+  const table = new Table({
+    caption: w('import.newest'),
+    rowKey: (item) => item.fingerprint,
+    filter: false,
+    empty: { title: w('gen.empty') },
+    columns: [
+      { key: 'fingerprint', label: w('col.fingerprint'), value: (item) => item.fingerprint, mono: true, cell: (item) => el('a', { class: 'tc-link tc-mono', href: hashOf('generations', { id: item.fingerprint }) }, `${shortOf(item.fingerprint)}…`) },
+      { key: 'made', label: timeLabel(w('col.made')), value: (item) => item.made, cell: (item) => timeCell(item.made, 's') },
+    ],
+  });
+  table.update({ rows: items });
+  into.append(panelWith(w('import.newest'), [el('a', { class: buttonClass('quiet small'), href: hashOf('generations') }, w('import.open_list'))], table.node).node);
+}
+
 class ImportScreen {
   constructor(ctx, root) {
     this.ctx = ctx;
@@ -258,21 +280,23 @@ class ImportScreen {
     /** The chosen files: `{ file, name, size }`. */
     this.rules = [];
     this.data = [];
+    /** The rule files that are read before the CRS, in the order they are read in. */
+    this.before = [];
     this.crsAvailable = false;
     this.crsFiles = [];
     this.crs = false;
     this.crsOff = new Set();
     this.detectOnly = false;
-    /** The lines of the table of routes: `{ host, path, fields }`, the typed text and the fields that show it. */
-    this.lines = [];
     /** The request that the last trial refused for a block, which the user may send again with the block accepted. */
     this.pending = null;
 
     this.running = el('div', { class: 'tc-stack', 'aria-live': 'polite' });
     this.rulesBox = el('div');
     this.dataBox = el('div');
+    this.beforeBox = el('div');
     this.crsBox = el('div', { class: 'tc-stack' });
     this.routesBox = el('div', { class: 'tc-rows' });
+    this.routeRows = new RouteRows(this.routesBox, () => this.changed());
     this.routesNote = el('div', { 'aria-live': 'polite' });
     this.summary = el('div', { class: 'tc-stack', 'aria-live': 'polite' });
     this.offer = el('div', { class: 'tc-stack' });
@@ -293,6 +317,7 @@ class ImportScreen {
     });
     this.rulesField = new Field(w('import.choose'), this.picker(this.rules), { hint: w('import.rules_hint'), asButton: true });
     this.dataField = new Field(w('import.choose'), this.picker(this.data), { hint: w('import.data_hint'), asButton: true });
+    this.beforeField = new Field(w('import.choose'), this.picker(this.before), { hint: w('redit.before_hint'), asButton: true });
     this.detect = checkbox((checked) => {
       this.detectOnly = checked;
       this.changed();
@@ -315,13 +340,14 @@ class ImportScreen {
       panelWith(w('import.rules'), [], this.rulesField.node, this.rulesBox).node,
       panelWith(w('import.data'), [], this.dataField.node, this.dataBox).node,
       panelWith(w('import.crs'), [], this.crsBox).node,
-      panelWith(w('import.routes'), [], el('p', { class: 'tc-muted tc-small' }, w('import.routes_hint')), this.routesBox, this.routesNote, el('div', { class: 'tc-actions' }, button('small', w('import.route_add'), () => this.addLine(true)))).node,
+      panelWith(w('redit.before'), [], this.beforeField.node, this.beforeBox).node,
+      panelWith(w('import.routes'), [], el('p', { class: 'tc-muted tc-small' }, w('import.routes_hint')), this.routesBox, this.routesNote, el('div', { class: 'tc-actions' }, button('small', w('import.route_add'), () => this.routeRows.add(true)))).node,
       panelWith(w('import.submit_title'), [], choice(w('import.detect'), this.detect, w('import.detect_hint')), this.summary, el('div', { class: 'tc-actions' }, this.submit)).node,
     );
     mount(root, pageHead(w('nav.import')), el('p', { class: 'tc-intro' }, w('import.intro')), this.running, this.results, this.offer, form, this.layer);
     this.unwatch = working.watch((name) => this.onWorking(name));
     this.unwatchEnded = ended.watch(() => this.tellEnd());
-    this.addLine(false);
+    this.routeRows.add(false);
     this.onWorking(working.name);
     this.changed();
     this.tellEnd();
@@ -372,8 +398,8 @@ class ImportScreen {
 
   /** What the form holds now, counted: the files, and the routes of the table. */
   check() {
-    const files = checkFiles({ rules: this.rules, data: this.data, crs: this.crs });
-    const { routes, missing } = routesOfRows(this.lines.map((line) => ({ host: line.host.control.value, path: line.path.control.value })));
+    const files = checkFiles({ rules: this.rules, data: this.data, rulesBefore: this.before, crs: this.crs });
+    const { routes, missing } = routesOfRows(this.routeRows.values());
     return { files, routes: routes.length === 0 ? { value: null, count: 0, problem: null } : checkRouteList(routes), list: routes, missing };
   }
 
@@ -384,10 +410,14 @@ class ImportScreen {
     const check = this.check();
     this.drawList(this.rulesBox, this.rules, true, check);
     this.drawList(this.dataBox, this.data, false, check);
-    const loud = check.files.problems.filter((problem) => problem.code !== 'name' && problem.code !== 'size' && problem.code !== 'twice');
+    this.drawList(this.beforeBox, this.before, true, check);
+    // The files that name a file say so beside it, and the files that are read before the CRS say so in their own field.
+    const loud = check.files.problems.filter((problem) => !['name', 'size', 'twice', 'before'].includes(problem.code));
     const first = loud.find((problem) => problem.code !== 'none' || this.tried);
     if (first === undefined) this.rulesField.valid();
     else this.rulesField.invalid(PROBLEMS[first.code]());
+    if (check.files.problems.some((problem) => problem.code === 'before')) this.beforeField.invalid(PROBLEMS.before());
+    else this.beforeField.valid();
     this.drawRoutesNote(check);
     mount(
       this.summary,
@@ -401,9 +431,10 @@ class ImportScreen {
   problems() {
     const check = this.check();
     const fields = [];
-    if (check.files.problems.length > 0) fields.push(this.rulesField.control);
-    for (const at of check.missing) fields.push(this.lines[at].path.control);
-    if (check.routes.problem !== null) fields.push(this.lines[0].host.control);
+    if (check.files.problems.some((problem) => problem.code !== 'before')) fields.push(this.rulesField.control);
+    if (check.files.problems.some((problem) => problem.code === 'before')) fields.push(this.beforeField.control);
+    for (const at of check.missing) fields.push(this.routeRows.lines[at].path.control);
+    if (check.routes.problem !== null) fields.push(this.routeRows.lines[0].host.control);
     return fields;
   }
 
@@ -413,7 +444,7 @@ class ImportScreen {
       check.routes.problem === null && check.list.length > 0 ? el('p', { class: 'tc-muted tc-small' }, w('import.r.count', { n: check.routes.count })) : null,
       check.routes.problem !== null && check.list.length > 0 ? notice('bad', ROUTE_PROBLEMS[check.routes.problem]()) : null,
     );
-    this.lines.forEach((line, at) => {
+    this.routeRows.lines.forEach((line, at) => {
       if (check.missing.includes(at)) line.path.invalid(w('import.r.path'));
       else line.path.valid();
     });
@@ -503,29 +534,6 @@ class ImportScreen {
     mount(this.crsBox, choice(w('import.crs_use'), use, w('import.crs_hint')), off);
   }
 
-  // ---- the routes that are not inspected ----
-
-  /** Adds a line to the table of routes; `focus` puts the focus on its host. */
-  addLine(focus) {
-    const host = new Field(w('import.r.host'), textInput({ name: 'route-host', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', placeholder: 'admin.example.com' }));
-    const path = new Field(w('import.r.path_label'), textInput({ name: 'route-path', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', placeholder: '/api/generations' }));
-    const line = { host, path };
-    for (const field of [host, path]) field.control.addEventListener('input', () => this.changed());
-    const remove = button('small quiet', w('import.remove'), () => {
-      this.lines.splice(this.lines.indexOf(line), 1);
-      this.drawLines();
-      this.changed();
-    });
-    line.node = el('div', { class: 'tc-rows__row' }, host.node, path.node, remove);
-    this.lines.push(line);
-    this.drawLines();
-    if (focus) host.control.focus();
-  }
-
-  drawLines() {
-    mount(this.routesBox, this.lines.map((line) => line.node));
-  }
-
   // ---- sending ----
 
   /** Reads the chosen files and gives the bodies of the request, or null with the notice of the file that failed. */
@@ -536,10 +544,12 @@ class ImportScreen {
       const read = async (list) => Promise.all(list.map(async (item) => ({ name: item.name, data: toBase64(await readBytes(item.file)) })));
       const rules = await read(this.rules);
       const data = await read(this.data);
+      const rulesBefore = await read(this.before);
       return importBody({
         engine: this.engine.value,
         rules,
         data,
+        rulesBefore,
         crs: this.crs,
         crsOff: this.crs ? [...this.crsOff] : [],
         routes: this.check().routes.value,
@@ -578,7 +588,8 @@ class ImportScreen {
     this.mine = true;
     const done = await perform('import', () => this.ctx.api.call('POST', '/api/generations', body));
     this.mine = false;
-    if (done.skipped) return;
+    // A session that ended while the request went is told by the sign-in; what the request held is not kept for the next one.
+    if (done.skipped || done.error?.kind === 'session') return;
     // Whichever screen is shown now tells the end, which may not be this one.
     ended.put({ body: done.body, error: done.error, request: body });
   }
@@ -625,7 +636,7 @@ class ImportScreen {
     const answer = error.body;
     if (error.kind === 'unknown') {
       mount(this.results, notice('warn', this.ctx.describe(error, { change: true })));
-      await this.findNewest();
+      await findNewest(this.ctx.api, this.results, () => this.alive);
       return;
     }
     if (typeof answer?.trial === 'object' && answer.trial !== null) {
@@ -660,34 +671,6 @@ class ImportScreen {
     });
     if (!yes || !this.alive || this.pending === null) return;
     await this.send(true);
-  }
-
-  /** No answer came: reads the list of generations and shows the newest, which is the new one if the import ended. */
-  async findNewest() {
-    let list = null;
-    try {
-      list = await this.ctx.api.call('GET', '/api/generations');
-    } catch {
-      list = null;
-    }
-    if (!this.alive) return;
-    const items = Array.isArray(list?.generations) ? list.generations.slice(0, 3) : null;
-    if (items === null) {
-      this.results.append(notice('bad', w('found.failed')));
-      return;
-    }
-    const table = new Table({
-      caption: w('import.newest'),
-      rowKey: (item) => item.fingerprint,
-      filter: false,
-      empty: { title: w('gen.empty') },
-      columns: [
-        { key: 'fingerprint', label: w('col.fingerprint'), value: (item) => item.fingerprint, mono: true, cell: (item) => el('a', { class: 'tc-link tc-mono', href: hashOf('generations', { id: item.fingerprint }) }, `${shortOf(item.fingerprint)}…`) },
-        { key: 'made', label: timeLabel(w('col.made')), value: (item) => item.made, cell: (item) => timeCell(item.made, 's') },
-      ],
-    });
-    table.update({ rows: items });
-    this.results.append(panelWith(w('import.newest'), [el('a', { class: buttonClass('quiet small'), href: hashOf('generations') }, w('import.open_list'))], table.node).node);
   }
 }
 

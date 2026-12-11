@@ -3,8 +3,9 @@ use std::collections::HashSet;
 use tukuyomi_kernel::{Engine, Reason};
 
 use super::*;
+use crate::forward::group::HealthState;
 use crate::inspect::driver::State;
-use crate::log::counters::{Policy, ReloadResult, RuleHit};
+use crate::log::counters::{Policy, ProxyProtocolRefusal, ReloadResult, RuleHit};
 use crate::log::ship::Unshipped;
 use crate::rules::bundle::{Fingerprint, Mode};
 
@@ -38,6 +39,7 @@ fn scrape<'a>(counters: &'a Counters, groups: Vec<(&'a str, u64)>) -> Scrape<'a>
         body_buffer_bytes: 4096,
         inspections_waiting: 1,
         upstream_failures: groups,
+        upstream_servers: Vec::new(),
         rate_limit_keys: 12,
         rate_limit_evicted: 13,
         records_dropped: 7,
@@ -72,6 +74,7 @@ fn every_family_has_its_help_and_type_once_and_its_samples_follow_them() {
     counters.add_rule_hit(RuleHit::Block);
     counters.add_uninspectable(Reason::InspectorLost);
     counters.add_policy_refusal(Policy::Access);
+    counters.add_proxy_protocol_refusal(ProxyProtocolRefusal::Invalid);
     counters.add_config_reload(ReloadResult::Refused);
     counters.accepted.add();
     counters.records_refused.add();
@@ -97,8 +100,8 @@ fn every_family_has_its_help_and_type_once_and_its_samples_follow_them() {
             samples += 1;
         }
     }
-    assert_eq!(families.len(), 29);
-    assert!(samples >= 29, "{samples}");
+    assert_eq!(families.len(), 38);
+    assert!(samples >= 36, "{samples}");
 
     for line in [
         "tukuyomi_requests_total{class=\"forwarded\"} 1",
@@ -108,6 +111,8 @@ fn every_family_has_its_help_and_type_once_and_its_samples_follow_them() {
         "tukuyomi_uninspectable_total{reason=\"inspector_lost\"} 1",
         "tukuyomi_policy_refusals_total{policy=\"access\"} 1",
         "tukuyomi_policy_refusals_total{policy=\"rate_limit\"} 0",
+        "tukuyomi_proxy_protocol_refusals_total{reason=\"untrusted\"} 0",
+        "tukuyomi_proxy_protocol_refusals_total{reason=\"invalid\"} 1",
         "tukuyomi_config_reloads_total{result=\"replaced\"} 0",
         "tukuyomi_config_reloads_total{result=\"refused\"} 1",
         "tukuyomi_rate_limit_keys 12",
@@ -194,4 +199,116 @@ fn the_inspector_is_up_only_when_the_kernel_of_every_engine_that_runs_is_in_the_
     let text = render(&seen);
     assert!(text.contains("\ntukuyomi_inspector_up 1\n"));
     assert!(!text.contains("engine=\"modsecurity\""));
+}
+
+fn server_state(index: usize, usable: bool, excluded_ms: u64, in_progress: u64) -> ServerState {
+    ServerState {
+        index,
+        address: "127.0.0.1:9000".parse().unwrap(),
+        weight: 1,
+        weight_override: None,
+        backup: false,
+        max_fails: 1,
+        fail_timeout_ms: 10_000,
+        drain: false,
+        usable,
+        excluded_ms,
+        fails: 1,
+        in_progress,
+        health: None,
+    }
+}
+
+#[test]
+fn the_gauges_of_the_servers_have_a_sample_for_each_server_under_the_group_and_its_place_in_it() {
+    let counters = Counters::start();
+    let mut seen = scrape(&counters, Vec::new());
+    // The third server is drained, so it cannot be chosen, and it is not left out for that.
+    let drained = ServerState {
+        drain: true,
+        ..server_state(2, false, 0, 0)
+    };
+    // The checks found the fourth unhealthy, so it cannot be chosen, and it is not left out or drained for that; the
+    // fifth passes its checks, and the sixth has not been checked yet.
+    let health = |down: bool, reason: Option<&'static str>| {
+        Some(HealthState {
+            down,
+            streak: 0,
+            status: None,
+            reason,
+            checked_ms: reason.map(|_| 100),
+        })
+    };
+    let unhealthy = ServerState {
+        health: health(true, Some("status")),
+        ..server_state(3, false, 0, 0)
+    };
+    let healthy = ServerState {
+        health: health(false, Some("ok")),
+        ..server_state(4, true, 0, 0)
+    };
+    let unchecked = ServerState {
+        health: health(false, None),
+        ..server_state(5, true, 0, 0)
+    };
+    seen.upstream_servers = vec![
+        GroupState {
+            name: "main",
+            balance: "round_robin",
+            servers: vec![
+                server_state(0, true, 0, 3),
+                server_state(1, false, 5_000, 0),
+                drained,
+                unhealthy,
+                healthy,
+                unchecked,
+            ],
+        },
+        // The only server of a group is not left out, and the state says so: no sample says otherwise.
+        GroupState {
+            name: "solo",
+            balance: "hash",
+            servers: vec![server_state(0, true, 0, 0)],
+        },
+    ];
+    let text = render(&seen);
+    for line in [
+        "# TYPE tukuyomi_upstream_server_usable gauge",
+        "# TYPE tukuyomi_upstream_server_excluded gauge",
+        "# TYPE tukuyomi_upstream_server_draining gauge",
+        "# TYPE tukuyomi_upstream_server_unhealthy gauge",
+        "# TYPE tukuyomi_upstream_server_requests_in_progress gauge",
+        "tukuyomi_upstream_server_usable{group=\"main\",server=\"0\"} 1",
+        "tukuyomi_upstream_server_usable{group=\"main\",server=\"1\"} 0",
+        "tukuyomi_upstream_server_usable{group=\"main\",server=\"2\"} 0",
+        "tukuyomi_upstream_server_usable{group=\"solo\",server=\"0\"} 1",
+        "tukuyomi_upstream_server_excluded{group=\"main\",server=\"0\"} 0",
+        "tukuyomi_upstream_server_excluded{group=\"main\",server=\"1\"} 1",
+        "tukuyomi_upstream_server_excluded{group=\"main\",server=\"2\"} 0",
+        "tukuyomi_upstream_server_excluded{group=\"solo\",server=\"0\"} 0",
+        "tukuyomi_upstream_server_draining{group=\"main\",server=\"0\"} 0",
+        "tukuyomi_upstream_server_draining{group=\"main\",server=\"1\"} 0",
+        "tukuyomi_upstream_server_draining{group=\"main\",server=\"2\"} 1",
+        "tukuyomi_upstream_server_draining{group=\"solo\",server=\"0\"} 0",
+        "tukuyomi_upstream_server_unhealthy{group=\"main\",server=\"0\"} 0",
+        "tukuyomi_upstream_server_unhealthy{group=\"main\",server=\"2\"} 0",
+        "tukuyomi_upstream_server_unhealthy{group=\"main\",server=\"3\"} 1",
+        "tukuyomi_upstream_server_unhealthy{group=\"main\",server=\"4\"} 0",
+        "tukuyomi_upstream_server_unhealthy{group=\"main\",server=\"5\"} 0",
+        "tukuyomi_upstream_server_unhealthy{group=\"solo\",server=\"0\"} 0",
+        "tukuyomi_upstream_server_usable{group=\"main\",server=\"3\"} 0",
+        "tukuyomi_upstream_server_excluded{group=\"main\",server=\"3\"} 0",
+        "tukuyomi_upstream_server_draining{group=\"main\",server=\"3\"} 0",
+        "tukuyomi_upstream_server_requests_in_progress{group=\"main\",server=\"0\"} 3",
+        "tukuyomi_upstream_server_requests_in_progress{group=\"main\",server=\"1\"} 0",
+        "tukuyomi_upstream_server_requests_in_progress{group=\"main\",server=\"2\"} 0",
+        "tukuyomi_upstream_server_requests_in_progress{group=\"solo\",server=\"0\"} 0",
+    ] {
+        assert!(text.lines().any(|have| have == line), "{line} in {text}");
+    }
+    // A configuration with no state of its servers has the families and no sample.
+    seen.upstream_servers = Vec::new();
+    let text = render(&seen);
+    assert!(text.contains("# TYPE tukuyomi_upstream_server_excluded gauge\n"));
+    assert!(!text.contains("tukuyomi_upstream_server_excluded{"));
 }

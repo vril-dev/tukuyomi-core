@@ -12,7 +12,9 @@
 //! running proxy holds a shared lock on it (`File::try_lock_shared`) for as long as it uses the generation, and
 //! `remove` takes the exclusive lock without waiting, so it never removes a generation that a proxy holds. A proxy
 //! asks `generation_dir` after it took the lock: a removal that has finished is found there, and one that is
-//! going on holds the exclusive lock.
+//! going on holds the exclusive lock. `read` takes no lock on `using/`, which would make the file for a generation that
+//! has none: a generation that is removed while it is read makes the read fail, and what is read is the file that the
+//! manifest names, with its size and digest, or nothing.
 //!
 //! Only the store directory itself is examined (a real directory, owned by this process's user, no group or other
 //! bits): a user who cannot write there cannot make or replace a name inside it. What is read is opened without
@@ -23,6 +25,7 @@
 use std::collections::BTreeSet;
 use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
+use std::ops::Deref;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -31,7 +34,8 @@ use tukuyomi_kernel::Engine;
 
 use crate::config;
 use crate::rules::bundle::{
-    Bundle, Fingerprint, MANIFEST_NAME, MAX_MANIFEST_BYTES, Manifest, Mode, sha256,
+    Bundle, BundlePath, Entry, Fingerprint, MANIFEST_NAME, MAX_MANIFEST_BYTES, Manifest, Mode,
+    sha256,
 };
 use crate::rules::routes::Routes;
 use crate::rules::store::{
@@ -64,9 +68,9 @@ const CURRENT: &str = "current";
 const LOCK: &str = "lock";
 const USING: &str = "using";
 
-/// A bundle between `stage` and `commit` or `discard`. The lock lives as long as the descriptor does.
+/// A bundle between `stage` and `commit` or `discard`. The lock is held until this is dropped.
 struct Import {
-    _lock: File,
+    _lock: LockedFile,
     dir: PathBuf,
     fingerprint: Fingerprint,
 }
@@ -120,14 +124,14 @@ impl FileStore {
 
     /// Takes the lock without waiting; the file is made when it is not there. It is opened like every file that is
     /// read, so a link or a FIFO in its place is refused.
-    fn lock(&self) -> Result<File, StoreError> {
+    fn lock(&self) -> Result<LockedFile, StoreError> {
         let file = open_lock_file(
             &self.dir.join(LOCK),
             StoreError("the lock of the rules store cannot be opened"),
             StoreError("the lock of the rules store is not a regular file"),
         )?;
-        match file.try_lock() {
-            Ok(()) => Ok(file),
+        match LockedFile::try_lock(file) {
+            Ok(locked) => Ok(locked),
             Err(TryLockError::WouldBlock) => {
                 Err(StoreError("the rules store is in use by another command"))
             }
@@ -334,19 +338,28 @@ impl RuleStore for FileStore {
         let dir = self.generation_dir(generation)?;
         let manifest = read_manifest(&dir, generation)?;
         for entry in manifest.files() {
-            let data = read_regular(&dir.join(entry.path.as_str()), entry.size, None)
-                .map_err(|_| StoreError("a file of the generation cannot be read"))?;
-            if u64::try_from(data.len()).ok() != Some(entry.size) || sha256(&data) != entry.sha256 {
-                return Err(StoreError(
-                    "a file of the generation differs from its manifest",
-                ));
-            }
+            read_entry(&dir, entry)?;
         }
         Ok(())
     }
 
     fn manifest(&self, generation: Fingerprint) -> Result<Manifest, StoreError> {
         read_manifest(&self.generation_dir(generation)?, generation)
+    }
+
+    fn read(&self, generation: Fingerprint, path: &BundlePath) -> Result<Vec<u8>, StoreError> {
+        let dir = self.generation_dir(generation)?;
+        let manifest = read_manifest(&dir, generation)?;
+        // The files of a manifest are in the order of their paths.
+        match manifest
+            .files()
+            .binary_search_by(|entry| entry.path.cmp(path))
+        {
+            Ok(at) => read_entry(&dir, &manifest.files()[at]),
+            Err(_) => Err(StoreError(
+                "the manifest of the generation lists no such file",
+            )),
+        }
     }
 
     fn engine(&self, generation: Fingerprint) -> Result<Engine, StoreError> {
@@ -366,8 +379,8 @@ impl RuleStore for FileStore {
 
     fn hold(&self, generation: Fingerprint) -> Result<Hold, StoreError> {
         let file = self.using_file(generation)?;
-        match file.try_lock_shared() {
-            Ok(()) => Ok(Hold::new(file)),
+        match LockedFile::try_lock_shared(file) {
+            Ok(locked) => Ok(Hold::new(locked)),
             Err(TryLockError::WouldBlock) => Err(StoreError("the generation is being removed")),
             Err(TryLockError::Error(_)) => Err(StoreError(
                 "the usage lock of the generation cannot be taken",
@@ -388,8 +401,8 @@ impl RuleStore for FileStore {
         }
         let dir = self.generation_dir(generation)?;
         let using = self.using_file(generation)?;
-        match using.try_lock() {
-            Ok(()) => {}
+        let _using = match LockedFile::try_lock(using) {
+            Ok(locked) => locked,
             Err(TryLockError::WouldBlock) => {
                 return Err(StoreError("the generation is used by a running proxy"));
             }
@@ -398,7 +411,7 @@ impl RuleStore for FileStore {
                     "the usage lock of the generation cannot be taken",
                 ));
             }
-        }
+        };
         let away = self.ensure_dir(STAGING)?.join(random_name()?);
         fs::rename(&dir, &away).map_err(|_| CANNOT)?;
         sync_dir(&self.dir.join(GENERATIONS)).map_err(|_| CANNOT)?;
@@ -423,6 +436,19 @@ fn read_manifest(dir: &Path, generation: Fingerprint) -> Result<Manifest, StoreE
     Manifest::parse(&bytes).map_err(|e| StoreError(e.0))
 }
 
+/// The content of the file that `entry` lists, in the generation directory `dir`: read like every file that is read,
+/// and as long as the manifest says and with its digest.
+fn read_entry(dir: &Path, entry: &Entry) -> Result<Vec<u8>, StoreError> {
+    let data = read_regular(&dir.join(entry.path.as_str()), entry.size, None)
+        .map_err(|_| StoreError("a file of the generation cannot be read"))?;
+    if u64::try_from(data.len()).ok() != Some(entry.size) || sha256(&data) != entry.sha256 {
+        return Err(StoreError(
+            "a file of the generation differs from its manifest",
+        ));
+    }
+    Ok(data)
+}
+
 /// Opens the file at `path` that a lock is taken on, and makes it (empty, 0600) when it is not there. It is opened
 /// like every file that is read: a link is not followed, a FIFO does not make the open wait, a terminal does not
 /// become the controlling terminal, and what is not a regular file is refused. `cannot_open` and `not_regular` are the
@@ -444,6 +470,43 @@ pub(crate) fn open_lock_file(
         return Err(not_regular);
     }
     Ok(file)
+}
+
+/// A file with a lock taken on it without waiting, exclusive (`try_lock`) or shared (`try_lock_shared`). The lock is
+/// released when this is dropped, with `File::unlock` before the file is closed. Closing alone is not enough: the lock
+/// belongs to the open file description, which a child process that another thread is starting shares until it runs
+/// its program, so the lock would stay held for that moment after the drop, and a command right after it would be
+/// refused as if another held the lock.
+#[derive(Debug)]
+pub struct LockedFile(File);
+
+impl LockedFile {
+    /// Takes the exclusive lock on `file` without waiting.
+    pub(crate) fn try_lock(file: File) -> Result<LockedFile, TryLockError> {
+        file.try_lock()?;
+        Ok(LockedFile(file))
+    }
+
+    /// Takes a shared lock on `file` without waiting.
+    pub(crate) fn try_lock_shared(file: File) -> Result<LockedFile, TryLockError> {
+        file.try_lock_shared()?;
+        Ok(LockedFile(file))
+    }
+}
+
+impl Deref for LockedFile {
+    type Target = File;
+
+    fn deref(&self) -> &File {
+        &self.0
+    }
+}
+
+impl Drop for LockedFile {
+    fn drop(&mut self) {
+        // If this fails, closing the file still releases the lock, once no child process shares it any more.
+        let _ = self.0.unlock();
+    }
 }
 
 /// Removes the bundles an earlier command left: the entries of `staging` whose name is 32 lowercase hexadecimal

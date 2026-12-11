@@ -29,8 +29,8 @@ use tukuyomi_kernel::Engine;
 
 use super::{Caller, Waf};
 use crate::admin::audit::Outcome;
-use crate::admin::password::valid_name;
 use crate::admin::server::Answer;
+use crate::admin::users::password::valid_name;
 use crate::log::record::RECORD_MAX;
 use crate::log::time::rfc3339;
 use crate::rules::bundle::Fingerprint;

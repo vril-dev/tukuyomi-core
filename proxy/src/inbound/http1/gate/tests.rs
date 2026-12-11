@@ -16,7 +16,7 @@ use tokio::time::{sleep, timeout};
 use tukuyomi_kernel::limits;
 
 use super::*;
-use crate::inbound::represent::tests::head_of;
+use crate::inbound::conn::represent::tests::head_of;
 
 const SEC: Duration = Duration::from_secs(1);
 

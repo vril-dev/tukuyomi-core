@@ -2,11 +2,11 @@
 
 tukuyomi core handles the rules that inspect requests in units called generations. This chapter explains the three separate operations: creating a generation (import), choosing it (choice), and having the running proxy use it (SIGUSR1).
 
-It then covers the flow from detect-only mode to block mode, bypass routes, ModSecurity generations, and choosing the inspection engine for each upstream. The list of command arguments and exit codes is in "`rules`" in Appendix A (Operator Reference).
+It then covers making a new generation from a generation in the rules store, the flow from detect-only mode to block mode (including how to add rule exclusions), bypass routes, ModSecurity generations, and choosing the inspection engine for each upstream. The list of command arguments and exit codes is in "`rules`" in Appendix A (Operator Reference).
 
 ## 4.1 How Generations Work
 
-A generation is a rule set created by `rules import`. It is identified by its fingerprint (the SHA-256 of the manifest). Once created, a generation does not change.
+A generation is a rule set created by `rules import`. It is identified by its fingerprint (the SHA-256 of the manifest). Once created, a generation does not change. A new generation can also be made from a generation in the rules store, changing only a part of it (see section 4.2).
 
 Each generation is also tied to one engine, which inspects requests with its rules. The engines in this build are `coraza` (Coraza) and `modsecurity` (ModSecurity v3). Specify the engine with `rules import --engine`. If it is omitted, the engine is the one written in `kernel.default_engine` in the configuration, or `coraza` if that is not written.
 
@@ -16,7 +16,7 @@ A generation goes through three operations before it is in use. Each is a separa
 
 | Operation | What it does | Effect on the running proxy |
 |---|---|---|
-| Import (`rules import`) | Builds a rule set from the input and puts it in the rules store. A rule set that passes the trial becomes a generation. The generation is not chosen at this point | None |
+| Import (`rules import`) | Builds a rule set from the input (files, or a base generation) and puts it in the rules store. A rule set that passes the trial becomes a generation. The generation is not chosen at this point | None |
 | Choice (`rules activate`) | Makes the generation the chosen generation of its engine | None. Proxies that start later, and proxies that receive SIGUSR1, use the chosen generation |
 | Switch (SIGUSR1) | Switches each engine to its chosen generation | New requests that arrive after the switch are inspected with the new generation |
 
@@ -27,8 +27,11 @@ The fingerprint detects accidental corruption and mix-ups, and also a start in w
 ## 4.2 Importing a Rule Set
 
 ```text
-tukuyomi-proxy rules import <config> [--crs <dir>] [--crs-off <name>]... [--rules <file>]... [--data <file>]... [--routes <file>] [--engine <name>] [--accept-block] [--detect-only]
+tukuyomi-proxy rules import <config> [--crs <dir>] [--crs-off <name>]... [--rules <file>]... [--data <file>]... [--rules-before <file>]... [--routes <file>] [--engine <name>] [--accept-block] [--detect-only | --block]
+tukuyomi-proxy rules import <config> --base <fingerprint> [--crs <dir> [--crs-off <name>]...] [--put <path>=<file>]... [--remove <path>]... [--load <path>]... [--routes <file>] [--engine <name>] [--accept-block] [--detect-only | --block]
 ```
+
+The first form makes a generation from files. The second makes one from a generation in the rules store, as described in "Making a Generation from a Base Generation" below.
 
 For the first import, we recommend creating a detect-only generation (section 4.5 explains why). Use the CRS that you downloaded in section 2.6. Run the command as the OS user of the service.
 
@@ -40,10 +43,13 @@ The main options are as follows.
 
 - `--crs <dir>`: the CRS directory. To leave some of the `.conf` files in `crs/rules/` unloaded, name each one with `--crs-off <name>`.
 - `--rules <file>`: an operator rule file. It can be given any number of times, and the files are loaded after the CRS, in the order given. Data files that the operator rules read are given with `--data <file>`.
+- `--rules-before <file>`: an operator rule file that is loaded before the rules of the CRS. It can be given any number of times, and the files are loaded right after `crs-setup.conf`, in the order given. Requires `--crs`. For how to use it, see section 4.5.
 - `--routes <file>`: the bypass route file (see section 4.6).
 - `--engine <name>`: the inspection engine of the generation, `coraza` or `modsecurity` in lowercase.
 - `--detect-only`: makes a detect-only generation (see section 4.5).
+- `--block`: makes a generation in block mode, which is what `rules import` makes without `--detect-only`. Use it with `--base` to make a generation in block mode from a detect-only generation. It cannot be given together with `--detect-only`.
 - `--accept-block`: does not fail the trial even if a trial request is blocked.
+- `--base <fingerprint>`: makes the generation from the generation with this fingerprint instead of from files (see "Making a Generation from a Base Generation" below).
 
 The naming rules for the files in a rule set, and the limits on their number and size, are in "`rules`" in Appendix A (Operator Reference).
 
@@ -55,18 +61,58 @@ A generation is created only if the trial passes, and `<fingerprint> created` is
 
 - For a generation in block mode, the trial fails if even one trial request is blocked (unless `--accept-block` is given). If, for example, you made the settings in `crs-setup.conf` stricter, read the log and adjust them, or add `--accept-block`. For a detect-only generation, a match with a rule does not fail the trial.
 - The trial shows only that the rule set starts and lets ordinary requests through. It does not show that the rules are correct.
-- An import starts an inspector process, so it also runs the checks before start (see Chapter 3). The inspector process started for the trial is also restricted (Landlock) in the same way as the other inspector processes.
+- An import starts an inspector process, so it also runs the checks before start (see Chapter 3). The inspector process started for the trial is also restricted (Landlock and seccomp) in the same way as the other inspector processes.
 
 ### Constraints on Operator Rules
 
-In a Coraza generation, the inspector process adds settings and rules after the operator rules given with `--rules`. Operator rules cannot change these settings and rules. For the constraints on ModSecurity generations, see section 4.7.
+In a Coraza generation, the inspector process adds settings and rules after the operator rules given with `--rules` and `--rules-before`. Operator rules cannot change these settings and rules. For the constraints on ModSecurity generations, see section 4.7.
 
 - Rule IDs 4000001 to 4000003 are used by the inspector process in all generations. 4000010 and 4000011 are used in detect-only generations. If an operator rule uses the same ID, the rule set of that generation cannot be built.
 - A rule that contains `Include`, `SecIgnoreRuleCompilationErrors`, a directive whose name starts with `SecAuditLog`, `SecDebugLog`, or `SecUpload`, `ctl:ruleEngine`, `ctl:requestBodyAccess`, `ctl:requestBodyLimit`, `@inspectFile`, `@rbl`, `setenv:`, or the variable name `reserved_body_cut` is rejected. The check looks only at the text, so it also matches words inside `msg`, and it ignores case.
-- Intentionally removing blocking rules with `ctl:ruleRemoveById`, `SecRuleRemoveById`, and so on is left to the operator's judgment and is not refused.
+- Intentionally removing blocking rules with `ctl:ruleRemoveById`, `SecRuleRemoveById`, and so on is left to the operator's judgment and is not refused. For the file in which to put exclusions, see section 4.5.
 - By default, the CRS blocks `application/<name>+json` bodies. To accept them, add their types to the accepted types in `crs-setup.conf` before the import.
 
 For the other constraints, see "Settings and Rules Added by the Inspector" and "Operator Responsibilities" in Appendix A (Operator Reference).
+
+### Making a Generation from a Base Generation
+
+With `--base <fingerprint>`, you can make a new generation from a generation in the rules store, the base. Use it to change only a part of a generation without collecting every rule file again. The base itself does not change, and it can be any generation of the store, chosen or not, and of either engine. You can see its fingerprint with `rules list`.
+
+- A file that you do not name is the file of the base as the rules store has it. The CRS is not read from the host again, so the version of the CRS does not change.
+- `--base` cannot be given together with `--rules`, `--data`, or `--rules-before`.
+- Without `--engine`, the generation has the engine of the base. If you give another engine, the files that you did not change are also checked by the rules of that engine, so the trial can fail (see section 4.7).
+- The files of a generation can be read through the admin API (`GET /api/generations/<fingerprint>/file`, operator or above), and the Rule generations screen shows them to an operator or above. The commands cannot read them.
+
+There are two kinds, and with both, only a rule set that passes the trial becomes a generation.
+
+- An edit has no `--crs`. It replaces, adds, or removes files of the base.
+  - `--put <path>=<file>`: puts the content of `<file>` into the rule set as `<path>`. `<path>` is a rule file `rules/<name>`, or `crs/crs-setup.conf`, which the base must have. If the base has a file with the same name, it is replaced.
+  - `--remove <path>`: takes the rule file `rules/<name>` out of the rule set.
+  - `--load <path>`: gives the whole loading order, one `--load` for each file that is loaded, in the order of loading.
+  - `--routes`, `--detect-only`, and `--block`: change the routes and the mode. What is left out stays as the base has it.
+- An upgrade of the CRS has `--crs`. It takes the files of `crs/rules/` from the new CRS directory and leaves everything else as the base has it. The operator rule files and their places in the loading order, `crs/crs-setup.conf`, the mode, and the routes do not change.
+  - `--crs-off` names the `.conf` files of the new CRS that are not loaded. A file that the base did not load is loaded unless `--crs-off` names it.
+  - The `crs-setup.conf` of the new CRS is not taken, and the one of the base stays. If the files differ, the command says so on standard error after the generation is made.
+  - `--put`, `--remove`, `--load`, `--routes`, `--detect-only`, and `--block` cannot be given with it. Make that change in a second import.
+
+In an edit, whether a file that is put gets loaded depends on its name. If the base has a file with the same name, replacing it does not change its place in the loading order. A file with a name that the base does not have goes into the rule set but is not loaded unless `--load` gives the whole loading order. To add such a file, put it into the loading order of the base and give the whole order with `--load`. You can see the loading order of the base in `load` in the details of the generation (`GET /api/generations/<fingerprint>` of the admin API, or the Rule generations screen; see "Generation Operations" in Appendix B (Admin Reference)). The commands do not show the loading order.
+
+The following example upgrades the CRS of the base to the one in a new CRS directory.
+
+```bash
+sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy rules import /etc/tukuyomi-core/config.json --base <fingerprint> --crs <crs-dir>
+```
+
+For the details, such as the form of the loading order and the bases that an upgrade of the CRS refuses, see "Making a Generation from Another Generation" in Appendix A (Operator Reference). The admin API does the same with `base` and the other keys in the body of `POST /api/generations` (see "Import" in Appendix B (Admin Reference)).
+
+### Editing Rules on the Admin Screens
+
+The admin screens make a generation from a base generation too, for an operator or above. You start from the details of the base on the Rule generations screen, not from the Rule import screen.
+
+- To edit, press "Create a draft from this generation". The Edit rules screen shows the files by the place where they are loaded. Change, add, and delete rule files, change where and in what order they are loaded (a file that you add goes to the place that you choose, so you do not write the loading order yourself), and turn the CRS rule files on and off. Check what the draft changes under "Changes", and press "Run the trial and save". As with the command, a generation is made only if the trial passes. The base can be any generation, chosen or not. When it is not the chosen one, the screen warns that the new generation does not have what was changed in the chosen one. The draft exists only in the memory of the page, so it is lost when you log out, when the session ends, and when you close the tab.
+- To upgrade the CRS, press "Upgrade the CRS". The files of `crs/rules/` are taken from the CRS in `admin.crs_dir` on the host, and the confirmation lets you choose the CRS rule files to turn off. The `crs-setup.conf` of the base stays, as with the command.
+
+In both cases the new generation is not chosen. For the files that cannot be edited on the screen, the confirmation, and the other rules, see "Edit rules screen" under "Admin Screens" in Appendix B (Admin Reference).
 
 ## 4.3 Listing, Choosing, Deactivating, and Removing Generations
 
@@ -97,19 +143,62 @@ For the detailed behavior, see "SIGUSR1 (Generation Switch)" in Appendix A (Oper
 
 ## 4.5 From Detect-Only Mode to Block Mode
 
-We recommend running in detect-only mode first. Check for false positives and add exclusions, and then import a generation in block mode again. The flow is as follows.
+We recommend running in detect-only mode first. Check for false positives and add exclusions, and then move to a generation in block mode. The flow is as follows.
 
 1. Import a detect-only generation with `--detect-only`. The command is the first example in section 4.2.
 2. Choose it with `rules activate <config> <fingerprint>`, and switch with SIGUSR1.
 3. A detect-only generation lets through even the requests that match a rule. For such a request, the request log shows `class` as `forwarded` and `reason` as `detected by a rule`, and `rule` holds the ID of the matching rule (for logs, see Chapter 7).
-4. Look at `rule` in the log to find false positives, and add exclusions for those rules.
-5. Import a generation in block mode again, without `--detect-only`. Choose it with `rules activate` and switch with SIGUSR1.
+4. Look at `rule` in the log to find false positives, and write exclusions for those rules (see "Adding Rule Exclusions" below).
+5. Import a generation in block mode again, with the files that hold the exclusions and without `--detect-only`. Choose it with `rules activate` and switch with SIGUSR1. On the admin screens, import it on the Rule import screen, or make it from the detect-only generation on the Edit rules screen (see "Changing Exclusions from a Base Generation" below).
 
 A detect-only generation and a generation in block mode use the same rule files and differ only in whether they block. Note the following:
 
 - Even a detect-only generation blocks on the rules 4000001 to 4000003 that the inspector process adds.
 - A Coraza detect-only generation adds marker rules (IDs 4000010 and 4000011) before and after the rules. If an operator rule removes or skips them, the request is treated as one that could not be inspected and gets 503. It is never silently blocked or passed through. A ModSecurity generation does not add marker rules.
 - An upstream whose engine has a detect-only chosen generation does not block requests, even those that match a rule. At start, reload, and `config check`, the proxy writes an `upstream <name>: engine <engine>, mode detect` line for each such upstream (the line starts with `start:`, `reload:`, or `config check:`). This line shows which upstreams do not block.
+
+### Adding Rule Exclusions
+
+Write the exclusions that avoid false positives in an operator rule file, and give the file to the import. The file to use depends on how the rule is removed.
+
+- `ctl:ruleRemoveById`, which removes a rule while a request is inspected, goes in a file read before the CRS (`--rules-before`). Such a file runs before the CRS rules of the same phase, so it can also remove first-phase rules of the CRS (911100 and so on). In a file read after the CRS (`--rules`), it is too late for the first-phase rules of the CRS, and the exclusion works only for rules of later phases.
+- `SecRuleRemoveById`, which removes a rule when the rules are loaded, goes in a file read after the CRS (`--rules`). After the CRS, it works with both Coraza and ModSecurity. Before the CRS, it works with ModSecurity and does not with Coraza.
+
+The following example removes rule 911100 of the CRS (a request method that the policy does not allow), a first-phase rule, only for requests whose path starts with `/legacy/`. Write this rule in `before-crs.conf`.
+
+```text
+SecRule REQUEST_URI "@beginsWith /legacy/" \
+    "id:1000201,phase:1,pass,nolog,ctl:ruleRemoveById=911100"
+```
+
+Give the file with `--rules-before` and import a generation in block mode.
+
+```bash
+sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy rules import /etc/tukuyomi-core/config.json --crs /var/lib/tukuyomi-core/crs-4.23.0 --rules-before before-crs.conf
+```
+
+- Give the rule an ID that no other rule uses.
+- The same goes for a `setvar` that sets a value the CRS reads in the first phase (the paranoia level for a path, for example): put it in a file read before the CRS, because it is too late in a file read after the CRS.
+- Give the files read before the CRS with `--rules-before` of the command, with `rules_before` of the admin API (see "Import" in Appendix B (Admin Reference)), or in the field "Rules read before the CRS" of the Rule import screen, which needs the CRS. To put them into a generation that already exists, use the Edit rules screen (see "Changing Exclusions from a Base Generation" below).
+
+For the constraints on the rules read before the CRS, see "Rules Read Before the CRS" in Appendix A (Operator Reference).
+
+### Changing Exclusions from a Base Generation
+
+To change exclusions, you can make the new generation from a generation in the rules store, such as the chosen one, without collecting every file again (see "Making a Generation from a Base Generation" in section 4.2). `--put` replaces the rule file that holds the exclusions.
+
+```bash
+sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy rules import /etc/tukuyomi-core/config.json --base <fingerprint> --put rules/before-crs.conf=before-crs.conf
+```
+
+- `rules/before-crs.conf` is the path inside the generation. The name is the name of the file you gave to `--rules-before` or `--rules` in the earlier import, without its directory. Replacing a file with the same name keeps its place in the loading order. To add a new file for exclusions, give the whole loading order with `--load` as well (see section 4.2).
+- The mode stays that of the base. To change a detect-only generation into one in block mode, add `--block`. To change a generation in block mode into a detect-only one, add `--detect-only`.
+- If the replacement does not change the content, `<fingerprint> already exists` is written and no generation is added.
+- As with any other generation, the new one is not used until you choose it and switch with SIGUSR1 (see section 4.1).
+
+On the admin screens, the Edit rules screen does the same: create a draft of the base generation, change or add the file that holds the exclusions under "Rules read before the CRS" or "Rules read after the CRS", and press "Run the trial and save" (see "Editing Rules on the Admin Screens" in section 4.2). To change a detect-only generation into one in block mode at the same time, clear "Detect only (do not block)".
+
+If there were no false positives and no exclusions are needed, you can make a generation in block mode from the detect-only generation without changing any file (`--base <fingerprint> --block`).
 
 ## 4.6 Bypass Routes
 
@@ -124,7 +213,7 @@ A bypass route forwards requests for the given `host` and `path` to the upstream
 - `host` is optional. Other setting keys are rejected. `action` can only be `bypass`.
 - A request that matches a route is forwarded to the upstream without inspection. It does not take an inspection slot, so it passes even when inspection is busy or the inspector process is stopped. The proxy still makes its own checks (the header section and the body size limit) before forwarding.
 - `path` cannot be only `/`, because that would remove inspection of all requests. `host` cannot contain a wildcard.
-- Routes are part of the generation's manifest, and so of its fingerprint. A request is subject only to the routes in the running generation of the engine that inspects it.
+- Routes are part of the generation's manifest, and so of its fingerprint. When you make a generation with `--base`, the routes of the base are used as they are unless you give `--routes`, which replaces them. To remove all the routes, give a file that holds `[]`. An upgrade of the CRS cannot take `--routes`. A request is subject only to the routes in the running generation of the engine that inspects it.
 
 For how `host` and `path` match, the limit on the number of routes, and how the upstream is chosen, see "Bypass Routes" in Appendix A (Operator Reference). Section 5.4 shows how to make paths of the admin screens bypass routes.
 
@@ -238,6 +327,7 @@ To close the chapter, here are the points to watch when you manage rule sets and
 
 - **A generation needs three operations before it is in use**: import, choice, and switch (SIGUSR1). The commands alone do not change the running proxy.
 - **Start with `--detect-only`**: check for false positives, then import a generation in block mode again. Even a detect-only generation blocks on rules 4000001 to 4000003.
+- **The file for an exclusion depends on how the rule is removed**: put `ctl:ruleRemoveById`, which removes a rule while a request is inspected, in the rules read before the CRS, and `SecRuleRemoveById`, which removes a rule when the rules are loaded, in the rules read after the CRS (see section 4.5).
 - **Passing the trial does not mean that the rules are correct**: the trial shows only that the rule set starts and lets ordinary requests through (see section 4.2).
 - **The `path` of a bypass route cannot be only `/`**: that would remove inspection of all requests. For the engine that inspects requests to the admin screens, keep the same route for the admin screens in every generation.
 - **`rules deactivate` does not stop an engine of the running proxy**: restart to stop it.

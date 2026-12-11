@@ -32,7 +32,7 @@ fn a_pem_object_has_padding_and_lines_of_64_characters() {
 }
 
 #[test]
-fn the_standard_form_with_padding_is_read_back_and_each_value_has_one_text() {
+fn the_standard_form_with_padding_is_made_and_read_back_and_each_value_has_one_text() {
     for (plain, coded) in [
         ("", ""),
         ("f", "Zg=="),
@@ -42,6 +42,7 @@ fn the_standard_form_with_padding_is_read_back_and_each_value_has_one_text() {
         ("fooba", "Zm9vYmE="),
         ("foobar", "Zm9vYmFy"),
     ] {
+        assert_eq!(standard(plain.as_bytes()), coded);
         assert_eq!(decode(coded).as_deref(), Some(plain.as_bytes()), "{coded}");
     }
     assert_eq!(decode("+//+").unwrap(), [0xfb, 0xff, 0xfe]);

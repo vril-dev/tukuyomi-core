@@ -5,12 +5,13 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use aws_lc_rs::digest::{Context, SHA1_FOR_LEGACY_USE_ONLY};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use serde_json::{Value, json};
@@ -29,6 +30,8 @@ pub(crate) const MAX_BODY: usize = 1 << 20;
 pub(crate) const FRAME: u64 = 64 * 1024;
 /// The body of the upstream's answer.
 pub(crate) const UPSTREAM_BODY: &str = "hello-from-upstream";
+/// The `Alt-Svc` field that the upstream gives (see `Upstream::answer_with_alt_svc`).
+pub(crate) const UPSTREAM_ALT_SVC: &str = "h2=\":8443\"; ma=3600";
 /// The longest head the proxy reads from the upstream, interim answers included (`upstream_head_wire`).
 pub(crate) const UPSTREAM_HEAD_WIRE: usize = 64 * 1024;
 /// The time the kernel gives a process to end after it was told to stop (`kill_grace`).
@@ -534,17 +537,23 @@ pub(crate) fn free_port() -> u16 {
 // The upstream
 // ---------------------------------------------------------------------------------------------------------
 
-/// The answer of the upstream: it ends the connection, unless the upstream keeps connections.
-fn upstream_reply(keeps: bool) -> Vec<u8> {
+/// The answer of the upstream: it ends the connection, unless the upstream keeps connections. With `alt_svc` it has an
+/// `Alt-Svc` field of its own as well.
+fn upstream_reply(keeps: bool, alt_svc: bool) -> Vec<u8> {
+    let alt_svc = if alt_svc {
+        format!("Alt-Svc: {UPSTREAM_ALT_SVC}\r\n")
+    } else {
+        String::new()
+    };
     if keeps {
         return format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nX-Up: visible\r\nX-Request-ID: from-the-upstream\r\n\r\n{UPSTREAM_BODY}",
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nX-Up: visible\r\nX-Request-ID: from-the-upstream\r\n{alt_svc}\r\n{UPSTREAM_BODY}",
             UPSTREAM_BODY.len()
         )
         .into_bytes();
     }
     format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close, X-Up-Hop\r\nKeep-Alive: timeout=9\r\nX-Up-Hop: 1\r\nX-Up: visible\r\nX-Request-ID: from-the-upstream\r\n\r\n{UPSTREAM_BODY}",
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close, X-Up-Hop\r\nKeep-Alive: timeout=9\r\nX-Up-Hop: 1\r\nX-Up: visible\r\nX-Request-ID: from-the-upstream\r\n{alt_svc}\r\n{UPSTREAM_BODY}",
         UPSTREAM_BODY.len()
     )
     .into_bytes()
@@ -556,6 +565,14 @@ pub(crate) struct Seen {
     connections: AtomicUsize,
     /// The bytes of each request that was read to its end (head and body).
     requests: Mutex<Vec<Vec<u8>>>,
+    /// The status of the empty answer that every request gets; 0: the ordinary answer.
+    status: AtomicU16,
+    /// The length of the body of the answer that every request gets, which is `x` all through; 0: the ordinary answer.
+    big: AtomicUsize,
+    /// The answer to the handshake of a WebSocket has an accept that is not that of its key.
+    wrong_accept: AtomicBool,
+    /// The ordinary answer has an `Alt-Svc` field.
+    alt_svc: AtomicBool,
 }
 
 /// A loopback listener on a port of its own that answers every request with `upstream_reply`. It counts every
@@ -600,6 +617,26 @@ impl Upstream {
 
     pub(crate) fn requests(&self) -> Vec<Vec<u8>> {
         lock(&self.seen.requests).clone()
+    }
+
+    /// Answers every request from now on with an empty answer of this status; 0: the ordinary answer again.
+    pub(crate) fn answer_with(&self, status: u16) {
+        self.seen.status.store(status, Ordering::SeqCst);
+    }
+
+    /// Answers every request from now on with a 200 whose body is `length` bytes of `x`; 0: the ordinary answer again.
+    pub(crate) fn answer_big(&self, length: usize) {
+        self.seen.big.store(length, Ordering::SeqCst);
+    }
+
+    /// Answers the handshake of a WebSocket from now on with an accept that is not that of its key.
+    pub(crate) fn answer_wrong_accept(&self) {
+        self.seen.wrong_accept.store(true, Ordering::SeqCst);
+    }
+
+    /// Gives the ordinary answer an `Alt-Svc` field, `UPSTREAM_ALT_SVC`, from now on.
+    pub(crate) fn answer_with_alt_svc(&self) {
+        self.seen.alt_svc.store(true, Ordering::SeqCst);
     }
 
     /// Closes the listener (the port then refuses connections) once every connection that was waiting to be
@@ -650,19 +687,70 @@ fn accept_loop(
     handlers
 }
 
-/// The answer to the handshake of a WebSocket.
-const SWITCHING: &str = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n";
+/// What a server of RFC 6455 answers the key of a handshake with.
+fn accept_of(key: &str) -> String {
+    let mut context = Context::new(&SHA1_FOR_LEGACY_USE_ONLY);
+    context.update(key.as_bytes());
+    context.update(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+    b64(context.finish().as_ref())
+}
 
-/// Switches to the WebSocket protocol, as far as the tests need it: the upstream says 101 and then sends back every
-/// byte it reads, those that came with the handshake first, until the other side ends the connection.
-fn echo(sock: &mut TcpStream, request: &[u8]) {
+/// `data` in the standard base64 with padding.
+pub(crate) fn b64(data: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in data.chunks(3) {
+        let bits = chunk.iter().enumerate().fold(0u32, |bits, (at, byte)| {
+            bits | u32::from(*byte) << (16 - 8 * at)
+        });
+        for at in 0..4 {
+            if at <= chunk.len() {
+                out.push(char::from(ALPHABET[(bits >> (18 - 6 * at)) as usize & 63]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// The bytes that make the upstream of a WebSocket end the connection: when what it has read ends with them (whether
+/// one read has them or two), it sends that back and closes the connection, without waiting for the other side to end
+/// it.
+pub(crate) const ECHO_THEN_CLOSE: &[u8] = b"close-after-this";
+
+/// Switches to the WebSocket protocol, as far as the tests need it: the upstream says 101, with the accept of the key
+/// of the handshake (`wrong`: with another), and then sends back every byte it reads, those that came with the
+/// handshake first, until the other side ends the connection (or sends `ECHO_THEN_CLOSE`).
+fn echo(sock: &mut TcpStream, request: &[u8], wrong: bool) {
     let mut behind = request[find(request, b"\r\n\r\n").map_or(0, |end| end + 4)..].to_vec();
-    if sock.write_all(SWITCHING.as_bytes()).is_err() {
+    let key = Message::parse(request)
+        .values("sec-websocket-key")
+        .first()
+        .map(ToString::to_string)
+        .unwrap_or_default();
+    let accept = if wrong {
+        "d3Jvbmc=".to_owned()
+    } else {
+        accept_of(&key)
+    };
+    let reply = format!(
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+    );
+    if sock.write_all(reply.as_bytes()).is_err() {
         return;
     }
     let mut chunk = [0u8; 4096];
+    // The last bytes that were read, for the end of the connection that a read cuts the bytes of in two.
+    let mut tail: Vec<u8> = Vec::new();
     loop {
+        tail.extend_from_slice(&behind);
+        let last = tail.ends_with(ECHO_THEN_CLOSE);
+        tail.drain(..tail.len().saturating_sub(ECHO_THEN_CLOSE.len() - 1));
         if !behind.is_empty() && sock.write_all(&std::mem::take(&mut behind)).is_err() {
+            return;
+        }
+        if last {
             return;
         }
         match sock.read(&mut chunk) {
@@ -683,10 +771,40 @@ fn serve_upstream(mut sock: TcpStream, seen: &Seen, keeps: bool) {
     while let Some(request) = read_request(&mut sock) {
         lock(&seen.requests).push(request.clone());
         if Message::parse(&request).values("upgrade") == ["websocket"] {
-            echo(&mut sock, &request);
+            echo(
+                &mut sock,
+                &request,
+                seen.wrong_accept.load(Ordering::SeqCst),
+            );
             return;
         }
-        if sock.write_all(&upstream_reply(keeps)).is_err() || !keeps {
+        let big = seen.big.load(Ordering::SeqCst);
+        if big != 0 {
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {big}\r\nConnection: close\r\n\r\n"
+            );
+            let piece = vec![b'x'; 64 * 1024];
+            let mut left = big;
+            if sock.write_all(head.as_bytes()).is_ok() {
+                while left > 0 {
+                    let now = left.min(piece.len());
+                    if sock.write_all(&piece[..now]).is_err() {
+                        break;
+                    }
+                    left -= now;
+                }
+            }
+            return;
+        }
+        let status = seen.status.load(Ordering::SeqCst);
+        if status != 0 {
+            let reply =
+                format!("HTTP/1.1 {status} Test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            let _ = sock.write_all(reply.as_bytes());
+            return;
+        }
+        let alt_svc = seen.alt_svc.load(Ordering::SeqCst);
+        if sock.write_all(&upstream_reply(keeps, alt_svc)).is_err() || !keeps {
             return;
         }
     }

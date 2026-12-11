@@ -3,7 +3,8 @@
 //! `resolve_timeout_ms` is the time the proxy may take to look up the names of the servers each time it reads the
 //! configuration: when it starts, at SIGHUP, and for a reload order of the control socket, whose answer is waited for
 //! that long and a margin (1 ms to 3600 s).
-//! `upstreams` is an object from the name of a group to `{"servers": [..], "tls"?, "engine"?}`. A name is 1 to 64
+//! `upstreams` is an object from the name of a group to `{"servers": [..], "tls"?, "engine"?, "balance"?,
+//! "hash_policy"?, "hash_key"?, "health"?, "sticky"?}`. A name is 1 to 64
 //! letters, digits, `-` and `_`, and there are 1 to 64 groups. A group has 1 to 64 servers, each `{"address", "weight",
 //! "max_fails", "fail_timeout_ms", "backup"}` with every key present: the address is an IP literal and a port
 //! (`[..]:port` for IPv6) or a name and a port (`name:port`), the weight is 1 to 100, `max_fails` is 0 to 100 (0:
@@ -23,11 +24,26 @@
 //! configuration must have an inspector for it (`kernel`); left out, it is `kernel.default_engine`, which the check
 //! resolves, so that a group always has the engine it is inspected by. No two groups with a server at the same address
 //! have different engines: a request reaches that backend through whichever of the groups its `Host` chooses, and the
-//! weakest of their engines and modes would be the protection of the backend.
-//! `routes` has at most 1024 entries `{"host"?, "path"?, "upstream", "access"?, "rewrite"?, "stream"?, "max_body"?,
-//! "records"?}`.
+//! weakest of their engines and modes would be the protection of the backend. `balance` of a group is `round_robin` (the
+//! weighted round robin, which a group without it has), `least_conn` (the server with the fewest requests in use for
+//! its weight, and the weighted round robin among servers that are equal in that) or `hash` (the server that the key of
+//! the request chooses, and for a key whose server cannot be used, the server with the next best score).
+//! `hash_policy` and `hash_key` are for `hash` alone, and it needs the first: `client_ip` (the address that stands for
+//! the client, its /64 network if it is IPv6; no `hash_key`), `header` or `cookie`, with `hash_key` the name of the
+//! header or of the cookie (1 to 64 token characters, and no `_` in the name of a header, which the proxy drops from
+//! every request). A request without a key, with an empty one or with one of more
+//! than 1024 bytes goes by the weighted round robin, and so does a request that goes on to another server after a
+//! failure. `health` of a group is the check that the proxy makes of each of its servers while it runs (see `health`);
+//! a group without it is not checked. `sticky` of a group is the cookie that brings a client back to the server that
+//! answered it (see `sticky`); a group without it sets none, and no two groups have the same cookie.
+//! `routes` has at most 1024 entries `{"host"?, "path"?, "path_regex"?, "priority"?, "upstream", "access"?, "rewrite"?,
+//! "stream"?, "max_body"?, "records"?}`.
 //! The `host` and the `path` follow the rules of `route` for a forwarding rule, `upstream` names a group, and `access`
 //! and `rewrite` are the networks and countries that may use the route and the edits it makes (see `rewrite`).
+//! `path_regex` is written in place of `path`, not with it, and is a regular expression that the path of a request
+//! meets (see `route`); at most 32 routes have one. `priority` is a whole number from -1000 to 1000, 0 if it is left
+//! out, and of the routes that hold for a request the one with the smaller number is chosen, after the host and
+//! before the path. A route with a `path_regex` has neither an access list nor a `rewrite` of the path.
 //! `stream` is `{"idle_ms", "total_ms", "websocket"}`, all three present: a response on the route may last `total_ms`
 //! from its head at the most (1 ms to 24 h) while the upstream may be silent for `idle_ms` (1 ms up to `total_ms`) and
 //! `websocket` tells whether a WebSocket handshake is let through. `records` is `best_effort`, `required` or `security`
@@ -65,15 +81,25 @@ use crate::forward::rewrite::Rewrite;
 use crate::forward::tls::{Authorities, Client, Settings};
 use crate::route::{Rule, Table};
 
+mod balance;
 mod group;
+mod health;
+mod sticky;
 
+pub use self::balance::{Balance, HashKey};
 pub(super) use self::group::host_ok;
-pub(crate) use self::group::{Groups, MAX_SERVERS, RawTls, StoredTls, name_ok};
+pub(crate) use self::group::{Groups, MAX_NAME, MAX_SERVERS, RawTls, StoredTls, name_ok};
+pub use self::health::Health;
+pub use self::sticky::{SameSite, Sticky};
 
 const MAX_ROUTES: usize = 1024;
 
-/// The key of a route that each sentence of `Rule::forward` and of `Rewrite::new` is about: each is about one key.
-const ROUTE_KEYS: [(&str, &str); 11] = [
+/// The most routes that have a `path_regex`.
+const MAX_PATTERN_ROUTES: usize = 32;
+
+/// The key of a route that each sentence of `Rule::forward_with` and of `Rewrite::new` is about: each is about one
+/// key.
+const ROUTE_KEYS: [(&str, &str); 18] = [
     ("a route host is not 1 to 253 bytes", "host"),
     ("a route host is malformed", "host"),
     ("a route path is not 1 to 255 bytes", "path"),
@@ -84,9 +110,25 @@ const ROUTE_KEYS: [(&str, &str); 11] = [
         "path",
     ),
     ("a route path can be read in more than one way", "path"),
+    ("a route has both a path and a path regex", "path_regex"),
+    ("a route path regex is not 1 to 255 bytes", "path_regex"),
+    (
+        "a route path regex has a character that is not allowed",
+        "path_regex",
+    ),
+    (
+        "a route path regex is not a valid regular expression",
+        "path_regex",
+    ),
+    ("a route path regex is too large", "path_regex"),
+    ("a route priority is not -1000 to 1000", "priority"),
     ("a rewrite host is malformed", "rewrite.host"),
     (
         "a rewrite path is set on a route that has no path",
+        "rewrite.path",
+    ),
+    (
+        "a rewrite path is set on a route with a path regex",
         "rewrite.path",
     ),
     ("a rewrite path is malformed", "rewrite.path"),
@@ -153,6 +195,12 @@ pub struct GroupConfig<A = SocketAddr, T = Client> {
     /// The engine that inspects the requests that go to the group: the one it names, or the default of the
     /// configuration, which the check resolves (see `kernel`).
     pub engine: Engine,
+    /// How the first server of a request is chosen from the servers.
+    pub balance: Balance,
+    /// The check that the proxy makes of each server while it runs; none: the servers are not checked.
+    pub health: Option<Health>,
+    /// The cookie that brings a client back to the server that answered it; none: no cookie is set.
+    pub sticky: Option<Sticky>,
 }
 
 /// The times of a response on a route that may take long, and whether the route lets a WebSocket through.
@@ -251,6 +299,9 @@ impl ForwardConfig {
                 servers,
                 tls: None,
                 engine: Engine::Coraza,
+                balance: Balance::RoundRobin,
+                health: None,
+                sticky: None,
             }],
             routes: Table::default(),
             default: Some(0),
@@ -296,6 +347,10 @@ pub(crate) struct RawRoute {
     host: Option<String>,
     #[serde(default, deserialize_with = "super::present")]
     path: Option<String>,
+    #[serde(default, deserialize_with = "super::present")]
+    path_regex: Option<String>,
+    #[serde(default, deserialize_with = "super::present")]
+    priority: Option<i64>,
     upstream: String,
     #[serde(default, deserialize_with = "super::present")]
     access: Option<Object<RawAccess>>,
@@ -437,14 +492,22 @@ pub(crate) fn located<T>(
         let servers = servers(at, group.servers, listeners).map_err(placed)?;
         let tls = tls(at, group.tls, &servers, &split).map_err(placed)?;
         let engine = engine(at, group.engine, kernel).map_err(placed)?;
+        let balance =
+            balance::check(at, group.balance, group.hash_policy, group.hash_key).map_err(placed)?;
+        let health = health::check(at, group.health).map_err(placed)?;
+        let sticky = sticky::check(at, &name, group.sticky).map_err(placed)?;
         groups.push(GroupConfig {
             name,
             servers,
             tls,
             engine,
+            balance,
+            health,
+            sticky,
         });
     }
     engines_apart(&groups).map_err(placed)?;
+    sticky::cookies_apart(&groups).map_err(placed)?;
     ensure(
         routes.len() <= MAX_ROUTES,
         "routes has more than 1024 entries",
@@ -457,15 +520,31 @@ pub(crate) fn located<T>(
             .ok_or(ConfigError(undefined))
     };
     let mut entries = Vec::with_capacity(routes.len());
+    let mut patterns = 0;
     for (at, Object(route)) in routes.into_iter().enumerate() {
         let key = |key: &'static str| move |e: ConfigError| (e, Some(At::Route(at, Some(key))));
-        // The host and the path of a rule, and of an edit, are told apart by the sentence.
+        // The host, the path and the priority of a rule, and the host and the path of an edit, are told apart by the
+        // sentence.
         let by_sentence = |e: ConfigError| {
             let key = ROUTE_KEYS.iter().find(|(text, _)| *text == e.0);
             (e, Some(At::Route(at, key.map(|(_, key)| *key))))
         };
-        let rule = Rule::forward(route.host.as_deref(), route.path.as_deref())
-            .map_err(|e| by_sentence(ConfigError(e.0)))?;
+        // The count comes before the expression is compiled, so that no more than the limit are.
+        if route.path_regex.is_some() {
+            patterns += 1;
+            ensure(
+                patterns <= MAX_PATTERN_ROUTES,
+                "routes has more than 32 entries with a path regex",
+            )
+            .map_err(key("path_regex"))?;
+        }
+        let rule = Rule::forward_with(
+            route.host.as_deref(),
+            route.path.as_deref(),
+            route.path_regex.as_deref(),
+            route.priority.unwrap_or(0),
+        )
+        .map_err(|e| by_sentence(ConfigError(e.0)))?;
         let group = index(
             &route.upstream,
             "a route names an upstream that is not defined",
@@ -478,16 +557,24 @@ pub(crate) fn located<T>(
         .map_err(key("max_body"))?;
         let access = rewrite::access(route.access).map_err(key("access"))?;
         ensure(
+            access.is_empty() || route.path_regex.is_none(),
+            "a route with a path regex has an access list",
+        )
+        .map_err(key("access"))?;
+        ensure(
             access.is_empty() || rule.canonical(),
             "a route with an access list has an escape in its path that is lowercase or is for a byte that needs no escape",
         )
         .map_err(key("path"))?;
-        let rewrite = rewrite::rewrite(route.path.as_deref(), route.rewrite).map_err(
-            |(e, part)| match part {
-                Some(part) => (e, Some(At::Route(at, Some(part)))),
-                None => by_sentence(e),
-            },
-        )?;
+        let rewrite = rewrite::rewrite(
+            route.path.as_deref(),
+            route.path_regex.is_some(),
+            route.rewrite,
+        )
+        .map_err(|(e, part)| match part {
+            Some(part) => (e, Some(At::Route(at, Some(part)))),
+            None => by_sentence(e),
+        })?;
         let stream = stream(route.stream).map_err(key("stream"))?;
         let records = route
             .records
@@ -515,12 +602,13 @@ pub(crate) fn located<T>(
             Some(At::Route(at, Some("host"))),
         ));
     }
-    // The later of two routes with the same host and path, which `Table::new` refuses: its refusal is about that route.
+    // The later of two routes with the same host and path (or path regex), which `Table::new` refuses: its refusal is
+    // about that route.
     let twice = {
         let mut seen = BTreeSet::new();
         entries
             .iter()
-            .position(|(rule, _)| !seen.insert((rule.host(), rule.path())))
+            .position(|(rule, _)| !seen.insert(rule.place()))
     };
     let routes = Table::new(entries);
     if let (Err(e), Some(at)) = (&routes, twice) {

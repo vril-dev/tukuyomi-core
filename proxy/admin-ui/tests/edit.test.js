@@ -88,6 +88,175 @@ test('the engine of a group is built back as it was read, the default engine lea
   forgetDraft();
 });
 
+test('the method of a group is built back as it was read, and a key that the method or the kind of key does not use is not written', () => {
+  const version = sampleVersion();
+  const server = { address: '127.0.0.1:9000', weight: 1, max_fails: 1, fail_timeout_ms: 10000, backup: false };
+  version.upstreams.plain = { servers: [server] };
+  version.upstreams.turns = { servers: [server], balance: 'round_robin' };
+  version.upstreams.least = { servers: [server], balance: 'least_conn' };
+  version.upstreams.ip = { servers: [server], balance: 'hash', hash_policy: 'client_ip' };
+  version.upstreams.named = { servers: [server], balance: 'hash', hash_policy: 'header', hash_key: 'X-User' };
+  const draft = draftOf(version);
+  // A group that names no method has the weighted round robin and stays without the key; one that wrote it keeps it.
+  assert.deepEqual(draft.build().version, version);
+  assert.equal(draft.changed, false);
+  assert.equal(groupNamed(draft, 'plain').balance, 'round_robin');
+  const built = (name) => draft.build().version.upstreams[name];
+  const [plain, turns, named, ip] = ['plain', 'turns', 'named', 'ip'].map((name) => groupNamed(draft, name));
+  draft.setBalance(plain, 'round_robin');
+  assert.equal(Object.hasOwn(built('plain'), 'balance'), false);
+  draft.setBalance(turns, 'hash');
+  draft.setBalance(turns, 'round_robin');
+  assert.equal(built('turns').balance, 'round_robin');
+  // The name of the key is written for a header or a cookie only, and what was typed stays when the kind is changed back.
+  draft.setBalance(named, 'least_conn');
+  assert.deepEqual(built('named'), { servers: [server], balance: 'least_conn' });
+  assert.equal(draft.groupChanged(named), true);
+  draft.setBalance(named, 'hash');
+  assert.deepEqual(built('named'), version.upstreams.named);
+  assert.equal(draft.groupChanged(named), false);
+  draft.setHashPolicy(named, 'client_ip');
+  assert.deepEqual(built('named'), { servers: [server], balance: 'hash', hash_policy: 'client_ip' });
+  draft.setHashPolicy(named, 'cookie');
+  assert.deepEqual(built('named'), { servers: [server], balance: 'hash', hash_policy: 'cookie', hash_key: 'X-User' });
+  // A hash with no kind of key, and a header with no name, are told at their fields and nothing is built.
+  const toldAt = () => draft.build().faults.map((one) => [one.cid, one.field]);
+  draft.setHashPolicy(named, '');
+  assert.deepEqual(toldAt(), [[named.cid, 'hash_policy']]);
+  draft.setHashPolicy(named, 'header');
+  draft.write(named, 'hash_key', '  ');
+  assert.deepEqual(toldAt(), [[named.cid, 'hash_key']]);
+  draft.write(named, 'hash_key', 'X-Id');
+  draft.setBalance(ip, 'hash');
+  assert.equal(draft.groupChanged(ip), false);
+  // The group is one line of what a saving changes, and a method of another kind is not edited.
+  assert.deepEqual(changesBetween(version, draft.build().version).map((line) => [line.area, line.action, line.label]), [['upstream', 'change', 'named']]);
+  assert.equal(readableVersion({ ...version, upstreams: { plain: { servers: [server], balance: 7 } } }), false);
+  assert.equal(readableVersion({ ...version, upstreams: { ip: { servers: [server], hash_policy: 7 } } }), false);
+  // What was told of the kind and of the name goes when the method or the kind changes.
+  const told = (field) => ({ screen: 'upstreams', panel: named.cid, cid: named.cid, field, words: lazy(() => 'wrong') });
+  draft.putFaults([told('balance'), told('hash_policy'), told('hash_key')]);
+  draft.setHashPolicy(named, 'cookie');
+  assert.deepEqual(draft.faults.map((one) => one.field), ['balance']);
+  draft.putFaults([told('hash_policy'), told('hash_key')]);
+  draft.setBalance(named, 'least_conn');
+  assert.deepEqual(draft.faults, []);
+  forgetDraft();
+});
+
+test('the health check of a group is built back as it was read, a number or a host left empty is not written, and what is typed while it is off stays', () => {
+  const version = sampleVersion();
+  const server = { address: '127.0.0.1:9000', weight: 1, max_fails: 1, fail_timeout_ms: 10000, backup: false };
+  version.upstreams.plain = { servers: [server] };
+  version.upstreams.checked = { servers: [server], health: { path: '/healthz', host: 'app.internal', interval_ms: 2000, timeout_ms: 500, fails: 3, passes: 2, status: [200, 204] } };
+  version.upstreams.bare = { servers: [server], health: { path: '/up' } };
+  const draft = draftOf(version);
+  assert.deepEqual(draft.build().version, version);
+  assert.equal(draft.changed, false);
+  const [plain, checked, bare] = ['plain', 'checked', 'bare'].map((name) => groupNamed(draft, name));
+  const built = (name) => draft.build().version.upstreams[name];
+  assert.deepEqual([plain.health, checked.health, bare.health], [false, true, true]);
+  // A group with no health check gets one by turning it on, and the path is required: it is told at its field and nothing is built.
+  const toldAt = () => draft.build().faults.map((one) => [one.cid, one.field]);
+  draft.write(plain, 'health', true);
+  assert.deepEqual(toldAt(), [[plain.cid, 'health_path']]);
+  draft.write(plain, 'health_path', ' /ping ');
+  assert.deepEqual(built('plain'), { servers: [server], health: { path: '/ping' } });
+  // What was left empty is not written, and one that was written is taken away when it is emptied.
+  draft.write(checked, 'health_host', ' ');
+  draft.write(checked, 'health_interval_ms', '');
+  assert.deepEqual(built('checked').health, { path: '/healthz', timeout_ms: 500, fails: 3, passes: 2, status: [200, 204] });
+  assert.equal(draft.groupChanged(checked), true);
+  draft.write(checked, 'health_host', 'app.internal');
+  draft.write(checked, 'health_interval_ms', '2000');
+  assert.deepEqual(built('checked'), version.upstreams.checked);
+  assert.equal(draft.groupChanged(checked), false);
+  // The range of the status codes is written when either end is typed, and the end that is empty is told.
+  draft.write(bare, 'health_from', '200');
+  assert.deepEqual(toldAt(), [[bare.cid, 'health_to']]);
+  draft.write(bare, 'health_to', '299');
+  assert.deepEqual(built('bare').health, { path: '/up', status: [200, 299] });
+  draft.write(bare, 'health_to', '29x');
+  assert.deepEqual(toldAt(), [[bare.cid, 'health_to']]);
+  draft.write(bare, 'health_from', '');
+  draft.write(bare, 'health_to', '');
+  assert.deepEqual(built('bare'), version.upstreams.bare);
+  // Turned off, the group has no `health` and keeps what was typed; turned on again, it is as it was.
+  draft.write(checked, 'health', false);
+  assert.equal(Object.hasOwn(built('checked'), 'health'), false);
+  assert.equal(draft.groupChanged(checked), true);
+  draft.write(checked, 'health', true);
+  assert.deepEqual(built('checked'), version.upstreams.checked);
+  assert.equal(draft.groupChanged(checked), false);
+  // A key of the version that no field holds stays as it was.
+  const kept = draftOf({ ...version, upstreams: { plain: { servers: [server], health: { path: '/up', later: 1 } } } });
+  assert.deepEqual(kept.build().version.upstreams.plain.health, { path: '/up', later: 1 });
+  // A version whose health check is not in the form of its fields is not edited.
+  const odd = (health) => readableVersion({ ...version, upstreams: { plain: { servers: [server], health } } });
+  assert.equal(odd({ path: '/up', status: [200, 399] }), true);
+  for (const health of [null, 'x', [], { path: 7 }, { path: '/up', host: 7 }, { path: '/up', fails: '3' }, { path: '/up', status: [200] }, { path: '/up', status: '200-399' }]) assert.equal(odd(health), false, JSON.stringify(health));
+  // The group is one line of what a saving changes.
+  assert.deepEqual(changesBetween(version, draft.build().version).map((line) => [line.area, line.action, line.label]), [['upstream', 'change', 'plain']]);
+  forgetDraft();
+});
+
+test('the sticky sessions of a group are built back as it was read, a key left empty is not written, http_only is written only when it is off or the version wrote it, and what is typed while they are off stays', () => {
+  const version = sampleVersion();
+  const server = { address: '127.0.0.1:9000', weight: 1, max_fails: 1, fail_timeout_ms: 10000, backup: false };
+  version.upstreams.plain = { servers: [server] };
+  version.upstreams.bare = { servers: [server], sticky: {} };
+  version.upstreams.full = { servers: [server], sticky: { cookie: 'pin_a', ttl_ms: 2592000000, path: '/app', domain: 'app.example', same_site: 'none', http_only: false } };
+  version.upstreams.on = { servers: [server], sticky: { http_only: true } };
+  const draft = draftOf(version);
+  // `{}`, a lifetime of ten digits and both values of `http_only` come back as they were read.
+  assert.deepEqual(draft.build().version, version);
+  assert.equal(draft.changed, false);
+  const [plain, bare, full, on] = ['plain', 'bare', 'full', 'on'].map((name) => groupNamed(draft, name));
+  const built = (name) => draft.build().version.upstreams[name];
+  assert.deepEqual([plain.sticky, bare.sticky, full.sticky], [false, true, true]);
+  assert.deepEqual([plain.sticky_http_only, full.sticky_http_only, on.sticky_http_only], [true, false, true]);
+  // A group with no sticky sessions gets them by turning them on: every key is optional, and the lifetime is checked at its field.
+  draft.write(plain, 'sticky', true);
+  assert.deepEqual(built('plain'), { servers: [server], sticky: {} });
+  draft.write(plain, 'sticky_cookie', ' pin_p ');
+  draft.write(plain, 'sticky_same_site', 'strict');
+  draft.write(plain, 'sticky_http_only', false);
+  assert.deepEqual(built('plain').sticky, { cookie: 'pin_p', same_site: 'strict', http_only: false });
+  draft.write(plain, 'sticky_http_only', true);
+  assert.deepEqual(built('plain').sticky, { cookie: 'pin_p', same_site: 'strict' });
+  draft.write(plain, 'sticky_ttl_ms', '1000x');
+  assert.deepEqual(draft.build().faults.map((one) => [one.cid, one.field]), [[plain.cid, 'sticky_ttl_ms']]);
+  draft.write(plain, 'sticky_ttl_ms', '2592000000');
+  assert.equal(built('plain').sticky.ttl_ms, 2592000000);
+  // What was left empty is not written, and one that was written is taken away when it is emptied; `http_only` that the version wrote stays.
+  draft.write(full, 'sticky_domain', ' ');
+  draft.write(full, 'sticky_ttl_ms', '');
+  draft.write(full, 'sticky_same_site', '');
+  assert.deepEqual(built('full').sticky, { cookie: 'pin_a', path: '/app', http_only: false });
+  assert.equal(draft.groupChanged(full), true);
+  draft.write(full, 'sticky_domain', 'app.example');
+  draft.write(full, 'sticky_ttl_ms', '2592000000');
+  draft.write(full, 'sticky_same_site', 'none');
+  assert.deepEqual(built('full'), version.upstreams.full);
+  assert.equal(draft.groupChanged(full), false);
+  assert.deepEqual(built('on').sticky, { http_only: true });
+  // Turned off, the group has no `sticky` and keeps what was typed; turned on again, it is as it was.
+  draft.write(full, 'sticky', false);
+  assert.equal(Object.hasOwn(built('full'), 'sticky'), false);
+  assert.equal(draft.groupChanged(full), true);
+  draft.write(full, 'sticky', true);
+  assert.deepEqual(built('full'), version.upstreams.full);
+  assert.equal(draft.groupChanged(full), false);
+  // A key of the version that no field holds stays as it was, and a word of `same_site` that is none of the three is kept for the check to refuse.
+  const kept = draftOf({ ...version, upstreams: { plain: { servers: [server], sticky: { cookie: 'a', later: 1, same_site: 'other' } } } });
+  assert.deepEqual(kept.build().version.upstreams.plain.sticky, { cookie: 'a', later: 1, same_site: 'other' });
+  // A version whose sticky sessions are not in the form of its fields is not edited.
+  const odd = (sticky) => readableVersion({ ...version, upstreams: { plain: { servers: [server], sticky } } });
+  assert.equal(odd({ cookie: 'a', ttl_ms: 1000, http_only: false }), true);
+  for (const sticky of [null, 'x', [], { cookie: 7 }, { ttl_ms: '1000' }, { path: null }, { same_site: 1 }, { http_only: 'yes' }]) assert.equal(odd(sticky), false, JSON.stringify(sticky));
+  forgetDraft();
+});
+
 test('a draft from a version and a new base leave the sites and the routes as the draft carried them', () => {
   const source = sampleVersion();
   source.routes.push({ path: '/other/', upstream: 'api' });
@@ -193,6 +362,19 @@ test('a place in a refusal is found in the request as it was sent', () => {
   assert.deepEqual(locate('upstreams.api.servers[1].address', map), { screen: 'upstreams', panel: api.cid, cid: api.servers[1].cid, field: 'address' });
   assert.deepEqual(locate('upstreams.app', map), { screen: 'upstreams', panel: app.cid, cid: app.cid, field: 'name' });
   assert.deepEqual(locate('upstreams.app.engine', map), { screen: 'upstreams', panel: app.cid, cid: app.cid, field: 'engine' });
+  for (const field of ['balance', 'hash_policy', 'hash_key']) assert.deepEqual(locate(`upstreams.api.${field}`, map), { screen: 'upstreams', panel: api.cid, cid: api.cid, field });
+  // A refusal about the health check is told at the field that holds the key; the range of the status codes is told at its first field.
+  for (const [key, field] of [['path', 'health_path'], ['host', 'health_host'], ['interval_ms', 'health_interval_ms'], ['timeout_ms', 'health_timeout_ms'], ['fails', 'health_fails'], ['passes', 'health_passes'], ['status', 'health_from']]) {
+    assert.deepEqual(locate(`upstreams.api.health.${key}`, map), { screen: 'upstreams', panel: api.cid, cid: api.cid, field }, key);
+  }
+  assert.equal(locate('upstreams.api.health', map), null);
+  assert.equal(locate('upstreams.api.health.other', map), null);
+  // A refusal about the sticky sessions is told at the field that holds the key; `http_only` has no refusal of its own.
+  for (const key of ['cookie', 'ttl_ms', 'path', 'domain', 'same_site']) {
+    assert.deepEqual(locate(`upstreams.api.sticky.${key}`, map), { screen: 'upstreams', panel: api.cid, cid: api.cid, field: `sticky_${key}` }, key);
+  }
+  assert.equal(locate('upstreams.api.sticky', map), null);
+  assert.equal(locate('upstreams.api.sticky.http_only', map), null);
   assert.deepEqual(locate('rate_limit.keys', map), { screen: 'policy', panel: null, cid: 'rate', field: 'keys' });
   assert.deepEqual(locate('files[0]', map), { screen: 'upstreams', panel: app.cid, cid: app.cid, field: 'ca' });
   assert.equal(locate('files[1]', map), null);
@@ -207,6 +389,10 @@ test('a place in a refusal is found in the request as it was sent', () => {
   assert.equal(locate('upstreams.__proto__.servers[0].address', map), null);
   assert.equal(locate('upstreams.constructor', map), null);
   assert.equal(locate('upstreams.__proto__.engine', map), null);
+  assert.equal(locate('upstreams.__proto__.hash_key', map), null);
+  assert.equal(locate('upstreams.__proto__.health.path', map), null);
+  assert.equal(locate('upstreams.__proto__.sticky.cookie', map), null);
+  assert.equal(locate('upstreams.nothing.health.path', map), null);
   assert.equal(locate('upstreams.nothing.engine', map), null);
   // A line that was taken away after the request does not shift what the answer means.
   const kept = api.servers[1].cid;
@@ -443,6 +629,19 @@ test('the lines of what a change does name the items and no value, and the order
     ['route', 'change', '* /'],
   ]);
   assert.doesNotMatch(JSON.stringify(lines), /SECRET/);
+});
+
+test('a path and a regular expression of the same text are two routes, and a regular expression is told with ~', () => {
+  const before = sampleVersion();
+  before.routes = [{ host: 'a.example', path: '/a', upstream: 'app' }, { path_regex: '^/b', upstream: 'app' }];
+  const after = JSON.parse(JSON.stringify(before));
+  after.routes[0] = { host: 'a.example', path_regex: '/a', upstream: 'app' };
+  after.routes[1].priority = 3;
+  assert.deepEqual(changesBetween(before, after).map((line) => [line.area, line.action, line.label]), [
+    ['route', 'remove', 'a.example /a'],
+    ['route', 'change', '* ~ ^/b'],
+    ['route', 'add', 'a.example ~ /a'],
+  ]);
 });
 
 test('the engine of a group is a line of its own: the engine that inspects it changes, or only how it is written, and the group is not told twice', () => {
@@ -703,6 +902,42 @@ test('a part of a route takes away what was told about the part as a whole when 
   }
 });
 
+test('the path of a route is written as a path or as a regular expression by its choice, and a priority left empty is not written', () => {
+  const version = sampleVersion();
+  version.routes = [
+    { path_regex: '^/api/[0-9]+$', priority: -5, upstream: 'app' },
+    { path: '/static/', upstream: 'api' },
+  ];
+  const draft = draftOf(version);
+  assert.deepEqual(draft.build().version, version);
+  const [first, second] = draft.routes;
+  // The regular expression is in the one field of the path, and the choice is on.
+  const form = draft.routeForm(first);
+  assert.deepEqual([form.path, form.regex, form.priority], ['^/api/[0-9]+$', true, '-5']);
+  assert.deepEqual(draft.build().version, version);
+  // Turned off, the same text is written as `path` and `path_regex` is left out; turned on, it goes back.
+  draft.setRouteRegex(first, false);
+  assert.deepEqual(draft.build().version.routes[0], { path: '^/api/[0-9]+$', priority: -5, upstream: 'app' });
+  draft.setRouteRegex(first, true);
+  assert.deepEqual(draft.build().version.routes[0], version.routes[0]);
+  const other = draft.routeForm(second);
+  assert.deepEqual([other.path, other.regex, other.priority], ['/static/', false, '']);
+  draft.setRouteRegex(second, true);
+  assert.deepEqual(draft.build().version.routes[1], { path_regex: '/static/', upstream: 'api' });
+  // An empty priority leaves the key out, 0 is written when it is typed, and what is no whole number is told at its field.
+  draft.write(form, 'priority', ' ');
+  assert.equal(Object.hasOwn(draft.build().version.routes[0], 'priority'), false);
+  draft.write(form, 'priority', '0');
+  assert.equal(draft.build().version.routes[0].priority, 0);
+  draft.write(form, 'priority', '1.5');
+  assert.deepEqual(draft.build().faults.map((one) => [one.cid, one.field]), [[first.cid, 'priority']]);
+  // A change of the choice takes away what was told of the path and of the parts that a regular expression cannot have.
+  const told = (cid, field) => ({ screen: 'routes', panel: first.cid, cid, field, words: lazy(() => 'wrong') });
+  draft.putFaults([told(first.cid, 'path'), told(form.access.cid, 'notice'), told(first.cid, 'rewrite_path'), told(first.cid, 'host')]);
+  draft.setRouteRegex(first, false);
+  assert.deepEqual(draft.faults.map((one) => one.field), ['host']);
+});
+
 test('the first fault of a screen opens the panel of that screen alone', () => {
   const draft = draftOf(routedVersion());
   const words = lazy(() => 'wrong');
@@ -774,6 +1009,9 @@ test('a version whose sites and routes are not in their forms is not edited', ()
   assert.equal(readableVersion(route({ upstream: 1 })), false);
   assert.equal(readableVersion(route({ host: 7 })), false);
   assert.equal(readableVersion(route({ max_body: '7' })), false);
+  assert.equal(readableVersion(route({ path_regex: '^/a', priority: -3 })), true);
+  assert.equal(readableVersion(route({ path_regex: 7 })), false);
+  assert.equal(readableVersion(route({ priority: '1' })), false);
   assert.equal(readableVersion(route({ access: { deny_cidrs: 'x' } })), false);
   assert.equal(readableVersion(route({ stream: { idle_ms: 1, total_ms: '2', websocket: true } })), false);
   assert.equal(readableVersion(route({ rewrite: { query: { set: ['a=b'] } } })), false);
@@ -834,6 +1072,9 @@ test('a refusal about a site or a route is found at its field, at the note of it
   assert.deepEqual(locate('routes[0]', map), { screen: 'routes', panel: route.cid, cid: route.cid, field: 'notice' });
   assert.deepEqual(locate('routes[0].host', map), { screen: 'routes', panel: route.cid, cid: route.cid, field: 'host' });
   assert.deepEqual(locate('routes[0].rewrite.path', map), { screen: 'routes', panel: route.cid, cid: route.cid, field: 'rewrite_path' });
+  // The regular expression is typed in the field of the path.
+  assert.deepEqual(locate('routes[0].path_regex', map), { screen: 'routes', panel: route.cid, cid: route.cid, field: 'path' });
+  assert.deepEqual(locate('routes[0].priority', map), { screen: 'routes', panel: route.cid, cid: route.cid, field: 'priority' });
   assert.deepEqual(locate('routes[0].rewrite.query', map), { screen: 'routes', panel: route.cid, cid: `${route.cid}.query`, field: 'notice' });
   assert.deepEqual(locate('routes[0].access', map), { screen: 'routes', panel: route.cid, cid: `${route.cid}.access`, field: 'notice' });
   assert.deepEqual(locate('routes[0].stream', map), { screen: 'routes', panel: route.cid, cid: `${route.cid}.stream`, field: 'notice' });

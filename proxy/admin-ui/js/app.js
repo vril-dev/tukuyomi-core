@@ -16,11 +16,14 @@ import { Api, ApiError, gateOf } from './api.js';
 import { badge, button, el, mount, notice, retranslate } from './dom.js';
 import { LANGUAGES, language, lazy, pickLanguage, sentence, setLanguage, t, w } from './i18n.js';
 import { forgetEnded } from './waf/import.js';
+import { forgetRuleDraft } from './waf/edit/draft.js';
+import { forgetSaved } from './waf/edit/save.js';
 import { forgetDraft } from './managed/edit/draft.js';
 import { screens as managedScreens } from './managed/managed.js';
 import { Field, checkFields, clock, emptyField, hashOf, keepFocus, textInput } from './parts.js';
 import { refilter } from './table.js';
 import { screens as userScreens } from './account/users.js';
+import { screens as upstreamScreens } from './upstreams/state.js';
 import { generationState, screens as wafScreens } from './waf/waf.js';
 
 const KEYS = { language: 'tukuyomi_admin_language', theme: 'tukuyomi_admin_theme', time: 'tukuyomi_admin_time' };
@@ -36,14 +39,14 @@ const CODE_WAIT_MS = 5 * 60 * 1000;
  */
 const GROUPS = [
   { label: null, screens: ['overview'] },
-  { label: w('nav.group.waf'), screens: ['generations', 'import', 'history'] },
+  { label: w('nav.group.waf'), screens: ['generations', 'import', 'edit', 'history'] },
   { label: w('nav.group.records'), screens: ['records', 'audit'] },
-  { label: w('nav.group.forward'), screens: ['sites', 'upstreams', 'routes'] },
+  { label: w('nav.group.forward'), screens: ['upstream-state', 'sites', 'upstreams', 'routes'] },
   { label: w('nav.group.policy'), screens: ['policy'] },
   { label: w('nav.group.managed'), screens: ['managed', 'managed-history', 'config'] },
   { label: w('nav.group.admin'), screens: ['account', 'users'] },
 ];
-const ALL = [...wafScreens, ...managedScreens, ...accountScreens, ...userScreens];
+const ALL = [...wafScreens, ...managedScreens, ...accountScreens, ...userScreens, ...upstreamScreens];
 /** The screens in the order of the menu. */
 const screens = GROUPS.flatMap((group) => group.screens.map((id) => ALL.find((screen) => screen.id === id)));
 
@@ -319,7 +322,9 @@ class App {
     this.leave();
     forgetHeld();
     forgetEnded();
-    const draftDropped = forgetDraft();
+    forgetSaved();
+    // A draft of either kind that held what was not saved is told once.
+    const draftDropped = [forgetDraft(), forgetRuleDraft()].some(Boolean);
     this.user = null;
     this.api.csrf = null;
     this.status = { data: null, error: null, at: null, busy: false };

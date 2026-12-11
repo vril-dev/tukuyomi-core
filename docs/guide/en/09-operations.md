@@ -1,6 +1,6 @@
 # Chapter 9. Operations
 
-This chapter covers operating a running proxy: monitoring (`/readyz`, `/metrics`, notifications to systemd), configuration reloads by signals, stopping, version updates, and going back to the previous version. You check the results of these operations with log lines and metrics.
+This chapter covers operating a running proxy: monitoring (`/readyz`, `/metrics`, notifications to systemd), configuration reloads by signals, stopping, version updates, going back to the previous version, taking an upstream server out of service, servers that fail the health check, keeping a client on the same server, and sending a small share of requests to a new version. You check the results of these operations with log lines and metrics.
 
 ## 9.1 Monitoring
 
@@ -40,7 +40,8 @@ The `/metrics` values are held in the proxy's memory, so they start again from 0
 - **Inspector processes and rule generations**: `tukuyomi_inspector_up` (1 if the inspection kernels of all started engines are ready, 0 otherwise), `tukuyomi_inspector_restarts_total`, `tukuyomi_inspector_engine_up` and `tukuyomi_inspector_engine_restarts_total` for each engine, and `tukuyomi_rules_generation_info`, which shows the generation that is receiving requests
 - **Results of operations (the `result` label)**: `tukuyomi_rules_switches_total` (generation switches by SIGUSR1 and by the control socket), `tukuyomi_certificate_reloads_total` (SIGUSR2), `tukuyomi_config_reloads_total` (SIGHUP and `reload` on the control socket)
 - **Logs**: `tukuyomi_records_dropped_total`, `tukuyomi_record_write_errors_total`, `tukuyomi_record_file_errors_total`, `tukuyomi_records_refused_total`, `tukuyomi_records_healthy`, `tukuyomi_records_admitting`, `tukuyomi_records_unshipped_bytes` (see Chapter 7)
-- **Connections and upstreams**: `tukuyomi_connections_open`, `tukuyomi_tls_handshake_failures_total`, `tukuyomi_upstream_failures_total` (reset to 0 on a configuration reload), and others
+- **Connections and upstreams**: `tukuyomi_connections_open` (QUIC connections included), `tukuyomi_tls_handshake_failures_total`, `tukuyomi_proxy_protocol_refusals_total` (connections closed for the PROXY protocol header, counted by `reason`), `tukuyomi_upstream_failures_total` (reset to 0 on a configuration reload), `tukuyomi_upstream_server_usable`, `tukuyomi_upstream_server_draining`, `tukuyomi_upstream_server_excluded`, `tukuyomi_upstream_server_unhealthy`, and `tukuyomi_upstream_server_requests_in_progress` (one value for each server of each upstream, with the labels `group` and `server`), and others
+- **QUIC (HTTP/3)**: `tukuyomi_quic_retries_total` (connection attempts of clients whose address was not verified, answered with a Retry), `tukuyomi_quic_refusals_total` (connection attempts that were refused), and `tukuyomi_quic_handshake_failures_total` (handshakes that failed or were not finished in time)
 
 For the names, types, and labels of all metrics, see "Metrics (`/metrics`)" in Appendix A (Operator Reference).
 
@@ -86,7 +87,7 @@ When the admin process applies a managed configuration version, it sends a `relo
 
 A configuration reload can change the following.
 
-- The setting keys of `proxy` (except the setting keys that cannot change, listed below), and the listeners (adding, removing, reordering, TLS and certificates, `http2`, `redirect`)
+- The setting keys of `proxy` (except the setting keys that cannot change, listed below), and the listeners (adding, removing, reordering, TLS and certificates, `http2`, `http3`, `redirect`, `proxy_protocol`)
 - `forward` (the upstreams and the routes; with `managed`, the sites, upstreams, routes, and default upstream of the version). The `engine` of an upstream can change if the new engine is running.
 - The `ca_file` of an upstream, the certificates and keys of the listeners, and the ACME challenges
 - The global `access` and `rate_limit`, `host_policies`, and `geo`
@@ -105,16 +106,24 @@ Connections accepted after the switch use the new configuration. Open connection
 
 - HTTP/1.1: a connection waiting for its next request after a response is closed at once. A connection in the middle of a response gets `Connection: close` on that response and is then closed.
 - HTTP/2: the proxy sends `GOAWAY` and closes the connection after the open streams end.
+- HTTP/3: a connection that has no open request is closed at once, without `GOAWAY`. On a connection that has open requests, the proxy sends `GOAWAY` once, and closes the connection after the client has received the responses (for each response, at most `response_idle_ms` after the proxy has written it to its end).
 - WebSocket tunnels and responses of routes with `stream` continue with the previous configuration, up to their own timeouts.
 
 When the listeners change, the proxy first binds every address in the new configuration that it is not listening on now, and then switches. If even one cannot be bound, the whole configuration is refused (`reload: configuration refused: listener <number> cannot be bound`).
 
 An address that overlaps one that is being listened on now (for example, `127.0.0.1:8080` while `0.0.0.0:8080` is being listened on) cannot be bound, so the whole configuration is refused. In that case, split the change into one reload that removes the listener and another that adds the new one, or restart.
 
+A listener with `http3` also has a UDP socket. The proxy binds the new UDP addresses before switching in the same way, and refuses the whole configuration if one cannot be bound (`reload: configuration refused: listener <number> cannot be bound (udp)`). The socket of an address that is removed, or that loses `http3`, stays open until its QUIC connections have ended, and refuses new connection attempts in the meantime (see `http3` under "`proxy.listeners`" in Appendix A (Operator Reference)).
+
 ### What Is Carried Over and What Is Left Alone
 
 - Each rate limit table is carried over when its settings have not changed. A table that cannot be carried over is replaced with a new table that counts from 0, and the proxy writes a `reload: rate limit table started anew` line. For the conditions for carrying a table over, see Chapter 6 and "Host Policies (`host_policies`)" in Appendix A (Operator Reference).
-- The proxy resets which upstream servers are marked as failed and the failure counts, and creates the idle connections to the upstreams and the TLS sessions of the listeners anew. It does this even when the file content and the version are the same as before, and it closes the idle connections.
+- An upstream server that is marked as failed (a server with `max_fails` of 1 or more) stays marked as failed, for the time that remains, if it is the same server as before: at the same address in the upstream of the same name, with the same `max_fails`, `fail_timeout_ms`, and `tls` (for `tls`, the same name to verify and a `ca_file` of the same content). It is used again after `fail_timeout_ms` has passed, or after the proxy is restarted. A server that is not carried over counts from 0. For each upstream that has servers that were in the old configuration and now count from 0, the proxy writes one `reload: upstream <name>: failure counts started anew, servers <number>` line. For the conditions, see "SIGHUP (Configuration Reload)" in Appendix A (Operator Reference).
+- Draining and weight overrides of an upstream server are carried over for the same server (at the same address in the upstream of the same name), whatever its other settings are. When a server that had one is gone, the proxy drops them and writes one `reload: upstream <name>: drain and weight overrides dropped, servers <number>` line for its upstream. They are lost when the proxy restarts (see section 9.5).
+- The state of the health check of an upstream server (whether it is unhealthy, and the result of the last check) is carried over for the same server (at the same address in the upstream of the same name) when the `health` setting and the `tls` of the upstream are the same as before (for `tls`, the same name to verify and a `ca_file` of the same content). Otherwise the servers of the upstream are healthy and not checked yet again, and, if a server of the upstream was unhealthy, the proxy writes one `reload: upstream <name>: health state started anew, servers <number>` line. For the conditions, see "SIGHUP (Configuration Reload)" in Appendix A (Operator Reference).
+- The key that signs the cookies of sticky sessions is made when the proxy starts and does not change on a reload, so the cookies that clients hold keep working for the same server (at the same address in the upstream of the same name), as long as its `cookie` stays the same. Restarting the proxy makes a new key, and the cookies that clients hold then stop working (see section 9.7).
+- The number of requests in progress for each upstream server, which the `least_conn` method uses, is carried over for the same server (at the same address in the upstream of the same name) whatever its other settings are. A request that started before the reload lowers the number after the reload when it ends. For the details, see `upstreams` under "`forward`" in Appendix A (Operator Reference).
+- The proxy creates the failure total of each upstream (`tukuyomi_upstream_failures_total`), the idle connections to the upstreams, and the TLS sessions of the listeners anew. It does this even when the file content and the version are the same as before, and it closes the idle connections.
 - A reload leaves the rule generations alone: the running generation stays as it is, and the rules store is not read (SIGUSR1 is what switches generations). A reload does not start inspector processes either, so if an upstream in the new configuration uses an engine that is not running, the reload is refused (`reload: configuration refused: the engine of an upstream is not ready (upstream <name>)`). Start that engine with SIGUSR1 first (see Chapter 4).
 
 ### What Is Not Reloaded
@@ -127,7 +136,7 @@ The admin process and the records shipper do not reload the configuration. For b
 
 The proxy stops when it receives SIGTERM or SIGINT. Let t0 be the time when the first reason to stop occurs (a signal, or a failure at start or in the driver). The stop proceeds in the following order.
 
-1. The proxy closes the listeners and refuses new requests. It also closes the control socket and deletes its file, and closes the connections that are waiting for the next request. `/readyz` starts returning 503 `stopping`, and if `NOTIFY_SOCKET` is set, the proxy sends `STOPPING=1`.
+1. The proxy closes the listeners and refuses new requests. It also closes the control socket and deletes its file, and closes the connections that are waiting for the next request. A QUIC connection (HTTP/3) that has no open request is closed at once, and one that has open requests gets `GOAWAY` once and is closed after the client has received the responses (for each response, at most `response_idle_ms` after the proxy has written it to its end). The UDP sockets of listeners with `http3` stay open until their QUIC connections have ended (see `http3` under "`proxy.listeners`" in Appendix A (Operator Reference)). `/readyz` starts returning 503 `stopping`, and if `NOTIFY_SOCKET` is set, the proxy sends `STOPPING=1`.
 2. Inspection ends by `t0 + stop_inspect`.
 3. The proxy waits for connections until `t0 + stop_wait` and then cuts off any that remain. WebSocket tunnels do not end when a stop begins; they are cut off at this point. The proxy then closes the monitoring listener.
 4. It waits until `t0 + stop_wait + kill_grace` for the inspection kernels of all the running engines to end.
@@ -209,7 +218,90 @@ The following changes made after the update are lost.
 
 The log directory is not restored, so the logs written after the update remain. For other notes, see "Going Back to the Previous Version" in Appendix A (Operator Reference).
 
-## 9.5 Operational Notes
+## 9.5 Taking an Upstream Server Out of Service
+
+To work on an upstream server (an update, a restart, or maintenance) without failing the requests that it is serving, drain it first. The proxy sends a draining server no new requests, and the requests in progress and the WebSocket tunnels on it continue. You do not edit or reload the configuration: an operator or above drains a server on the Upstream status screen or with the admin API (see "Upstream Status" and "Upstream status screen" in Appendix B (Admin Reference)).
+
+1. Open the upstream on the Upstream status screen, press "Drain" for the server, and confirm. The server's "State" becomes "Draining". If no other server of the upstream can be chosen, the confirmation says that every request to the upstream will fail with 502. In that case, make another server usable first, or cancel. Draining acts on the server of that upstream only: if another upstream has a server at the same address, drain it there too.
+2. Wait until the server's "Requests in progress" is 0. The screen does not refresh by itself, so press "Reload". `tukuyomi_upstream_server_requests_in_progress` in `/metrics` shows the same number. A request counts until its response body or its tunnel ends, so a server with a long WebSocket tunnel stays above 0 until the tunnel closes. The proxy does not cut a tunnel. Decide whether to wait for it or to stop the server anyway.
+3. Do the work on the server.
+4. Press "Stop draining". When the server's "State" is "Usable", it takes requests again. If failures were counted against the server while it was down, it may stay "Excluded" for up to `fail_timeout_ms`. Press "Clear failure counts" to make it usable at once. If the upstream has a health check, the server may also show "Unhealthy" until its check succeeds again. Clearing failure counts does not change that (see section 9.6).
+
+If the upstream has sticky sessions, a request whose cookie names the draining server goes to another server, and the response sets a cookie that names the other server. The later requests of the client then go to that server while it can be chosen (see section 9.7).
+
+Draining and weight overrides are kept in the proxy's memory.
+
+- A configuration reload keeps them for a server that stays in the upstream, so you can apply a managed configuration version while a server is drained.
+- Restarting the proxy clears them. A server that was drained takes requests again as soon as the proxy starts, so drain it again if the work is not done.
+- To lower a server's share of the requests without taking it out, override its weight (1 to 100) on the same screen. "Remove override" returns it to the configured weight. An override is lost when the proxy restarts, so to keep a weight, write it in the configuration.
+
+## 9.6 Servers That Fail the Health Check
+
+When an upstream has the `health` setting, the proxy sends a request to each server of the upstream at a fixed interval, and does not choose a server that fails the check. For the settings and for what counts as a success, see `upstreams` under "`forward`" in Appendix A (Operator Reference). This section covers how to read the state of such a server and how to tune the check.
+
+A server is healthy until its checks fail. Right after the proxy starts, or after a reload that did not carry the state over, a server is used before its first check, and the Upstream status screen shows "Not checked yet" for it until then.
+
+To see which server fails the check, and why:
+
+1. Open the upstream on the Upstream status screen. A server that fails the health check shows "Unhealthy" in "State", with how many seconds ago it was last checked and, when the last check got a status code, that code. The screen does not refresh by itself, so press "Reload" for the latest state. `tukuyomi_upstream_server_unhealthy` in `/metrics` is 1 for the server.
+2. To see why the last check failed, read `health.reason` in the response of `GET /api/upstreams/<name>` (see "Upstream Status" in Appendix B (Admin Reference)). `status` means that the server answered with a status code outside the range that counts as a success (200 to 399 unless you set `status`): request the `path` of the check yourself and see what it returns. `connect`, `send`, `head`, and `invalid` mean that the connection, the request, or the response did not work. `send` also covers a server that takes the connection and then closes or resets it without answering. `timeout` means that the server did not answer within `timeout_ms`.
+3. Fix the server, or the `path`, `host`, or `status` setting. When its checks succeed `passes` times in a row, the server is chosen again. Nothing else brings it back: "Clear failure counts" and "Stop draining" do not change an unhealthy server, and a request that succeeds does not either. A draining server is checked as well, so a server that recovers while it is draining is already healthy when you stop draining it.
+
+If every server of an upstream is unhealthy, every request to the upstream fails with 502 until one of them is healthy again. This holds for an upstream with one server too.
+
+To keep a server that goes up and down from coming and going, raise `passes`. A server is chosen again only after its checks succeed that many times in a row, so a server that keeps failing and recovering stays out until it has been stable for about `passes` times `interval_ms`.
+
+## 9.7 Keeping a Client on the Same Server
+
+When an upstream has the `sticky` setting, the proxy sets a cookie on the responses of its servers, and sends a later request that carries the cookie to the server that answered before. Use it when the servers of an upstream keep a session in their own memory, so that a client has to come back to the same server. With the managed configuration, the Upstreams screen edits the setting (see "Admin Screens" in Appendix B (Admin Reference)). For the settings and the cookie, see `upstreams` under "`forward`" in Appendix A (Operator Reference).
+
+- **What the cookie holds**: the server that answered and the time the cookie expires, signed by the proxy. The value does not show the address of the server. The proxy treats a cookie as absent when it was changed, has expired, was set by another upstream, or names a server that is not in the upstream.
+- **Which server answers**: when the cookie names a server that can be chosen now, the request goes to that server. Otherwise the server is chosen in the way the upstream uses (`balance`), and the response sets a cookie that names the server that answered. A server that is draining, unhealthy, or excluded cannot be chosen, so a request whose cookie names such a server goes to another server, and the response sets a cookie that names the new server. A cookie that names a backup server is not used while a server that is not a backup can be chosen.
+- **When the cookie is set**: when the request had no usable cookie, when the cookie names another server than the one that answered, when less than half of `ttl_ms` is left, and when the cookie expires later than `ttl_ms` from now (after you shorten `ttl_ms`). A response that the proxy makes itself, such as a 502, a 503, or a block, does not set it.
+- **Cookies of the same name**: two upstreams that have `sticky` cannot use the same cookie name, and the configuration is refused. When you leave `cookie` out, the name comes from the name of the upstream, so check upstreams whose names differ only in characters that become "_" (for example, `api-v1` and `api_v1`).
+- **Changes and restarts**: if you rename the upstream or change `cookie`, the cookies that clients hold stop working, and the next response sets a new one. The same happens to all cookies when the proxy restarts. A reload does not change them (see section 9.2).
+- **More than one proxy**: the key that signs the cookies belongs to one proxy process, so a cookie that another proxy made is not used (see `upstreams` under "`forward`" in Appendix A (Operator Reference)). When you put two or more proxies behind a load balancer, a cookie does not go from one proxy to another: the proxy that gets the request takes it for no cookie and sets its own. A client stays with its server only if the load balancer sends it to the same proxy each time.
+- **TLS**: the cookie has `Secure` when the request came in on a TLS listener. With `same_site` set to `none`, the proxy sets no cookie on a plain listener, because browsers drop a `SameSite=None` cookie that has no `Secure`.
+
+## 9.8 Sending a Small Share of Requests to a New Version
+
+To try a new version of the application on a small share of the requests, write its server in the same upstream as the servers of the current version, with a small `weight`, and raise the weight step by step (a canary). This needs no setting key of its own. The proxy sends each server a share of the requests that follows its weight: the share of a server is its weight divided by the sum of the weights of the servers that can be chosen now. Because the new server is in the same upstream, the engine that inspects the requests and the bypass routes are the same whichever server a request goes to. For how each `balance` uses the weights, see `upstreams` under "`forward`" in Appendix A (Operator Reference).
+
+With one current server of weight 19, the share of the new server is as follows.
+
+| `weight` of the new server | Share of the new server |
+|---|---|
+| 1 | 5% |
+| 2 | about 9.5% |
+| 5 | about 21% |
+| 19 | 50% |
+
+These are the shares that the weights give with `round_robin` (the default) and, over many keys, with `hash`. With `least_conn`, the proxy compares the requests in progress divided by the weight, so the weights alone do not fix the share.
+
+1. **Add the new server with a small weight.** Write the new server in the `servers` of the upstream, with every setting key of a server. Write `backup` as `false`, and `max_fails` as 1 or more, because failures are not counted when it is 0 and the server is then never excluded for them.
+
+   ```json
+   "servers": [
+     {"address": "192.0.2.11:8080", "weight": 19, "max_fails": 3, "fail_timeout_ms": 10000, "backup": false},
+     {"address": "192.0.2.12:8080", "weight": 1, "max_fails": 3, "fail_timeout_ms": 10000, "backup": false}
+   ]
+   ```
+
+   Apply the change. Without `managed`, edit the configuration file, reload with `systemctl reload`, and check the `reload: configuration replaced` line in the log (see section 9.2). With the managed configuration, edit the upstream on the Upstreams screen and press "Save and apply" (see Chapter 5). If the upstream has a health check, a server that was added takes requests before its first check (see section 9.6). If the upstream had only one server, the failures that were counted for it before can exclude it as soon as the second server is added, and then the new server takes every request for up to `fail_timeout_ms`. Check the Upstream status screen right after you apply.
+2. **Watch the new server.** Open the upstream on the Upstream status screen. The "State" of the new server is "Usable", and "Weight" and "Requests in progress" show its load. `/metrics` has `tukuyomi_upstream_server_usable`, `tukuyomi_upstream_server_excluded`, `tukuyomi_upstream_server_unhealthy`, and `tukuyomi_upstream_server_requests_in_progress` for it, with its number in "No." as the `server` label. A server that shows "Excluded" or "Unhealthy" gets no requests, and its share goes to the other servers. The proxy does not count a status code that the server returns, 500 for example, as a failure, so it does not take the server out of use for it. To see the errors, count the lines of the request log by `server` and `status` (see section 7.2). `server` is the address of the last server that the proxy tried to connect to for the request.
+3. **Raise the share.** An operator or above types a weight (1 to 100) for the new server on the same screen, presses "Override", and confirms (or uses the admin API; see "Upstream Status" in Appendix B (Admin Reference)). It takes effect at once, with no reload, and "Weight" shows it as `1 (override 5)`. Raise it step by step, and watch the new server each time. The override stays through reloads. When the proxy restarts, it is gone, and the new server goes back to the `weight` in the configuration.
+4. **Finish.** To leave only the new server in the upstream, do the following.
+   1. Drain each current server, and wait until its "Requests in progress" is 0 (see section 9.5). The new server then takes every new request.
+   2. In the configuration, delete the current servers, write the `weight` that the new server keeps, and apply it. A reload that takes a server out of the configuration drops its drain.
+   3. Press "Remove override" for the new server. An override stays in effect also when you change the `weight` in the configuration, until you remove it or the proxy restarts. If the override and the `weight` are the same, removing it does not change the share.
+5. **To go back,** drain the new server (see section 9.5). The proxy sends it no new requests at once, and the requests in progress on it continue. A weight cannot be below 1, so a drain is how you bring its share to 0. When its "Requests in progress" is 0, delete it from the configuration and apply.
+
+To keep a client on the same server every time, use `hash` or `sticky` in the upstream.
+
+- **`hash`**: with `client_ip`, `header`, or `cookie` as the key, a key goes to the same server while the servers that can be chosen stay the same. Raising the weight of the new server moves keys to it only, and the keys that it already has stay with it, so a client does not move back and forth between a current server and the new server as you raise the weight. When the new server cannot be chosen (it is drained, unhealthy, or excluded), its keys go to the other servers until it can be chosen again. A request that is passed on to the next server after a failure is chosen by weight, and not by the key. With `header` and `cookie`, a client can choose which server it goes to by the value that it sends (see `hash` under `upstreams` in Appendix A).
+- **`sticky`**: a client whose cookie names a server that can be chosen goes to that server, whatever the weights are (see section 9.7). A change of weight does not move a client that has a cookie, and the weights decide only where a client without a cookie goes. The clients of a server that you drain go to another server, and stay there when the server can be chosen again.
+
+## 9.9 Operational Notes
 
 To close the chapter, here are the points to watch in day-to-day operation.
 
@@ -218,4 +310,8 @@ To close the chapter, here are the points to watch in day-to-day operation.
 - **Rule generations**: a configuration reload does not switch them. Switch generations with SIGUSR1 or in the admin screens.
 - **Reloading only certificates and keys**: send SIGUSR2, not SIGHUP. SIGHUP reads the whole configuration file, so it can pick up a configuration that is only half written.
 - **Builds of the executables**: use the same build for the admin process, the proxy, and the records shipper.
+- **Taking a server out of service**: drain it first, and wait until its requests in progress reach 0 before you start the work. Draining and weight overrides are cleared when the proxy restarts.
+- **Servers that fail the health check**: a server that the Upstream status screen shows as "Unhealthy" is not chosen until its checks succeed again. If every server of an upstream fails, requests to it fail with 502 (see section 9.6).
+- **Keeping a client on the same server**: drain a server as usual, and its clients move to other servers. Restarting the proxy makes every cookie stop working, and clients get a new one on their next response (see section 9.7).
+- **Sending a small share of requests to a new version**: a weight override stays in effect when you change the `weight` in the configuration, so remove it when the rollout is over. The proxy does not take a server out of use for the status codes that it returns, so watch them in the request log (see section 9.8).
 - **Backups and going back**: take a backup before an update, and restore it to go back to the previous version.

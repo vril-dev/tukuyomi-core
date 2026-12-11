@@ -14,8 +14,8 @@ use super::*;
 use crate::admin::audit::Append;
 use crate::admin::file_store::FileAdminStore;
 use crate::admin::file_store::tests::{TestDir, scratch};
-use crate::admin::password::{Hash, hex};
 use crate::admin::users::User;
+use crate::admin::users::password::{Hash, hex};
 use crate::config::{AdminStoreConfig, Mfa};
 use crate::log::{self, Lines, sink::RecordFile};
 use crate::rules::bundle::sha256;
@@ -124,6 +124,7 @@ pub(crate) fn rig_with(trusted: &[&str], mfa: Mfa) -> Rig {
         audit,
         RequestIds::new().unwrap(),
         ITER,
+        None,
         None,
         None,
     )
@@ -940,10 +941,24 @@ fn the_routes_of_the_rules_are_in_the_table_with_the_roles_it_gives_them() {
         let viewer = rig.with(&vera, method, path, &[], "");
         assert_eq!(viewer.status, StatusCode::NOT_FOUND, "{name}");
     }
+    // The content of a file of a generation is for an operator: a viewer is refused, and the refusal is written.
+    let file = format!("{one}/file");
+    let viewer = rig.with(&vera, "GET", &file, &[], "");
+    assert_eq!(viewer.status, StatusCode::FORBIDDEN);
+    let last = rig.audit().pop().unwrap();
+    assert_eq!(
+        (last["action"].as_str(), last["reason"].as_str()),
+        (Some("generation_file"), Some("role"))
+    );
+    assert_eq!(
+        rig.with(&ola, "GET", &file, &[], "").status,
+        StatusCode::NOT_FOUND
+    );
     // A path below `/api/generations/` is the star of the table, and the table says which methods it has.
     for (method, path, allow) in [
         ("PUT", "/api/generations", "GET, HEAD, POST"),
         ("PUT", one.as_str(), "GET, HEAD, DELETE"),
+        ("DELETE", file.as_str(), "GET, HEAD"),
         ("POST", "/api/status", "GET, HEAD"),
     ] {
         let answer = rig.send(method, path, &[], "");
@@ -963,7 +978,7 @@ fn the_routes_of_the_rules_are_in_the_table_with_the_roles_it_gives_them() {
 #[test]
 fn the_routes_of_the_managed_configuration_are_in_the_table_with_their_roles_and_a_token_may_use_them()
  {
-    use crate::admin::auth::tokens::mint;
+    use crate::admin::users::auth::tokens::mint;
     let rig = rig();
     let one = format!("/api/managed/versions/{}", "0123456789abcdef".repeat(4));
     let certificates = format!("/api/managed/certificates/{}", "0123456789abcdef".repeat(4));
@@ -1018,6 +1033,54 @@ fn the_routes_of_the_managed_configuration_are_in_the_table_with_their_roles_and
         let answer = rig.send(method, path, &headers, "{}");
         assert_eq!(answer.status, StatusCode::NOT_FOUND, "{method} {path}");
     }
+}
+
+#[test]
+fn the_routes_of_the_upstream_state_are_in_the_table_for_a_viewer_and_a_token_and_need_a_credential()
+ {
+    use crate::admin::users::auth::tokens::mint;
+    let rig = rig();
+    let paths = [
+        "/api/upstreams",
+        "/api/upstreams/main",
+        "/api/upstreams/a-b_1",
+    ];
+    // No credential is 401, and nothing is written for it.
+    let before = rig.audit().len();
+    for path in paths {
+        assert_eq!(
+            rig.send("GET", path, &[], "").status,
+            StatusCode::UNAUTHORIZED,
+            "{path}"
+        );
+    }
+    assert_eq!(rig.audit().len(), before);
+    // A viewer passes every check of the server, and the rig has no routes of the upstream state, so it is 404.
+    let vera = rig.login("vera");
+    for path in paths {
+        let answer = rig.with(&vera, "GET", path, &[], "");
+        assert_eq!(answer.status, StatusCode::NOT_FOUND, "{path}");
+    }
+    // So does a token, also of a viewer.
+    let store = FileAdminStore::open(rig.dir.path()).unwrap();
+    let (text, token) = mint(
+        "vera",
+        Role::Viewer,
+        "test",
+        crate::admin::users::now_ms(),
+        1,
+    )
+    .unwrap();
+    store.create_token(&token).unwrap();
+    let bearer = format!("Bearer {}", text.as_str());
+    for path in paths {
+        let answer = rig.send("GET", path, &[("authorization", bearer.as_str())], "");
+        assert_eq!(answer.status, StatusCode::NOT_FOUND, "{path}");
+    }
+    // Only a read: another method is 405.
+    let answer = rig.with(&vera, "POST", "/api/upstreams", &[], "{}");
+    assert_eq!(answer.status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(answer.allow.as_deref(), Some("GET, HEAD"));
 }
 
 #[test]
@@ -1124,7 +1187,7 @@ fn a_body_over_the_usual_limit_is_read_only_for_a_live_session_of_an_operator() 
 
 #[test]
 fn a_body_over_the_usual_limit_is_read_for_the_token_of_an_operator_and_for_nothing_else() {
-    use crate::admin::auth::tokens::mint;
+    use crate::admin::users::auth::tokens::mint;
     let rig = rig();
     let store = FileAdminStore::open(rig.dir.path()).unwrap();
     let text = |owner: &str, role: Role| {
@@ -1186,4 +1249,84 @@ fn a_body_over_the_usual_limit_is_read_for_the_token_of_an_operator_and_for_noth
         read(&[("authorization", &bearer(&operator))]),
         (true, false)
     );
+}
+
+#[test]
+fn the_routes_that_act_on_a_server_are_for_an_operator_and_a_token_and_a_viewer_and_no_credential_are_refused()
+ {
+    use crate::admin::users::auth::tokens::mint;
+    let rig = rig();
+    let routes = [
+        ("/api/upstreams/main/drain", "upstream_drain"),
+        ("/api/upstreams/main/weight", "upstream_weight"),
+        ("/api/upstreams/a-b_1/clear", "upstream_clear"),
+    ];
+    // No credential is 401, and nothing is written for it.
+    let before = rig.audit().len();
+    for (path, _) in routes {
+        let answer = rig.send("POST", path, &[JSON_TYPE], "{}");
+        assert_eq!(answer.status, StatusCode::UNAUTHORIZED, "{path}");
+    }
+    assert_eq!(rig.audit().len(), before);
+    // A viewer is refused for its role, and the refusal is written with the action.
+    let vera = rig.login("vera");
+    for (path, action) in routes {
+        let answer = rig.with(&vera, "POST", path, &[], "{}");
+        assert_eq!(answer.status, StatusCode::FORBIDDEN, "{path}");
+        let last = rig.audit().pop().unwrap();
+        assert_eq!(
+            (last["action"].as_str(), last["reason"].as_str()),
+            (Some(action), Some("role"))
+        );
+    }
+    // An operator passes every check of the server, and the rig has no routes of the upstream groups: 404. A session
+    // without the CSRF token does not pass.
+    let ola = rig.login("ola");
+    for (path, _) in routes {
+        let answer = rig.with(&ola, "POST", path, &[], "{}");
+        assert_eq!(answer.status, StatusCode::NOT_FOUND, "{path}");
+        let cookie = format!("{COOKIE_NAME}={}", ola.id);
+        let answer = rig.send(
+            "POST",
+            path,
+            &[JSON_TYPE, ("cookie", cookie.as_str())],
+            "{}",
+        );
+        assert_eq!(answer.status, StatusCode::FORBIDDEN, "{path}");
+    }
+    // A token of an operator passes too, and one of a viewer is refused.
+    let store = FileAdminStore::open(rig.dir.path()).unwrap();
+    let mut bearers = Vec::new();
+    for (name, role, id) in [("ola", Role::Operator, 1), ("vera", Role::Viewer, 2)] {
+        let (text, token) = mint(name, role, "test", crate::admin::users::now_ms(), id).unwrap();
+        store.create_token(&token).unwrap();
+        bearers.push(format!("Bearer {}", text.as_str()));
+    }
+    for (path, _) in routes {
+        let operator = rig.send(
+            "POST",
+            path,
+            &[JSON_TYPE, ("authorization", bearers[0].as_str())],
+            "{}",
+        );
+        assert_eq!(operator.status, StatusCode::NOT_FOUND, "{path}");
+        let viewer = rig.send(
+            "POST",
+            path,
+            &[JSON_TYPE, ("authorization", bearers[1].as_str())],
+            "{}",
+        );
+        assert_eq!(viewer.status, StatusCode::FORBIDDEN, "{path}");
+    }
+    // Only a change: a read is 405. A path that has anything after the name but these words is not in the table.
+    let answer = rig.with(&vera, "GET", routes[0].0, &[], "");
+    assert_eq!(answer.status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(answer.allow.as_deref(), Some("POST"));
+    for path in ["/api/upstreams/main/other", "/api/upstreams/main/drain/x"] {
+        assert_eq!(
+            rig.with(&ola, "POST", path, &[], "{}").status,
+            StatusCode::NOT_FOUND,
+            "{path}"
+        );
+    }
 }

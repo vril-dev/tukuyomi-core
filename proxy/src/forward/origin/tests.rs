@@ -4,6 +4,7 @@ use std::net::IpAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant as StdInstant;
 
+use aws_lc_rs::digest::{Context, SHA1_FOR_LEGACY_USE_ONLY};
 use http::header::HOST;
 use http::response::Parts;
 use http::{HeaderName, HeaderValue, Response};
@@ -14,10 +15,13 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 
+use super::handshake::Key;
 use super::head::{check_head, check_switch};
 use super::*;
+use crate::acme::base64;
 use crate::config::{ForwardConfig, Keep, PolicyConfig, ProxyConfig};
 use crate::forward::connect::connect_error;
+use crate::forward::group::Secret;
 use crate::inbound::conn::{Setup, Shared, SharedSetup};
 use crate::inbound::session::RequestIds;
 use crate::inbound::transport::tls::Tls;
@@ -95,8 +99,10 @@ pub(in crate::forward) fn ctx_of(forward: &ForwardConfig, cfg: ProxyConfig) -> C
             None,
             PolicyConfig::default(),
             Keep::BestEffort,
+            &Secret::fixed(),
             None,
         )),
+        sticky: Secret::fixed(),
     });
     Ctx {
         setup: shared.setup.current(),
@@ -169,8 +175,9 @@ pub(in crate::forward) fn request(
         body: hold(ctx, body),
         upload: None,
         peer: PEER.parse().unwrap(),
+        client: PEER.parse::<SocketAddr>().unwrap().ip(),
         https: false,
-        websocket: false,
+        websocket: None,
         id: ID.to_string(),
     }
 }
@@ -378,7 +385,7 @@ fn every_hop_by_hop_field_is_removed_from_the_request() {
     let peer: IpAddr = "203.0.113.9".parse().unwrap();
     for name in REQUEST_HOP {
         let sent = fields(&[("Host", "h.test"), (name, "x"), ("X-Keep", "1")]);
-        let out = forwarded_fields(sent, peer, true, true, false, false, ID).unwrap();
+        let out = forwarded_fields(sent, peer, true, true, None, false, ID).unwrap();
         if name == "connection" {
             assert_eq!(only(&out, name), [b"close"], "{name}");
         } else {
@@ -399,7 +406,7 @@ fn the_number_of_the_request_replaces_every_line_the_client_sent_whoever_the_pee
             ("x-request-id", "client-2"),
             ("X-Keep", "k"),
         ]);
-        let out = forwarded_fields(sent, peer, trusted, false, false, false, ID).unwrap();
+        let out = forwarded_fields(sent, peer, trusted, false, None, false, ID).unwrap();
         assert_eq!(only(&out, "x-request-id"), [ID.as_bytes()], "{trusted}");
         assert_eq!(only(&out, "x-keep"), [b"k"], "{trusted}");
     }
@@ -418,7 +425,7 @@ fn the_names_are_collected_before_the_removal_and_the_additions_come_after_it() 
         ("X-Hop", "1"),
         ("X-Keep", "k"),
     ]);
-    let out = forwarded_fields(sent, peer, true, true, false, false, ID).unwrap();
+    let out = forwarded_fields(sent, peer, true, true, None, false, ID).unwrap();
     // The client's own lines are gone with the names it listed; ours come after, and listing a name does not
     // take ours away, not even for `Connection` itself.
     assert_eq!(only(&out, "x-forwarded-for"), [b"203.0.113.9"]);
@@ -449,7 +456,7 @@ fn x_forwarded_for_joins_the_lines_in_order_and_ends_with_the_peer() {
     for (lines, peer, expected) in cases {
         let mut pairs = vec![("Host", "h.test")];
         pairs.extend(lines.iter().map(|line| ("X-Forwarded-For", *line)));
-        let out = forwarded_fields(fields(&pairs), peer, true, true, false, false, ID).unwrap();
+        let out = forwarded_fields(fields(&pairs), peer, true, true, None, false, ID).unwrap();
         assert_eq!(only(&out, "x-forwarded-for"), [expected], "{lines:?}");
     }
 }
@@ -458,7 +465,7 @@ fn x_forwarded_for_joins_the_lines_in_order_and_ends_with_the_peer() {
 fn the_scheme_of_the_listener_is_the_forwarded_proto_unless_a_trusted_peer_says_http_or_https() {
     let peer: IpAddr = "203.0.113.9".parse().unwrap();
     let proto = |pairs: &[(&str, &str)], trusted: bool, https: bool| {
-        let out = forwarded_fields(fields(pairs), peer, trusted, false, false, https, ID).unwrap();
+        let out = forwarded_fields(fields(pairs), peer, trusted, false, None, https, ID).unwrap();
         only(&out, "x-forwarded-proto")
             .into_iter()
             .map(<[u8]>::to_vec)
@@ -488,7 +495,7 @@ fn a_peer_that_is_not_trusted_cannot_tell_the_upstream_who_the_client_is() {
         ("X-Forwarded-Host", "evil.test"),
         ("X-Keep", "k"),
     ]);
-    let out = forwarded_fields(sent, peer, false, false, false, false, ID).unwrap();
+    let out = forwarded_fields(sent, peer, false, false, None, false, ID).unwrap();
     // The upstream gets the address of the peer alone, and our own scheme and host.
     assert_eq!(only(&out, "x-forwarded-for"), [b"203.0.113.9"]);
     assert_eq!(only(&out, "x-forwarded-proto"), [b"http"]);
@@ -511,7 +518,7 @@ fn a_trusted_peer_keeps_its_claims_and_the_scheme_is_http_or_https_only() {
         ("Forwarded", "for=198.51.100.1"),
         ("X-Forwarded-Proto", "https"),
     ]);
-    let out = forwarded_fields(sent, peer, true, false, false, false, ID).unwrap();
+    let out = forwarded_fields(sent, peer, true, false, None, false, ID).unwrap();
     assert_eq!(only(&out, "x-forwarded-for"), [b"198.51.100.1, 10.0.0.2"]);
     assert_eq!(only(&out, "x-real-ip"), [b"198.51.100.1"]);
     assert_eq!(only(&out, "forwarded"), [b"for=198.51.100.1"]);
@@ -520,7 +527,7 @@ fn a_trusted_peer_keeps_its_claims_and_the_scheme_is_http_or_https_only() {
     let proto = |lines: &[&str]| {
         let mut pairs = vec![("Host", "h.test")];
         pairs.extend(lines.iter().map(|line| ("X-Forwarded-Proto", *line)));
-        let out = forwarded_fields(fields(&pairs), peer, true, false, false, false, ID).unwrap();
+        let out = forwarded_fields(fields(&pairs), peer, true, false, None, false, ID).unwrap();
         only(&out, "x-forwarded-proto")
             .into_iter()
             .map(<[u8]>::to_vec)
@@ -554,7 +561,7 @@ fn the_other_claims_about_the_client_are_kept_from_a_trusted_peer_and_dropped_fr
             "203.0.113.9".parse().unwrap(),
             false,
             false,
-            false,
+            None,
             false,
             ID,
         );
@@ -566,7 +573,7 @@ fn the_other_claims_about_the_client_are_kept_from_a_trusted_peer_and_dropped_fr
             "10.0.0.2".parse().unwrap(),
             true,
             false,
-            false,
+            None,
             false,
             ID,
         )
@@ -629,7 +636,16 @@ fn a_handshake_leaves_with_fixed_upgrade_fields_and_only_a_proper_101_comes_back
         ("X-Hop", "1"),
         ("Sec-WebSocket-Key", "k"),
     ]);
-    let out = forwarded_fields(sent, peer, false, true, true, false, ID).unwrap();
+    let out = forwarded_fields(
+        sent,
+        peer,
+        false,
+        true,
+        Some(&Handshake::Upgrade),
+        false,
+        ID,
+    )
+    .unwrap();
     assert_eq!(only(&out, "connection"), [b"upgrade"]);
     assert_eq!(only(&out, "upgrade"), [b"websocket"]);
     assert_eq!(only(&out, "sec-websocket-key"), [b"k"]);
@@ -637,7 +653,7 @@ fn a_handshake_leaves_with_fixed_upgrade_fields_and_only_a_proper_101_comes_back
 
     let switch = |lines: &[(&str, &str)]| {
         let mut head = parts(101, lines);
-        check_switch(&mut head).map(|()| head)
+        check_switch(&mut head, &Handshake::Upgrade).map(|()| head)
     };
     let good = [
         ("Upgrade", "WebSocket"),
@@ -669,6 +685,160 @@ fn a_handshake_leaves_with_fixed_upgrade_fields_and_only_a_proper_101_comes_back
     ];
     for lines in bad {
         assert_eq!(switch(lines).err(), Some(OriginError::Invalid), "{lines:?}");
+    }
+}
+
+/// The example key of RFC 6455 (1.3) and the accept that it is answered with.
+const KEY: &str = "dGhlIHNhbXBsZSBub25jZQ==";
+const ACCEPT: &str = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=";
+
+#[test]
+fn an_extended_connect_leaves_as_a_handshake_with_the_key_of_the_proxy_and_only_a_101_with_its_accept_comes_back()
+ {
+    let peer: IpAddr = "203.0.113.9".parse().unwrap();
+    let handshake = Handshake::Connect(Key::of(KEY));
+    let sent = fields(&[
+        ("Host", "h.test"),
+        ("Upgrade", "websocket"),
+        ("Connection", "Upgrade"),
+        ("Sec-WebSocket-Key", "from-the-client"),
+        ("Sec-WebSocket-Accept", "from-the-client"),
+        ("Sec-WebSocket-Version", "13"),
+        ("Sec-WebSocket-Protocol", "chat"),
+    ]);
+    let out = forwarded_fields(sent, peer, false, true, Some(&handshake), false, ID).unwrap();
+    assert_eq!(only(&out, "sec-websocket-key"), [KEY.as_bytes()]);
+    assert!(out.get("sec-websocket-accept").is_none());
+    assert_eq!(only(&out, "connection"), [b"upgrade"]);
+    assert_eq!(only(&out, "upgrade"), [b"websocket"]);
+    assert_eq!(only(&out, "sec-websocket-version"), [b"13"]);
+    assert_eq!(only(&out, "sec-websocket-protocol"), [b"chat"]);
+
+    let switch = |lines: &[(&str, &str)]| {
+        let mut head = parts(101, lines);
+        check_switch(&mut head, &handshake).map(|()| head)
+    };
+    // The client gets a 200 without the fields of the handshake, and the protocol and the extensions that the
+    // upstream chose.
+    let good = [
+        ("Upgrade", "websocket"),
+        ("Connection", "upgrade, X-Hop"),
+        ("X-Hop", "1"),
+        ("Content-Length", "3"),
+        ("Sec-WebSocket-Accept", ACCEPT),
+        ("Sec-WebSocket-Protocol", "chat"),
+        ("Sec-WebSocket-Extensions", "permessage-deflate"),
+    ];
+    let head = switch(&good).unwrap();
+    assert_eq!(head.status.as_u16(), 200);
+    for name in [
+        "connection",
+        "upgrade",
+        "sec-websocket-accept",
+        "x-hop",
+        "content-length",
+    ] {
+        assert!(head.headers.get(name).is_none(), "{name}");
+    }
+    assert_eq!(only(&head.headers, "sec-websocket-protocol"), [b"chat"]);
+    assert_eq!(
+        only(&head.headers, "sec-websocket-extensions"),
+        [b"permessage-deflate"]
+    );
+    // An answer without the accept of the key (none, another, or two lines) is not one of the upstream.
+    let base = [("Upgrade", "websocket"), ("Connection", "upgrade")];
+    let accepts: [&[(&str, &str)]; 3] = [
+        &[],
+        &[("Sec-WebSocket-Accept", "YWNjZXB0ZWQ=")],
+        &[
+            ("Sec-WebSocket-Accept", ACCEPT),
+            ("Sec-WebSocket-Accept", ACCEPT),
+        ],
+    ];
+    for accept in accepts {
+        let lines = [&base[..], accept].concat();
+        assert_eq!(
+            switch(&lines).err(),
+            Some(OriginError::Invalid),
+            "{accept:?}"
+        );
+    }
+    // The rules for the 101 are those of the handshake of HTTP/1.1 as well.
+    let lines = [
+        ("Upgrade", "h2c"),
+        ("Connection", "upgrade"),
+        ("Sec-WebSocket-Accept", ACCEPT),
+    ];
+    assert_eq!(switch(&lines).err(), Some(OriginError::Invalid));
+}
+
+/// The accept that a server answers a key with.
+fn accept_of(key: &str) -> String {
+    let mut context = Context::new(&SHA1_FOR_LEGACY_USE_ONLY);
+    context.update(key.as_bytes());
+    context.update(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+    base64::standard(context.finish().as_ref())
+}
+
+#[test]
+fn the_handshake_of_an_extended_connect_has_a_key_of_the_proxy_and_no_2xx_but_its_101_goes_to_the_client()
+ {
+    run(async {
+        // A server that does the handshake: the accept is that of the key it was sent.
+        let (addr, up) = upstream(|sock| async move {
+            let seen = read_request(&sock).await;
+            let accept = accept_of(seen.all("sec-websocket-key")[0]);
+            let reply = format!(
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\nSec-WebSocket-Protocol: chat\r\n\r\n"
+            );
+            put(&sock, reply.as_bytes()).await.unwrap();
+            seen
+        })
+        .await;
+        let ctx = ctx(addr, config());
+        let pairs = [
+            ("Host", "h.test"),
+            ("Sec-WebSocket-Key", "from-the-client"),
+            ("Sec-WebSocket-Version", "13"),
+        ];
+        let mut connect = request(&ctx, "GET", &pairs, b"");
+        connect.websocket = Some(Websocket::Connect);
+        let mut response = send(connect, &ctx, far()).await.unwrap();
+        assert_eq!(response.status(), 200);
+        assert!(response.headers().get("sec-websocket-accept").is_none());
+        assert_eq!(
+            response.headers().get("sec-websocket-protocol").unwrap(),
+            "chat"
+        );
+        assert!(response.body_mut().take_switch().is_some());
+        let seen = up.await.unwrap();
+        let key = seen.all("sec-websocket-key");
+        assert_eq!(key.len(), 1);
+        assert_eq!(key[0].len(), 24);
+        assert_ne!(key[0], "from-the-client");
+        assert_eq!(seen.all("upgrade"), ["websocket"]);
+        assert_eq!(seen.all("connection"), ["upgrade"]);
+        assert_eq!(seen.all("sec-websocket-version"), ["13"]);
+    });
+
+    // No other 2xx answer to the handshake goes to the client, for hyper would make a tunnel of it. An answer that is
+    // not a 2xx goes as it does for any request.
+    for (reply, refused) in [
+        ("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", true),
+        ("HTTP/1.1 204 No Content\r\n\r\n", true),
+        ("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n", false),
+    ] {
+        run(async move {
+            let (addr, _) =
+                upstream(|sock| answering(sock, reply.as_bytes().to_vec(), false)).await;
+            let ctx = ctx(addr, config());
+            let mut connect = bare(&ctx, "GET");
+            connect.websocket = Some(Websocket::Connect);
+            match send(connect, &ctx, far()).await {
+                Err(error) => assert!(refused && error == OriginError::Invalid, "{reply}"),
+                Ok(response) => assert!(!refused && response.status() == 403, "{reply}"),
+            }
+        });
     }
 }
 
@@ -1100,7 +1270,7 @@ async fn stalled() -> (SocketAddr, (TcpListener, Vec<TcpStream>)) {
 /// The servers that the group gives over four choices, none tried.
 fn gives(group: &Group) -> Vec<usize> {
     (0..4)
-        .filter_map(|_| group.pick(Tried::default(), Instant::now()))
+        .filter_map(|_| group.pick(Tried::default(), Instant::now(), None, None))
         .collect()
 }
 
@@ -1358,7 +1528,7 @@ fn the_forwarded_request_differs_from_the_inspected_one_only_by_the_edits_of_the
         ("X-Drop", "d"),
         ("X-Set", "old"),
     ]);
-    let plain = forwarded_fields(inspected, peer, false, false, false, false, ID).unwrap();
+    let plain = forwarded_fields(inspected, peer, false, false, None, false, ID).unwrap();
     let uri = "/api/x/y?debug=1&keep=%41".parse().unwrap();
     let (edited, uri) = edits().request(plain.clone(), uri).unwrap();
     // `X-Forwarded-Host` is made from the `Host` that the client sent, before the route sets another one.
@@ -1443,5 +1613,288 @@ fn the_body_of_a_send_that_lost_the_rest_fails_and_does_not_end_as_if_it_were_wh
             "ab"
         );
         assert!(whole.frame().await.is_none());
+    });
+}
+
+// ---- the requests that a server has ----
+
+/// The requests that the first server of the first group of `ctx` has.
+fn has(ctx: &Ctx, server: usize) -> u64 {
+    ctx.setup.upstreams.group(0).server(server).in_use()
+}
+
+/// A GET that a server answers with `reply`: the context, the response and the server.
+async fn got(reply: &[u8], linger: bool) -> (Ctx, Response<OriginBody>, JoinHandle<bool>) {
+    let reply = reply.to_vec();
+    let (addr, up) = upstream(move |sock| answering(sock, reply, linger)).await;
+    let ctx = ctx(addr, config());
+    let response = send(bare(&ctx, "GET"), &ctx, far()).await.unwrap();
+    (ctx, response, up)
+}
+
+#[test]
+fn a_request_is_counted_against_its_server_until_the_body_has_ended_or_is_dropped() {
+    run(async {
+        // From the choice until the end of the body, not until the body is dropped.
+        let (ctx, response, up) =
+            got(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", false).await;
+        let mut body = response.into_body();
+        assert_eq!(has(&ctx, 0), 1);
+        while let Some(frame) = body.frame().await {
+            frame.unwrap();
+        }
+        assert_eq!(has(&ctx, 0), 0);
+        drop(body);
+        assert_eq!(has(&ctx, 0), 0);
+        up.await.unwrap();
+
+        // An answer without a body is over with its head.
+        let (ctx, response, up) = got(b"HTTP/1.1 204 No Content\r\n\r\n", false).await;
+        assert_eq!(has(&ctx, 0), 0);
+        drop(response);
+        up.await.unwrap();
+
+        // A body that is dropped before its end, as when the client goes away or the answer fails after its head.
+        let (ctx, response, up) =
+            got(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nabc", true).await;
+        assert_eq!(has(&ctx, 0), 1);
+        drop(response);
+        assert_eq!(has(&ctx, 0), 0);
+        assert!(up.await.unwrap());
+    });
+}
+
+#[test]
+fn a_try_that_fails_does_not_stay_counted_and_the_server_that_answers_is_counted_once() {
+    run(async {
+        let dead = nobody().await;
+        let ctx = ctx(dead, config());
+        assert_eq!(
+            refused(send(bare(&ctx, "GET"), &ctx, far()).await),
+            OriginError::Connect
+        );
+        assert_eq!(has(&ctx, 0), 0);
+
+        // The first server refuses the connection and the request goes on to the second.
+        let (live, up) = upstream(|sock| answering(sock, OK_REPLY.to_vec(), false)).await;
+        let ctx = ctx_of(&ForwardConfig::of(&[nobody().await, live]), config());
+        let body = send(bare(&ctx, "GET"), &ctx, far())
+            .await
+            .unwrap()
+            .into_body();
+        assert_eq!((has(&ctx, 0), has(&ctx, 1)), (0, 1));
+        collect(body).await;
+        assert_eq!((has(&ctx, 0), has(&ctx, 1)), (0, 0));
+        up.await.unwrap();
+    });
+}
+
+/// A handshake of a WebSocket that a server answers with 101 and then closes: the group and the switch of the answer,
+/// which has the request counted against the server.
+async fn switched() -> (Ctx, Switch) {
+    let reply =
+        b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n";
+    let (addr, _) = upstream(|sock| answering(sock, reply.to_vec(), false)).await;
+    let ctx = ctx(addr, config());
+    let mut handshake = bare(&ctx, "GET");
+    handshake.websocket = Some(Websocket::Upgrade);
+    let mut response = send(handshake, &ctx, far()).await.unwrap();
+    assert_eq!(response.status(), 101);
+    let switch = response.body_mut().take_switch().unwrap();
+    // The body of the 101 went with the response and the count stays with the switch.
+    drop(response);
+    assert_eq!(has(&ctx, 0), 1);
+    (ctx, switch)
+}
+
+#[test]
+fn the_count_of_a_handshake_stays_until_the_tunnel_is_over_is_given_up_or_never_made() {
+    use crate::config::Stream;
+    use crate::forward::tunnel::{HOLD, Record, Tunnel};
+
+    let tunnel = |ctx: &Ctx, switch: Switch| {
+        let stream = Stream {
+            idle: Duration::from_secs(5),
+            total: Duration::from_secs(10),
+            websocket: true,
+        };
+        let hold = ctx
+            .shared
+            .budget
+            .clone()
+            .try_acquire_many_owned(u32::try_from(HOLD).unwrap())
+            .unwrap();
+        let record = Record {
+            log: ctx.shared.log.clone(),
+            id: ID.to_string(),
+            conn: 1,
+            client: "203.0.113.9".parse().unwrap(),
+            upstream: None,
+            server: None,
+        };
+        Tunnel::new(switch, stream, hold, record)
+    };
+    run(async {
+        // The switch is dropped and no tunnel is made.
+        let (ctx, switch) = switched().await;
+        drop(switch);
+        assert_eq!(has(&ctx, 0), 0);
+
+        // The tunnel is given up before it runs.
+        let (ctx, switch) = switched().await;
+        tunnel(&ctx, switch).failed();
+        assert_eq!(has(&ctx, 0), 0);
+
+        // The tunnel runs: the count stays while it copies, and goes when both sides have ended.
+        let (ctx, switch) = switched().await;
+        let tunnel = tunnel(&ctx, switch);
+        assert_eq!(has(&ctx, 0), 1);
+        let (mut client, far_end) = tokio::io::duplex(1024);
+        drop(far_end);
+        tunnel.run(&mut client, Bytes::new(), &ctx.setup.cfg).await;
+        assert_eq!(has(&ctx, 0), 0);
+    });
+}
+
+// ---- the cookie of a group with `sticky` ----
+
+/// The `sticky` of a group, with the cookie `sid`.
+fn sticky() -> crate::config::Sticky {
+    crate::config::Sticky {
+        cookie: "sid".to_owned(),
+        ttl: Duration::from_secs(3600),
+        path: "/".to_owned(),
+        domain: None,
+        same_site: crate::config::SameSite::Lax,
+        http_only: true,
+    }
+}
+
+/// A server that answers each connection with `reply`.
+async fn serving(reply: &'static [u8]) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((sock, _)) = listener.accept().await {
+            tokio::spawn(answering(sock, reply.to_vec(), false));
+        }
+    });
+    addr
+}
+
+/// A GET to the first group of `ctx` with this `Cookie` line, if there is one.
+async fn visit(ctx: &Ctx, cookie: Option<&str>) -> Dispatched {
+    let mut pairs = vec![("Host", "h.test")];
+    pairs.extend(cookie.map(|line| ("Cookie", line)));
+    let request = request(ctx, "GET", &pairs, b"");
+    let group = ctx.setup.upstreams.group(0);
+    forward(request, group, &Rewrite::default(), ctx, far()).await
+}
+
+/// The `Set-Cookie` lines of a response head.
+fn set_cookies(headers: &HeaderMap) -> Vec<&str> {
+    headers
+        .get_all("set-cookie")
+        .iter()
+        .map(|line| line.to_str().unwrap())
+        .collect()
+}
+
+/// The `Cookie` line that answers the `Set-Cookie` that sets `sid` in a response head.
+fn cookie_line(headers: &HeaderMap) -> String {
+    let line = set_cookies(headers)
+        .into_iter()
+        .find(|line| line.starts_with("sid="))
+        .expect("a cookie is set");
+    line.split(';').next().unwrap().to_owned()
+}
+
+/// The server that the first try of a request with this `Cookie` line goes to in the first group of `ctx`, if the
+/// cookie fits. A group that has not chosen yet begins with server 0, so a cookie that names server 1 is told from
+/// a request that has no cookie.
+fn goes_to(ctx: &Ctx, line: &str) -> Option<usize> {
+    let mut sent = HeaderMap::new();
+    sent.insert("cookie", HeaderValue::from_str(line).unwrap());
+    let group = ctx.setup.upstreams.group(0);
+    let pinned = group.pinned(&sent)?;
+    group.pick(Tried::default(), Instant::now(), None, Some(&pinned))
+}
+
+#[test]
+fn the_answer_of_a_sticky_group_names_the_server_that_answered_and_sets_the_cookie_only_when_it_is_due()
+ {
+    const REPLY: &[u8] = b"HTTP/1.1 200 OK\r\nSet-Cookie: sid=evil; Path=/\r\nset-cookie: other=1\r\nSet-Cookie:  sid =evil2\r\nContent-Length: 2\r\n\r\nok";
+    run(async {
+        let dead = nobody().await;
+        let live = serving(REPLY).await;
+        let mut settings = ForwardConfig::of(&[dead, live]);
+        settings.groups[0].sticky = Some(sticky());
+        let ctx = ctx_of(&settings, config());
+        // A group of the same servers that has not met a failure: the cookie names the same server there, and its
+        // servers can both be chosen.
+        let fresh = ctx_of(&settings, config());
+
+        // The first server refuses the connection and the second answers: the cookie names the second. The cookies
+        // of the upstream with that name are gone, the others stay, and the cookie of the group comes last.
+        let first = visit(&ctx, None).await;
+        assert_eq!(first.server, Some(live));
+        let headers = first.result.unwrap().headers().clone();
+        let pair = cookie_line(&headers);
+        assert_eq!(goes_to(&fresh, &pair), Some(1));
+        let all = set_cookies(&headers);
+        assert_eq!(all.len(), 2, "{all:?}");
+        assert_eq!(all[0], "other=1");
+        assert!(all[1].ends_with("; Path=/; Max-Age=3600; HttpOnly; SameSite=Lax"));
+
+        // The cookie fits and has its time: nothing is set, and the cookies of the upstream with the name are gone.
+        let second = visit(&ctx, Some(&pair)).await;
+        assert_eq!(second.server, Some(live));
+        assert_eq!(set_cookies(second.result.unwrap().headers()), ["other=1"]);
+
+        // The cookie names the server that is left out now: the answer names the server that answers.
+        let mut asked = HeaderMap::new();
+        ctx.setup
+            .upstreams
+            .group(0)
+            .stick(&mut asked, 0, None, false);
+        let third = visit(&ctx, Some(&cookie_line(&asked))).await;
+        assert_eq!(third.server, Some(live));
+        let headers = third.result.unwrap().headers().clone();
+        assert_eq!(goes_to(&fresh, &cookie_line(&headers)), Some(1));
+        assert_eq!(set_cookies(&headers).len(), 2);
+    });
+}
+
+#[test]
+fn the_cookie_is_set_on_the_answer_to_a_head_request_a_304_and_the_101_of_a_handshake_and_is_secure_with_tls()
+ {
+    const HEAD: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n";
+    const NOT_MODIFIED: &[u8] = b"HTTP/1.1 304 Not Modified\r\n\r\n";
+    const SWITCH: &[u8] =
+        b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n";
+    run(async {
+        for (method, reply, status, websocket) in [
+            ("HEAD", HEAD, 200, false),
+            ("GET", NOT_MODIFIED, 304, false),
+            ("GET", SWITCH, 101, true),
+        ] {
+            let live = serving(reply).await;
+            let mut settings = ForwardConfig::of(&[live]);
+            settings.groups[0].sticky = Some(sticky());
+            let ctx = ctx_of(&settings, config());
+            for https in [false, true] {
+                let mut request = bare(&ctx, method);
+                request.websocket = websocket.then_some(Websocket::Upgrade);
+                request.https = https;
+                let group = ctx.setup.upstreams.group(0);
+                let sent = forward(request, group, &Rewrite::default(), &ctx, far()).await;
+                let response = sent.result.unwrap();
+                assert_eq!(response.status(), status, "{method} {status}");
+                let all = set_cookies(response.headers());
+                assert_eq!(all.len(), 1, "{status} {all:?}");
+                assert!(all[0].starts_with("sid=v1."), "{status} {all:?}");
+                assert_eq!(all[0].ends_with("; Secure"), https, "{status} {all:?}");
+            }
+        }
     });
 }

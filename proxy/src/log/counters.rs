@@ -11,7 +11,10 @@
 //! (`forward::group`), and the numbers of the records that were dropped or not written by the logger (`Log`). The
 //! requests that the access list or the rate limit for their `Host` turned away are counted where they are turned
 //! away (`policy`), and the clients that the rate limit counts, and those it dropped for lack of room, are read
-//! from it when the page is asked for (`policy::rate`).
+//! from it when the page is asked for (`policy::rate`). The connections of a listener with `proxy_protocol` that
+//! were closed for what the first bytes were (or were not) are counted where they are closed (`inbound::session`). The
+//! connection attempts of QUIC that were sent a Retry or refused, and the handshakes of QUIC that failed, are counted
+//! where the accept side decides and where a handshake ends (`inbound::http3`).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -92,6 +95,30 @@ impl Policy {
         match self {
             Policy::Access => "access",
             Policy::RateLimit => "rate_limit",
+        }
+    }
+}
+
+/// Why a connection to a listener with `proxy_protocol` was closed before it had a request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProxyProtocolRefusal {
+    /// The peer is not in `trusted_cidrs`: nothing was read from it.
+    Untrusted,
+    /// What the peer sent first is not a header that is accepted.
+    Invalid,
+    /// The header was not whole when the time of the first head ran out.
+    Timeout,
+    /// The peer closed the connection, or the connection failed, before the header was whole.
+    Closed,
+}
+
+impl ProxyProtocolRefusal {
+    fn label(self) -> &'static str {
+        match self {
+            ProxyProtocolRefusal::Untrusted => "untrusted",
+            ProxyProtocolRefusal::Invalid => "invalid",
+            ProxyProtocolRefusal::Timeout => "timeout",
+            ProxyProtocolRefusal::Closed => "closed",
         }
     }
 }
@@ -226,6 +253,9 @@ pub struct Counters {
     pub uninspectable: Family<10>,
     /// The requests turned away before their route was looked for, by what turned them away.
     pub policy_refusals: Family<2>,
+    /// The connections of a listener with `proxy_protocol` that were closed before they had a request, by the reason
+    /// they were closed.
+    pub proxy_protocol_refusals: Family<4>,
     /// The switches to another generation of the rules, by how they ended.
     pub switches: Family<3>,
     /// The readings of the certificate files again, by how they ended.
@@ -238,6 +268,13 @@ pub struct Counters {
     pub open: Arc<Open>,
     /// The TLS handshakes that failed or were not finished in time.
     pub tls_failures: Counter,
+    /// The QUIC connection attempts of clients whose address was not verified that were answered with a Retry.
+    pub quic_retries: Counter,
+    /// The QUIC connection attempts that were refused: no permit of the connections was left, or a Retry could not be
+    /// sent.
+    pub quic_refusals: Counter,
+    /// The QUIC handshakes that failed or were not finished in time.
+    pub quic_failures: Counter,
     /// The requests of a route whose records are required that were answered with 503 for want of a place to keep
     /// their record.
     pub records_refused: Counter,
@@ -255,6 +292,12 @@ impl Counters {
             rule_hits: Family::new([RuleHit::Block.label(), RuleHit::Detect.label()]),
             uninspectable: Family::new(REASONS),
             policy_refusals: Family::new([Policy::Access.label(), Policy::RateLimit.label()]),
+            proxy_protocol_refusals: Family::new([
+                ProxyProtocolRefusal::Untrusted.label(),
+                ProxyProtocolRefusal::Invalid.label(),
+                ProxyProtocolRefusal::Timeout.label(),
+                ProxyProtocolRefusal::Closed.label(),
+            ]),
             switches: Family::new([
                 SwitchResult::Switched.label(),
                 SwitchResult::Refused.label(),
@@ -271,6 +314,9 @@ impl Counters {
             accepted: Counter::default(),
             open: Arc::new(Open::default()),
             tls_failures: Counter::default(),
+            quic_retries: Counter::default(),
+            quic_refusals: Counter::default(),
+            quic_failures: Counter::default(),
             records_refused: Counter::default(),
             began_unix: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -295,6 +341,10 @@ impl Counters {
 
     pub fn add_policy_refusal(&self, policy: Policy) {
         self.policy_refusals.add(policy.label());
+    }
+
+    pub fn add_proxy_protocol_refusal(&self, why: ProxyProtocolRefusal) {
+        self.proxy_protocol_refusals.add(why.label());
     }
 
     pub fn add_switch(&self, result: SwitchResult) {

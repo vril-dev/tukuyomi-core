@@ -598,3 +598,258 @@ fn the_proxy_takes_the_sentence_of_a_refusal_without_its_place() {
         Some(LoadError::Version(ConfigError(why)))
     );
 }
+
+#[test]
+fn a_refusal_about_a_path_regex_or_a_priority_is_about_that_key_of_its_route() {
+    let fixture = Fixture::new();
+    let built = with_admin(&fixture);
+    let base = fixture.plain_version(b"chain", b"key");
+    let refused = |routes: Vec<Value>| {
+        let mut version = base.clone();
+        version["routes"].as_array_mut().unwrap().extend(routes);
+        objection(&built, &version)
+    };
+    let route = |keys: Value| {
+        let mut route = json!({"upstream": "app"});
+        for (key, value) in keys.as_object().unwrap() {
+            route[key] = value.clone();
+        }
+        route
+    };
+    let list = json!({"deny_cidrs": ["10.0.0.0/8"]});
+    for (keys, sentence, place) in [
+        (
+            json!({"path": "/a", "path_regex": "a"}),
+            "a route has both a path and a path regex",
+            "routes[0].path_regex",
+        ),
+        (
+            json!({"path_regex": ""}),
+            "a route path regex is not 1 to 255 bytes",
+            "routes[0].path_regex",
+        ),
+        (
+            json!({"path_regex": "a b"}),
+            "a route path regex has a character that is not allowed",
+            "routes[0].path_regex",
+        ),
+        (
+            json!({"path_regex": "("}),
+            "a route path regex is not a valid regular expression",
+            "routes[0].path_regex",
+        ),
+        (
+            json!({"path_regex": "(a{100}){100}"}),
+            "a route path regex is too large",
+            "routes[0].path_regex",
+        ),
+        (
+            json!({"priority": 1001}),
+            "a route priority is not -1000 to 1000",
+            "routes[0].priority",
+        ),
+        (
+            json!({"path_regex": "a", "access": list}),
+            "a route with a path regex has an access list",
+            "routes[0].access",
+        ),
+        (
+            json!({"path_regex": "a", "rewrite": {"path": "/v2/"}}),
+            "a rewrite path is set on a route with a path regex",
+            "routes[0].rewrite.path",
+        ),
+    ] {
+        assert_eq!(
+            refused(vec![route(keys)]),
+            (sentence, at(place)),
+            "{sentence}"
+        );
+    }
+    // The 33rd route that has a path regex is the one that is refused.
+    let many = (0..33)
+        .map(|i| route(json!({"path_regex": format!("^/r{i}$")})))
+        .collect();
+    assert_eq!(
+        refused(many),
+        (
+            "routes has more than 32 entries with a path regex",
+            at("routes[32].path_regex")
+        )
+    );
+}
+
+#[test]
+fn a_refusal_about_the_balance_of_a_group_is_about_that_key_of_its_group() {
+    let fixture = Fixture::new();
+    let built = with_admin(&fixture);
+    let base = fixture.plain_version(b"chain", b"key");
+    let refused = |keys: Value| {
+        let mut version = base.clone();
+        for (key, value) in keys.as_object().unwrap() {
+            version["upstreams"]["app"][key] = value.clone();
+        }
+        objection(&built, &version)
+    };
+    for (keys, sentence, place) in [
+        (
+            json!({"balance": "random"}),
+            "an upstream balance is not round_robin, least_conn or hash",
+            "upstreams.app.balance",
+        ),
+        (
+            json!({"balance": "hash"}),
+            "an upstream with balance hash has no hash_policy",
+            "upstreams.app.hash_policy",
+        ),
+        (
+            json!({"balance": "hash", "hash_policy": "jwt_sub"}),
+            "an upstream hash_policy is not client_ip, header or cookie",
+            "upstreams.app.hash_policy",
+        ),
+        (
+            json!({"hash_policy": "client_ip"}),
+            "an upstream has a hash_policy without balance hash",
+            "upstreams.app.hash_policy",
+        ),
+        (
+            json!({"balance": "least_conn", "hash_key": "x"}),
+            "an upstream has a hash_key without balance hash",
+            "upstreams.app.hash_key",
+        ),
+        (
+            json!({"balance": "hash", "hash_policy": "cookie"}),
+            "an upstream hash_policy header or cookie has no hash_key",
+            "upstreams.app.hash_key",
+        ),
+        (
+            json!({"balance": "hash", "hash_policy": "client_ip", "hash_key": "x"}),
+            "an upstream hash_policy client_ip has a hash_key",
+            "upstreams.app.hash_key",
+        ),
+        (
+            json!({"balance": "hash", "hash_policy": "header", "hash_key": "a b"}),
+            "an upstream hash_key is not a name of 1 to 64 token characters",
+            "upstreams.app.hash_key",
+        ),
+        (
+            json!({"balance": "hash", "hash_policy": "header", "hash_key": "X_User"}),
+            "an upstream hash_key header name has an underscore",
+            "upstreams.app.hash_key",
+        ),
+    ] {
+        assert_eq!(refused(keys), (sentence, at(place)), "{sentence}");
+    }
+}
+
+#[test]
+fn a_refusal_about_the_health_of_a_group_is_about_that_key_of_its_health() {
+    let fixture = Fixture::new();
+    let built = with_admin(&fixture);
+    let base = fixture.plain_version(b"chain", b"key");
+    let refused = |health: Value| {
+        let mut version = base.clone();
+        version["upstreams"]["app"]["health"] = health;
+        objection(&built, &version)
+    };
+    for (health, sentence, place) in [
+        (
+            json!({}),
+            "an upstream health has no path",
+            "upstreams.app.health.path",
+        ),
+        (
+            json!({"path": "health"}),
+            "an upstream health path is malformed",
+            "upstreams.app.health.path",
+        ),
+        (
+            json!({"path": "/", "host": "*"}),
+            "an upstream health host is malformed",
+            "upstreams.app.health.host",
+        ),
+        (
+            json!({"path": "/", "interval_ms": 10}),
+            "an upstream health interval_ms is out of range",
+            "upstreams.app.health.interval_ms",
+        ),
+        (
+            json!({"path": "/", "timeout_ms": 0}),
+            "an upstream health timeout_ms is out of range",
+            "upstreams.app.health.timeout_ms",
+        ),
+        (
+            json!({"path": "/", "interval_ms": 1000, "timeout_ms": 1001}),
+            "an upstream health timeout_ms is above its interval_ms",
+            "upstreams.app.health.timeout_ms",
+        ),
+        (
+            json!({"path": "/", "fails": 0}),
+            "an upstream health fails is out of range",
+            "upstreams.app.health.fails",
+        ),
+        (
+            json!({"path": "/", "passes": 101}),
+            "an upstream health passes is out of range",
+            "upstreams.app.health.passes",
+        ),
+        (
+            json!({"path": "/", "status": [200]}),
+            "an upstream health status is not a range of 100 to 599",
+            "upstreams.app.health.status",
+        ),
+    ] {
+        assert_eq!(refused(health), (sentence, at(place)), "{sentence}");
+    }
+}
+
+#[test]
+fn a_refusal_about_the_sticky_of_a_group_is_about_that_key_of_its_sticky() {
+    let fixture = Fixture::new();
+    let built = with_admin(&fixture);
+    let base = fixture.plain_version(b"chain", b"key");
+    let refused = |sticky: Value| {
+        let mut version = base.clone();
+        version["upstreams"]["app"]["sticky"] = sticky;
+        objection(&built, &version)
+    };
+    for (sticky, sentence, place) in [
+        (
+            json!({"cookie": "a b"}),
+            "an upstream sticky cookie is not a name of 1 to 64 token characters",
+            "upstreams.app.sticky.cookie",
+        ),
+        (
+            json!({"ttl_ms": 1500}),
+            "an upstream sticky ttl_ms is not whole seconds from 1 s to 30 days",
+            "upstreams.app.sticky.ttl_ms",
+        ),
+        (
+            json!({"path": "a"}),
+            "an upstream sticky path is malformed",
+            "upstreams.app.sticky.path",
+        ),
+        (
+            json!({"domain": "app.test:80"}),
+            "an upstream sticky domain is malformed",
+            "upstreams.app.sticky.domain",
+        ),
+        (
+            json!({"same_site": "weak"}),
+            "an upstream sticky same_site is not lax, strict or none",
+            "upstreams.app.sticky.same_site",
+        ),
+    ] {
+        assert_eq!(refused(sticky), (sentence, at(place)), "{sentence}");
+    }
+    // The later of two groups with the same cookie is the one that is refused.
+    let mut version = base.clone();
+    version["upstreams"]["app"]["sticky"] = json!({"cookie": "sid"});
+    version["upstreams"]["other"] = version["upstreams"]["app"].clone();
+    assert_eq!(
+        objection(&built, &version),
+        (
+            "two upstream groups have the same sticky cookie",
+            at("upstreams.other.sticky.cookie")
+        )
+    );
+}

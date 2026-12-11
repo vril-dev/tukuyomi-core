@@ -3,9 +3,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::SystemTime;
 
 use super::*;
-use crate::admin::auth::tokens::{Token, mint};
-use crate::admin::password::Hash;
 use crate::admin::users::Role;
+use crate::admin::users::auth::tokens::{Token, mint};
+use crate::admin::users::password::Hash;
 use crate::admin::waf::history::{Ended, Kind};
 use crate::rules::bundle::Fingerprint;
 

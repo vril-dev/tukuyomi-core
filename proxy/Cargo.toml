@@ -1,6 +1,6 @@
 [package]
 name = "tukuyomi-proxy"
-version = "0.2.2"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.94.1"
 publish = false
@@ -10,6 +10,7 @@ tukuyomi-kernel = { path = "../kernel" }
 tokio = { version = "1.53.3", default-features = false, features = ["rt", "net", "time", "sync", "signal", "io-util"] }
 hyper = { version = "1.12.0", default-features = false, features = ["http1", "http2", "server", "client"] }
 hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"] }
+h2 = "0.4.20"
 http = "1.5.0"
 http-body = "1.1.0"
 http-body-util = "0.1.5"
@@ -23,3 +24,6 @@ aws-lc-rs = { version = "1.18.2", default-features = false, features = ["aws-lc-
 rustls = { version = "0.23.46", default-features = false, features = ["std", "tls12", "aws_lc_rs"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["tls12"] }
 zeroize = "1.9.1"
+regex-automata = { version = "0.4.18", default-features = false, features = ["std", "syntax", "dfa-build", "dfa-search"] }
+regex-syntax = { version = "0.8.11", default-features = false, features = ["std"] }
+quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }

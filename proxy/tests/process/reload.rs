@@ -27,6 +27,7 @@ use crate::keepalive::read_response;
 use crate::rules::rules;
 use crate::support::*;
 use crate::tls::Pki;
+use crate::upstreams::two_servers;
 
 /// Knobs for a proxy with a second upstream, whose connections are kept after a response.
 fn kept() -> Knobs {
@@ -38,7 +39,7 @@ fn kept() -> Knobs {
 }
 
 /// Changes the configuration file in `root` as `change` says.
-fn rewrite(root: &Path, change: impl FnOnce(&mut Value)) {
+pub(crate) fn rewrite(root: &Path, change: impl FnOnce(&mut Value)) {
     let path = root.join("config.json");
     let mut config: Value =
         serde_json::from_str(&fs::read_to_string(&path).expect("read the configuration"))
@@ -68,6 +69,17 @@ fn reloads(port: u16, result: &str) -> String {
         .1
         .lines()
         .find_map(|have| have.strip_prefix(&line))
+        .unwrap_or_else(|| panic!("no {line} in the page"))
+        .to_string()
+}
+
+/// The failures of the servers of the group `main` since the last reading of the file, from `/metrics`.
+fn failures(port: u16) -> String {
+    let line = "tukuyomi_upstream_failures_total{group=\"main\"} ";
+    page(port, "/metrics")
+        .1
+        .lines()
+        .find_map(|have| have.strip_prefix(line))
         .unwrap_or_else(|| panic!("no {line} in the page"))
         .to_string()
 }
@@ -219,6 +231,62 @@ fn a_file_with_another_value_that_cannot_change_is_refused_by_its_key_and_the_ol
     assert!(proxy.others[0].requests().is_empty());
     drop(sock);
     proxy.finish(1);
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
+fn a_server_that_is_left_out_stays_left_out_when_the_file_is_read_again_until_its_fail_timeout_changes()
+ {
+    let knobs = Knobs {
+        upstreams: 2,
+        forward: two_servers,
+        ..Knobs::quick()
+    };
+    let (mut proxy, status) = start("reload_left_out", knobs);
+    // The first server of the group refuses connections: the first request finds it, leaves it out and goes on to the
+    // other, and so does each request after that.
+    proxy.others[0].stop();
+    for path in ["/one", "/two"] {
+        assert_eq!(exchange(proxy.port, &get(path)).status(), 200, "{path}");
+    }
+    assert_eq!(failures(status), "1");
+
+    // The file is read again as it is. A group that began now would try the first server first, so a request that
+    // finds no failure shows that the server is still left out.
+    let file = fs::read(proxy.root().join("config.json")).expect("read the configuration");
+    proxy.signal("HUP");
+    let digest = hex(&sha256(&file));
+    proxy.records.wait_lines("the replacement", 1, |l| {
+        l == format!("reload: configuration replaced {digest}")
+    });
+    for path in ["/three", "/four"] {
+        assert_eq!(exchange(proxy.port, &get(path)).status(), 200, "{path}");
+    }
+    assert_eq!(failures(status), "0");
+    let lines = proxy.records.lines();
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.starts_with("reload: upstream main:")),
+        "{lines:#?}"
+    );
+
+    // Another fail timeout for that server: it counts from nothing, a line says so, and it is tried again.
+    rewrite(proxy.root(), |config| {
+        config["forward"]["upstreams"]["main"]["servers"][0]["fail_timeout_ms"] = json!(60_000);
+    });
+    let file = fs::read(proxy.root().join("config.json")).expect("read the configuration");
+    proxy.signal("HUP");
+    let digest = hex(&sha256(&file));
+    proxy.records.wait_lines("the second replacement", 1, |l| {
+        l == format!("reload: configuration replaced {digest}")
+    });
+    let lines = proxy.records.lines();
+    let anew = "reload: upstream main: failure counts started anew, servers 1";
+    assert!(lines.iter().any(|l| l == anew), "{lines:#?}");
+    assert_eq!(exchange(proxy.port, &get("/five")).status(), 200);
+    assert_eq!(failures(status), "1");
+    proxy.finish(5);
 }
 
 #[test]
@@ -484,4 +552,81 @@ fn a_file_that_names_an_engine_that_does_not_run_is_refused_until_sigusr1_starts
         blocked_by(l, 9201) && l["engine"] == "modsecurity"
     });
     proxy.finish(0);
+}
+
+/// One group of two servers, the first upstream and the second, with `sticky`.
+fn sticky_servers(addresses: &[SocketAddr]) -> Value {
+    json!({
+        "resolve_timeout_ms": RESOLVE_TIMEOUT_MS,
+        "upstreams": {"main": {
+            "servers": [server(addresses[0]), server(addresses[1])],
+            "sticky": {},
+        }},
+        "routes": [],
+        "default_upstream": "main",
+    })
+}
+
+/// A GET of `path` with this `Cookie` line.
+fn get_with(port: u16, path: &str, cookie: &str) -> Reply {
+    let request = format!("GET {path} HTTP/1.1\r\nHost: example.test\r\nCookie: {cookie}\r\n\r\n");
+    exchange(port, request.as_bytes())
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
+fn a_cookie_of_a_group_with_sticky_names_its_server_also_after_the_file_is_read_again() {
+    let knobs = Knobs {
+        upstreams: 2,
+        forward: sticky_servers,
+        ..Knobs::quick()
+    };
+    let (proxy, _) = start("reload_sticky", knobs);
+    let counts = |proxy: &Proxy| {
+        (
+            proxy.upstream.requests().len(),
+            proxy.others[0].requests().len(),
+        )
+    };
+    // The servers take turns: the first request goes to the first upstream and the second to the other, which sets the
+    // cookie that names the other.
+    let (first, second) = (
+        exchange(proxy.port, &get("/one")),
+        exchange(proxy.port, &get("/two")),
+    );
+    assert_eq!((first.status(), second.status()), (200, 200));
+    assert_eq!(counts(&proxy), (1, 1));
+    let sets = second.message().values("set-cookie").len();
+    assert_eq!(sets, 1, "answer: {:?}", second.text());
+    let line = second.message().values("set-cookie")[0].to_owned();
+    assert!(line.starts_with("tky_lb_main=v1."), "{line}");
+    let cookie = line.split(';').next().unwrap().to_owned();
+    // The cookie is followed, and nothing new is set while it has its time.
+    for path in ["/a", "/b", "/c"] {
+        let reply = get_with(proxy.port, path, &cookie);
+        assert_eq!(reply.status(), 200, "{path}");
+        assert!(reply.message().values("set-cookie").is_empty(), "{path}");
+    }
+    assert_eq!(counts(&proxy), (1, 4));
+
+    // The file is read again. The group begins its turns again, which go to the first upstream first, so a cookie that
+    // was no longer good would go there; this one is, because the key is the one of the start of the process.
+    let file = fs::read(proxy.root().join("config.json")).expect("read the configuration");
+    proxy.signal("HUP");
+    let digest = hex(&sha256(&file));
+    proxy.records.wait_lines("the replacement", 1, |l| {
+        l == format!("reload: configuration replaced {digest}")
+    });
+    let reply = get_with(proxy.port, "/after", &cookie);
+    assert_eq!(reply.status(), 200);
+    assert!(reply.message().values("set-cookie").is_empty());
+    assert_eq!(counts(&proxy), (1, 5));
+    // A cookie that was changed is no cookie: the request goes by turn and the answer sets a cookie.
+    let swapped = if cookie.ends_with('A') { 'B' } else { 'A' };
+    let changed = format!("{}{swapped}", &cookie[..cookie.len() - 1]);
+    let reply = get_with(proxy.port, "/changed", &changed);
+    assert_eq!(reply.status(), 200);
+    assert_eq!(reply.message().values("set-cookie").len(), 1);
+    assert_eq!(counts(&proxy), (2, 5));
+    proxy.finish(2);
 }

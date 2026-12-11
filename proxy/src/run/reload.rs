@@ -5,9 +5,12 @@
 //! under way at a time, and a SIGUSR1 that comes while one is under way is a line and nothing more. An engine that has
 //! a generation chosen and does not run is started by its switch. The orders of the control socket are carried out here
 //! too: a status is answered, a switch is the switch of SIGUSR1 for the engine of the order once the store chooses the
-//! generation that the order expects, and a reload is the reading of SIGHUP with the managed version that the order
-//! names. SIGHUP, the reading of the configuration file again, is in `config`, with the values that it may not change
-//! in `fixed`.
+//! generation that the order expects, a reload is the reading of SIGHUP with the managed version that the order names,
+//! and the groups and the servers of a group are told from the setup in force, all of an answer from the one setup that
+//! is in force when the order is taken. An operation on a server (drain, weight, clear) is done here too, to the setup
+//! in force, in one step with the check of the number of readings that the order has seen, so no reading comes between
+//! the two; an operation that nobody waits for is not done. SIGHUP, the reading of the configuration file again, is in
+//! `config`, with the values that it may not change in `fixed`.
 
 mod config;
 mod fixed;
@@ -15,17 +18,19 @@ mod fixed;
 use std::sync::mpsc::SyncSender;
 
 use tokio::sync::oneshot;
+use tokio::time::Instant;
 
 use tukuyomi_kernel::Engine;
 
-use super::control::{Answer, Figures, Order, Outcome};
+use super::control::{Answer, Figures, Mark, OperateOrder, Operated, Order, Outcome};
 use super::signals::Waits;
+use crate::forward::group::Missing;
 use crate::inbound::conn::{Setup, Shared};
 use crate::inbound::transport::tls::Files;
 use crate::inspect::driver::{Msg, Switch};
 use crate::log::Log;
 use crate::log::counters::{Counters, ReloadResult, SwitchResult};
-use crate::rules::bundle::Fingerprint;
+use crate::rules::bundle::{Fingerprint, hex};
 use crate::rules::store::engines_from;
 use crate::rules::switch::{Next, Switcher};
 
@@ -166,9 +171,10 @@ fn begin(
     }
 }
 
-/// An order of the control socket while the proxy serves. A status is answered at once. A switch that the driver
-/// has taken is answered when the driver answers (`Control::switch_ended`); every other case is answered here. A
-/// reload order goes to `reloader` (`Reloader::order`), and is answered when its reading ends.
+/// An order of the control socket while the proxy serves. A status, the questions about the groups and the operations
+/// on a server are answered at once. A switch that the driver has taken is answered when the driver answers
+/// (`Control::switch_ended`); every other case is answered here. A reload order goes to `reloader` (`Reloader::order`),
+/// and is answered when its reading ends.
 pub(super) fn control_order(
     order: Order,
     waits: &mut Waits,
@@ -180,6 +186,11 @@ pub(super) fn control_order(
     let switch = match order {
         Order::Status(reply) => return answer_status(waits, shared, reply),
         Order::Reload(order) => return reloader.order(order, waits, shared),
+        Order::Upstreams(page, reply) => return answer_upstreams(shared, page, reply),
+        Order::Servers(group, page, reply) => {
+            return answer_servers(shared, group.as_str(), page, reply);
+        }
+        Order::Operate(order) => return operate(shared, order),
         Order::Switch(switch) => switch,
     };
     let engine = switch.engine();
@@ -209,8 +220,8 @@ pub(super) fn control_order(
     switch.finish(outcome, Some(reason), serving, &shared.log);
 }
 
-/// An order of the control socket before the listeners are bound: a status is answered, and neither a switch nor a
-/// reload is done.
+/// An order of the control socket before the listeners are bound: a status and the questions about the groups are
+/// answered, and neither a switch, nor a reload, nor an operation on a server is done (that is `busy`, `starting`).
 pub(super) fn control_while_starting(
     order: Order,
     waits: &Waits,
@@ -224,6 +235,9 @@ pub(super) fn control_while_starting(
             switch.finish(Outcome::Busy, Some("starting"), serving, &shared.log);
         }
         Order::Reload(order) => reload_while_starting(order, shared),
+        Order::Upstreams(page, reply) => answer_upstreams(shared, page, reply),
+        Order::Servers(group, page, reply) => answer_servers(shared, group.as_str(), page, reply),
+        Order::Operate(order) => order.finish(Operated::Busy("starting"), &shared.log),
     }
 }
 
@@ -234,6 +248,70 @@ fn answer_status(waits: &Waits, shared: &Shared, reply: oneshot::Sender<Answer>)
             waits.config.is_some(),
             figures(shared),
         ));
+    }
+}
+
+/// The answer to the groups of the setup in force, at `page`.
+fn answer_upstreams(shared: &Shared, page: u8, reply: oneshot::Sender<Answer>) {
+    let setup = shared.setup.current();
+    let upstreams = &setup.upstreams;
+    let _ = reply.send(Answer::upstreams(
+        page,
+        upstreams.group_count(),
+        upstreams.states(Instant::now()),
+        mark(shared, &setup),
+    ));
+}
+
+/// The answer to the servers of the group `group` of the setup in force, at `page`; `unknown group` if the setup has
+/// no such group.
+fn answer_servers(shared: &Shared, group: &str, page: u8, reply: oneshot::Sender<Answer>) {
+    let setup = shared.setup.current();
+    let answer = match setup.upstreams.state_of(group, Instant::now()) {
+        Some(state) => Answer::servers(page, &state, mark(shared, &setup)),
+        None => Answer::Error("unknown group"),
+    };
+    let _ = reply.send(answer);
+}
+
+/// An operation on a server, done to the setup in force if the order has seen the configuration that is in force (the
+/// same number of readings that replaced it) and the group has the server that it names; else it is refused, and
+/// nothing is changed. An order that nobody waits for any more is not done: the client was told that it was not
+/// answered, and an order that is done after that would be one that it was not told of.
+fn operate(shared: &Shared, order: OperateOrder) {
+    if order.abandoned() {
+        order.dropped(&shared.log);
+        return;
+    }
+    let operation = order.operation();
+    let replaced = shared.counters.config_reloaded(ReloadResult::Replaced);
+    let operated = if operation.replaced != replaced {
+        Operated::Refused("configuration changed")
+    } else {
+        let upstreams = &shared.setup.current().upstreams;
+        match upstreams.operate(
+            operation.group.as_str(),
+            operation.index,
+            operation.address,
+            operation.change,
+        ) {
+            Ok(()) => Operated::Done(replaced),
+            Err(Missing::Group) => Operated::Refused("unknown group"),
+            Err(Missing::Server) => Operated::Refused("server changed"),
+        }
+    };
+    order.finish(operated, &shared.log);
+}
+
+/// Which setup an answer about the groups is read from: the SHA-256 of its file and its managed version, how many
+/// readings have replaced the setup since the proxy started, and how long ago that was.
+fn mark(shared: &Shared, setup: &Setup) -> Mark {
+    let counters = &shared.counters;
+    Mark {
+        config: hex(&setup.sha256),
+        managed: setup.managed.map(|name| hex(&name)),
+        replaced: counters.config_reloaded(ReloadResult::Replaced),
+        uptime_ms: u64::try_from(counters.uptime().as_millis()).unwrap_or(u64::MAX),
     }
 }
 

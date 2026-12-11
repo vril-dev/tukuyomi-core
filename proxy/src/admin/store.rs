@@ -1,6 +1,6 @@
-//! Where the state of the admin process is kept: the users, the API tokens (see `auth::tokens`), the history of the
-//! switches of the rules (see `waf::history`) and the history of the changes of the managed configuration (see
-//! `managed::history`).
+//! Where the state of the admin process is kept: the users, the API tokens (see `users::auth::tokens`), the history
+//! of the switches of the rules (see `waf::history`) and the history of the changes of the managed configuration
+//! (see `managed::history`).
 //!
 //! A user is read whenever it is needed and is never held in memory by the process, so that a change made by another
 //! process (the commands `admin bootstrap` and `admin reset`) is seen at once. `create_first`, `create`, `replace`
@@ -11,14 +11,14 @@
 //! One admin process uses a store at a time. `open_exclusive`, with which the admin process opens its store, takes
 //! a second lock and keeps it for as long as the store is open; when another admin process holds it the answer is
 //! `IN_USE`. Two admin processes would each accept the same step of the second factor or the same recovery code: what
-//! prevents it is the lock on the changes of a user, which is held inside one process (see `auth`). The commands do
-//! not take the lock of the process: they open the store with `open` and may run while the admin process runs.
+//! prevents it is the lock on the changes of a user, which is held inside one process (see `users::auth`). The commands
+//! do not take the lock of the process: they open the store with `open` and may run while the admin process runs.
 
 use std::sync::Arc;
 
-use super::auth::tokens::Token;
 use super::file_store::FileAdminStore;
 use super::managed::Change;
+use super::users::auth::tokens::Token;
 use super::users::{Role, User};
 use super::waf::history::Activation;
 use crate::config::AdminStoreConfig;

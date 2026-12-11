@@ -560,6 +560,7 @@ fn every_refusal_has_the_fixed_answer_of_its_status() {
         (Reject::ContentTooLarge, 413),
         (Reject::ExpectationFailed, 417),
         (Reject::UnsupportedMedia, 415),
+        (Reject::NotImplemented, 501),
         (Reject::Timeout, 408),
     ] {
         assert_eq!(reject.status(), Some(status));

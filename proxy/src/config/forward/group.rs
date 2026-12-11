@@ -1,5 +1,6 @@
 //! The groups of `upstreams` as they are written, and what is checked of them: the name of a group, the address of a
-//! server, the `tls` of a group, and its `engine`.
+//! server, the `tls` of a group, and its `engine` (its `balance`, its `health` and its `sticky` are checked in their
+//! own files).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -13,6 +14,8 @@ use serde::de::{DeserializeOwned, Deserializer, Error, MapAccess, Visitor};
 use serde_json::Value;
 use tukuyomi_kernel::Engine;
 
+use super::health::RawHealth;
+use super::sticky::RawSticky;
 use super::{Address, At, GroupConfig, ServerConfig};
 use crate::config::{
     ConfigError, KernelSettings, MAX_STORE_DIR, Object, clean_abs, ensure, millis, same,
@@ -23,7 +26,8 @@ use crate::route::parse_port;
 pub(super) const MAX_GROUPS: usize = 64;
 /// The most servers a group has, as the file writes them and once the names are looked up.
 pub(crate) const MAX_SERVERS: usize = 64;
-const MAX_NAME: usize = 64;
+/// The most bytes of the name of a group.
+pub(crate) const MAX_NAME: usize = 64;
 
 /// A group as it is written. `T` is its `tls`: `RawTls` in the main file and in the document of `managed import`,
 /// `StoredTls` in a managed version.
@@ -35,6 +39,16 @@ pub(super) struct RawGroup<T> {
     pub(super) tls: Option<Object<T>>,
     #[serde(default, deserialize_with = "crate::config::present")]
     pub(super) engine: Option<String>,
+    #[serde(default, deserialize_with = "crate::config::present")]
+    pub(super) balance: Option<String>,
+    #[serde(default, deserialize_with = "crate::config::present")]
+    pub(super) hash_policy: Option<String>,
+    #[serde(default, deserialize_with = "crate::config::present")]
+    pub(super) hash_key: Option<String>,
+    #[serde(default, deserialize_with = "crate::config::present")]
+    pub(super) health: Option<Object<RawHealth>>,
+    #[serde(default, deserialize_with = "crate::config::present")]
+    pub(super) sticky: Option<Object<RawSticky>>,
 }
 
 /// The `tls` of a group that names the file of its authorities by its path.

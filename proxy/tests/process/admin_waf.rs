@@ -17,25 +17,6 @@ use crate::admin::{Admin, OWNER, add_admin, bootstrap, cookie_of, json_of};
 use crate::engines::{NOT_NAMED, add_generation, current};
 use crate::support::*;
 
-/// `data` in the standard base64 with padding.
-fn b64(data: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
-    for chunk in data.chunks(3) {
-        let bits = chunk.iter().enumerate().fold(0u32, |bits, (at, byte)| {
-            bits | u32::from(*byte) << (16 - 8 * at)
-        });
-        for at in 0..4 {
-            if at <= chunk.len() {
-                out.push(char::from(ALPHABET[(bits >> (18 - 6 * at)) as usize & 63]));
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
-}
-
 /// A user who is logged in to the admin process.
 struct Session<'a> {
     admin: &'a Admin,

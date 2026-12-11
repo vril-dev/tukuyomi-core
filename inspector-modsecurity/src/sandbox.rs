@@ -1,22 +1,27 @@
 //! The restrictions that the process puts on itself before it reads a request.
 //!
 //! `restrict` takes away what the inspector does not need any more, for the whole process and for good: it can then
-//! reach no file outside `TMPDIR`, make no TCP connection, bind no TCP port, execute no program, and has no capability
-//! left. The rules are built by then; `TMPDIR` holds the copy of the generation, so it is the one place that stays
-//! reachable. The system calls are made through `libc` and carry the names of the Linux uapi headers
-//! (`linux/landlock.h`, `linux/prctl.h`, `linux/capability.h`) in their comments, because `libc` has the numbers of the
-//! three Landlock calls but none of their structures or rights.
+//! reach no file outside `TMPDIR`, make no TCP connection, bind no TCP port, execute no program, make no new socket of
+//! any kind (TCP, UDP, unix, MPTCP, or through io_uring), connect to no abstract unix socket, send no signal to a
+//! process outside itself, and has no capability left. The rules are built by then; `TMPDIR` holds the copy of the
+//! generation, so it is the one place that stays reachable. The connection that the kernel gave as descriptor 0 is
+//! the one that stays open.
 //!
-//! Landlock does not restrict UDP, unix sockets or MPTCP sockets (a socket made with `IPPROTO_MPTCP` is not a TCP
-//! socket to it), so those stay open.
+//! There are two layers, and each is a function that can be run alone. The Landlock rule set (`landlock_ruleset`
+//! makes it and `restrict_self` puts it on the process) covers the files, the TCP ports (ABI 4 or later), and the
+//! abstract unix sockets and signals (ABI 6 or later, `scoped`). Landlock does not restrict UDP, a unix socket that has
+//! a path, or an MPTCP socket (a socket made with `IPPROTO_MPTCP` is not a TCP socket to it), so the filter of
+//! `seccomp` refuses the system calls that make a socket. The system calls are made through `libc` and carry the
+//! names of the Linux uapi headers (`linux/landlock.h`, `linux/prctl.h`, `linux/capability.h`) in their comments,
+//! because `libc` has the numbers of the three Landlock calls but none of their structures or rights.
 //!
 //! It must run before a request is read. An error means the process is not (fully) restricted and must not go on: the
 //! caller ends the start, with the exit code 14 for any error. A kernel without Landlock gives `Error::NoLandlock`,
-//! and there is no way to run unrestricted.
+//! one without seccomp filters gives the errno of the `seccomp` call, and there is no way to run unrestricted.
 //!
-//! Landlock, `no_new_privs` and the capability sets belong to one thread, and this inspector runs on one thread. So
-//! `restrict` first checks that the process has exactly one thread and refuses otherwise, before anything is
-//! restricted: a second thread would be left as free as it was.
+//! Landlock, seccomp, `no_new_privs` and the capability sets belong to one thread, and this inspector runs on one
+//! thread. So `restrict` first checks that the process has exactly one thread and refuses otherwise, before anything
+//! is restricted: a second thread would be left as free as it was.
 //!
 //! The unsafe code of this crate is here and in `ffi`. Each block says why it is sound.
 //!
@@ -51,6 +56,8 @@ const ACCESS_FS_TRUNCATE: u64 = 1 << 14; // LANDLOCK_ACCESS_FS_TRUNCATE (ABI 3)
 const ACCESS_FS_IOCTL_DEV: u64 = 1 << 15; // LANDLOCK_ACCESS_FS_IOCTL_DEV (ABI 5)
 const ACCESS_NET_BIND_TCP: u64 = 1 << 0; // LANDLOCK_ACCESS_NET_BIND_TCP (ABI 4)
 const ACCESS_NET_CONNECT_TCP: u64 = 1 << 1; // LANDLOCK_ACCESS_NET_CONNECT_TCP (ABI 4)
+const SCOPE_ABSTRACT_UNIX_SOCKET: u64 = 1 << 0; // LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET (ABI 6)
+const SCOPE_SIGNAL: u64 = 1 << 1; // LANDLOCK_SCOPE_SIGNAL (ABI 6)
 
 /// What the inspector may do in `TMPDIR`: the files that the engine makes there (create, write, read, truncate,
 /// remove) and the file of a failed start. It may not make a directory, list one, link, rename out of it or execute
@@ -70,8 +77,8 @@ const NO_NEW_PRIVS_ON: c_ulong = 1;
 const AMBIENT_CLEAR_ALL: c_ulong = libc::PR_CAP_AMBIENT_CLEAR_ALL as c_ulong;
 
 /// struct landlock_ruleset_attr: the file rights, the TCP rights and the scopes that a rule set handles, 24 bytes. A
-/// kernel that knows fewer fields accepts the longer struct while the extra bytes are zero; `scoped` stays 0 (nothing
-/// is scoped).
+/// kernel that knows fewer fields accepts the longer struct while the extra bytes are zero, and `scoped` is 0 on a
+/// kernel of an ABI before 6 (`handled_rights`).
 #[repr(C)]
 struct RulesetAttr {
     handled_access_fs: u64,
@@ -167,9 +174,10 @@ impl Restricted {
 }
 
 /// Restricts the process as the description of this module says: no file outside `tmp_dir`, no TCP connect or bind (on
-/// a kernel of Landlock ABI 4 or later), no capability, `no_new_privs`. The order is: the check that there is one
-/// thread, the time zone, the Landlock ABI, the rule set, its one rule for `tmp_dir`, the capabilities, `no_new_privs`
-/// and the restriction. A process with other threads is refused before anything is changed. After that a call that
+/// a kernel of Landlock ABI 4 or later), no abstract unix socket and no signal to another process (ABI 6 or later), no
+/// new socket, no capability, `no_new_privs`. The order is: the check that there is one thread, the time zone, the
+/// Landlock rule set with its one rule for `tmp_dir`, the capabilities, `no_new_privs`, the seccomp filter and, last,
+/// the Landlock restriction. A process with other threads is refused before anything is changed. After that a call that
 /// fails leaves the process partly restricted, and nothing is undone: the caller must not go on. The value that
 /// comes back is the proof that it is done.
 pub fn restrict(tmp_dir: &Path) -> Result<Restricted, Error> {
@@ -180,37 +188,11 @@ pub fn restrict(tmp_dir: &Path) -> Result<Restricted, Error> {
     // same time.
     unsafe { tzset() };
 
-    let abi = landlock_abi()?;
-    let (fs_rights, net_rights) = handled_rights(abi);
-    let ruleset = create_ruleset(fs_rights, net_rights)?;
-    allow_tmp_dir(&ruleset, tmp_dir, fs_rights & TMP_DIR_ACCESS)?;
+    let ruleset = landlock_ruleset(tmp_dir)?;
     drop_capabilities()?;
-    // Needed by landlock_restrict_self for a process without CAP_SYS_ADMIN, and it stops a later exec from gaining
-    // capabilities.
-    // SAFETY: PR_SET_NO_NEW_PRIVS takes plain integers, no pointer.
-    let set = unsafe {
-        libc::prctl(
-            libc::PR_SET_NO_NEW_PRIVS,
-            NO_NEW_PRIVS_ON,
-            NO_ARGUMENT,
-            NO_ARGUMENT,
-            NO_ARGUMENT,
-        )
-    };
-    if set != 0 {
-        return Err(Error::call("no_new_privs"));
-    }
-    // SAFETY: `ruleset` is a live descriptor of a rule set; the flags are 0.
-    let restricted = unsafe {
-        libc::syscall(
-            libc::SYS_landlock_restrict_self,
-            c_long::from(ruleset.as_raw_fd()),
-            NONE,
-        )
-    };
-    if restricted != 0 {
-        return Err(Error::call("landlock restrict"));
-    }
+    set_no_new_privs()?;
+    seccomp::install()?;
+    restrict_self(&ruleset)?;
     Ok(Restricted(()))
 }
 
@@ -268,12 +250,15 @@ fn abi_error(errno: c_int) -> Error {
     }
 }
 
-/// Returns the file and the TCP rights that a rule set handles on a kernel with the given ABI version: all that the
-/// version knows, so that whatever a rule does not allow is refused. A version newer than the ones listed here adds
-/// rights that this code does not know and so does not handle.
-fn handled_rights(abi: c_long) -> (u64, u64) {
+/// Returns the file rights, the TCP rights and the scopes that a rule set handles on a kernel with the given ABI
+/// version: all that the version knows, so that whatever a rule does not allow is refused. Both scopes are handled
+/// from ABI 6. This process has one thread, so the restriction makes one domain, and a signal that the process sends to
+/// itself is not refused. A version newer than the ones listed here adds rights that this code does not know and so
+/// does not handle.
+fn handled_rights(abi: c_long) -> (u64, u64, u64) {
     let mut fs_rights = ACCESS_FS_BASE;
     let mut net_rights = 0;
+    let mut scoped = 0;
     if abi >= 2 {
         fs_rights |= ACCESS_FS_REFER;
     }
@@ -286,16 +271,29 @@ fn handled_rights(abi: c_long) -> (u64, u64) {
     if abi >= 4 {
         net_rights = ACCESS_NET_BIND_TCP | ACCESS_NET_CONNECT_TCP;
     }
-    (fs_rights, net_rights)
+    if abi >= 6 {
+        scoped = SCOPE_ABSTRACT_UNIX_SOCKET | SCOPE_SIGNAL;
+    }
+    (fs_rights, net_rights, scoped)
 }
 
-/// Makes a rule set that handles the given rights and returns its descriptor (close-on-exec). It has no TCP rule, so
-/// a handled TCP right is refused for every port.
-fn create_ruleset(fs_rights: u64, net_rights: u64) -> Result<OwnedFd, Error> {
+/// Makes the rule set of the process: the ABI of the kernel decides what it handles (`handled_rights`), and its one
+/// rule allows `TMPDIR` (`allow_tmp_dir`). The process is not restricted by it until `restrict_self`.
+fn landlock_ruleset(tmp_dir: &Path) -> Result<OwnedFd, Error> {
+    let abi = landlock_abi()?;
+    let (fs_rights, net_rights, scoped) = handled_rights(abi);
+    let ruleset = create_ruleset(fs_rights, net_rights, scoped)?;
+    allow_tmp_dir(&ruleset, tmp_dir, fs_rights & TMP_DIR_ACCESS)?;
+    Ok(ruleset)
+}
+
+/// Makes a rule set that handles the given rights and scopes and returns its descriptor (close-on-exec). It has no TCP
+/// rule, so a handled TCP right is refused for every port.
+fn create_ruleset(fs_rights: u64, net_rights: u64, scoped: u64) -> Result<OwnedFd, Error> {
     let attr = RulesetAttr {
         handled_access_fs: fs_rights,
         handled_access_net: net_rights,
-        scoped: 0,
+        scoped,
     };
     // SAFETY: `attr` is a live struct of the size that is passed.
     let fd = unsafe {
@@ -378,6 +376,42 @@ fn drop_capabilities() -> Result<(), Error> {
         unsafe { libc::syscall(libc::SYS_capset, &raw const header, data.as_ptr(), NONE) };
     if dropped != 0 {
         return Err(Error::call("drop capabilities"));
+    }
+    Ok(())
+}
+
+/// Sets `no_new_privs`: a process without CAP_SYS_ADMIN needs it for `landlock_restrict_self` and for a seccomp filter,
+/// and it stops a later exec from gaining capabilities.
+fn set_no_new_privs() -> Result<(), Error> {
+    // SAFETY: PR_SET_NO_NEW_PRIVS takes plain integers, no pointer.
+    let set = unsafe {
+        libc::prctl(
+            libc::PR_SET_NO_NEW_PRIVS,
+            NO_NEW_PRIVS_ON,
+            NO_ARGUMENT,
+            NO_ARGUMENT,
+            NO_ARGUMENT,
+        )
+    };
+    if set != 0 {
+        return Err(Error::call("no_new_privs"));
+    }
+    Ok(())
+}
+
+/// Puts the rule set on the calling thread, which is the whole process. It is the last of the restrictions, so that
+/// nothing after it is needed: it cannot be undone, and from ABI 6 it refuses signals to other processes.
+fn restrict_self(ruleset: &OwnedFd) -> Result<(), Error> {
+    // SAFETY: `ruleset` is a live descriptor of a rule set; the flags are 0.
+    let restricted = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_restrict_self,
+            c_long::from(ruleset.as_raw_fd()),
+            NONE,
+        )
+    };
+    if restricted != 0 {
+        return Err(Error::call("landlock restrict"));
     }
     Ok(())
 }
@@ -581,6 +615,8 @@ pub fn clear_environment() -> Result<(), Error> {
     }
     Ok(())
 }
+
+mod seccomp;
 
 #[cfg(test)]
 mod tests;

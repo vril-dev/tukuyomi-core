@@ -4,27 +4,28 @@
 //!
 //! The file is read whole (at most 256 KiB, UTF-8) and deserialized into plain structs; the result keeps the
 //! SHA-256 of the bytes that were read. Every key must be present (a route may leave out its `host`, its `path`,
-//! its `access`, its `rewrite`, its `stream` and its `max_body`; `access` and `rewrite` have no key that must be
-//! present, see `rewrite`, and a `stream` has all three; an upstream group may leave out its
-//! `tls`, which may leave out its `server_name`, and its `engine`; a listener may leave out its `tls` and its
-//! `redirect`, and the `tls`
-//! of a listener may leave out its `http2`, and a certificate of a listener may leave out its `acme`; the file
-//! may leave out `acme`, which it must have when a certificate has one, see `acme`, and `status`, which
-//! has the one key `listen`, see `status`, and `records`, `access`, `rate_limit`, `host_policies`, `geo` and `admin`,
-//! see their files (`access`, `rate_limit`, `host_policies` and `geo` are in `policy`); an unknown or repeated
-//! key is refused, and so is a value of the wrong
-//! type, an array in place of an object and `null` for a key that may be left out included (such a key is either left
-//! out or has a value). A refusal is one fixed sentence per kind of fault and never carries a key or a value from the
-//! file. Then the values are checked in a fixed order and the first broken rule is returned: the `proxy` bounds, the
-//! `status` object against the listeners (before `forward`, for no server may be at its address), the `rules.store`
-//! values and the conversion of the `kernel` object into `tukuyomi_kernel::Config` with that type's own check (before
-//! `forward`, for the engine of a group is checked against them), the `forward` values (see `forward`; the names of the
-//! servers are not looked up here, `forward::resolve` does that when the proxy starts), the `records` object (and that
-//! the `records` of the routes suit it), the `access`, `rate_limit`, `host_policies` and `geo` objects (see `policy`)
-//! and that `geo` is there if a list of countries is, the
-//! `admin` object against the listeners and the status listener, the `acme` object with the certificates that have
-//! `acme` (that of `admin.route` included), the directories, the control socket and the files of `acme` against each
-//! other (see `places`), and last the relations between the `proxy` and `kernel` objects.
+//! its `path_regex`, its `priority`, its `access`, its `rewrite`, its `stream` and its `max_body`; `access` and
+//! `rewrite` have no key that must be present, see `rewrite`, and a `stream` has all three; an upstream group may
+//! leave out its `tls` (which may leave out its `server_name`), its `engine`, its `balance`, its `hash_policy` and
+//! `hash_key` (which it has only with a `balance` of `hash`), its `health` (which has to have a `path` and may
+//! leave out the rest), and its `sticky` (which may leave out every key); a listener may leave out its `tls`, its
+//! `redirect` and its `proxy_protocol`, and the `tls` of a listener may leave out its `http2` and its `http3`, and a
+//! certificate of a listener may leave out its `acme`; the file may leave out `acme`, which it must have when a
+//! certificate has one, see `acme`, and `status`, which has the one key `listen`, see `status`, and `records`,
+//! `access`, `rate_limit`, `host_policies`, `geo` and `admin`, see their files (`access`, `rate_limit`, `host_policies`
+//! and `geo` are in `policy`); an unknown or repeated key is refused, and so is a value of the wrong type, an array in
+//! place of an object and `null` for a key that may be left out included (such a key is either left out or has a
+//! value). A refusal is one fixed sentence per kind of fault and never carries a key or a value from the file. Then the
+//! values are checked in a fixed order and the first broken rule is returned: the `proxy` bounds, the `status` object
+//! against the listeners (before `forward`, for no server may be at its address), the `rules.store` values and the
+//! conversion of the `kernel` object into `tukuyomi_kernel::Config` with that type's own check (before `forward`, for
+//! the engine of a group is checked against them), the `forward` values (see `forward`; the names of the servers are
+//! not looked up here, `forward::resolve` does that when the proxy starts), the `records` object (and that the
+//! `records` of the routes suit it), the `access`, `rate_limit`, `host_policies` and `geo` objects (see `policy`) and
+//! that `geo` is there if a list of countries is, the `admin` object against the listeners and the status listener, the
+//! `acme` object with the certificates that have `acme` (that of `admin.route` included), the directories, the control
+//! socket and the files of `acme` against each other (see `places`), and last the relations between the `proxy` and
+//! `kernel` objects.
 //!
 //! `managed` may be left out. When it is there it is `{"dir"}`, the directory of the managed store (see `managed`),
 //! an absolute clean path of at most 3840 bytes, and the file does not write how the proxy routes: `forward` has
@@ -99,16 +100,18 @@ mod status;
 pub use acme::AcmeConfig;
 pub use admin::{AdminConfig, AdminRoute, AdminStoreConfig, Mfa};
 pub use forward::{
-    Address, AdminWay, ForwardConfig, ForwardSettings, GroupConfig, RouteConfig, ServerConfig,
-    Stream,
+    Address, AdminWay, Balance, ForwardConfig, ForwardSettings, GroupConfig, HashKey, Health,
+    RouteConfig, SameSite, ServerConfig, Sticky, Stream,
 };
-pub(crate) use forward::{At, Groups, MAX_SERVERS, RawRoute, RawTls, StoredTls, located, name_ok};
+pub(crate) use forward::{
+    At, Groups, MAX_NAME, MAX_SERVERS, RawRoute, RawTls, StoredTls, located, name_ok,
+};
 pub use kernel::KernelSettings;
 pub use listeners::{
-    CertificateAcme, CertificateConfig, Http2Config, ListenerConfig, ListenerKind, MinVersion,
-    TlsConfig, addresses,
+    CertificateAcme, CertificateConfig, Http2Config, Http3Config, ListenerConfig, ListenerKind,
+    MinVersion, ProxyProtocolConfig, TlsConfig, addresses,
 };
-pub(crate) use listeners::{RawCertificateAcme, certificate_acme, host_ok_for_tls};
+pub(crate) use listeners::{MAX_LISTENERS, RawCertificateAcme, certificate_acme, host_ok_for_tls};
 pub use places::ManagedConfig;
 pub use policy::{GeoConfig, HostPolicyConfig, HostRateLimit, PolicyConfig, RateLimitConfig};
 pub(crate) use policy::{
@@ -535,14 +538,12 @@ fn build(file: RawFile, sha256: [u8; 32]) -> Result<Built, ConfigError> {
         listeners::check(p.listeners)?
     };
     ensure(within(p.max_conns, 1, 65536), "max_conns is out of range")?;
+    listeners::unvalidated_fit(&listeners, p.max_conns)?;
     ensure(
         within(p.max_head_bytes, 1024, 32768),
         "max_head_bytes is out of range",
     )?;
-    ensure(
-        listeners::header_lists_fit(&listeners, p.max_head_bytes),
-        "http2 max_header_list is above four times max_head_bytes",
-    )?;
+    listeners::header_lists_fit(&listeners, p.max_head_bytes)?;
     ensure(within(p.max_body, KIB, 4 * GIB), "max_body is out of range")?;
     ensure(
         within(p.inspect_body, KIB, BODY),
@@ -578,10 +579,7 @@ fn build(file: RawFile, sha256: [u8; 32]) -> Result<Built, ConfigError> {
         within(p.upstream_max_head_bytes, 8192, MIB),
         "upstream_max_head_bytes is out of range",
     )?;
-    ensure(
-        listeners::holds_fit(&listeners, p.upstream_max_head_bytes),
-        "http2 streams with their fields and a response chunk can hold more than 16 MiB",
-    )?;
+    listeners::holds_fit(&listeners, p.upstream_max_head_bytes)?;
     let head_wire_low = bytes(p.upstream_max_head_bytes.max(8192)).checked_mul(2);
     ensure(
         head_wire_low.is_some_and(|low| within(p.upstream_head_wire, low, 4 * MIB)),

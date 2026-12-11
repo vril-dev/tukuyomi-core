@@ -14,7 +14,8 @@ import { detectNotice } from '../js/managed/edit/bar.js';
 import { removalView, screens as managedScreens } from '../js/managed/managed.js';
 import { countsOf, defaultGroupView, diffRows } from '../js/managed/screen.js';
 import { valueTree } from '../js/managed/history.js';
-import { start } from '../js/app.js';
+import { drainLeaves, failsOf, healthOf, parseWeight, readOf, screens as upstreamScreens, stateOf } from '../js/upstreams/state.js';
+import { parseRoute, start } from '../js/app.js';
 
 // `el` builds elements with the DOM of the page. A small stand-in is enough for what these tests look at: it keeps the
 // tree, the attributes and the listeners, finds elements by a few selectors, and has the focus. Each
@@ -571,7 +572,7 @@ test('the page opens the shell for the role of the user, follows the address, an
 
   const links = () => app.querySelectorAll('a').filter((link) => link.getAttribute('data-screen') !== null);
   // A viewer is offered the screens that a viewer may open, and no others; the address is made right at the start.
-  assert.deepEqual(links().map((link) => link.getAttribute('data-screen')), ['overview', 'generations', 'history', 'records', 'managed', 'managed-history', 'account']);
+  assert.deepEqual(links().map((link) => link.getAttribute('data-screen')), ['overview', 'generations', 'history', 'records', 'upstream-state', 'managed', 'managed-history', 'account']);
   assert.equal(globalThis.location.hash, '#/overview');
   assert.equal(links()[0].getAttribute('aria-current'), 'page');
   const main = app.querySelector('main');
@@ -582,7 +583,7 @@ test('the page opens the shell for the role of the user, follows the address, an
   hash.handlers.forEach((handler) => handler());
   await wait();
   assert.equal(main.querySelector('h1').textContent, 'Rule generations');
-  assert.deepEqual(links().map((link) => link.getAttribute('aria-current')), [null, 'page', null, null, null, null, null]);
+  assert.deepEqual(links().map((link) => link.getAttribute('aria-current')), [null, 'page', null, null, null, null, null, null]);
   // A value that is not of its form is dropped from the address and told.
   globalThis.location.hash = '#/generations/not-a-fingerprint';
   hash.handlers.forEach((handler) => handler());
@@ -1031,6 +1032,38 @@ test('the screen of the routes makes a form when it opens, and a refusal of a fi
   assert.equal(forgetDraft(), true);
 });
 
+test('the screen of the routes writes the path as a regular expression when it is chosen, marks it in the list with its priority, and tells a refusal at the field of the path', async () => {
+  const version = { sites: [], upstreams: groupOfOne, routes: [{ path: '/', upstream: 'app' }], default_upstream: '' };
+  const { root, screen, sent, pressed, control, errorOf } = await editScreen('routes', version, () => ({ at: 'routes[0].path_regex', sentence: 'a route path regex is not a valid regular expression' }));
+  pressed('Edit');
+  const type = (input, value) => {
+    input.value = value;
+    input.dispatch('input');
+  };
+  const hintOf = (input) => root.querySelector(`[id="${input.getAttribute('aria-describedby')}"]`).textContent;
+  const path = control('Path');
+  assert.equal(hintOf(path).includes('matches every path below it'), true);
+  type(path, '^/api/');
+  // The choice is the checkbox in the label of its name; the help of the path follows it.
+  const regex = root.querySelectorAll('label').find((item) => item.textContent.startsWith('Treat the path')).children[0];
+  regex.checked = true;
+  regex.dispatch('change');
+  assert.equal(hintOf(path).includes('as the proxy received it'), true);
+  type(control('Priority'), '7');
+  const line = root.querySelector('[data-row]').textContent;
+  assert.deepEqual(['^/api/', 'Regex', 'Priority 7'].filter((word) => !line.includes(word)), []);
+  pressed('Close');
+  pressed('Check');
+  await wait();
+  await wait();
+  assert.deepEqual(sent[1].version.routes, [{ path_regex: '^/api/', priority: 7, upstream: 'app' }]);
+  const refused = control('Path');
+  assert.equal(refused.getAttribute('aria-invalid'), 'true');
+  assert.equal(errorOf(refused), 'a route path regex is not a valid regular expression');
+  screen.stop();
+  assert.equal(forgetDraft(), true);
+});
+
 test('typing in a field of a route draws the list again only when a line of it would change', async () => {
   const version = { sites: [], upstreams: groupOfOne, routes: [{ path: '/', upstream: 'app', stream: { idle_ms: 5, total_ms: 9, websocket: false } }], default_upstream: '' };
   const { root, screen, pressed, control } = await editScreen('routes', version, () => ({ at: null, sentence: 'refused' }));
@@ -1245,6 +1278,195 @@ test('the screen of the upstream groups chooses the engine of a group, says what
   forgetDraft();
 });
 
+test('the screen of the upstream groups chooses how a server is chosen, asks for the key of a hash only for a hash, marks the group in the list, and tells a refusal at the field', async () => {
+  const version = { sites: [], upstreams: groupOfOne, routes: [], default_upstream: '' };
+  const { root, screen, sent, pressed, control, errorOf } = await editScreen('upstreams', version, () => ({ at: 'upstreams.app.hash_key', sentence: 'an upstream hash_key is not a name of 1 to 64 token characters' }));
+  const line = () => root.querySelector('[data-row]').textContent;
+  const type = (input, value) => {
+    input.value = value;
+    input.dispatch('input');
+  };
+  const choose = (input, value) => {
+    input.value = value;
+    input.dispatch('change');
+  };
+  const hidden = (input) => {
+    for (let node = input; node !== null; node = node.parent) if (node.hidden) return true;
+    return false;
+  };
+  // The weighted round robin is what a group has when it names no method, and the list does not mark it.
+  assert.equal(line().includes('round robin'), false);
+  pressed('Edit');
+  const balance = control('Load balancing method');
+  assert.deepEqual(balance.querySelectorAll('option').map((option) => option.textContent), ['Weighted round robin', 'Least connections', 'Hash']);
+  assert.deepEqual([hidden(control('Hash key')), hidden(control('Header or cookie name'))], [true, true]);
+  choose(balance, 'least_conn');
+  assert.equal(line().includes('Least connections'), true);
+  assert.equal(hidden(control('Hash key')), true);
+  // A hash asks for the kind of key, and for a name only when the kind is a header or a cookie.
+  choose(balance, 'hash');
+  assert.deepEqual([hidden(control('Hash key')), hidden(control('Header or cookie name'))], [false, true]);
+  assert.deepEqual(control('Hash key').querySelectorAll('option').map((option) => option.textContent), ['Choose one', 'Client IP address', 'Header', 'Cookie']);
+  choose(control('Hash key'), 'header');
+  assert.equal(hidden(control('Header or cookie name')), false);
+  type(control('Header or cookie name'), 'X-User');
+  for (const text of ['Hash', 'Header X-User']) assert.equal(line().includes(text), true, text);
+  choose(control('Hash key'), 'client_ip');
+  assert.equal(hidden(control('Header or cookie name')), true);
+  assert.deepEqual(heldDraft().build().version.upstreams.app, { ...groupOfOne.app, balance: 'hash', hash_policy: 'client_ip' });
+  choose(control('Hash key'), 'header');
+  pressed('Close');
+  pressed('Check');
+  await wait();
+  await wait();
+  assert.deepEqual(sent[1].version.upstreams.app, { ...groupOfOne.app, balance: 'hash', hash_policy: 'header', hash_key: 'X-User' });
+  // The refusal opens the group at the name of the key; a method that does not use the key takes it away, and the key is not written.
+  const refused = control('Header or cookie name');
+  assert.equal(refused.getAttribute('aria-invalid'), 'true');
+  assert.equal(errorOf(refused), 'an upstream hash_key is not a name of 1 to 64 token characters');
+  assert.equal(document.activeElement, refused);
+  choose(control('Load balancing method'), 'round_robin');
+  assert.equal(refused.getAttribute('aria-invalid'), null);
+  assert.deepEqual(heldDraft().build().version.upstreams.app, groupOfOne.app);
+  assert.equal(heldDraft().changed, false);
+  screen.stop();
+  forgetDraft();
+});
+
+test('the screen of the upstream groups turns on the health check of a group, asks for its path, writes what was typed, and tells a refusal at the field that holds it', async () => {
+  const version = { sites: [], upstreams: groupOfOne, routes: [], default_upstream: '' };
+  let refusal = { at: 'upstreams.app.health.timeout_ms', sentence: 'an upstream health timeout_ms is above its interval_ms' };
+  const { root, screen, sent, pressed, control, errorOf } = await editScreen('upstreams', version, () => refusal);
+  const type = (input, value) => {
+    input.value = value;
+    input.dispatch('input');
+  };
+  const hidden = (input) => {
+    for (let node = input; node !== null; node = node.parent) if (node.hidden) return true;
+    return false;
+  };
+  pressed('Edit');
+  // The panel is drawn again for a refusal, so the choice is looked up each time.
+  const use = () => root.querySelectorAll('label').find((item) => item.textContent.startsWith('Run a health check')).querySelector('input');
+  const labels = ['Path', 'Host header', 'Interval (ms)', 'Timeout (ms)', 'Failures to mark unhealthy', 'Successes to mark healthy', 'Lowest success status code', 'Highest success status code'];
+  assert.equal(use().checked, false);
+  for (const label of labels) assert.equal(hidden(control(label)), true, label);
+  assert.equal(Object.hasOwn(heldDraft().build().version.upstreams.app, 'health'), false);
+  use().checked = true;
+  use().dispatch('change');
+  for (const label of labels) assert.equal(hidden(control(label)), false, label);
+  // The path is required, and the rest are left out when they are empty.
+  assert.deepEqual(heldDraft().build().faults.map((one) => one.field), ['health_path']);
+  type(control('Path'), '/healthz');
+  type(control('Timeout (ms)'), '9000');
+  type(control('Interval (ms)'), '2000');
+  assert.deepEqual(heldDraft().build().version.upstreams.app.health, { path: '/healthz', timeout_ms: 9000, interval_ms: 2000 });
+  pressed('Close');
+  pressed('Check');
+  await wait();
+  await wait();
+  assert.deepEqual(sent[1].version.upstreams.app.health, { path: '/healthz', timeout_ms: 9000, interval_ms: 2000 });
+  // The refusal opens the group at the field, and writing the field takes it away.
+  const refused = control('Timeout (ms)');
+  assert.equal(refused.getAttribute('aria-invalid'), 'true');
+  assert.equal(errorOf(refused), 'an upstream health timeout_ms is above its interval_ms');
+  assert.equal(document.activeElement, refused);
+  type(refused, '1000');
+  assert.equal(refused.getAttribute('aria-invalid'), null);
+  // A refusal about the status codes is told at the field of the lowest code.
+  refusal = { at: 'upstreams.app.health.status', sentence: 'an upstream health status is not a range of 100 to 599' };
+  type(control('Lowest success status code'), '600');
+  type(control('Highest success status code'), '700');
+  pressed('Close');
+  pressed('Check');
+  await wait();
+  await wait();
+  assert.deepEqual(sent[3].version.upstreams.app.health.status, [600, 700]);
+  assert.equal(control('Lowest success status code').getAttribute('aria-invalid'), 'true');
+  assert.equal(errorOf(control('Lowest success status code')), 'an upstream health status is not a range of 100 to 599');
+  // Turned off, the group has no health check and nothing is told about it; what was typed is there when it is turned on again.
+  use().checked = false;
+  use().dispatch('change');
+  assert.equal(hidden(control('Path')), true);
+  assert.equal(Object.hasOwn(heldDraft().build().version.upstreams.app, 'health'), false);
+  assert.equal(heldDraft().faults.length, 0);
+  assert.equal(heldDraft().changed, false);
+  use().checked = true;
+  use().dispatch('change');
+  assert.equal(control('Path').value, '/healthz');
+  assert.deepEqual(heldDraft().build().version.upstreams.app.health, { path: '/healthz', timeout_ms: 1000, interval_ms: 2000, status: [600, 700] });
+  screen.stop();
+  forgetDraft();
+});
+
+test('the screen of the upstream groups turns on the sticky sessions of a group, writes what was typed and chosen, and tells a refusal at the field that holds it', async () => {
+  const version = { sites: [], upstreams: groupOfOne, routes: [], default_upstream: '' };
+  let refusal = { at: 'upstreams.app.sticky.cookie', sentence: 'two upstream groups have the same sticky cookie' };
+  const { root, screen, sent, pressed, control, errorOf } = await editScreen('upstreams', version, () => refusal);
+  const type = (input, value) => {
+    input.value = value;
+    input.dispatch('input');
+  };
+  const hidden = (input) => {
+    for (let node = input; node !== null; node = node.parent) if (node.hidden) return true;
+    return false;
+  };
+  pressed('Edit');
+  // The panel is drawn again for a refusal, so the choices are looked up each time.
+  const choiceOf = (label) => root.querySelectorAll('label').find((item) => item.textContent.startsWith(label)).querySelector('input');
+  const use = () => choiceOf('Use sticky sessions');
+  const labels = ['Cookie name', 'Cookie lifetime (ms)', 'Cookie path', 'Cookie domain', 'SameSite'];
+  assert.equal(use().checked, false);
+  for (const label of labels) assert.equal(hidden(control(label)), true, label);
+  assert.equal(Object.hasOwn(heldDraft().build().version.upstreams.app, 'sticky'), false);
+  use().checked = true;
+  use().dispatch('change');
+  for (const label of labels) assert.equal(hidden(control(label)), false, label);
+  // Every key is optional: what is left empty is not written, and the cookie is `HttpOnly` unless the choice is taken off.
+  assert.deepEqual(heldDraft().build().version.upstreams.app.sticky, {});
+  assert.equal(choiceOf('HttpOnly').checked, true);
+  type(control('Cookie name'), 'pin_app');
+  type(control('Cookie lifetime (ms)'), '2592000000');
+  control('SameSite').value = 'strict';
+  control('SameSite').dispatch('change');
+  choiceOf('HttpOnly').checked = false;
+  choiceOf('HttpOnly').dispatch('change');
+  const written = { cookie: 'pin_app', ttl_ms: 2592000000, same_site: 'strict', http_only: false };
+  assert.deepEqual(heldDraft().build().version.upstreams.app.sticky, written);
+  pressed('Close');
+  pressed('Check');
+  await wait();
+  await wait();
+  assert.deepEqual(sent[1].version.upstreams.app.sticky, written);
+  // The refusal opens the group at the field, and writing the field takes it away.
+  const refused = control('Cookie name');
+  assert.equal(refused.getAttribute('aria-invalid'), 'true');
+  assert.equal(errorOf(refused), 'two upstream groups have the same sticky cookie');
+  assert.equal(document.activeElement, refused);
+  type(refused, 'pin_app2');
+  assert.equal(refused.getAttribute('aria-invalid'), null);
+  // A refusal about the lifetime is told at its field too.
+  refusal = { at: 'upstreams.app.sticky.ttl_ms', sentence: 'an upstream sticky ttl_ms is not whole seconds from 1 s to 30 days' };
+  pressed('Close');
+  pressed('Check');
+  await wait();
+  await wait();
+  assert.equal(control('Cookie lifetime (ms)').getAttribute('aria-invalid'), 'true');
+  // Turned off, the group has no sticky sessions and nothing is told about them; what was typed is there when they are turned on again.
+  use().checked = false;
+  use().dispatch('change');
+  assert.equal(hidden(control('Cookie name')), true);
+  assert.equal(Object.hasOwn(heldDraft().build().version.upstreams.app, 'sticky'), false);
+  assert.equal(heldDraft().faults.length, 0);
+  assert.equal(heldDraft().changed, false);
+  use().checked = true;
+  use().dispatch('change');
+  assert.equal(control('Cookie name').value, 'pin_app2');
+  assert.deepEqual(heldDraft().build().version.upstreams.app.sticky, { ...written, cookie: 'pin_app2' });
+  screen.stop();
+  forgetDraft();
+});
+
 test('the confirmation of a saving names the groups whose engine changes, counts the groups by engine, and says which are inspected by a generation that only detects', async () => {
   const version = { sites: [], upstreams: groupOfOne, routes: [], default_upstream: '' };
   const status = statusOf({ chosen: { coraza: FP, modsecurity: OTHER }, running: { coraza: FP, modsecurity: OTHER } });
@@ -1369,4 +1591,417 @@ test('the groups that a generation of detection inspects are named, twenty of th
   assert.equal(twenty.includes('only: 20 (') && twenty.includes('g19') && !twenty.includes('more'), true);
   const more = detectNotice(names(21)).textContent;
   assert.equal(more.includes('g19') && !more.includes('g20') && more.includes('and 1 more'), true);
+});
+
+// The state of the upstreams: what the proxy answers is shown as it is, with the configuration that it was read from.
+const SEAL = { config: FP, managed: OTHER, replaced: 2, uptime_ms: 5000 };
+const listOf = (upstreams, more = {}) => ({ reachable: true, older: false, proxy: { groups: upstreams.length, pages: 1, page: 0, ...SEAL, upstreams, ...more } });
+const entry = (index, more = {}) => ({ index, address: `10.0.0.${index + 1}:8080`, weight: 1, weight_override: null, backup: false, max_fails: 3, fail_timeout_ms: 10000, usable: true, drain: false, excluded_ms: 0, fails: 0, in_progress: 0, health: null, ...more });
+const groupOf = (name, entries, more = {}) => ({ reachable: true, older: false, proxy: { group: name, balance: 'least_conn', servers: entries.length, pages: 1, page: 0, ...SEAL, entries, ...more } });
+
+/**
+ * Mounts the screen of the state of the upstreams for a user of `role` with the answers of the API by path (a change is
+ * answered by `POST <path>`, and by `done` when none is given); an `Error` is thrown, and a function is called for the
+ * answer, which lets a test hold one back. Gives what the tests look at: the paths that were read (`asked`), the changes
+ * that were sent (`sent`, as `[path, body]`), and the buttons by their words.
+ */
+function upstreamState(answers, route = { id: null, query: {} }, role = 'viewer') {
+  const asked = [];
+  const sent = [];
+  const navigated = [];
+  const api = {
+    async call(method, path, body) {
+      const key = method === 'GET' ? path : `${method} ${path}`;
+      if (method === 'GET') asked.push(path);
+      else sent.push([path, body]);
+      if (answers[key] instanceof Error) throw answers[key];
+      if (typeof answers[key] === 'function') return answers[key]();
+      return answers[key] ?? (method === 'GET' ? {} : { result: 'done', replaced: 2 });
+    },
+  };
+  const root = document.createElement('main');
+  document.body.append(root);
+  const screen = upstreamScreens[0].mount({ user: { name: 'ann', role }, api, describe: String, navigate: (hash) => navigated.push(hash) }, root, route);
+  const cells = () => root.querySelectorAll('[data-row]').map((line) => line.querySelectorAll('td').map((cell) => cell.textContent));
+  const buttons = (words, within = root) => within.querySelectorAll('button').filter((item) => item.textContent === words);
+  const button = (words) => buttons(words)[0];
+  return { root, screen, asked, sent, navigated, cells, button, buttons };
+}
+
+test('the upstream status lists the upstreams, opens one to show its servers, and tells a server that is excluded, a backup and a limit of 0', async () => {
+  setLanguage('en');
+  const { root, screen, asked, cells } = upstreamState({
+    '/api/upstreams?page=0': listOf([
+      { name: 'app', balance: 'least_conn', servers: 3, usable: 2, in_progress: 1234 },
+      { name: 'api', balance: 'hash', servers: 1, usable: 1, in_progress: 0 },
+    ]),
+    '/api/upstreams/app?page=0': groupOf('app', [entry(0), entry(1, { usable: false, excluded_ms: 11_200, fails: 3 }), entry(2, { backup: true, max_fails: 0 })]),
+  });
+  await wait();
+  assert.deepEqual(cells(), [['app', 'Least connections', '3', '2', '1,234'], ['api', 'Hash', '1', '1', '0']]);
+  assert.equal(root.querySelectorAll('a').some((link) => link.getAttribute('href') === '#/upstream-state/app'), true);
+  // The page says which configuration it was read from, in the short form of its two names and the number of reloads.
+  for (const text of ['Status as of', `${FP.slice(0, 12)}…`, `${OTHER.slice(0, 12)}…`, 'Reloads that switched the configuration']) assert.equal(root.textContent.includes(text), true, text);
+  const intro = () => root.querySelectorAll('p').find((item) => item.getAttribute('class') === 'tc-intro');
+  assert.equal(intro().hidden, false);
+
+  screen.show({ id: 'app', query: {} });
+  await wait();
+  assert.deepEqual(asked, ['/api/upstreams?page=0', '/api/upstreams/app?page=0']);
+  assert.deepEqual(cells(), [
+    ['0', '10.0.0.1:8080', '1', 'Usable', '0 / 3', '0'],
+    ['1', '10.0.0.2:8080', '1', 'Excluded (12 s left)', '3 / 3', '0'],
+    ['2', '10.0.0.3:8080 Backup', '1', 'Usable', 'Not counted', '0'],
+  ]);
+  assert.equal(root.textContent.includes('A backup server is not used while any server that is not a backup is usable.'), true);
+  assert.equal(root.textContent.includes('only server'), false);
+  assert.equal(intro().hidden, true);
+  assert.equal(root.querySelectorAll('a').some((link) => link.getAttribute('href') === '#/upstream-state'), true);
+});
+
+test('a server of an upstream with a health check says that it fails the check, before it says that failures exclude it, and says when it has not been checked; an upstream with no check says neither', async () => {
+  setLanguage('en');
+  const health = (more = {}) => ({ down: false, streak: 0, status: 200, reason: 'ok', checked_ms: 3200, ...more });
+  const down = (more = {}) => health({ down: true, streak: 1, status: 500, reason: 'status', checked_ms: 12_900, ...more });
+  const { root, cells } = upstreamState(
+    {
+      '/api/upstreams/app?page=0': groupOf('app', [
+        entry(0, { health: health() }),
+        entry(1, { health: health({ status: null, reason: null, checked_ms: null }) }),
+        entry(2, { usable: false, health: down() }),
+        // A code that is held with a result that got none is not shown: it is not the code of the last check.
+        entry(3, { usable: false, health: down({ status: 500, reason: 'timeout', checked_ms: 5000 }) }),
+        entry(4, { usable: false, excluded_ms: 3000, fails: 3, health: down() }),
+        entry(5, { usable: false, drain: true, excluded_ms: 3000, fails: 3, health: down() }),
+        entry(6, { usable: false, drain: true, health: health() }),
+      ]),
+    },
+    { id: 'app', query: {} },
+  );
+  await wait();
+  assert.deepEqual(
+    cells().map((row) => row[3]),
+    [
+      'Usable',
+      'UsableNot checked yet',
+      'UnhealthyLast health check 12 s ago, status 500',
+      'UnhealthyLast health check 5 s ago',
+      'UnhealthyExcluded (3 s left)Last health check 12 s ago, status 500',
+      'DrainingUnhealthyExcluded (3 s left)Last health check 12 s ago, status 500',
+      'Draining',
+    ],
+  );
+  // The line below the badges is two phrases that are not broken inside; the rest of what the cell says is not one.
+  const phrases = () => root.querySelectorAll('[data-row]').map((line) => line.querySelectorAll('[class="tc-phrase"]').map((item) => item.textContent));
+  const checked12 = ['Last health check 12 s ago', 'status 500'];
+  assert.deepEqual(phrases(), [[], [], checked12, ['Last health check 5 s ago'], checked12, checked12, []]);
+  setLanguage('ja');
+  retranslate();
+  assert.deepEqual(phrases()[2], ['最後のヘルスチェックは 12 秒前', 'ステータスコード 500']);
+  assert.equal(cells()[2][3], '異常（ヘルスチェック）最後のヘルスチェックは 12 秒前、ステータスコード 500');
+  setLanguage('en');
+  retranslate();
+  assert.equal(root.textContent.includes('An unhealthy server is chosen again after its health check succeeds'), true);
+  // An upstream with no health check shows the states that it had, and no note about the check.
+  const plain = upstreamState({ '/api/upstreams/web?page=0': groupOf('web', [entry(0), entry(1, { usable: false, excluded_ms: 1000 })]) }, { id: 'web', query: {} });
+  await wait();
+  assert.deepEqual(plain.cells().map((row) => row[3]), ['Usable', 'Excluded (1 s left)']);
+  assert.equal(plain.root.textContent.includes('health check'), false);
+  // The seconds since the last check are rounded down, and what the answer does not give is not guessed.
+  assert.deepEqual(healthOf({ health: health({ checked_ms: 999 }) }), { down: false, unchecked: false, seconds: 0, status: 200 });
+  assert.deepEqual(healthOf({ health: { down: true, status: 99, checked_ms: 'x' } }), { down: true, unchecked: false, seconds: null, status: null });
+  assert.equal(healthOf({ health: null }), null);
+  assert.deepEqual(stateOf({ usable: false, drain: true, health: down() }), { kind: 'draining', seconds: 0 });
+  assert.deepEqual(stateOf({ usable: false, excluded_ms: 1500, health: down() }), { kind: 'unhealthy', seconds: 2 });
+});
+
+test('the only server of an upstream whose failures reached its limit stays usable, and the line says why it is not excluded', async () => {
+  setLanguage('en');
+  const { root, cells } = upstreamState(
+    { '/api/upstreams/solo?page=0': groupOf('solo', [entry(0, { max_fails: 2, fails: 2 })], { balance: 'round_robin' }) },
+    { id: 'solo', query: {} },
+  );
+  await wait();
+  assert.deepEqual(cells(), [['0', '10.0.0.1:8080', '1', 'Usable', '2 / 2It is the only server, so it is not excluded.', '0']]);
+  assert.equal(root.textContent.includes('Weighted round robin'), true);
+});
+
+test('a proxy that cannot be reached, that is older or that is busy, and an upstream that the running configuration has not, are told with no table', async () => {
+  setLanguage('en');
+  for (const [answer, text] of [
+    [{ reachable: false, older: false, proxy: null }, 'The proxy cannot be reached.'],
+    [{ reachable: true, older: true, proxy: null }, 'This proxy does not report the state of its upstreams.'],
+    [{ reachable: true, older: false, proxy: null }, 'The proxy is too busy to report its status right now.'],
+  ]) {
+    const { root, cells } = upstreamState({ '/api/upstreams?page=0': answer });
+    await wait();
+    assert.equal(root.textContent.includes(text), true, text);
+    assert.equal(root.textContent.includes('Status as of'), false);
+    assert.deepEqual(cells(), []);
+  }
+  const { root } = upstreamState({ '/api/upstreams/gone?page=0': new ApiError('refused', 404, 'not found') }, { id: 'gone', query: {} });
+  await wait();
+  assert.equal(root.textContent.includes('This upstream is not in the running configuration.'), true);
+  assert.equal(root.querySelectorAll('a').some((link) => link.getAttribute('href') === '#/upstream-state'), true);
+});
+
+test('the pages of the upstreams are moved by the address, and each page is shown with the configuration that it was read from', async () => {
+  setLanguage('en');
+  const upstream = (name) => ({ name, balance: 'hash', servers: 1, usable: 1, in_progress: 0 });
+  const { root, screen, asked, navigated, cells, button } = upstreamState({
+    '/api/upstreams?page=0': listOf([upstream('a')], { groups: 40, pages: 3 }),
+    '/api/upstreams?page=1': listOf([upstream('b')], { groups: 40, pages: 3, page: 1, config: OTHER, managed: null, replaced: 3 }),
+    '/api/upstreams?page=9': listOf([], { groups: 40, pages: 3, page: 9 }),
+  });
+  await wait();
+  assert.equal(root.textContent.includes('Page 1 of 3'), true);
+  // The count is of the whole list, not of the one row that this page has.
+  assert.equal(root.textContent.includes('Rows: 40'), true);
+  assert.equal(root.textContent.includes('Rows 1–1 of 1'), false);
+  assert.equal(button('Previous').disabled, true);
+  press(button('Next'));
+  assert.deepEqual(navigated, ['#/upstream-state?page=1']);
+  screen.show({ id: null, query: { page: '1' } });
+  await wait();
+  // The second page replaces the table and the configuration together: nothing of the first is left.
+  assert.deepEqual(cells(), [['b', 'Hash', '1', '1', '0']]);
+  assert.equal(root.textContent.includes(`${OTHER.slice(0, 12)}…`), true);
+  assert.equal(root.textContent.includes(`${FP.slice(0, 12)}…`), false);
+  press(button('Previous'));
+  assert.equal(navigated[1], '#/upstream-state');
+  // A page past the last one is empty, with the right number of pages, and goes back to the last page.
+  screen.show({ id: null, query: { page: '9' } });
+  await wait();
+  assert.equal(root.textContent.includes('This page is past the last page.'), true);
+  assert.equal(root.textContent.includes('Page 10 of 3'), true);
+  press(button('Previous'));
+  assert.equal(navigated[2], '#/upstream-state?page=2');
+  assert.equal(asked.length, 3);
+  // The servers of an upstream are counted all together too: this is the second page of 17.
+  const big = upstreamState({ '/api/upstreams/big?page=1': groupOf('big', Array.from({ length: 7 }, (_, at) => entry(7 + at)), { servers: 17, pages: 3, page: 1 }) }, { id: 'big', query: { page: '1' } });
+  await wait();
+  assert.equal(big.root.textContent.includes('Rows: 17') && big.root.textContent.includes('Page 2 of 3'), true);
+  assert.equal(big.root.textContent.includes('Rows 1–7 of 7'), false);
+});
+
+const upstreamRoute = { 'upstream-state': upstreamScreens[0].route };
+
+test('an upstream name of 1 to 64 characters and a page from 0 to 63 are taken from the address, and the first value past each is dropped', () => {
+  const name = (n) => 'a'.repeat(n);
+  const taken = parseRoute(`#/upstream-state/${name(64)}?page=63`, upstreamRoute);
+  assert.deepEqual([taken.id, taken.query, taken.invalid], [name(64), { page: '63' }, []]);
+  assert.deepEqual(parseRoute('#/upstream-state/web_1-b', upstreamRoute).invalid, []);
+  assert.deepEqual(parseRoute(`#/upstream-state/${name(65)}`, upstreamRoute).invalid, ['id']);
+  for (const bad of ['a%2Fb', 'a%20b', '%C3%A9']) assert.deepEqual(parseRoute(`#/upstream-state/${bad}`, upstreamRoute).invalid, ['id'], bad);
+  for (const bad of ['64', '07', '-1', '1.5', 'x']) {
+    const dropped = parseRoute(`#/upstream-state?page=${bad}`, upstreamRoute);
+    assert.deepEqual([dropped.query, dropped.invalid], [{}, ['page']], bad);
+  }
+});
+
+test('an answer is read as unreachable first, then as an older proxy, then as busy; a proxy that has no rows is older too', () => {
+  const proxy = { upstreams: [] };
+  assert.equal(readOf({ reachable: false, older: true, proxy: null }, 'upstreams').kind, 'unreachable');
+  assert.equal(readOf({ reachable: true, older: true, proxy: null }, 'upstreams').kind, 'older');
+  assert.equal(readOf({ reachable: true, older: false, proxy: null }, 'upstreams').kind, 'busy');
+  assert.equal(readOf({ reachable: true, older: false, proxy: {} }, 'upstreams').kind, 'older');
+  assert.equal(readOf({ reachable: true, older: false, proxy }, 'entries').kind, 'older');
+  assert.deepEqual(readOf({ reachable: true, older: false, proxy }, 'upstreams'), { kind: 'ready', proxy });
+});
+
+test('an excluded server says the seconds left rounded up, and the only server of an upstream is told as not excluded when its failures reach the limit', () => {
+  assert.deepEqual(stateOf({ usable: true, excluded_ms: 0 }), { kind: 'usable', seconds: 0 });
+  assert.deepEqual(stateOf({ usable: false, excluded_ms: 1 }), { kind: 'excluded', seconds: 1 });
+  assert.deepEqual(stateOf({ usable: false, excluded_ms: 10_000 }), { kind: 'excluded', seconds: 10 });
+  assert.deepEqual(stateOf({ usable: false, excluded_ms: 0 }), { kind: 'excluded', seconds: 0 });
+  // A server that is drained is told so first, whatever else is true of it, with the time that failures keep it out when there is one.
+  assert.deepEqual(stateOf({ usable: false, drain: true, excluded_ms: 0 }), { kind: 'draining', seconds: 0 });
+  assert.deepEqual(stateOf({ usable: false, drain: true, excluded_ms: 1500 }), { kind: 'draining', seconds: 2 });
+  assert.equal(stateOf({}), null);
+  // A limit of 0 counts nothing, whatever the number of failures says.
+  assert.deepEqual(failsOf({ max_fails: 0, fails: 0 }, 3), { kind: 'off' });
+  assert.deepEqual(failsOf({ max_fails: 3, fails: 2 }, 1), { kind: 'count', fails: 2, limit: 3, alone: false });
+  assert.deepEqual(failsOf({ max_fails: 3, fails: 3 }, 1), { kind: 'count', fails: 3, limit: 3, alone: true });
+  assert.deepEqual(failsOf({ max_fails: 3, fails: 3 }, 2), { kind: 'count', fails: 3, limit: 3, alone: false });
+  assert.deepEqual(failsOf({ max_fails: 3 }, 1), { kind: 'none' });
+});
+
+// The changes of a server: an operator drains it, overrides its weight and clears its failure counts, naming the server
+// and the reloads of the configuration that the page was read from; a viewer is offered none of it.
+const appPath = '/api/upstreams/app?page=0';
+const operatorOf = (entries, answers = {}, more = {}) => upstreamState({ [appPath]: groupOf('app', entries, more), ...answers }, { id: 'app', query: {} }, 'operator');
+
+test('a viewer is offered no change of a server, and an operator is, with the state and the weight told as draining and as an override', async () => {
+  setLanguage('en');
+  const entries = [entry(0), entry(1, { usable: false, drain: true, excluded_ms: 11_200, fails: 3, weight: 2, weight_override: 5 }), entry(2, { fails: 1 })];
+  const viewer = upstreamState({ [appPath]: groupOf('app', entries) }, { id: 'app', query: {} });
+  await wait();
+  assert.deepEqual(viewer.cells()[1], ['1', '10.0.0.2:8080', '2 (override 5)', 'DrainingExcluded (12 s left)', '3 / 3', '0']);
+  assert.equal(viewer.root.querySelectorAll('input').length + viewer.root.querySelectorAll('button').filter((item) => ['Drain', 'Stop draining', 'Override', 'Clear failure counts'].includes(item.textContent)).length, 0);
+
+  const { root, buttons } = operatorOf(entries);
+  await wait();
+  assert.equal(root.querySelectorAll('input').length, 3);
+  assert.deepEqual([buttons('Drain').length, buttons('Stop draining').length, buttons('Override').length, buttons('Remove override').length], [2, 1, 3, 1]);
+  // The marks have something to clear where a failure is counted or the server is out: not on the first server.
+  assert.deepEqual(buttons('Clear failure counts').map((item) => item.disabled), [true, false, false]);
+  assert.equal(root.textContent.includes('All of them are cleared when the proxy restarts.'), true);
+});
+
+test('a drain asks first, names the server and the reloads of its page, and asks more strongly when no other server can be chosen', async () => {
+  setLanguage('en');
+  const { root, sent, asked, button, buttons } = operatorOf([entry(0), entry(1)]);
+  await wait();
+  press(button('Drain'));
+  assert.equal(root.querySelector('dialog').textContent.includes('502'), false);
+  press(buttons('Cancel', root.querySelector('dialog'))[0]);
+  await wait();
+  assert.deepEqual(sent, []);
+  press(button('Drain'));
+  press(buttons('Drain', root.querySelector('dialog'))[0]);
+  await wait();
+  await wait();
+  assert.deepEqual(sent, [['/api/upstreams/app/drain', { index: 0, address: '10.0.0.1:8080', replaced: 2, drain: true }]]);
+  // The page is read again, and the end is told above it.
+  assert.deepEqual(asked, [appPath, appPath]);
+  assert.equal(root.textContent.includes('10.0.0.1:8080 is now draining.'), true);
+
+  // The only server: draining it would leave the upstream with none, and the question says that every request then fails.
+  const solo = upstreamState({ '/api/upstreams/solo?page=0': groupOf('solo', [entry(0)]) }, { id: 'solo', query: {} }, 'operator');
+  await wait();
+  press(solo.button('Drain'));
+  assert.equal(solo.root.querySelector('dialog').textContent.includes('Every request to solo fails with 502'), true);
+  press(solo.buttons('Cancel', solo.root.querySelector('dialog'))[0]);
+  await wait();
+  assert.deepEqual(solo.sent, []);
+});
+
+test('draining is the last server that can be chosen only when no other server of the upstream can be, and a page that does not show them all cannot tell', () => {
+  const on = entry(0);
+  const out = entry(1, { usable: false, drain: true });
+  assert.equal(drainLeaves([on, entry(1)], on, 2), 'plain');
+  assert.equal(drainLeaves([on, out], on, 2), 'last');
+  assert.equal(drainLeaves([on], on, 1), 'last');
+  assert.equal(drainLeaves([on, out], on, 17), 'unseen');
+  assert.equal(drainLeaves([on, out], on, null), 'unseen');
+  // A server that is draining already is not asked about again.
+  assert.equal(drainLeaves([out, on], out, 2), 'plain');
+  // A server that failures keep out comes back by itself, but a drain does not: draining it leaves the upstream with none for good unless another server can be chosen.
+  const kept = entry(1, { usable: false, excluded_ms: 5000 });
+  assert.equal(drainLeaves([out, kept], kept, 2), 'last');
+  assert.equal(drainLeaves([kept, on], kept, 2), 'plain');
+});
+
+test('a weight override is a whole number from 1 to 100, asks first, and is removed by sending null with the key', async () => {
+  setLanguage('en');
+  assert.deepEqual(['1', '100', '0', '101', 'x'].map(parseWeight), [1, 100, null, null, null]);
+  const { root, sent, button, buttons } = operatorOf([entry(0, { weight_override: 5 }), entry(1)]);
+  await wait();
+  const input = () => root.querySelectorAll('input')[0];
+  for (const bad of ['0', '101', 'x']) {
+    input().value = bad;
+    press(button('Override'));
+    assert.equal(input().getAttribute('aria-invalid'), 'true', bad);
+    assert.equal(root.querySelector('dialog'), null, bad);
+  }
+  assert.equal(root.textContent.includes('Enter a whole number from 1 to 100.'), true);
+  assert.deepEqual(sent, []);
+  input().value = '100';
+  press(button('Override'));
+  assert.equal(root.querySelector('dialog').textContent.includes('changes from 5 to 100'), true);
+  press(buttons('Override', root.querySelector('dialog'))[0]);
+  await wait();
+  await wait();
+  assert.deepEqual(sent, [['/api/upstreams/app/weight', { index: 0, address: '10.0.0.1:8080', replaced: 2, weight: 100 }]]);
+
+  // Taking the override away asks nothing, and names the weight as null: a key that is left out would not be read as that.
+  press(button('Remove override'));
+  await wait();
+  await wait();
+  assert.equal(sent.length, 2);
+  assert.deepEqual(sent[1], ['/api/upstreams/app/weight', { index: 0, address: '10.0.0.1:8080', replaced: 2, weight: null }]);
+  assert.equal(Object.hasOwn(sent[1][1], 'weight'), true);
+});
+
+test('Enter in the field of a weight does nothing while a change is sent or the table is read, as its button does', async () => {
+  setLanguage('en');
+  const held = () => {
+    const hold = {};
+    hold.promise = new Promise((resolve) => {
+      hold.release = resolve;
+    });
+    return hold;
+  };
+  const post = held();
+  const read = held();
+  const page = groupOf('app', [entry(0, { fails: 1 })]);
+  let reads = 0;
+  const { root, sent, button, buttons } = operatorOf([entry(0, { fails: 1 })], {
+    [appPath]: () => {
+      reads += 1;
+      return reads === 2 ? read.promise : page;
+    },
+    'POST /api/upstreams/app/clear': () => post.promise,
+  });
+  await wait();
+  // The table is drawn again with every state, so the field is looked up when Enter is pressed.
+  const enter = () => {
+    const input = root.querySelectorAll('input')[0];
+    input.value = '7';
+    input.dispatch('keydown', { key: 'Enter' });
+  };
+  enter();
+  assert.equal(root.querySelector('dialog') !== null, true);
+  press(buttons('Cancel', root.querySelector('dialog'))[0]);
+  await wait();
+  assert.equal(root.querySelector('dialog') === null, true);
+  // A change is on its way.
+  press(button('Clear failure counts'));
+  await wait();
+  enter();
+  assert.equal(root.querySelector('dialog') === null, true);
+  // The change is done and the table is being read again.
+  post.release({ result: 'done', replaced: 2 });
+  await wait();
+  await wait();
+  assert.equal(sent.length, 1);
+  enter();
+  assert.equal(root.querySelector('dialog') === null, true);
+  read.release(page);
+  await wait();
+  await wait();
+  enter();
+  assert.equal(root.querySelector('dialog') !== null, true);
+});
+
+test('a change that was not made says nothing changed, and one whose end is not known says so; both read the page again', async () => {
+  setLanguage('en');
+  const nothing = ['Not changed', 'The table has been reloaded. Check it, then try again.'];
+  const unknown = ['Result unknown', 'it is not known whether the change took effect'];
+  const cases = [
+    [new ApiError('conflict', 409, 'configuration changed'), [...nothing, 'configuration changed']],
+    [new ApiError('conflict', 409, 'server changed'), [...nothing, 'server changed']],
+    [new ApiError('conflict', 409, 'the proxy does not know this operation'), nothing],
+    // A 503 that says that nothing was done: the proxy had no room for the order.
+    [new ApiError('unavailable', 503, 'the proxy is busy'), nothing],
+    // A 503 `unavailable` does not say it: the audit log could not be written, or the answer did not come in time and the change may have been made. It is read as an end that is not known, with words of its own.
+    [new ApiError('unavailable', 503, 'unavailable'), [...unknown, 'The admin process could not finish the request']],
+    // The order may have been taken: the proxy could not be reached, or did not answer, or no answer came at all.
+    [new ApiError('unavailable', 503, 'the result is not known'), unknown],
+    [new ApiError('unknown', 0, ''), unknown],
+  ];
+  for (const [error, texts] of cases) {
+    const { root, asked, sent, buttons } = operatorOf([entry(0, { fails: 1 })], { 'POST /api/upstreams/app/clear': error });
+    await wait();
+    press(buttons('Clear failure counts')[0]);
+    await wait();
+    await wait();
+    // The counts are cleared with no question: the one change that was sent names the server as the page showed it.
+    assert.deepEqual(sent, [['/api/upstreams/app/clear', { index: 0, address: '10.0.0.1:8080', replaced: 2 }]]);
+    assert.equal(root.querySelector('dialog'), null);
+    const said = root.textContent;
+    for (const text of texts) assert.equal(said.includes(text), true, `${error.sentence}: ${text}`);
+    assert.equal(said.includes('Result unknown'), texts.includes('Result unknown'), error.sentence);
+    assert.equal(asked.length, 2, error.sentence);
+  }
 });

@@ -14,7 +14,7 @@ This chapter builds the following small setup:
 
 Before you start, prepare the following:
 
-- **A Linux x86_64 host with Landlock enabled**: this is the only environment that tukuyomi core has been tested on. You need Linux 5.13 or later with `landlock` in the LSM list, which you can check in `/sys/kernel/security/lsm`. glibc 2.39 or later is also required.
+- **A Linux x86_64 host with Landlock and seccomp filters enabled**: this is the only environment that tukuyomi core has been tested on. You need Linux 5.13 or later with `landlock` in the LSM list, which you can check in `/sys/kernel/security/lsm`. The Linux kernel must also support seccomp filters, and the environment (a container profile, for example) must not refuse the `seccomp` system call. glibc 2.39 or later is also required.
 - **bash, curl, sha256sum, and tar**: used to fetch the CRS.
 - **Root privileges (`sudo`)**: used to create the OS user and the directories and to place the executables. tukuyomi core itself does not run as root.
 - **An application that answers HTTP on `127.0.0.1:8080`**: the destination of the proxy (the upstream). It can be your own web application or an HTTP server for testing. This book does not cover how to set one up.
@@ -39,8 +39,8 @@ Before the commands, here is what you prepare and in what order.
 
 The release tarball is distributed through GitHub releases (<https://github.com/vril-dev/tukuyomi-core/releases>). Download the following two files:
 
-- `tukuyomi-core_v0.2.2_linux_amd64.tar.gz`
-- `tukuyomi-core_v0.2.2_linux_amd64.tar.gz.sha256`
+- `tukuyomi-core_v0.3.0_linux_amd64.tar.gz`
+- `tukuyomi-core_v0.3.0_linux_amd64.tar.gz.sha256`
 
 First, create a working directory. The extracted script is run later with `sudo -u tukuyomi`, so the OS user `tukuyomi` must be able to read this directory. `mktemp -d` picks the name, so that no other user can create a directory with that name first, and the permissions 0755 let `tukuyomi` read it.
 
@@ -51,18 +51,18 @@ d=$(mktemp -d /tmp/tukuyomi-core.XXXXXX) && chmod 0755 "$d" && cd "$d"
 Put the two downloaded files in this directory, and check the SHA-256 before extracting.
 
 ```bash
-sha256sum -c tukuyomi-core_v0.2.2_linux_amd64.tar.gz.sha256
-tar -xzf tukuyomi-core_v0.2.2_linux_amd64.tar.gz
+sha256sum -c tukuyomi-core_v0.3.0_linux_amd64.tar.gz.sha256
+tar -xzf tukuyomi-core_v0.3.0_linux_amd64.tar.gz
 ```
 
-Extracting creates `tukuyomi-core_v0.2.2_linux_amd64/`, which holds the four executables, `scripts/fetch-crs.sh`, and other files.
+Extracting creates `tukuyomi-core_v0.3.0_linux_amd64/`, which holds the four executables, `scripts/fetch-crs.sh`, and other files.
 
 Place the executables where the OS user of the service cannot modify them (owned by root). This chapter uses only two of them: the proxy and the Coraza inspector process. When you use the ModSecurity inspector process (`tukuyomi-inspector-modsecurity`) and the records shipper (`tukuyomi-records-ship`), place them in the same place (see Chapter 3).
 
 ```bash
 sudo install -d -m 0755 /opt/tukuyomi-core/bin
-sudo install -m 0755 tukuyomi-core_v0.2.2_linux_amd64/tukuyomi-proxy \
-  tukuyomi-core_v0.2.2_linux_amd64/tukuyomi-inspector /opt/tukuyomi-core/bin/
+sudo install -m 0755 tukuyomi-core_v0.3.0_linux_amd64/tukuyomi-proxy \
+  tukuyomi-core_v0.3.0_linux_amd64/tukuyomi-inspector /opt/tukuyomi-core/bin/
 ```
 
 ## 2.4 Preparing the OS User and Directories
@@ -155,7 +155,7 @@ Create `/etc/tukuyomi-core/config.json` with the following content. It is the co
     "gomaxprocs": 1,
     "gomemlimit": 268435456,
     "slots": 2,
-    "wait_queue": 16,
+    "wait_queue": 62,
     "records": 64,
     "discard_limit": 8,
     "tick_ms": 20,
@@ -204,7 +204,7 @@ The CRS (OWASP Core Rule Set) is not bundled, so fetch it with `scripts/fetch-cr
 **Always run it as the OS user of the service.** If you run it as root, `rules import`, which runs as `tukuyomi`, cannot read the files the script creates.
 
 ```bash
-sudo -u tukuyomi tukuyomi-core_v0.2.2_linux_amd64/scripts/fetch-crs.sh /var/lib/tukuyomi-core/crs-4.23.0
+sudo -u tukuyomi tukuyomi-core_v0.3.0_linux_amd64/scripts/fetch-crs.sh /var/lib/tukuyomi-core/crs-4.23.0
 ```
 
 Things to know about this script:
@@ -247,7 +247,7 @@ Before starting, check the configuration again.
 sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy config check /etc/tukuyomi-core/config.json
 ```
 
-If it passes, `accepted` is written to standard output and the command exits 0. `config check` does not start an inspector process, so problems with the work directory, the inspector executable, or Landlock do not show up here; they show up only at the next start.
+If it passes, `accepted` is written to standard output and the command exits 0. `config check` does not start an inspector process, so problems with the work directory, the inspector executable, Landlock, or seccomp do not show up here; they show up only at the next start.
 
 Then start the proxy. Here you run it directly in a terminal, without systemd.
 
@@ -319,8 +319,8 @@ The proxy stops accepting new connections and requests, finishes the requests in
 | `config check` exits 2 | The configuration file has an error. A range error, or an error in the relation between setting keys, names the setting key (for example, `max_conns is out of range`). A format error (not JSON, an unknown setting key, a wrong type) does not say which setting key |
 | `config check` or the proxy start exits 1 with `rules store refused: no generation is chosen` | No generation is chosen for the default engine. Run `rules activate` as in section 2.7 |
 | `rules import` cannot read the CRS directory | If you run `fetch-crs.sh` as root, only root can read the files it creates. Delete that directory and fetch the CRS again as `tukuyomi` |
-| The `rules import` trial fails | On a Linux without Landlock, the inspector process does not start, so the trial fails. With a generation in block mode, the trial also fails when a trial request is blocked (`--accept-block`) |
-| The proxy stops with `stop: the kernel failed, engine <engine>: Exit(14)` | On a Linux without Landlock, the inspector process does not start. Check that the Linux is 5.13 or later and that `landlock` is in the LSM list |
+| The `rules import` trial fails | On a Linux without Landlock or seccomp filters, the inspector process does not start, so the trial fails. With a generation in block mode, the trial also fails when a trial request is blocked (`--accept-block`) |
+| The proxy stops with `stop: the kernel failed, engine <engine>: Exit(14)` | On a Linux without Landlock or seccomp filters, the inspector process does not start. Check that the Linux is 5.13 or later, that `landlock` is in the LSM list, and that the environment does not refuse the `seccomp` system call. `rules import` shows the reason in its `the inspector said:` line |
 | Both the start and `rules import` fail with a directory error | Make the directories in the table of section 2.4 owned by `tukuyomi`, with permissions 0700. Symbolic links cannot be used. Neither the proxy nor the commands create these directories |
 | The start stops because a listener cannot be bound | Another process is using the same address and port. If even one listener cannot be bound, the proxy uses none of them and stops |
 | An ordinary request gets 502 | The proxy cannot connect to the upstream `127.0.0.1:8080`. Start the upstream. The log of such a request has `class` `failed` |

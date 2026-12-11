@@ -6,6 +6,7 @@ use std::sync::Mutex as StdMutex;
 use std::sync::atomic::AtomicUsize;
 use std::time::{Duration, Instant as StdInstant};
 
+use aws_lc_rs::digest::{Context, SHA1_FOR_LEGACY_USE_ONLY};
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -15,9 +16,10 @@ use tokio::time::{sleep, timeout};
 use tukuyomi_kernel::{Engine, Verdict};
 
 use super::*;
+use crate::acme::base64;
 use crate::config::{
     AcmeConfig, AdminWay, CertificateAcme, CertificateConfig, ForwardConfig, ListenerConfig,
-    MinVersion, RateLimitConfig, RouteConfig, TlsConfig,
+    MinVersion, ProxyProtocolConfig, RateLimitConfig, RouteConfig, TlsConfig,
 };
 use crate::forward::client_ip::{Access, Cidr};
 use crate::inbound::challenge::Challenge;
@@ -521,7 +523,7 @@ fn a_403_of_the_route_keeps_the_connection_if_the_request_had_no_body_and_ends_i
 
 pub(in crate::inbound) const ALLOW: Outcome = Outcome::Verdict(Verdict::Allow);
 
-fn stream(idle_ms: u64, total_ms: u64, websocket: bool) -> Stream {
+pub(in crate::inbound) fn stream(idle_ms: u64, total_ms: u64, websocket: bool) -> Stream {
     Stream {
         idle: Duration::from_millis(idle_ms),
         total: Duration::from_millis(total_ms),
@@ -530,7 +532,7 @@ fn stream(idle_ms: u64, total_ms: u64, websocket: bool) -> Stream {
 }
 
 /// One group with the server at `upstream`. The route `/ws/` has the `stream`; the default route has none.
-fn streaming(upstream: SocketAddr, stream: Stream) -> ForwardConfig {
+pub(in crate::inbound) fn streaming(upstream: SocketAddr, stream: Stream) -> ForwardConfig {
     let mut forward = ForwardConfig::of(&[upstream]);
     let route = RouteConfig {
         stream: Some(stream),
@@ -682,12 +684,17 @@ async fn echo(sock: TcpStream, seen: Arc<StdMutex<Vec<u8>>>) {
 
 /// The same, `wait` after the handshake was read.
 async fn echo_after(mut sock: TcpStream, seen: Arc<StdMutex<Vec<u8>>>, wait: Duration) {
-    let (head, mut behind) = read_request(&mut sock).await;
+    let (head, behind) = read_request(&mut sock).await;
     seen.lock().unwrap().extend_from_slice(&head);
     sleep(wait).await;
     if sock.write_all(SWITCHING).await.is_err() {
         return;
     }
+    send_back(sock, behind).await;
+}
+
+/// Sends back every byte that `sock` gives, those in `behind` first, until the other side ends the stream.
+async fn send_back(mut sock: TcpStream, mut behind: Vec<u8>) {
     let mut buf = [0u8; 4096];
     loop {
         if !behind.is_empty() && sock.write_all(&std::mem::take(&mut behind)).await.is_err() {
@@ -698,6 +705,45 @@ async fn echo_after(mut sock: TcpStream, seen: Arc<StdMutex<Vec<u8>>>, wait: Dur
             _ => return,
         }
     }
+}
+
+/// The accept that a server of RFC 6455 answers a handshake with: that of the key in `head`.
+fn accept_for(head: &[u8]) -> String {
+    let text = String::from_utf8_lossy(head);
+    let key = text
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("sec-websocket-key")
+                .then(|| value.trim().to_owned())
+        })
+        .unwrap_or_default();
+    let mut context = Context::new(&SHA1_FOR_LEGACY_USE_ONLY);
+    context.update(key.as_bytes());
+    context.update(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+    base64::standard(context.finish().as_ref())
+}
+
+/// Does the handshake of a WebSocket as a server does, with the accept of the key it got, and then sends back every
+/// byte it reads. A request that is not a handshake gets `OK`.
+pub(in crate::inbound) async fn accepting(mut sock: TcpStream, seen: Arc<StdMutex<Vec<u8>>>) {
+    let (head, behind) = read_request(&mut sock).await;
+    seen.lock().unwrap().extend_from_slice(&head);
+    if !String::from_utf8_lossy(&head)
+        .to_ascii_lowercase()
+        .contains("\r\nupgrade: websocket\r\n")
+    {
+        let _ = sock.write_all(OK).await;
+        return;
+    }
+    let reply = format!(
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\nSec-WebSocket-Protocol: chat\r\n\r\n",
+        accept_for(&head)
+    );
+    if sock.write_all(reply.as_bytes()).await.is_err() {
+        return;
+    }
+    send_back(sock, behind).await;
 }
 
 /// Answers the handshake with 101 and then says nothing.
@@ -1188,10 +1234,12 @@ async fn over_tls(
         ListenerConfig {
             address: "127.0.0.1:2".parse().unwrap(),
             kind: ListenerKind::Plain,
+            proxy_protocol: None,
         },
         ListenerConfig {
             address: "127.0.0.1:3".parse().unwrap(),
             kind: ListenerKind::Redirect { https_port },
+            proxy_protocol: None,
         },
     ];
     let tls = Tls::load(&listeners, &Files).unwrap();
@@ -1397,6 +1445,78 @@ fn a_client_that_is_silent_or_does_not_speak_tls_is_closed_with_one_line_in_the_
     });
 }
 
+// ---- a listener that takes the connections of a load balancer ----
+
+/// A rig whose one plain listener takes the connections of the networks `trusted` and reads the header of the PROXY
+/// protocol from them. The inspection blocks every request that it is asked about.
+async fn behind_balancer(cfg: ProxyConfig, trusted: &[&str]) -> Rig {
+    let listener = ListenerConfig {
+        address: "127.0.0.1:1".parse().unwrap(),
+        kind: ListenerKind::Plain,
+        proxy_protocol: Some(ProxyProtocolConfig {
+            trusted_cidrs: trusted
+                .iter()
+                .map(|net| Cidr::parse(net).unwrap())
+                .collect(),
+        }),
+    };
+    let cfg = ProxyConfig {
+        listeners: vec![listener],
+        ..cfg
+    };
+    Rig::with(cfg, Mode::Answer(BLOCK), &routed_to_h_test()).await
+}
+
+#[test]
+fn a_trusted_peer_is_served_as_the_client_its_header_names_and_any_other_peer_is_closed_unread() {
+    run(async {
+        let rig = behind_balancer(config(), &["10.0.0.0/8"]).await;
+        let header = b"PROXY TCP4 203.0.113.9 192.0.2.1 5555 443\r\n";
+        // The last address of the network, and the first one past it.
+        for (peer, trusted) in [("10.255.255.255:4000", true), ("11.0.0.0:4000", false)] {
+            let (client, task) = rig.connect_from(peer.parse().unwrap(), 0).await;
+            put(&client, &[&header[..], &get_for("/x", "h.test")].concat()).await;
+            let answer = read_all(&client).await;
+            timeout(30 * SEC, task).await.unwrap().unwrap();
+            // A peer that is trusted gets its request answered (the inspection blocks it), another gets nothing.
+            if trusted {
+                assert_eq!(parse_response(&answer).status, 403, "{peer}");
+            } else {
+                assert!(answer.is_empty(), "{peer}");
+            }
+        }
+        let counters = &rig.ctx.shared.counters;
+        assert_eq!(
+            counters.proxy_protocol_refusals.samples(),
+            [
+                ("untrusted", 1),
+                ("invalid", 0),
+                ("timeout", 0),
+                ("closed", 0)
+            ]
+        );
+        let lines = rig.lines.clone();
+        let seen = rig.finish(tokio::spawn(async {})).await;
+        // The inspection was told the address of the header, with its port.
+        let told: Vec<SocketAddr> = seen.iter().map(|seen| seen.client).collect();
+        assert_eq!(told, vec!["203.0.113.9:5555".parse().unwrap()]);
+        // The refused connection has one line, under the address that it came from and not under the header.
+        let lines = lines.take();
+        let refused: Vec<&serde_json::Value> = lines
+            .iter()
+            .filter(|l| l["reason"] == "proxy protocol from an untrusted address")
+            .collect();
+        assert_eq!(refused.len(), 1, "{lines:?}");
+        assert!(
+            refused[0]["type"] == "connection"
+                && refused[0]["class"] == "closed"
+                && refused[0]["status"] == 0
+                && refused[0]["client"] == "11.0.0.0",
+            "{refused:?}"
+        );
+    });
+}
+
 /// The routes of a redirect test: only the subdomains of `a.example` have a route.
 fn subdomains_only() -> ForwardConfig {
     let mut forward = ForwardConfig::of(&["127.0.0.1:2".parse().unwrap()]);
@@ -1519,7 +1639,9 @@ fn challenge_in(dir: &Path) -> Challenge {
                 }),
             }],
             http2: None,
+            http3: None,
         }),
+        proxy_protocol: None,
     }];
     Challenge::new(Some(&acme), &listeners, None, &[]).unwrap()
 }

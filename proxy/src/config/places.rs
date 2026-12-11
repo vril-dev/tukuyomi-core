@@ -2,9 +2,9 @@
 //! `records.dir`, `admin.store.dir` and the directory of `admin.control` (those that are there) are all different and
 //! none is inside another, and `admin.control` itself is inside none of the first three. Else one part could replace
 //! what another keeps: the rotation of the record files renames over a socket that has the name of a record file in
-//! the same directory, for one. A path is inside another when it has the other as a prefix component by component, so `/var/ab` is not
-//! inside `/var/a`. The paths are absolute and clean already. `managed.dir`, when it is there, is checked after them
-//! against every one of them in the same way, with a sentence of its own.
+//! the same directory, for one. A path is inside another when it has the other as a prefix component by component, so
+//! `/var/ab` is not inside `/var/a`. The paths are absolute and clean already. `managed.dir`, when it is there, is
+//! checked after them against every one of them in the same way, with a sentence of its own.
 //!
 //! Then `challenge_dir` of `acme`, when it is there, is checked in the same way against every one of those places,
 //! `managed.dir` included, with or without `managed`: the command `acme renew` renames files named by the tokens of the

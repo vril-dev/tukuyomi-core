@@ -149,7 +149,7 @@ code, pre { font-family: var(--font-mono); font-size: 13px; line-height: 20px; }
   white-space: nowrap;
 }
 .tc-btn:hover { background: var(--surface-200); }
-.tc-btn:focus-visible, .tc-input:focus-visible, .tc-select:focus-visible, .tc-check:focus-visible, .tc-nav a:focus-visible, .tc-sort:focus-visible, .tc-link:focus-visible, .tc-details > summary:focus-visible, a:focus-visible,
+.tc-btn:focus-visible, .tc-input:focus-visible, .tc-select:focus-visible, .tc-code:focus-visible, .tc-patch:focus-visible, .tc-check:focus-visible, .tc-nav a:focus-visible, .tc-sort:focus-visible, .tc-link:focus-visible, .tc-details > summary:focus-visible, a:focus-visible,
 :is(.tc-field:has(> .tc-file:focus) > .tc-btn) {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
@@ -183,6 +183,9 @@ code, pre { font-family: var(--font-mono); font-size: 13px; line-height: 20px; }
 }
 .tc-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
 .tc-actions--apart { margin-inline-start: auto; }
+/* The operations of a row of a table: a line of buttons, and a line with a number and the buttons that go with it, one
+   under the other. */
+.tc-actions--rows { display: grid; justify-items: start; gap: var(--space-2); }
 .tc-link { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
 
 /* Field */
@@ -206,6 +209,8 @@ code, pre { font-family: var(--font-mono); font-size: 13px; line-height: 20px; }
   font: 400 15px/22px var(--font-sans);
 }
 .tc-select--auto { width: auto; }
+/* A number of up to three digits, as high as a small button, for a row of a table. */
+.tc-input--short { width: 5rem; min-height: 28px; padding: 0 var(--space-2); font-size: 13px; line-height: 20px; }
 textarea.tc-input { min-height: 6rem; padding: var(--space-2) var(--space-3); resize: vertical; }
 /* A file input is hidden but takes the focus; the name of its field, drawn as a button, opens it, and shows its focus
    (any focus: the page puts it there after an error) and its error. The rules of the focus ring and of the error name
@@ -356,6 +361,15 @@ textarea.tc-input { min-height: 6rem; padding: var(--space-2) var(--space-3); re
 /* A table that does not fit beside the menu on a screen narrower than 1280px (`fold`): there each row is one box, in
    the same way as on a narrow screen (below), and on a wider one each long value keeps less room, so that it fits. */
 .tc-table--fold td.tc-long { min-width: 7rem; }
+/* A phrase of a line that wraps between its phrases (the line below the badges of a server that fails its health check)
+   is not broken inside, at any width: the table gives its column the room, and in a box the phrase is short enough. */
+.tc-phrase { white-space: nowrap; }
+/* A value that is read whole (an IPv4 address with its port, a weight with its override) is not broken in the table that
+   `fold` keeps as a table, from 1280px: the table gives its column the room. In a box (below) it breaks as other values do. */
+@media (min-width: 1280px) {
+  .tc-table--fold .tc-nobreak { white-space: nowrap; }
+  .tc-table--snug th, .tc-table--snug td { padding-inline: var(--space-2); }
+}
 @media (max-width: 1279px) {
   .tc-table--fold, .tc-table--fold tbody, .tc-table--fold tr, .tc-table--fold td { display: block; }
   .tc-table--fold thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
@@ -664,6 +678,16 @@ textarea.tc-input--lines { min-height: var(--size-control); font-family: var(--f
 .tc-rows__row--server { grid-template-columns: minmax(0, 2fr) repeat(3, minmax(0, 1fr)) auto auto; grid-template-rows: auto auto auto; row-gap: 2px; }
 .tc-rows__row--server > .tc-field { grid-row: 1 / span 3; grid-template-rows: subgrid; }
 .tc-rows__row--server > .tc-choice, .tc-rows__row--server > .tc-btn { grid-row: 2; align-self: center; margin-top: 0; }
+/* Beside the menu, from 761px up to 1279px (where a table with `fold` stands as boxes), the page is too narrow for the
+   six columns of a line: the fields stand as other fields do (`.tc-fields`), the backup mark and the button each take a
+   row, and a line is set off from the one above, as its fields now take more than one row. Up to 760px the rules of a
+   narrow screen (below) apply. */
+@media (min-width: 761px) and (max-width: 1279px) {
+  .tc-rows__row--server { grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr)); grid-template-rows: none; row-gap: var(--space-2); }
+  .tc-rows__row--server > .tc-field { grid-row: auto; grid-template-rows: none; }
+  .tc-rows__row--server > .tc-choice, .tc-rows__row--server > .tc-btn { grid-column: 1 / -1; grid-row: auto; justify-self: start; }
+  .tc-rows__row--server + .tc-rows__row--server { padding-top: var(--space-3); border-top: 1px solid var(--line-subtle); }
+}
 
 /* records */
 .tc-filters { display: grid; grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr)); gap: var(--space-4); align-items: start; }
@@ -710,3 +734,26 @@ textarea.tc-input--lines { min-height: var(--size-control); font-family: var(--f
      an item of an array stays beside its number. */
   .tc-kv--tree:not(.tc-kv--numbered) { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* the content of a file and the difference that an edit makes: the lines stay in a box that moves sideways, and the numbers of the lines stay at its side */
+.tc-code, .tc-patch {
+  max-height: 32rem;
+  overflow: auto;
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-100);
+  font: 400 13px/20px var(--font-mono);
+}
+.tc-code { display: grid; grid-template-columns: max-content minmax(0, 1fr); }
+.tc-code pre { margin: 0; padding: var(--space-2) var(--space-3); font: inherit; }
+.tc-code__no { position: sticky; inset-inline-start: 0; text-align: end; background: var(--surface-200); color: var(--ink-muted); user-select: none; }
+.tc-code__text { width: max-content; min-width: 100%; white-space: pre; }
+.tc-patch__line { display: grid; grid-template-columns: 3.5rem 3.5rem 1.5rem minmax(0, 1fr); min-width: max-content; }
+.tc-patch__line > span { padding: 0 var(--space-2); white-space: pre; }
+.tc-patch__line--add { background: var(--ok-soft); }
+.tc-patch__line--remove { background: var(--danger-soft); }
+.tc-patch__no { text-align: end; color: var(--ink-muted); user-select: none; }
+.tc-patch__sign { text-align: center; font-weight: 600; user-select: none; }
+.tc-patch__skip { padding: 0 var(--space-3); color: var(--ink-muted); user-select: none; }
+/* A text area that holds rules or the content of a file: the lines do not wrap, so that a long line is read by moving along it. */
+textarea.tc-input--code { min-height: 12rem; font-family: var(--font-mono); font-size: 13px; line-height: 20px; white-space: pre; overflow: auto; }

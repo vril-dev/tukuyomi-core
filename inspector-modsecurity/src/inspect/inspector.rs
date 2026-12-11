@@ -24,7 +24,9 @@ pub struct Inspector {
 
 impl Inspector {
     /// Makes the engine, with a log callback that writes nothing. The process has restricted itself and built
-    /// the rules before this: the engine opens a socket while it is made, which a restriction does not stop.
+    /// the rules before this. The engine library tries to open a socket while it is made, to read the hardware
+    /// address that its identifiers use: the filter of the restriction refuses it, and the library goes on with an
+    /// empty address, which nothing that a request is inspected with depends on.
     pub fn new(rules: Rules, detect: bool) -> Result<Inspector, Error> {
         Ok(Inspector {
             engine: Rc::new(Engine::new()?),

@@ -6,11 +6,11 @@ use std::time::Instant;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::admin::auth::totp::{self, Seed, Totp};
-use crate::admin::auth::{Authed, tokens};
 use crate::admin::file_store::FileAdminStore;
 use crate::admin::server::tests::{JSON_TYPE, PASSWORD, Rig, Session, alter_user, rig, session_of};
 use crate::admin::store::AdminStore;
+use crate::admin::users::auth::totp::{self, Seed, Totp};
+use crate::admin::users::auth::{Authed, tokens};
 
 /// A change by the owner `session`, with the JSON `body`.
 fn change(rig: &Rig, session: &Session, method: &str, path: &str, body: Value) -> Answer {

@@ -1,10 +1,13 @@
 //! The bundle that `rules import` builds from the files an operator names.
 //!
 //! The inputs are read whole into memory before anything is written anywhere, so an input that is refused leaves
-//! nothing behind. The bundle holds, in this order of loading: `crs/crs-setup.conf`, the `.conf` files of
-//! `crs/rules/` by the bytes of their names (without those named by `crs_off`), then the operator's rule files in
-//! the order they were given, as `rules/<name of the file>`. The data files of the CRS (`crs/rules/*.data`) and the
-//! operator's data files (`rules/<name of the file>`) are in the bundle and are not loaded.
+//! nothing behind. The bundle holds, in this order of loading: `crs/crs-setup.conf`, the operator's rule files that
+//! come before the CRS (`rules_before`) in the order they were given, the `.conf` files of `crs/rules/` by the bytes
+//! of their names (without those named by `crs_off`), then the operator's rule files in the order they were given, as
+//! `rules/<name of the file>`. The files before the CRS are the place for a rule that must act in the first phase
+//! of a request or set a variable that the CRS reads, which a file after the CRS cannot do; they need a CRS. The
+//! data files of the CRS (`crs/rules/*.data`) and the operator's data files (`rules/<name of the file>`) are in the
+//! bundle and are not loaded.
 //!
 //! The directory of the CRS must be what the fetch script leaves, and nothing else: `crs-setup.conf` and an optional
 //! `crs-setup.conf.example` in its root, and the directory `rules` with `.conf`, `.data` and `.example` files. The
@@ -17,6 +20,9 @@
 //!
 //! The file of the routes, if one is named, is read like an input file. It is not a file of the bundle: its routes
 //! are checked (`routes`) and go into the manifest, in the order they are written.
+//!
+//! `read_crs` reads the directory of the CRS alone, for a bundle that is made from a generation of the store (see
+//! `derive`), and `last_name` cuts the name of a refusal about a path in that directory to its last part.
 //!
 //! A request can bring the operator's own files as content in place of paths (`collect_uploads`, `Uploads`): the name
 //! of a file is one name below `rules/`, as the file name of what `--rules` and `--data` take, so it has no `/`; the
@@ -39,6 +45,10 @@ use crate::rules::routes::Routes;
 
 /// The most entries read from a directory of the CRS.
 const MAX_ENTRIES: usize = 1024;
+/// The path of the setup file of the CRS in a bundle.
+pub(super) const CRS_SETUP: &str = "crs/crs-setup.conf";
+/// The directory of the rule files and the data files of the CRS in a bundle, with the `/` after it.
+pub(super) const CRS_RULES: &str = "crs/rules/";
 
 /// What the operator names.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -51,6 +61,9 @@ pub struct Inputs {
     pub rules: Vec<PathBuf>,
     /// Data files that rules read.
     pub data: Vec<PathBuf>,
+    /// Rule files that are loaded after `crs/crs-setup.conf` and before the rules of the CRS, in the order they are
+    /// given. They need `crs`.
+    pub rules_before: Vec<PathBuf>,
     /// The engine that inspects with the rules.
     pub engine: Engine,
     /// What the rules do to a request they match.
@@ -76,6 +89,8 @@ pub struct Uploads {
     pub rules: Vec<Upload>,
     /// Data files that rules read.
     pub data: Vec<Upload>,
+    /// Rule files that are loaded after `crs/crs-setup.conf` and before the rules of the CRS.
+    pub rules_before: Vec<Upload>,
     pub engine: Engine,
     pub mode: Mode,
     /// The content of the file of the routes.
@@ -95,6 +110,25 @@ fn refuse<T>(reason: &'static str, subject: &Path) -> Result<T, CollectError> {
         reason,
         subject: Some(subject.as_os_str().to_owned()),
     })
+}
+
+/// Why a file of the CRS cannot be turned off when no CRS is given.
+pub const CRS_OFF_WITHOUT_CRS: &str = "a file of the CRS is turned off but no CRS is given";
+
+/// The rule files that are loaded between the setup file of the CRS and its rules: files of the host that are read
+/// here, or files that came with a request.
+enum Before {
+    Files(Vec<PathBuf>),
+    Uploads(Vec<Upload>),
+}
+
+impl Before {
+    fn any(&self) -> bool {
+        match self {
+            Before::Files(sources) => !sources.is_empty(),
+            Before::Uploads(files) => !files.is_empty(),
+        }
+    }
 }
 
 /// The files read so far.
@@ -170,12 +204,22 @@ impl Collector {
         self.keep(path, file.data, source, loaded)
     }
 
-    /// The files of the CRS in `dir`, if there is one, less those named by `off`.
-    fn crs(&mut self, dir: Option<&Path>, off: &[OsString]) -> Result<(), CollectError> {
+    /// The files of the CRS in `dir`, if there is one, less those named by `off`, and the files `before`, which are
+    /// loaded between its setup file and its rules. The files of the host are read one by one, as `--rules` are.
+    fn crs(
+        &mut self,
+        dir: Option<&Path>,
+        off: &[OsString],
+        before: Before,
+    ) -> Result<(), CollectError> {
         match dir {
-            Some(dir) => add_crs(self, dir, off),
+            Some(dir) => add_crs(self, dir, off, before),
             None if !off.is_empty() => Err(CollectError {
-                reason: "a file of the CRS is turned off but no CRS is given",
+                reason: CRS_OFF_WITHOUT_CRS,
+                subject: None,
+            }),
+            None if before.any() => Err(CollectError {
+                reason: "a rules_before file is given but no CRS is given",
                 subject: None,
             }),
             None => Ok(()),
@@ -212,7 +256,8 @@ impl Collector {
 /// Reads the inputs into a bundle.
 pub fn collect(inputs: &Inputs) -> Result<Bundle, CollectError> {
     let mut collector = Collector::default();
-    collector.crs(inputs.crs.as_deref(), &inputs.crs_off)?;
+    let before = Before::Files(inputs.rules_before.clone());
+    collector.crs(inputs.crs.as_deref(), &inputs.crs_off, before)?;
     for (group, loaded) in [(&inputs.rules, true), (&inputs.data, false)] {
         for source in group {
             let Some(name) = source.file_name().and_then(OsStr::to_str) else {
@@ -237,14 +282,14 @@ pub fn collect(inputs: &Inputs) -> Result<Bundle, CollectError> {
 pub fn collect_uploads(uploads: Uploads) -> Result<Bundle, CollectError> {
     let mut collector = Collector::default();
     // The directory of the CRS is the host's: a refusal names the last part of the path, not where the directory is.
+    let dir = uploads.crs.clone();
     collector
-        .crs(uploads.crs.as_deref(), &uploads.crs_off)
-        .map_err(|mut e| {
-            e.subject = (e.subject.as_deref().map(Path::new))
-                .and_then(Path::file_name)
-                .map(OsStr::to_owned);
-            e
-        })?;
+        .crs(
+            dir.as_deref(),
+            &uploads.crs_off,
+            Before::Uploads(uploads.rules_before),
+        )
+        .map_err(|e| last_name(dir.as_deref(), e))?;
     for (group, loaded) in [(uploads.rules, true), (uploads.data, false)] {
         for file in group {
             collector.add_upload(file, loaded)?;
@@ -256,6 +301,17 @@ pub fn collect_uploads(uploads: Uploads) -> Result<Bundle, CollectError> {
         None => Routes::default(),
     };
     collector.finish(uploads.engine, uploads.mode, routes)
+}
+
+/// `error` with its name cut to the last part of the path when it is a path in the directory `dir` of the CRS of the
+/// host, which is not to be told: a refusal about it names the entry, not where the directory is. The name of a file
+/// of the request is told as it is.
+pub(super) fn last_name(dir: Option<&Path>, mut error: CollectError) -> CollectError {
+    let subject = error.subject.as_deref().map(Path::new);
+    if let Some(path) = subject.filter(|path| dir.is_some_and(|dir| path.starts_with(dir))) {
+        error.subject = path.file_name().map(OsStr::to_owned);
+    }
+    error
 }
 
 /// How an entry of a directory is listed.
@@ -289,7 +345,12 @@ fn entries(dir: &Path) -> Result<Vec<(OsString, Kind)>, CollectError> {
     Ok(list)
 }
 
-fn add_crs(collector: &mut Collector, dir: &Path, off: &[OsString]) -> Result<(), CollectError> {
+fn add_crs(
+    collector: &mut Collector,
+    dir: &Path,
+    off: &[OsString],
+    before: Before,
+) -> Result<(), CollectError> {
     // The directory itself is not a link: what the operator names is what is read.
     if !fs::symlink_metadata(dir).is_ok_and(|meta| meta.file_type().is_dir()) {
         return refuse("the CRS directory is not a real directory", dir);
@@ -314,7 +375,25 @@ fn add_crs(collector: &mut Collector, dir: &Path, off: &[OsString]) -> Result<()
     if !rules {
         return refuse("the CRS directory has no rules directory", dir);
     }
-    collector.add("crs/crs-setup.conf", &dir.join("crs-setup.conf"), true)?;
+    collector.add(CRS_SETUP, &dir.join("crs-setup.conf"), true)?;
+    match before {
+        Before::Files(sources) => {
+            for source in &sources {
+                let Some(name) = source.file_name().and_then(OsStr::to_str) else {
+                    return refuse(
+                        "the name of an input file is not a name in a bundle",
+                        source,
+                    );
+                };
+                collector.add(&format!("rules/{name}"), source, true)?;
+            }
+        }
+        Before::Uploads(files) => {
+            for file in files {
+                collector.add_upload(file, true)?;
+            }
+        }
+    }
 
     let rules_dir = dir.join("rules");
     let (mut confs, mut data) = (Vec::new(), Vec::new());
@@ -329,7 +408,7 @@ fn add_crs(collector: &mut Collector, dir: &Path, off: &[OsString]) -> Result<()
                 );
             }
         };
-        if BundlePath::parse(&format!("crs/rules/{text}")).is_none() {
+        if BundlePath::parse(&format!("{CRS_RULES}{text}")).is_none() {
             return refuse("the name of a CRS file is not a name in a bundle", &path);
         }
         if text.ends_with(".conf") {
@@ -343,6 +422,19 @@ fn add_crs(collector: &mut Collector, dir: &Path, off: &[OsString]) -> Result<()
             );
         }
     }
+    check_off(&confs, off)?;
+    let kept = confs
+        .iter()
+        .filter(|conf| !off.iter().any(|name| name == conf.as_str()))
+        .map(|conf| (conf, true));
+    for (name, loaded) in kept.chain(data.iter().map(|data| (data, false))) {
+        collector.add(&format!("{CRS_RULES}{name}"), &rules_dir.join(name), loaded)?;
+    }
+    Ok(())
+}
+
+/// Refuses a name of `off` that is not one of `confs`, the names of the `.conf` files of the CRS.
+fn check_off(confs: &[String], off: &[OsString]) -> Result<(), CollectError> {
     for name in off {
         if !confs.iter().any(|conf| name == conf.as_str()) {
             return refuse(
@@ -351,19 +443,38 @@ fn add_crs(collector: &mut Collector, dir: &Path, off: &[OsString]) -> Result<()
             );
         }
     }
-    let kept = confs
-        .iter()
-        .filter(|conf| !off.iter().any(|name| name == conf.as_str()))
-        .map(|conf| (conf, true));
-    for (name, loaded) in kept.chain(data.iter().map(|data| (data, false))) {
-        collector.add(&format!("crs/rules/{name}"), &rules_dir.join(name), loaded)?;
-    }
     Ok(())
+}
+
+/// The files of the CRS that a directory has, as a bundle holds them.
+pub(super) struct Crs {
+    /// `crs/crs-setup.conf` and the files of `crs/rules/`, the `.conf` and the `.data` files.
+    pub files: BTreeMap<BundlePath, Vec<u8>>,
+    /// `crs/crs-setup.conf` and the `.conf` files, in the order they are loaded.
+    pub load: Vec<BundlePath>,
+}
+
+/// Reads the CRS in `dir`, as `collect` does, but keeps the files that `off` names and refuses a name of `off` that
+/// is not a `.conf` file of the CRS: what to leave out of the load order is for the caller to say.
+pub(super) fn read_crs(dir: &Path, off: &[OsString]) -> Result<Crs, CollectError> {
+    let mut collector = Collector::default();
+    add_crs(&mut collector, dir, &[], Before::Files(Vec::new()))?;
+    let confs: Vec<String> = collector
+        .load
+        .iter()
+        .filter_map(|path| path.as_str().strip_prefix(CRS_RULES))
+        .map(str::to_owned)
+        .collect();
+    check_off(&confs, off)?;
+    Ok(Crs {
+        files: collector.files,
+        load: collector.load,
+    })
 }
 
 /// The content of an input file: a regular file that is not a link, of at most 2 MiB, and the very file that
 /// `lstat` showed.
-fn read_input(source: &Path) -> Result<Vec<u8>, CollectError> {
+pub(super) fn read_input(source: &Path) -> Result<Vec<u8>, CollectError> {
     let seen = match fs::symlink_metadata(source) {
         Ok(meta) if meta.file_type().is_symlink() => {
             return refuse("an input file is a link", source);

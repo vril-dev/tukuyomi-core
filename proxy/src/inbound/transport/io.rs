@@ -310,6 +310,23 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Guarded<T> {
 }
 
 impl Gauge {
+    /// A gauge of no stream: nothing is read through it, so it counts nothing and never says that the cap is passed.
+    /// A connection of QUIC has one, for it has no stream of bytes that the gauge could guard (see `Session`).
+    pub fn unbounded() -> Gauge {
+        Gauge {
+            shared: Arc::new(Shared {
+                read: AtomicU64::new(0),
+                cap: AtomicU64::new(u64::MAX),
+                lifted: AtomicBool::new(true),
+                over: AtomicBool::new(false),
+                restart: AtomicBool::new(false),
+                read_limit: AtomicU64::new(OFF),
+                reader: Mutex::new(None),
+                blocked: AtomicBool::new(false),
+            }),
+        }
+    }
+
     /// A read was refused because it would pass the cap (that read returned an I/O error).
     pub fn over(&self) -> bool {
         self.shared.over.load(Ordering::Acquire)

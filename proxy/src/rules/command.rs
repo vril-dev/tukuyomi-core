@@ -3,7 +3,10 @@
 //!
 //! ```text
 //! tukuyomi-proxy rules import <config> [--crs <dir>] [--crs-off <name>]... [--rules <file>]... [--data <file>]... \
-//!     [--routes <file>] [--engine <name>] [--accept-block] [--detect-only]
+//!     [--rules-before <file>]... [--routes <file>] [--engine <name>] [--accept-block] [--detect-only | --block]
+//! tukuyomi-proxy rules import <config> --base <fingerprint> [--crs <dir> [--crs-off <name>]...] \
+//!     [--put <path>=<file>]... [--remove <path>]... [--load <path>]... [--routes <file>] [--engine <name>] \
+//!     [--accept-block] [--detect-only | --block]
 //! tukuyomi-proxy rules activate <config> <fingerprint>
 //! tukuyomi-proxy rules deactivate <config> <engine>
 //! tukuyomi-proxy rules remove <config> <fingerprint>
@@ -14,12 +17,15 @@
 //! configuration is the one of the proxy, as an absolute clean path; the paths of the options are as the operator
 //! writes them, from the working directory. `import` builds a bundle from the inputs (`collect`), stages it in the
 //! store, tries it (`trial`: an inspector is started on it, three requests are inspected) and makes it a generation
-//! only if the trial passes; it does not choose it. With `--detect-only` the bundle is a detect bundle: a request that
+//! only if the trial passes; it does not choose it. `import` makes the bundle from the files that the options name,
+//! or, with `--base`, from a generation of the store (see the module `import`; a generation that the store does not
+//! have is a refusal that ends the command with 1). The files of `--rules-before` are loaded after the setup file of
+//! the CRS and before its rules, and need `--crs`. With `--detect-only` the bundle is a detect bundle: a request that
 //! a rule matches is let through and the match is reported, and the trial passes on such a match and writes a line
-//! for each; without it the bundle blocks. The bundle is for the engine that `--engine` names (`coraza` or
-//! `modsecurity`), or, without `--engine`, for the default engine of the configuration (`kernel.default_engine`,
-//! which is `coraza` when the file leaves it out): its rules are inspected by that engine, and the import is refused,
-//! before anything is staged, when the configuration has no inspector for the engine
+//! for each; without it, or with `--block`, the bundle blocks. The bundle is for the engine that `--engine` names
+//! (`coraza` or `modsecurity`), or, without `--engine`, for the default engine of the configuration
+//! (`kernel.default_engine`, which is `coraza` when the file leaves it out): its rules are inspected by that engine,
+//! and the import is refused, before anything is staged, when the configuration has no inspector for the engine
 //! (`KernelSettings::check_engine`). With `--routes` the bundle has the routes of the file, a JSON array of
 //! `{"host": "<host>", "path": "<path>", "action": "bypass"}` (`host` is optional, no other key is taken): a request
 //! that a route matches is not inspected and goes on to the upstream. The routes are checked as the module `routes`
@@ -54,22 +60,21 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
-use tokio::runtime::Builder;
-use tokio::signal::unix::{SignalKind, signal};
 use tukuyomi_kernel::{Engine, Failure};
 
+use self::import::{Base, import, parse_import};
 use crate::config::{self, MainFile};
 use crate::log::escaped;
-use crate::rules::bundle::{Fingerprint, Mode};
-use crate::rules::collect::{self, CollectError, Inputs};
-use crate::rules::store::{self, Committed, ENGINES, RuleStore, Staged, StoreError};
-use crate::rules::trial::{self, Accepted, Failed, Finish, Limits};
+use crate::rules::bundle::Fingerprint;
+use crate::rules::collect::Inputs;
+use crate::rules::store::{self, ENGINES, RuleStore, StoreError};
+use crate::rules::trial::{Accepted, Failed, Finish};
 use crate::run::host;
 
-const USAGE: &str = "usage: tukuyomi-proxy rules import <config> [--crs <dir>] [--crs-off <name>]... [--rules <file>]... [--data <file>]... [--routes <file>] [--engine <name>] [--accept-block] [--detect-only]\n       tukuyomi-proxy rules activate <config> <fingerprint>\n       tukuyomi-proxy rules deactivate <config> <engine>\n       tukuyomi-proxy rules remove <config> <fingerprint>\n       tukuyomi-proxy rules list <config>";
+mod import;
+
+const USAGE: &str = "usage: tukuyomi-proxy rules import <config> [--crs <dir>] [--crs-off <name>]... [--rules <file>]... [--data <file>]... [--rules-before <file>]... [--routes <file>] [--engine <name>] [--accept-block] [--detect-only | --block]\n       tukuyomi-proxy rules import <config> --base <fingerprint> [--crs <dir> [--crs-off <name>]...] [--put <path>=<file>]... [--remove <path>]... [--load <path>]... [--routes <file>] [--engine <name>] [--accept-block] [--detect-only | --block]\n       tukuyomi-proxy rules activate <config> <fingerprint>\n       tukuyomi-proxy rules deactivate <config> <engine>\n       tukuyomi-proxy rules remove <config> <fingerprint>\n       tukuyomi-proxy rules list <config>";
 
 /// How a command ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,6 +95,9 @@ enum Command {
         /// The engine that `--engine` names. Left out, it is the default engine of the configuration.
         engine: Option<Engine>,
         accept_block: bool,
+        /// With `--base`: the generation to start from and the changes of its files (boxed: the variant is the
+        /// largest of the enum by far otherwise).
+        base: Option<Box<Base>>,
     },
     Activate {
         config: PathBuf,
@@ -139,7 +147,8 @@ pub fn run(args: &[OsString], out: &mut dyn Write, err: &mut dyn Write) -> Exit 
             inputs,
             engine,
             accept_block,
-        }) => import(&config, inputs, engine, accept_block, &mut term),
+            base,
+        }) => import(&config, inputs, engine, accept_block, base, &mut term),
         Ok(Command::Activate { config, generation }) => activate(&config, generation, &mut term),
         Ok(Command::Deactivate { config, engine }) => deactivate(&config, engine, &mut term),
         Ok(Command::Remove { config, generation }) => remove(&config, generation, &mut term),
@@ -205,69 +214,6 @@ fn fingerprint(arg: &OsString) -> Result<Fingerprint, &'static str> {
         .ok_or("the fingerprint is not 64 lowercase hexadecimal digits")
 }
 
-fn parse_import(config: PathBuf, rest: &[OsString]) -> Result<Command, &'static str> {
-    let mut inputs = Inputs::default();
-    let mut accept_block = false;
-    let mut engine = None;
-    let mut args = rest.iter();
-    while let Some(arg) = args.next() {
-        if arg == "--accept-block" {
-            accept_block = true;
-            continue;
-        }
-        if arg == "--detect-only" {
-            inputs.mode = Mode::Detect;
-            continue;
-        }
-        // The value of an option is the next argument, which is not another option.
-        let value = args
-            .next()
-            .filter(|value| !value.as_bytes().starts_with(b"--"))
-            .ok_or("an option needs a value that does not start with --")?;
-        if arg == "--crs" {
-            if inputs.crs.replace(PathBuf::from(value)).is_some() {
-                return Err("--crs is given twice");
-            }
-        } else if arg == "--crs-off" {
-            inputs.crs_off.push(value.clone());
-        } else if arg == "--rules" {
-            inputs.rules.push(PathBuf::from(value));
-        } else if arg == "--data" {
-            inputs.data.push(PathBuf::from(value));
-        } else if arg == "--routes" {
-            if inputs.routes.replace(PathBuf::from(value)).is_some() {
-                return Err("--routes is given twice");
-            }
-        } else if arg == "--engine" {
-            let named = value
-                .to_str()
-                .and_then(Engine::parse)
-                .ok_or("--engine is not the name of an engine (coraza or modsecurity)")?;
-            if engine.replace(named).is_some() {
-                return Err("--engine is given twice");
-            }
-        } else {
-            return Err("unknown option");
-        }
-    }
-    if inputs.crs.is_none() && !inputs.crs_off.is_empty() {
-        return Err("--crs-off needs --crs");
-    }
-    Ok(Command::Import {
-        config,
-        inputs,
-        engine,
-        accept_block,
-    })
-}
-
-/// `: "<escaped subject>"`, or nothing.
-fn subject_of(subject: &Option<OsString>) -> String {
-    subject.as_ref().map_or_else(String::new, |subject| {
-        format!(": \"{}\"", escaped(subject.as_bytes()))
-    })
-}
-
 /// Refuses a process that runs as root, with a line that names `command`.
 fn not_root(command: &str, term: &mut Terminal) -> Result<(), Exit> {
     host::not_root().map_err(|text| {
@@ -293,140 +239,6 @@ fn open_store(
             Err(Exit::Failed)
         }
     }
-}
-
-fn import(
-    config: &Path,
-    mut inputs: Inputs,
-    engine: Option<Engine>,
-    accept_block: bool,
-    term: &mut Terminal,
-) -> Exit {
-    const NAME: &str = "rules import";
-    // The kernel requires this of its host process, as the proxy checks it before it starts.
-    if let Err(text) = host::check() {
-        term.note(&format!("{NAME}: host check refused: {text}"));
-        return Exit::Failed;
-    }
-    let (loaded, mut store) = match open_store(NAME, config, term) {
-        Ok(opened) => opened,
-        Err(exit) => return exit,
-    };
-    inputs.engine = engine.unwrap_or(loaded.kernel.default_engine());
-    if let Err(e) = loaded.kernel.check_engine(inputs.engine) {
-        term.note(&format!("{NAME}: configuration refused: {}", e.0));
-        return Exit::Usage;
-    }
-    let bundle = match collect::collect(&inputs) {
-        Ok(bundle) => bundle,
-        Err(CollectError { reason, subject }) => {
-            term.note(&format!("{NAME}: {reason}{}", subject_of(&subject)));
-            return Exit::Failed;
-        }
-    };
-    let staged = match store.stage(&bundle) {
-        Ok(staged) => staged,
-        Err(e) => {
-            term.note(&format!("{NAME}: {}", e.0));
-            return Exit::Failed;
-        }
-    };
-    if !try_staged(
-        &loaded,
-        &staged,
-        accept_block,
-        inputs.engine,
-        inputs.mode,
-        term,
-    ) {
-        if let Err(e) = store.discard() {
-            term.note(&format!("{NAME}: {}", e.0));
-        }
-        return Exit::Failed;
-    }
-    match store.commit() {
-        Ok(committed) => {
-            let how = match committed {
-                Committed::Created => "created",
-                Committed::Existing => "already exists",
-                Committed::Repaired => "recreated, the stored copy was broken",
-            };
-            term.result(&format!("{} {how}", staged.fingerprint.hex()));
-            Exit::Done
-        }
-        Err(e) => {
-            term.note(&format!("{NAME}: {}", e.0));
-            Exit::Failed
-        }
-    }
-}
-
-/// Tries the staged bundle and tells how it went. True if it passed. `engine` and `mode` are those of the bundle.
-fn try_staged(
-    loaded: &MainFile,
-    staged: &Staged,
-    accept_block: bool,
-    engine: Engine,
-    mode: Mode,
-    term: &mut Terminal,
-) -> bool {
-    let kernel = match loaded
-        .kernel
-        .for_generation(staged.dir.clone(), staged.fingerprint, engine)
-    {
-        Ok(kernel) => kernel,
-        Err(e) => {
-            term.note(&format!(
-                "rules import: the kernel configuration is refused: {}",
-                e.0
-            ));
-            return false;
-        }
-    };
-    let limits = Limits {
-        ready_wait: loaded.proxy.ready_wait,
-        inspect_wait: loaded.proxy.inspect_wait,
-        stop_inspect: loaded.proxy.stop_inspect,
-        slice: loaded.proxy.drive_slice,
-        accept_block,
-        mode,
-    };
-    match supervised(kernel, limits) {
-        Ok(finish) => {
-            report(&finish, term);
-            finish.passed()
-        }
-        Err(text) => {
-            term.note(&format!("rules import: the trial could not run: {text}"));
-            false
-        }
-    }
-}
-
-/// Runs the trial with handlers for SIGINT and SIGTERM, which stop the trial (it then ends the inspector and
-/// removes its directory like every other end) instead of ending this process in the middle of it. The handlers
-/// are installed before the inspector is started.
-fn supervised(kernel: tukuyomi_kernel::Config, limits: Limits) -> Result<Finish, &'static str> {
-    let runtime = Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|_| "cannot build the runtime")?;
-    let interrupt = Arc::new(AtomicBool::new(false));
-    runtime.block_on(async {
-        for kind in [SignalKind::interrupt(), SignalKind::terminate()] {
-            let mut stream = signal(kind).map_err(|_| "cannot install the signal handlers")?;
-            let flag = interrupt.clone();
-            tokio::spawn(async move {
-                while stream.recv().await.is_some() {
-                    flag.store(true, Ordering::SeqCst);
-                }
-            });
-        }
-        let flag = interrupt.clone();
-        tokio::task::spawn_blocking(move || trial::run_supervised(kernel, &limits, &flag))
-            .await
-            .map_err(|_| "the trial ended abnormally")?
-    })
 }
 
 /// What the end of a trial says, to the standard error.

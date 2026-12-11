@@ -26,10 +26,12 @@
 //! files are read here, and again when SIGUSR2 comes. Handlers exist for SIGTERM, SIGINT, SIGHUP, SIGUSR1 and SIGUSR2
 //! only and are installed before the kernel starts its child process; SIGCHLD is never handled. The listeners are bound
 //! only after the kernel is ready, all of them or none, and the accept side takes a connection permit before every
-//! accept (see `inbound::transport::accept`). When they are bound, `/readyz` says `ready` (as long as the kernel that
-//! serves is) and, if the environment has `NOTIFY_SOCKET`, `READY=1` is sent (see `notify`). The status listener is not
-//! one of the listeners of the configuration: it is bound earlier, answers before the proxy is ready (`/healthz` 200,
-//! `/readyz` 503), forwards nothing and takes no permit of the accept side (see `status`).
+//! accept (see `inbound::transport::accept`). The UDP socket of each listener that has `http3` is bound after those of
+//! TCP, in the same way (see `inbound::http3`), and a connection attempt that it takes has a permit of the same
+//! connections. When they are bound, `/readyz` says `ready` (as long as the kernel that serves is) and, if the
+//! environment has `NOTIFY_SOCKET`, `READY=1` is sent (see `notify`). The status listener is not one of the listeners
+//! of the configuration: it is bound earlier, answers before the proxy is ready (`/healthz` 200, `/readyz` 503),
+//! forwards nothing and takes no permit of the accept side (see `status`).
 //!
 //! `config check <config>` refuses a process that runs as root and then takes the steps of `prepare`, and writes the
 //! lines of the start headed `config check:` where the start heads them `start:`. It builds no runtime, starts no
@@ -48,37 +50,55 @@
 //! that is chosen then if the file has `managed`, on a thread of its own: the steps of the start before the rules
 //! store, with their lines headed `reload:`. When the file passes them, and none of the values that cannot change while
 //! the proxy runs differs from the ones it had at the start, the proxy binds the addresses of the listeners that are
-//! new, makes a setup of the file and puts it in the place of the old one in a single step, with the listeners put in
-//! the order of the file. Those values are `proxy.max_conns`, `max_buffered_bytes`, `drive_slice_ms`, `ready_wait_ms`,
+//! new (TCP) and the UDP addresses of the listeners that have `http3` and have no endpoint yet, makes a setup of the
+//! file and puts it in the place of the old one in a single step, with the listeners put in the order of the file; the
+//! endpoints of QUIC are put in that order too, and are given the new TLS and values for the connections that start
+//! from then on. Those values are `proxy.max_conns`, `max_buffered_bytes`, `drive_slice_ms`, `ready_wait_ms`,
 //! `stop_inspect_ms`, `stop_wait_ms`, `records` but for its `keep`, `status`, `admin`, `rules.store`, `managed` and
 //! `kernel`. A setup is what the configuration gives the connections: the other values of `proxy`, the upstream groups
 //! and the routes to them (the names of the servers are looked up again, and the CA files of the groups that have `tls`
 //! are read again), the TLS of the listeners with the hosts of their certificates (the certificate and key files are
 //! read again) and the answer to the challenge of the CA, the `access`, the `rate_limit`, the host policies and the
 //! country database (see `policy`), and the `records.keep`. A connection that starts after that takes the new setup.
-//! A connection that is
-//! open keeps the setup it started with for its requests, and is wound down: an HTTP/1.1 connection that waits for its
-//! next request is closed, one with a request under way, or with part of the head of the next one, is closed after its
-//! response, and an HTTP/2 connection is told with a `GOAWAY` and ends when its open streams are done. No request is
-//! turned away for that. A tunnel (a WebSocket that the proxy copies) and a response of a route with a `stream` go on
-//! until their own time. The clients that the rate limit counts go on being counted when the old and the new
+//! A connection that is open keeps the setup it started with for its requests, and is wound down: an HTTP/1.1
+//! connection that waits for its next request is closed, one with a request under way, or with part of the head of the
+//! next one, is closed after its response, an HTTP/2 connection is told with a `GOAWAY` and ends when its open streams
+//! are done, and a QUIC connection is told with a `GOAWAY` and closed with `H3_NO_ERROR` when its open requests are done
+//! and the client has taken their responses in (one that has no request open is closed at once, with no `GOAWAY`). No
+//! request is turned away for that, but a stream that the client opens on a QUIC connection after its `GOAWAY` is
+//! (the client may send it again on another connection). A tunnel (a WebSocket that the proxy copies) and a response of
+//! a route with a `stream` go on until their own time.
+//! The clients that the rate limit counts go on being counted when the old and the new
 //! configuration both have a `rate_limit` with the same `keys`, `rate` and `burst`; otherwise the new limit counts from
 //! nothing, and a line says so. So it is for the table of a host policy with that of the policy of the same name (see
-//! `policy::Scopes`). The listeners can be added, removed and put in another order. A listener whose address
-//! is still in the file keeps its socket, wherever it is now, so nobody is refused at it; the listener of a new address
-//! is bound before anything is replaced, all of them or none; the listener of an address that is gone is closed, which
-//! cuts the connections that have not started there (the ones still in the backlog of the system, and the one that
-//! waits for a permit), while a connection that is open goes on as above. An address that overlaps one in use, such as
-//! `127.0.0.1:8080` for `0.0.0.0:8080` (or the other way round), cannot be bound, and the file is refused: that change
-//! takes two readings, or a restart. An address written another way for the same socket, such as
-//! `[::ffff:127.0.0.1]:8080` for `127.0.0.1:8080`, counts as another address, cannot be bound while the first is in
-//! use, and so refuses the file like an overlap. The rules store is not read, and the generation that serves is not
-//! touched. A file that is refused anywhere (it is not valid, a name cannot be looked up, a certificate or key file is
-//! refused, a value that cannot change differs, an address cannot be bound) changes nothing, and a line says why. Both
-//! ends are counted in `tukuyomi_config_reloads_total`. SIGHUP is a line and nothing else while a reading is under way,
-//! before the listeners are bound and while the proxy stops. SIGUSR2 while a reading is under way reads the certificate
-//! files when the reading has ended, for the setup that is current then. A thread that cannot be started, or that ends
-//! without an answer, is a refusal and no cause of a stop; an answer that comes while the proxy stops is dropped.
+//! `policy::Scopes`). A server of an upstream group goes on counting its failures, and so stays left out for as long as
+//! it was, when the old and the new configuration have it in the group of the same name, at the same address, with the
+//! same `max_fails`, `fail_timeout_ms` and TLS (see `forward::group`); otherwise it counts from nothing, and a line for
+//! the group says how many of the servers that were there before do. The number of requests that a server has (for
+//! `balance` `least_conn`) goes on whatever else changes, so a request that began under the old configuration is
+//! counted down in the new one when it ends. So do the drain and the weight that an operator set for a server, through
+//! the control socket: they go on for the server that is the same in the new configuration, whatever else changes in
+//! its settings, and a line for each group says how many servers that had one are not in the new configuration (they
+//! are dropped, and a server of that address that comes back later does not have them). The listeners can be added,
+//! removed and put in another order. A listener whose address is still in the file keeps its socket, wherever it is
+//! now, so nobody is refused at it; the listener of a new address is bound before anything is replaced, all of them or
+//! none; the listener of an address that is gone is closed, which cuts the connections that have not started there (the
+//! ones still in the backlog of the system, and the one that waits for a permit), while a connection that is open goes
+//! on as above. The endpoint of QUIC of an address that is gone, or of a listener that has no `http3` any more, is not
+//! closed: it turns the attempts that come from then on away, and its connections go on as above, a handshake under way
+//! included (it keeps the setup it began with); the endpoint is dropped when its connections are over, and the socket
+//! is bound again only after that. An address that comes back with `http3` before that has its endpoint back. An
+//! address that overlaps one in use, such as `127.0.0.1:8080` for
+//! `0.0.0.0:8080` (or the other way round), cannot be bound, and the file is refused: that change takes two readings,
+//! or a restart. An address written another way for the same socket, such as `[::ffff:127.0.0.1]:8080` for
+//! `127.0.0.1:8080`, counts as another address, cannot be bound while the first is in use, and so refuses the file like
+//! an overlap. The rules store is not read, and the generation that serves is not touched. A file that is refused
+//! anywhere (it is not valid, a name cannot be looked up, a certificate or key file is refused, a value that cannot
+//! change differs, an address cannot be bound) changes nothing, and a line says why. Both ends are counted in
+//! `tukuyomi_config_reloads_total`. SIGHUP is a line and nothing else while a reading is under way, before the
+//! listeners are bound and while the proxy stops. SIGUSR2 while a reading is under way reads the certificate files when
+//! the reading has ended, for the setup that is current then. A thread that cannot be started, or that ends without an
+//! answer, is a refusal and no cause of a stop; an answer that comes while the proxy stops is dropped.
 //!
 //! A reload order of the control socket takes the steps of SIGHUP, with the managed version that the order names in
 //! the place of the one that `current` names (see `control`): one reading is under way at a time, of SIGHUP or of an
@@ -102,21 +122,24 @@
 //! command `acme renew` makes them).
 //!
 //! The first cause of a stop (SIGTERM or SIGINT, or a failure of start-up or of the driver) fixes the time `t0`. From
-//! then on `/readyz` says `stopping`, and `STOPPING=1` is sent if the environment has `NOTIFY_SOCKET`. The stop
-//! closes the listeners, the control socket (its file is removed) and the way from the connections to the driver (a
-//! request that starts from then on is refused, and a connection that waits for its next request is closed), tells
-//! the driver to finish inspecting by `t0 + stop_inspect`, waits for the connections until `t0 + stop_wait` and
-//! aborts what is left (a tunnel, which is a WebSocket that the proxy copies, is not ended by the stop: it runs until
-//! it ends by itself or is aborted there), closes the status listener (it answers until the connections are done),
-//! then waits for the driver's end until `t0 + stop_wait + kill_grace`. The exit code is 0 only when the
-//! stop was not caused by a failure and the driver reports a stopped kernel whose child exit and per-start
-//! directory removal are confirmed, and the same for every kernel that was stopped before it; 1 for any other end,
-//! and for a process that runs as root or fails another host check, names of upstream servers that cannot be looked
-//! up, a CA file of an upstream group that cannot be used, a refused certificate or key file, a refused rules
-//! store or generation, a refused managed store or version, no random number for the numbers of the requests, a
-//! status address that cannot be bound, a record file that cannot be opened, or a control socket that cannot be bound
-//! (nothing has been started then, the inspector included); 2 for a wrong argument or a refused configuration (the
-//! main file). The log is flushed for at most 200 ms at the end.
+//! then on `/readyz` says `stopping`, and `STOPPING=1` is sent if the environment has `NOTIFY_SOCKET`. The stop closes
+//! the listeners, the control socket (its file is removed) and the way from the connections to the driver (a request
+//! that starts from then on is refused, and a connection that waits for its next request is closed), tells the driver
+//! to finish inspecting by `t0 + stop_inspect`, waits for the connections, and for the tasks of quinn that send the
+//! close of the connections of QUIC (the endpoints of QUIC turn the attempts that come away from the first cause on, and
+//! are closed when the connections are over; a stop with no QUIC connection waits for none), until `t0 + stop_wait` and
+//! aborts what is left (a tunnel, which is a WebSocket that the proxy
+//! copies, is not ended by the stop: it runs until it ends by itself or is aborted there), closes the status listener
+//! (it answers until the connections are done), then waits for the driver's end until `t0 + stop_wait + kill_grace`.
+//! The exit code is 0 only when the stop was not caused by a failure and the driver reports a stopped kernel whose
+//! child exit and per-start directory removal are confirmed, and the same for every kernel that was stopped before it;
+//! 1 for any other end, and for a process that runs as root or fails another host check, names of upstream servers that
+//! cannot be looked up, a CA file of an upstream group that cannot be used, a refused certificate or key file, a
+//! refused rules store or generation, a refused managed store or version, no random number for the numbers of the
+//! requests (or, at the bind of an endpoint of QUIC, for its keys), a status address that cannot be bound, a record
+//! file that cannot be opened, or a control socket that cannot be bound (nothing has been started then, the inspector
+//! included); 2 for a wrong argument or a refused configuration (the main file). The log is flushed for at most 200 ms
+//! at the end.
 
 mod control;
 pub(crate) mod host;

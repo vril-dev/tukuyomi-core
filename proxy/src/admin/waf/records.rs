@@ -205,7 +205,7 @@ fn timestamp(text: &str) -> Option<String> {
 }
 
 /// `value` if it is 1 to `longest` bytes of the characters that `allowed` takes.
-fn token(value: &str, longest: usize, allowed: impl Fn(u8) -> bool) -> Option<String> {
+pub(super) fn token(value: &str, longest: usize, allowed: impl Fn(u8) -> bool) -> Option<String> {
     (!value.is_empty() && value.len() <= longest && value.bytes().all(allowed))
         .then(|| value.to_owned())
 }

@@ -74,7 +74,7 @@ static INDEX: File = File {
 };
 
 /// The other files, below `/ui/<version>/`.
-static FILES: [File; 36] = [
+static FILES: [File; 46] = [
     File {
         name: "app.css",
         kind: CSS,
@@ -139,6 +139,41 @@ static FILES: [File; 36] = [
         name: "waf/words.js",
         kind: JAVASCRIPT,
         bytes: include_bytes!("../../../admin-ui/js/waf/words.js"),
+    },
+    File {
+        name: "waf/files.js",
+        kind: JAVASCRIPT,
+        bytes: include_bytes!("../../../admin-ui/js/waf/files.js"),
+    },
+    File {
+        name: "waf/route-rows.js",
+        kind: JAVASCRIPT,
+        bytes: include_bytes!("../../../admin-ui/js/waf/route-rows.js"),
+    },
+    File {
+        name: "waf/edit/draft.js",
+        kind: JAVASCRIPT,
+        bytes: include_bytes!("../../../admin-ui/js/waf/edit/draft.js"),
+    },
+    File {
+        name: "waf/edit/edit.js",
+        kind: JAVASCRIPT,
+        bytes: include_bytes!("../../../admin-ui/js/waf/edit/edit.js"),
+    },
+    File {
+        name: "waf/edit/save.js",
+        kind: JAVASCRIPT,
+        bytes: include_bytes!("../../../admin-ui/js/waf/edit/save.js"),
+    },
+    File {
+        name: "waf/edit/diff.js",
+        kind: JAVASCRIPT,
+        bytes: include_bytes!("../../../admin-ui/js/waf/edit/diff.js"),
+    },
+    File {
+        name: "waf/edit/words.js",
+        kind: JAVASCRIPT,
+        bytes: include_bytes!("../../../admin-ui/js/waf/edit/words.js"),
     },
     File {
         name: "managed/managed.js",
@@ -236,6 +271,11 @@ static FILES: [File; 36] = [
         bytes: include_bytes!("../../../admin-ui/js/managed/edit/words.js"),
     },
     File {
+        name: "managed/edit/route-words.js",
+        kind: JAVASCRIPT,
+        bytes: include_bytes!("../../../admin-ui/js/managed/edit/route-words.js"),
+    },
+    File {
         name: "account/account.js",
         kind: JAVASCRIPT,
         bytes: include_bytes!("../../../admin-ui/js/account/account.js"),
@@ -254,6 +294,16 @@ static FILES: [File; 36] = [
         name: "account/words.js",
         kind: JAVASCRIPT,
         bytes: include_bytes!("../../../admin-ui/js/account/words.js"),
+    },
+    File {
+        name: "upstreams/state.js",
+        kind: JAVASCRIPT,
+        bytes: include_bytes!("../../../admin-ui/js/upstreams/state.js"),
+    },
+    File {
+        name: "upstreams/words.js",
+        kind: JAVASCRIPT,
+        bytes: include_bytes!("../../../admin-ui/js/upstreams/words.js"),
     },
 ];
 

@@ -10,6 +10,7 @@ This chapter covers the following:
 - The checks before start
 - `systemctl reload`, and how to send signals
 - How the inspector process restricts its own privileges
+- Placing the proxy behind a load balancer (the PROXY protocol)
 
 ## 3.1 Deployment Overview
 
@@ -32,10 +33,12 @@ tukuyomi core runs as several processes with different roles. Under systemd, the
 The requirements are as follows.
 
 - **Linux**: tested on x86_64 only.
-- **Linux with Landlock enabled**: an inspector process restricts its own privileges with Landlock after it reads the rules (see section 3.8).
-  - On a Linux without Landlock, the inspector process does not start (exit 14). The proxy does not start either, and the log shows `stop: the kernel failed, engine <engine>: Exit(14)`. Both the `rules import` trial and the admin process's import trial fail. No setting lets it run without the restriction.
-  - You need Linux 5.13 or later, with `landlock` in the LSM list, which you can check in `/sys/kernel/security/lsm`. Which distributions enable Landlock by default has not been checked.
-  - What can be restricted depends on the Linux version. Restricting TCP bind and connect requires Linux 6.7 or later (Landlock ABI 4 or later). On earlier versions, only files are restricted.
+- **Linux with Landlock and seccomp filters enabled**: an inspector process restricts its own privileges with Landlock and a seccomp filter after it reads the rules (see section 3.8).
+  - On a Linux without Landlock, or in an environment where the `seccomp` system call fails, the inspector process does not start (exit 14). The proxy does not start either, and the log shows `stop: the kernel failed, engine <engine>: Exit(14)`. Both the `rules import` trial and the admin process's import trial fail. No setting lets it run without the restriction.
+  - `rules import` shows the reason in its `the inspector said:` line. When the seccomp filter cannot be installed, the line has `start: sandbox: seccomp:`.
+  - For Landlock, you need Linux 5.13 or later, with `landlock` in the LSM list, which you can check in `/sys/kernel/security/lsm`. Which distributions enable Landlock by default has not been checked.
+  - For seccomp, the Linux kernel must support seccomp filters (`CONFIG_SECCOMP_FILTER`), and the environment must not refuse the `seccomp` system call. A container profile or another system-call filter can refuse it. Which container profiles allow it has not been checked.
+  - What can be restricted depends on the Linux version. Section 3.8 has a table of what each version restricts.
 - **glibc and libstdc++**: the release executables need glibc 2.39 or later. The ModSecurity inspector process also needs the libstdc++ symbols `GLIBCXX_3.4.29` and `CXXABI_1.3.15`. On an older Linux, build from source.
 - **Shared libraries of the ModSecurity inspector process**: the host that runs it needs only libstdc++, libgcc_s, libc, and libm. libmodsecurity, YAJL, and PCRE2 are statically linked into the executable.
 - **Processes and memory**: one proxy always runs, plus one inspector process for each started engine. More inspector processes run during a generation switch and during an import trial. For a guide to memory use, see "Choosing the Inspection Engine" in Appendix A (Operator Reference).
@@ -146,7 +149,7 @@ WantedBy=multi-user.target
 - Make `TimeoutStopSec` longer than the sum of `stop_wait_ms`, `kill_grace_ms`, and the 200 ms for writing out the logs. If it is shorter, systemd sends SIGKILL before the stop finishes. For the stop sequence, see "Stopping" in Appendix A (Operator Reference).
 - Specify `LogRateLimitIntervalSec=0`. With journald's default rate limit, request logs are lost before they reach the journal when many requests arrive at once.
 - Logs go to the journal. If the configuration has `records`, the same logs are also written to files. The retention period and size are set in the journald configuration (`SystemMaxUse`, `MaxRetentionSec`, and so on in `/etc/systemd/journald.conf`). The logs contain client addresses and paths, so keep the number of OS users in the groups that can read the journal (`adm` and `systemd-journal` on Ubuntu) to a minimum. For the log format, see Chapter 7.
-- Listening on ports 80 and 443 requires `CAP_NET_BIND_SERVICE`. The ambient capability is inherited by the inspector processes too, but an inspector process discards all capabilities at start.
+- Listening on ports 80 and 443 (and on UDP port 443, with `http3`) requires `CAP_NET_BIND_SERVICE`. The ambient capability is inherited by the inspector processes too, but an inspector process discards all capabilities at start.
 - Make `LimitNOFILE` larger than the sum of the accepted connections (`max_conns`) and the connections to upstreams, because each connection uses a file descriptor.
 - Place the log directory, the directory for the control socket, the admin store, and the managed store inside `ReadWritePaths` (under `/var/lib/tukuyomi-core` in the example above). If you place them elsewhere, add them to `ReadWritePaths`.
 - When the start is refused because of a configuration error or the like, `Restart=on-failure` restarts the proxy every `RestartSec`.
@@ -185,7 +188,7 @@ WantedBy=multi-user.target
 - Use `KillMode=mixed`. The admin process starts inspector processes for rule import trials. When the SIGTERM sent to stop it reaches only the main process, the admin process finishes the trial that is running and cleans up the inspector process and the work directory.
 - When the admin process receives a stop signal (SIGTERM, SIGINT, or SIGHUP), it closes the listener and waits up to 10 seconds for requests in progress. Make `TimeoutStopSec` longer than these 10 seconds. In case an import trial is running, also add the time to stop its inspector process (`proxy.stop_inspect_ms` and `kernel.kill_grace_ms`).
 - Specify `LogRateLimitIntervalSec=0`. The audit log is also written to standard error (the journal), so this keeps it from being lost to the rate limit of journald.
-- Use the same inspector executable and work directory as the proxy. The inspector process started for an import trial also restricts its own privileges with Landlock, as in the proxy's case.
+- Use the same inspector executable and work directory as the proxy. The inspector process started for an import trial also restricts its own privileges with Landlock and a seccomp filter, as in the proxy's case.
 - The admin process listens on the loopback address `admin.listen` with plain HTTP. With a port of 1024 or higher, `AmbientCapabilities` is not needed.
 - The admin process reads the configuration file only once, at start. Unlike the proxy, it does not reload on SIGHUP (for the admin process, SIGHUP is a stop signal). After you change the configuration, check it with `config check` and then restart with `systemctl restart`. Do not set `ExecReload`.
 - The admin process starts even if the proxy is not running, but while the proxy is not running, it cannot ask for a generation switch or for applying the managed configuration.
@@ -275,6 +278,16 @@ WantedBy=timers.target
 - When you apply a managed configuration version that changes the hosts of an ACME site, run this service with `systemctl start tukuyomi-core-acme.service` without waiting for the timer.
 - For the steps of the first issue, see Chapter 8.
 
+### Receiving HTTP/3 (the UDP Port)
+
+A TLS listener also receives HTTP/3 when its `tls` has `http3`. A listener without `http3` opens no UDP socket, and nothing in this subsection applies to it.
+
+- **The UDP port**: a listener with `http3` opens a UDP socket at its own address and port. Allow that UDP port in the firewall of the host and in any load balancer in front of the proxy.
+- **The settings**: there are no defaults, so write every setting key of `http3`. For the ranges and the relations between values, see `http3` under "`proxy.listeners`" in Appendix A (Operator Reference). The example under "Configuration File" there includes `http3`.
+- **The same build**: the proxy, the admin process, and the records shipper read the same configuration file, and an earlier build rejects `http3` as an unknown setting key. Replace all three executables with the same build before you write `http3` (see Chapter 9).
+- **Checking**: send a request to the listener over TCP, for example with `curl -I https://www.example.com/`. The response has exactly one `Alt-Svc` header, such as `h3=":443"; ma=86400`. When a client does use HTTP/3, its requests appear in the request log with `"proto":"h3"` (see section 7.2).
+- **Behind a load balancer**: the port in `Alt-Svc` is the port of the listener, so clients must reach the listener at that port number. A deployment in which a NAT or a load balancer changes the port cannot use HTTP/3. A listener with `proxy_protocol` cannot have `http3` (see section 3.9).
+
 ## 3.6 Checks Before Start
 
 Two kinds of checks are made before start. Their names are similar, so do not confuse them.
@@ -290,7 +303,7 @@ sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy config check /etc/tukuyom
 - If there is no problem, `accepted` is written to standard output and the command ends with exit 0.
 - If you run it before choosing a generation for the default engine, it is refused with `rules store refused: no generation is chosen` (exit 1). It is refused with the same message when an upstream engine has no chosen generation. An error in the configuration file itself gives exit 2.
 - It also checks the upstream server names and the TLS certificate and key files. A rejection there also ends with exit 1. You can tell which check refused by the beginning of the line (`upstream refused`, `tls refused`).
-- `config check` does not start an inspector process, so it does not check the work directory, the inspector executable, or Landlock. Problems with these show up at start.
+- `config check` does not start an inspector process, so it does not check the work directory, the inspector executable, Landlock, or seccomp. Problems with these show up at start.
 - The `ExecReload` of the unit also uses this `config check`.
 
 For details, see "`config check`" in Appendix A (Operator Reference).
@@ -346,21 +359,69 @@ At start, an inspector process restricts its own privileges in the following ord
    - It blocks access to files outside the temporary directory created for each start (which is inside the work directory). Other directories inside the work directory are also inaccessible.
    - Inside the temporary directory, only creating, writing, reading, truncating, and deleting files are allowed. Creating and listing directories, renaming to outside the temporary directory, and running programs are not possible.
    - On Linux 6.7 or later (ABI 4 or later), TCP bind and connect are also prohibited.
+   - On Linux 6.12 or later (ABI 6 or later), connecting to an abstract Unix socket (a Unix domain socket that has a name instead of a file path) and sending a signal to a process outside the inspector process (such as the proxy) are also prohibited. The Go inspector process prohibits the signals only under a condition (see below the table).
 3. It discards the capabilities (empties the ambient set and sets effective, permitted, and inheritable to 0).
 4. It sets `no_new_privs`.
-5. Finally, it enables Landlock. From this point, the restrictions of step 2 take effect.
+5. It installs a seccomp filter.
+   - `socket`, `socketpair`, and `io_uring_setup` fail with `EPERM`. From this point, the inspector process cannot make a new socket of any kind (TCP, UDP, Unix domain, or MPTCP). It cannot make an io_uring ring either, because a ring can make a socket without calling `socket`. An MPTCP socket is also made with `socket`, so you do not need to set `net.mptcp.enabled=0` for the inspector process.
+   - A system call that does not come through the CPU's own ABI (on x86_64, the 32-bit entry and the x32 entry) kills the process, so that the numbers of another ABI cannot get around the list above.
+   - Every other system call is allowed.
+6. Finally, it enables Landlock. From this point, the restrictions of step 2 take effect.
 
-If any of steps 2 to 5 fails, the inspector process does not start (exit 14). Once the restrictions are in place, it checks and builds the rules with the engine of that generation and starts accepting requests. If checking or building the rules fails, it ends with exit 11.
+If any of steps 2 to 6 fails, the inspector process does not start (exit 14). Once the restrictions are in place, it checks and builds the rules with the engine of that generation and starts accepting requests. If checking or building the rules fails, it ends with exit 11.
+
+What each Linux restricts depends on the Landlock ABI version (you cannot tell from the outside which version was used). The seccomp filter is the same on every Linux on which the inspector process starts.
+
+| Restriction | Required |
+|---|---|
+| Access to files outside the temporary directory, and running programs | Linux 5.13 or later (Landlock ABI 1 or later) |
+| Truncating files outside the temporary directory | Linux 6.2 or later (ABI 3 or later) |
+| TCP bind and connect | Linux 6.7 or later (ABI 4 or later) |
+| ioctl on device files outside the temporary directory | Linux 6.10 or later (ABI 5 or later) |
+| Connecting to an abstract Unix socket | Linux 6.12 or later (ABI 6 or later) |
+| Sending a signal to a process outside the inspector process | Linux 6.12 or later (ABI 6 or later). The Go inspector process also needs a Linux kernel that has the fix of Landlock's erratum 2 (see below) |
+| Making a new socket of any kind (TCP, UDP, Unix domain, MPTCP), also through io_uring | A Linux kernel and an environment that allow the seccomp filter (the inspector process does not start without it) |
+
+Landlock's signal restriction has a known fault (erratum 2): when the threads of one process are restricted one by one, they may no longer be able to signal each other. The Go inspector process runs many threads and restricts them one by one, so it restricts signals only when the Linux kernel reports that the fault is fixed. If the Linux kernel reports that it is not fixed, or cannot answer, the Go inspector process still starts and applies all the other restrictions. The ModSecurity inspector process runs one thread and restricts signals on every Linux kernel of ABI 6 or later. You cannot tell from the outside whether the signal restriction was applied. Which Linux versions have the fix has not been checked.
 
 Some things cannot be restricted:
 
-- Landlock does not restrict UDP, Unix domain sockets, or MPTCP sockets (those created with `IPPROTO_MPTCP`), so even after the restriction the inspector process can use them to send data to the outside and to listen on ports 1024 and above.
-- On a host that does not use MPTCP, setting `net.mptcp.enabled=0` makes it impossible to create MPTCP sockets.
-- Ports below 1024 cannot be used because the capabilities are discarded (when Linux's `net.ipv4.ip_unprivileged_port_start` is the default 1024).
+- On a Linux that does not apply the signal restriction (see the table), the inspector process can still send signals to the other processes of the same OS user, such as the proxy.
+- The answers of the inspector process decide whether a request is let through, so one that has been taken over can make the proxy refuse every request. The restriction does not prevent this, and it does not limit the CPU and the memory that the inspector process uses.
+- The inspector process keeps the descriptors it was started with, in particular the connection to the proxy (descriptor 0).
+- System V IPC and POSIX message queues are not restricted. This product does not use them.
 
 The proxy is not subject to this restriction. The proxy reads the configuration, the rules store, and the certificates and keys, and holds the listeners and the connections to upstreams. The admin process does not apply this restriction to itself either; only the inspector process that it starts for an import trial applies it.
 
-## 3.9 Operational Notes
+## 3.9 Placing the Proxy Behind a Load Balancer
+
+When the proxy sits behind a TCP load balancer (such as an AWS Network Load Balancer), the address that a connection comes from is not necessarily the client's. If the load balancer writes a PROXY protocol header at the start of each connection it makes, the proxy can take the client address from that header. To use this, write `proxy_protocol` in the listener that the load balancer sends its connections to. The address in the header then becomes the client address, which is used for `access`, `rate_limit`, the logs, and the `X-Forwarded-For` that the upstream gets.
+
+`trusted_cidrs` lists the networks that the load balancer's connections come from (1 to 256 networks, written as for `trusted_proxies`). The following example is a TLS listener (write `tls` as for any TLS listener).
+
+```json
+{"address": "10.0.1.10:443", "tls": {..}, "proxy_protocol": {"trusted_cidrs": ["10.0.0.0/20"]}}
+```
+
+Read these two points first.
+
+- Every host in `trusted_cidrs` can make the proxy take any address as the client, because the proxy does not check the address in a header. Write only the networks of the load balancers, and no wider.
+- The proxy tells the load balancer from the clients by the address that a connection comes from. If the load balancer connects to the proxy with the client's address as its source, `trusted_cidrs` cannot tell them apart. With an AWS Network Load Balancer, client IP preservation is on by default for a target of the instance type. Turn it off, so that the peer of the proxy is the load balancer.
+
+The listener works as follows.
+
+- **The header is required**: a connection from a trusted network that does not start with a header is closed. A plain HTTP request or a TLS handshake that comes straight to the listener is closed too. The proxy accepts version 1 and version 2 headers.
+- **A connection from outside `trusted_cidrs` is closed without anything read**: clients that connect without the load balancer need a listener of their own, without `proxy_protocol`.
+- **Closed connections are logged and counted**: a connection that is closed for the header has one `connection` line in the log, and is counted in `tukuyomi_proxy_protocol_refusals_total` (see "Metrics (`/metrics`)" in Appendix A (Operator Reference)).
+- **Health checks**: a connection that the load balancer makes itself, such as a health check, has no client. The proxy accepts both forms of a header that has no address (version 2 with the command LOCAL, and with the command PROXY and the family UNSPEC). Which of the two an AWS Network Load Balancer writes for its health check is not confirmed, because AWS does not document it and it has not been tried against a real load balancer. After you deploy, check that the health check of the load balancer passes.
+- **A connection that closes after the header**: a health check of the load balancer that sends only the header and then closes the connection is not refused, because the header is accepted and nothing follows it. On a plain listener, that is one `connection` log with the `reason` `closed before the head was complete`. On a listener with `tls`, it is one `connection` log with the `reason` `tls handshake failed`, and it is counted in `tukuyomi_tls_handshake_failures_total`. Neither is counted in `tukuyomi_proxy_protocol_refusals_total`. This happens at every interval of the health check, so the number and the logs grow with it.
+- **Changing the setting**: a change of `proxy_protocol` in a configuration reload (section 3.7) is used by the connections accepted after the switch. Because the header is required, the load balancer's connections are closed between the change of the proxy and the change of the load balancer. To avoid the gap, add a listener with `proxy_protocol` at a new port, point the load balancer at the new port, and then remove the old listener.
+- **HTTP/3**: a listener with `proxy_protocol` cannot have `http3` in its `tls`, because the PROXY protocol does not go over UDP.
+- **ACME**: if a plain listener or a redirect listener has `proxy_protocol`, the connection of the certificate authority for a challenge must also come through the load balancer (see Chapter 8).
+
+For the rest of the rules (the headers that are accepted, the size and time limits, the `reason` of the log lines, and how the client address is decided), see "PROXY Protocol (`proxy_protocol`)" and "Client Address" in Appendix A (Operator Reference).
+
+## 3.10 Operational Notes
 
 To close the chapter, here are the points to watch when you deploy and run the proxy.
 
@@ -368,4 +429,6 @@ To close the chapter, here are the points to watch when you deploy and run the p
 - **Check a changed configuration with `config check` first**: a successful `systemctl reload` does not mean that the configuration was switched, so check the result in the log lines.
 - **Send signals only to the main process of the proxy**: with `systemctl kill`, add `--kill-whom=main`.
 - **The admin process and the records shipper do not reload the configuration**: restart them when you change a setting key that they read.
-- **On a Linux without Landlock, neither the inspector process nor the proxy starts**: check the conditions in section 3.2 before you deploy.
+- **On a Linux without Landlock or seccomp filters, neither the inspector process nor the proxy starts**: check the conditions in section 3.2 before you deploy.
+- **HTTP/3 connections**: with `http3`, a restart or a stop of the proxy ends the QUIC connections, because the UDP sockets are not handed over to a new process.
+- **Behind a load balancer**: write only the networks of the load balancers in `trusted_cidrs`, and with an AWS Network Load Balancer, turn client IP preservation off. After you deploy, check that the health check of the load balancer passes (see section 3.9).

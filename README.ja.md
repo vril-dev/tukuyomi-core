@@ -4,6 +4,8 @@ Coraza/ModSecurity 搭載の WAF リバースプロキシ
 
 [English](README.md) | [日本語](README.ja.md)
 
+![管理画面の概要](docs/images/ui-samples/01-overview.png)
+
 ## 概要
 
 `tukuyomi-core` は、WAF（Web Application Firewall）を組み込んだ HTTP/HTTPS のリバースプロキシです。
@@ -13,7 +15,7 @@ Coraza/ModSecurity 搭載の WAF リバースプロキシ
 
 主な機能は次のとおりです。
 
-- HTTP/1.1 と HTTP/2（TLS）のリクエストの受信と、アップストリームへの転送
+- HTTP/1.1 と、TLS 上の HTTP/2・HTTP/3 のリクエストの受信と、アップストリームへの転送
 - Coraza または ModSecurity v3 によるリクエストの検査（ルールの世代の管理、検知のみのモード）
 - IP アドレスと国によるアクセス制御、レート制限（全体とホストごと）
 - ACME（HTTP-01）による証明書の発行と更新
@@ -26,11 +28,11 @@ Coraza/ModSecurity 搭載の WAF リバースプロキシ
 
 ## インストール
 
-動作を確認しているのは、Landlock が有効な Linux x86_64 だけです。
+動作を確認しているのは、Landlock と seccomp のフィルターが有効な Linux x86_64 だけです。
 
 事前に、次のものが必要です。
 
-- Linux 5.13 以上で、Landlock が有効になっていること
+- Linux 5.13 以上で、Landlock と seccomp のフィルターが有効になっていること
 - リリースのバイナリを使う場合は、glibc 2.39 以上であること。
   ModSecurity の検査プロセスには、libstdc++ も必要です。
 
@@ -38,8 +40,8 @@ Coraza/ModSecurity 搭載の WAF リバースプロキシ
 チェックサムを確認してから、展開してください。
 
 ```bash
-sha256sum -c tukuyomi-core_v0.2.2_linux_amd64.tar.gz.sha256
-tar -xzf tukuyomi-core_v0.2.2_linux_amd64.tar.gz
+sha256sum -c tukuyomi-core_v0.3.0_linux_amd64.tar.gz.sha256
+tar -xzf tukuyomi-core_v0.3.0_linux_amd64.tar.gz
 ```
 
 CRS は同梱していません。`scripts/fetch-crs.sh` でダウンロードしてください。

@@ -8,7 +8,8 @@
 //! has, builds the new setup of it, and puts it in place of the old one in a single step, with the listeners of the
 //! accept side put in the order of the file. A file that is refused anywhere, or has an address that cannot be bound,
 //! leaves everything as it is. The listeners of the addresses that are gone are closed, and the old setup is retired:
-//! the connections that hold it wind down after the request they serve, and the ones that are idle end. The rules store
+//! the connections that hold it wind down after the request they serve, and the ones that are idle end. The checks of
+//! the servers of the old setup end with it, and those of the new one begin (see `forward::group`). The rules store
 //! is not read, so the generations that serve stay as they are, and no inspector is started: a configuration that has
 //! an upstream group whose engine does not serve, or is not ready (its kernel is not in the phase `Ready`), is refused
 //! (`fixed`: the engines that run are those of the start and of the switches), so that a request is never answered
@@ -36,7 +37,9 @@ use tukuyomi_kernel::Phase;
 
 use super::{Fixed, reload_certificates};
 use crate::config::{Keep, addresses};
+use crate::forward::group::Probes;
 use crate::inbound::conn::{Setup, Shared};
+use crate::inbound::http3::{Endpoints, Fault};
 use crate::inbound::transport::accept::Acceptor;
 use crate::inspect::engines::States;
 use crate::log::Log;
@@ -152,16 +155,24 @@ impl Reloader {
         waits: &mut Waits,
         shared: &Shared,
     ) {
-        let reading = match (parts, waits.accept.as_mut()) {
-            (Ok(parts), Some(acceptor)) => self.replace(*parts, acceptor, shared).await,
+        let reading = match (parts, waits.accept.as_mut(), waits.quic.as_mut()) {
+            (Ok(parts), Some(acceptor), Some(quic)) => {
+                let reading = self.replace(*parts, acceptor, quic, shared).await;
+                if reading.is_ok() {
+                    // The checks of the setup that was replaced end with their owner; the new setup is checked from
+                    // here on. A file that is refused leaves the checks as they are.
+                    waits.probes = Some(Probes::start(&shared.setup.current()));
+                }
+                reading
+            }
             // The thread is only started once the listeners are bound, so this cannot be; the file is refused all the
             // same.
-            (Ok(_), None) => Err(refused(
+            (Ok(_), _, _) => Err(refused(
                 shared,
                 Reason::Listener,
                 "the listeners are not bound yet",
             )),
-            (Err(refusal), _) => {
+            (Err(refusal), _, _) => {
                 shared.counters.add_config_reload(ReloadResult::Refused);
                 Err(refusal)
             }
@@ -186,16 +197,18 @@ impl Reloader {
     }
 
     /// Binds the addresses of the listeners of `parts` that `acceptor` has not, builds the setup of `parts` and makes
-    /// it the current one, with the rate limit of the old setup going on if it can. The listeners of `acceptor` are
-    /// put in the order of the file in the same step, so a connection that is accepted from then on is numbered by the
-    /// listeners of the setup it takes. The listeners of the addresses that are gone are closed, and the old setup is
-    /// retired. The hold on the version of `parts` takes the place of the one of the old setup, which goes before the
-    /// line that says the configuration is replaced. A refusal drops `parts` with its hold before its line, and keeps
-    /// the old one.
+    /// it the current one, with the rate limit and the failure counts of the servers of the old setup going on if they
+    /// can, and the drains and the weights that an operator set for them (a line for each group that loses some). The
+    /// listeners of `acceptor` are put in the order of the file in the same step, so a connection that is
+    /// accepted from then on is numbered by the listeners of the setup it takes. The listeners of the addresses that
+    /// are gone are closed, and the old setup is retired. The hold on the version of `parts` takes the place of the one
+    /// of the old setup, which goes before the line that says the configuration is replaced. A refusal drops `parts`
+    /// with its hold before its line, and keeps the old one.
     async fn replace(
         &mut self,
         parts: Parts,
         acceptor: &mut Acceptor,
+        quic: &mut Endpoints,
         shared: &Shared,
     ) -> Result<(), Refusal> {
         if let Some(key) = self.fixed.first_difference(&parts.fixed) {
@@ -235,6 +248,24 @@ impl Reloader {
                 ));
             }
         };
+        // The UDP sockets of the listeners that have `http3` and are new are bound after those of TCP. One that cannot
+        // be bound refuses the file, and the ones bound so far are closed with it.
+        let opened = match quic.bind_new(&parts.proxy.listeners) {
+            Ok(opened) => opened,
+            Err(fault) => {
+                drop(parts);
+                return Err(match fault {
+                    Fault::Bind(at) => refused(
+                        shared,
+                        Reason::Listener,
+                        &format!("listener {} cannot be bound (udp)", at + 1),
+                    ),
+                    Fault::Random => {
+                        refused(shared, Reason::Listener, "the keys of QUIC cannot be made")
+                    }
+                });
+            }
+        };
         let keep = parts
             .records
             .as_ref()
@@ -248,7 +279,8 @@ impl Reloader {
             parts.challenge,
             parts.policy,
             keep,
-            Some(&earlier.scopes),
+            &shared.sticky,
+            Some(&earlier),
         )
         .with_managed(parts.managed);
         // A line for each table of the rate limits that does not go on counting the clients of the one it follows.
@@ -260,7 +292,27 @@ impl Reloader {
                 )),
             }
         }
+        // A line for each group with servers that do not go on counting the failures of the servers they follow.
+        for (group, servers) in setup.upstreams.anew(&earlier.upstreams) {
+            shared.log.line(&format!(
+                "reload: upstream {group}: failure counts started anew, servers {servers}"
+            ));
+        }
+        // A line for each group with servers that were found unhealthy by the checks of the group it follows, and do not
+        // go on so.
+        for (group, servers) in setup.upstreams.health_anew(&earlier.upstreams) {
+            shared.log.line(&format!(
+                "reload: upstream {group}: health state started anew, servers {servers}"
+            ));
+        }
+        // A line for each group that had servers that were drained or had a weight set, which the new setup does not have.
+        for (group, servers) in setup.upstreams.dropped(&earlier.upstreams) {
+            shared.log.line(&format!(
+                "reload: upstream {group}: drain and weight overrides dropped, servers {servers}"
+            ));
+        }
         acceptor.arrange(&listening, bound);
+        quic.arrange(&setup.cfg.listeners, &setup.tls, opened);
         shared.setup.replace(setup);
         earlier.retire();
         self.hold = parts.hold;

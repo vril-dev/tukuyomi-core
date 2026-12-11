@@ -1,21 +1,66 @@
-//! The routes of the generations: `GET /api/generations`, `GET /api/generations/<fingerprint>` and
-//! `DELETE /api/generations/<fingerprint>`.
+//! The routes of the generations: `GET /api/generations`, `GET /api/generations/<fingerprint>`,
+//! `GET /api/generations/<fingerprint>/file?index=<n>` and `DELETE /api/generations/<fingerprint>`.
+//!
+//! The file route gives the content of the file that is `n`th in the `files` of the manifest of the generation (the
+//! first is 0, and the numbers are those of the list that `GET /api/generations/<fingerprint>` gives), as
+//! `{"path", "size", "sha256", "encoding", "data"}`: `data` is the text of the file when it is UTF-8 (`utf8`), else
+//! its bytes in the standard base64 with padding (`base64`). The query has the field `index` once and no other: a
+//! value of 1 to 4 digits, where `0` itself is allowed and any other value has no leading `0`. The request names the
+//! file by its number and not by its name, because the CRS in front of the route blocks a request whose query holds a
+//! name that looks like an attack (a file of the CRS itself has such names). 404 for a path that does not name a
+//! generation, a generation that the store does not have and a number that is not a file of it; 400 for a query that
+//! is not as above; 500 for a generation that cannot be read or whose file is not as its manifest says. The route does
+//! not `hold` the generation: a hold makes the file `using/<fingerprint>`, which a request that only reads should not
+//! write, and a generation that is removed while it is read makes the read fail and never gives other bytes.
 
 use http::StatusCode;
 use serde_json::{Map, Value, json};
 
 use super::control::Seen;
 use super::history::rollback_target;
+use super::records::token;
 use super::{Caller, GENERATION, Waf, conflict, failed, not_found, refused};
+use crate::acme::base64;
 use crate::admin::audit::Outcome;
-use crate::admin::password::hex;
 use crate::admin::server::Answer;
+use crate::admin::users::password::hex;
 use crate::rules::bundle::Fingerprint;
 use crate::rules::store::{ENGINES, RuleStore, StoreError};
 
 /// The generation that `path`, a path below `/api/generations/`, names.
 fn fingerprint_of(path: &str) -> Option<Fingerprint> {
     Fingerprint::from_hex(path.strip_prefix(GENERATION)?.as_bytes())
+}
+
+/// The generation that `path`, a path below `/api/generations/` with `/file` after the name, names.
+fn file_fingerprint_of(path: &str) -> Option<Fingerprint> {
+    let name = path.strip_prefix(GENERATION)?.strip_suffix("/file")?;
+    Fingerprint::from_hex(name.as_bytes())
+}
+
+/// The number that `query`, the query of the file route, names, or the sentence that says why it is refused.
+fn index_of(query: &str) -> Result<usize, &'static str> {
+    let mut seen: Vec<&str> = Vec::new();
+    let mut index = None;
+    for pair in query.split('&').filter(|_| !query.is_empty()) {
+        let (key, value) = pair
+            .split_once('=')
+            .ok_or("a field of the query has no value")?;
+        if seen.contains(&key) {
+            return Err("a field of the query is given twice");
+        }
+        seen.push(key);
+        if key != "index" {
+            return Err("a field of the query is not known");
+        }
+        index = token(value, 4, |b| b.is_ascii_digit())
+            .filter(|digits| digits == "0" || !digits.starts_with('0'))
+            .and_then(|digits| digits.parse().ok());
+        if index.is_none() {
+            return Err("a value of the query is not of the form of its field");
+        }
+    }
+    index.ok_or("the query has no index")
 }
 
 /// The generations that the proxy serves, one for each engine that it runs; the one of a proxy that does not report
@@ -131,6 +176,50 @@ impl Waf {
                 "load": load,
                 "files": files,
                 "routes": routes,
+            }),
+        )
+    }
+
+    pub(super) fn file(&self, path: &str, query: &str) -> Answer {
+        let Some(fingerprint) = file_fingerprint_of(path) else {
+            return not_found();
+        };
+        let index = match index_of(query) {
+            Ok(index) => index,
+            Err(words) => return Answer::error(StatusCode::BAD_REQUEST, words),
+        };
+        let store = match self.rules() {
+            Ok(store) => store,
+            Err(answer) => return answer,
+        };
+        match store.list() {
+            Ok(list) if list.iter().any(|g| g.fingerprint == fingerprint) => {}
+            Ok(_) => return not_found(),
+            Err(e) => return failed(e),
+        }
+        let manifest = match store.manifest(fingerprint) {
+            Ok(manifest) => manifest,
+            Err(e) => return failed(e),
+        };
+        let Some(entry) = manifest.files().get(index) else {
+            return not_found();
+        };
+        let data = match store.read(fingerprint, &entry.path) {
+            Ok(data) => data,
+            Err(e) => return failed(e),
+        };
+        let (encoding, data) = match String::from_utf8(data) {
+            Ok(text) => ("utf8", text),
+            Err(not_text) => ("base64", base64::standard(not_text.as_bytes())),
+        };
+        Answer::json(
+            StatusCode::OK,
+            json!({
+                "path": entry.path.as_str(),
+                "size": entry.size,
+                "sha256": hex(&entry.sha256),
+                "encoding": encoding,
+                "data": data,
             }),
         )
     }

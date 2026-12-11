@@ -29,6 +29,35 @@ pub fn rfc3339(at: SystemTime) -> String {
     )
 }
 
+/// The text of `at` as the date of a field of HTTP (RFC 9110, section 5.6.7: `Sun, 06 Nov 1994 08:49:37 GMT`). The same
+/// bounds as `rfc3339`.
+pub fn http_date(at: SystemTime) -> String {
+    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let secs = at
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+        .min(LAST_SECOND);
+    // At most 253 402 300 799, so the day number fits in an `i64`.
+    let days = i64::try_from(secs / 86_400).unwrap_or(0);
+    let (year, month, day) = civil_from_days(days);
+    // 1970-01-01 was a Thursday; the day of the week is the number of days from it, 4 days after a Sunday.
+    let weekday = usize::try_from((days + 4).rem_euclid(7)).unwrap_or(0);
+    let month = usize::try_from(month - 1).unwrap_or(0);
+    let rest = secs % 86_400;
+    format!(
+        "{}, {day:02} {} {year:04} {:02}:{:02}:{:02} GMT",
+        DAYS[weekday],
+        MONTHS[month],
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
+    )
+}
+
 /// The date of the day that is `days` days from 1970-01-01 (proleptic Gregorian calendar): year, month, day.
 fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let days = days + 719_468;

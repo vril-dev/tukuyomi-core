@@ -94,7 +94,7 @@ impl PathEdit {
 
 /// A fixed `Host` value: a name and an optional port, as the host of a route is written, without a wildcard and
 /// without an empty label.
-fn fixed_host(host: &str) -> Result<HeaderValue, RewriteError> {
+pub(crate) fn fixed_host(host: &str) -> Result<HeaderValue, RewriteError> {
     const BAD: RewriteError = RewriteError("a rewrite host is malformed");
     // The rule of a route allows a name with an empty label, which no `Host` can hold for; as a value to send it
     // has no use.

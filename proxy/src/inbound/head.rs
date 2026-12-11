@@ -34,13 +34,15 @@
 //! A refusal is a fixed answer with no body that closes the connection. It has the number of the request in an
 //! `X-Request-ID` field, so a client that was refused can name it.
 //!
-//! The fields of a request of an HTTP/2 stream are first written as the bytes of an HTTP/1.1 head (see
-//! `http2::head`) and then checked by the same rules; the `Head` that results is marked as made from HTTP/2.
+//! The fields of a request of an HTTP/2 or an HTTP/3 stream are first written as the bytes of an HTTP/1.1 head (see
+//! `fields`) and then checked by the same rules; the `Head` that results is marked as made from that stream.
 
 use std::ops::Range;
 
 use bytes::Bytes;
 use tukuyomi_kernel::limits;
+
+pub(super) mod fields;
 
 /// The bounds the head rules need. Both come from the configuration.
 #[derive(Clone, Copy, Debug)]
@@ -60,6 +62,7 @@ pub enum Reject {
     ContentTooLarge,
     ExpectationFailed,
     UnsupportedMedia,
+    NotImplemented,
     Timeout,
     Closed,
 }
@@ -74,6 +77,7 @@ impl Reject {
             Reject::ContentTooLarge => Some(413),
             Reject::ExpectationFailed => Some(417),
             Reject::UnsupportedMedia => Some(415),
+            Reject::NotImplemented => Some(501),
             Reject::Timeout => Some(408),
             Reject::Closed => None,
         }
@@ -89,6 +93,7 @@ impl Reject {
             Reject::ContentTooLarge => "413 Payload Too Large",
             Reject::ExpectationFailed => "417 Expectation Failed",
             Reject::UnsupportedMedia => "415 Unsupported Media Type",
+            Reject::NotImplemented => "501 Not Implemented",
             Reject::Timeout => "408 Request Timeout",
             Reject::Closed => return None,
         };
@@ -109,10 +114,20 @@ impl Reject {
             Reject::ContentTooLarge => "body over the limit",
             Reject::ExpectationFailed => "expectation not supported",
             Reject::UnsupportedMedia => "body type not supported",
+            Reject::NotImplemented => "protocol not supported",
             Reject::Timeout => "head not received in time",
             Reject::Closed => "closed before the head was complete",
         }
     }
+}
+
+/// How a head was made: from the bytes of a head of HTTP/1.1 that a connection read (`Wire`), or from the fields of
+/// a stream of HTTP/2 or of HTTP/3 (see `fields`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Source {
+    Wire,
+    Http2,
+    Http3,
 }
 
 /// A head that passed every rule.
@@ -135,7 +150,7 @@ pub struct Head {
     gzip: bool,
     inspectable_type: bool,
     repeated_type: bool,
-    http2: bool,
+    source: Source,
 }
 
 impl Head {
@@ -166,29 +181,26 @@ impl Head {
         self.http10
     }
 
-    /// The protocol as the inspection is told: `HTTP/1.0`, `HTTP/1.1`, or `HTTP/2.0` for the head of a stream.
+    /// The protocol as the inspection is told: `HTTP/1.0`, `HTTP/1.1`, or `HTTP/2.0` or `HTTP/3.0` for the head of a
+    /// stream.
     pub fn proto(&self) -> &'static [u8] {
-        if self.http2 {
-            b"HTTP/2.0"
-        } else if self.http10 {
-            b"HTTP/1.0"
-        } else {
-            b"HTTP/1.1"
+        match self.source {
+            Source::Http2 => b"HTTP/2.0",
+            Source::Http3 => b"HTTP/3.0",
+            Source::Wire if self.http10 => b"HTTP/1.0",
+            Source::Wire => b"HTTP/1.1",
         }
     }
 
-    /// The head was made from the fields of an HTTP/2 stream.
-    pub fn into_http2(self) -> Head {
-        Head {
-            http2: true,
-            ..self
-        }
+    /// The head was made from the fields of a stream, of the protocol `source`.
+    pub(super) fn into_stream(self, source: Source) -> Head {
+        Head { source, ..self }
     }
 
-    /// The head was made from the fields of an HTTP/2 stream, so a `Transfer-Encoding` line in it is the one that
-    /// the proxy made for a body without a length, not one that the client sent.
-    pub fn http2(&self) -> bool {
-        self.http2
+    /// The head was made from the fields of a stream, so a `Transfer-Encoding` line in it is the one that the proxy
+    /// made for a body without a length, not one that the client sent.
+    pub fn from_stream(&self) -> bool {
+        self.source != Source::Wire
     }
 
     /// The value of the one `Content-Length` line, if there is one.
@@ -207,7 +219,9 @@ impl Head {
     }
 
     /// There is an `Upgrade` line. The head is the last one of its connection: whatever the client sends behind it
-    /// is not a request, whether the upstream switches protocols or not.
+    /// is not a request, whether the upstream switches protocols or not. In the head of a stream (see `from_stream`)
+    /// the line is one that the proxy wrote for an extended CONNECT: HTTP/2 and HTTP/3 refuse an `Upgrade` field of a
+    /// client.
     pub fn upgrade(&self) -> bool {
         self.upgrade
     }
@@ -303,7 +317,8 @@ fn is_control(b: u8) -> bool {
     b <= 0x08 || (0x0a..=0x1f).contains(&b) || b == 0x7f
 }
 
-fn is_token(b: u8) -> bool {
+/// Whether `b` is a character of a token: a letter, a digit or one of `!#$%&'*+-.^_`|~`.
+pub(crate) fn is_token(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
 }
 
@@ -538,7 +553,7 @@ fn scan(buf: &[u8], lim: &Limits) -> Result<Option<Head>, Reject> {
         gzip,
         inspectable_type,
         repeated_type: types.len() > 1,
-        http2: false,
+        source: Source::Wire,
     }))
 }
 

@@ -34,20 +34,23 @@
 ## 必要な環境
 
 - Linux。動作を確認しているのは x86_64 だけです。
-- Landlock が有効な Linux。
-  - 検査プロセスはルールを読んだ後に、Landlock で自身の権限を制限します（下の「検査プロセスの権限の制限」）。
-  - Landlock が無い Linux では、検査プロセスは起動しません（exit 14）。
+- Landlock と seccomp のフィルターが有効な Linux。
+  - 検査プロセスはルールを読んだ後に、Landlock と seccomp のフィルターで自身の権限を制限します（下の「検査プロセスの権限の制限」）。
+  - Landlock が無い Linux や、`seccomp` システムコールが失敗する環境では、検査プロセスは起動しません（exit 14）。
     プロキシも起動しません（ログは `stop: the kernel failed, engine <engine>: Exit(14)`）。
     `rules import` の事前検証も、管理プロセスのインポートの事前検証も失敗します。
     制限をかけずに動かす設定はありません。
-  - Landlock を含む Linux 5.13 以上で、LSM の一覧に `landlock` が入っている必要があります。一覧は `/sys/kernel/security/lsm` で確認できます。
+  - seccomp のフィルターをかけられないときの理由（`start: sandbox: seccomp:` を含む行）は、cgo でビルドしたときの理由と同じ行に出ます（下の「ソースからのビルド」）。
+  - Landlock を使うには、Linux 5.13 以上で、LSM の一覧に `landlock` が入っている必要があります。一覧は `/sys/kernel/security/lsm` で確認できます。
     どのディストリビューションが Landlock をデフォルトで有効にしているかは、確認していません。
+  - seccomp のフィルターを使うには、`CONFIG_SECCOMP_FILTER` が有効な Linux カーネルが必要です。環境が `seccomp` システムコールを拒否していないことも必要です。
+    コンテナのプロファイルなど、システムコールを制限する仕組みが拒否することがあります。
+    どのコンテナのプロファイルが許可しているかは、確認していません。
+  - Linux カーネルの `spec_store_bypass_disable` が、seccomp を使うプロセスにも投機的ストアバイパスの緩和策を適用する設定のときは、フィルターをかけた検査プロセスにもその緩和策がかかり、CPU によっては遅くなることがあります。
+    どの設定かは `/sys/devices/system/cpu/vulnerabilities/spec_store_bypass` で確認できます。
   - Linux のバージョンによって、制限できる範囲が違います。
-    どの ABI バージョンで制限したかは、外からは分かりません。
-    - TCP のバインドと接続まで制限するには、Linux 6.7 以上（Landlock の ABI 4 以上）が必要です。
-      それより前のバージョンでは、ファイルだけを制限して動きます。
-    - Linux 6.2 より前（ABI 1・2）では、ファイルの切り詰めを禁止できません。
-      Linux 6.10 より前（ABI 4 まで）では、デバイスの ioctl を禁止できません。
+    どの Landlock の ABI バージョンで制限したかは、外からは分かりません。
+    各バージョンで何を制限できるかは、下の「検査プロセスの権限の制限」の表のとおりです。
 - ModSecurity の検査プロセスを動かすホストに必要な共有ライブラリは、libstdc++、libgcc_s、libc、libm だけです。
   libmodsecurity、YAJL、PCRE2 は実行ファイルに静的リンクしてあるため、インストールは不要です。
 - 常時動くのは、プロキシ 1 つと、起動したエンジンごとに 1 つずつの検査プロセスです。
@@ -57,6 +60,8 @@
     切り替えはプロキシ全体で同時に 1 つまでです。
   - 管理プロセスはインポートの事前検証のたびに、検査プロセスを 1 つ起動します。コマンドの `rules import` も同じです。
   - メモリの目安は、[運用リファレンス](../operations/operator-reference.ja.md) の「検査エンジンの選択」を参照してください。
+- リスナーに `http3` があるときは、そのリスナーのアドレスとポートで、プロキシが UDP のパケットも受け取ります（[運用リファレンス](../operations/operator-reference.ja.md) の `proxy.listeners` の `http3`）。
+  ホストのファイアウォールと、プロキシの前にあるロードバランサーで、この UDP のポートを通してください。
 - ビルドに必要なもの:
   - Rust 1.94.1 以上（`proxy/Cargo.toml` の `rust-version`）
   - C コンパイラ（TLS に使う aws-lc-rs が C のコードをビルドします）
@@ -83,21 +88,21 @@
 
 | ファイル | 内容 |
 |---|---|
-| `tukuyomi-core_v0.2.2_linux_amd64.tar.gz` | ディレクトリ `tukuyomi-core_v0.2.2_linux_amd64/` の中に、4 つの実行ファイル（上の「構成要素」）、`README.md`、`README.ja.md`、`LICENSE`、`NOTICE`、`THIRD-PARTY-LICENSES`、`docs/`、`scripts/fetch-crs.sh` |
-| `tukuyomi-core_v0.2.2_linux_amd64.tar.gz.sha256` | tarball の SHA-256 |
-| `tukuyomi-core_v0.2.2_guide_ja.epub`、`tukuyomi-core_v0.2.2_guide_ja.pdf` | 運用ガイドの日本語版（EPUB と PDF） |
-| `tukuyomi-core_v0.2.2_guide_en.epub`、`tukuyomi-core_v0.2.2_guide_en.pdf` | 運用ガイドの英語版（EPUB と PDF） |
-| `tukuyomi-core_v0.2.2_SHA256SUMS` | tarball と 4 つの本の SHA-256 |
+| `tukuyomi-core_v0.3.0_linux_amd64.tar.gz` | ディレクトリ `tukuyomi-core_v0.3.0_linux_amd64/` の中に、4 つの実行ファイル（上の「構成要素」）、`README.md`、`README.ja.md`、`LICENSE`、`NOTICE`、`THIRD-PARTY-LICENSES`、`docs/`、`scripts/fetch-crs.sh` |
+| `tukuyomi-core_v0.3.0_linux_amd64.tar.gz.sha256` | tarball の SHA-256 |
+| `tukuyomi-core_v0.3.0_guide_ja.epub`、`tukuyomi-core_v0.3.0_guide_ja.pdf` | 運用ガイドの日本語版（EPUB と PDF） |
+| `tukuyomi-core_v0.3.0_guide_en.epub`、`tukuyomi-core_v0.3.0_guide_en.pdf` | 運用ガイドの英語版（EPUB と PDF） |
+| `tukuyomi-core_v0.3.0_SHA256SUMS` | tarball と 4 つの本の SHA-256 |
 
 - ダウンロードしたら、展開する前に SHA-256 を確認します。
 
   ```bash
-  sha256sum -c tukuyomi-core_v0.2.2_linux_amd64.tar.gz.sha256
-  tar -xzf tukuyomi-core_v0.2.2_linux_amd64.tar.gz
+  sha256sum -c tukuyomi-core_v0.3.0_linux_amd64.tar.gz.sha256
+  tar -xzf tukuyomi-core_v0.3.0_linux_amd64.tar.gz
   ```
 
 - 本は tarball に入っていません。
-  ダウンロードした本は、`tukuyomi-core_v0.2.2_SHA256SUMS` の行で確認できます（例: ダウンロードしたディレクトリで `sha256sum -c --ignore-missing tukuyomi-core_v0.2.2_SHA256SUMS`）。
+  ダウンロードした本は、`tukuyomi-core_v0.3.0_SHA256SUMS` の行で確認できます（例: ダウンロードしたディレクトリで `sha256sum -c --ignore-missing tukuyomi-core_v0.3.0_SHA256SUMS`）。
 - 実行ファイルは Ubuntu 26.04.1 LTS（glibc 2.43、gcc 15.2.0）上で、`rustc` 1.94.1 と Go 1.27.2 を使ってビルドしています。
   動作を確認したのはビルドしたホストだけです。
 - `tukuyomi-proxy` が `GLIBC_2.39` のシンボルを使うため、動かすホストには glibc 2.39 以上が必要です。
@@ -384,7 +389,7 @@ managed 設定を使うかどうかは、同じ文書の「managed 設定を使�
      設定そのもののエラーは exit 2 で分かるため、手順 1 の後にも実行できます。
    - `config check` は、アップストリームのサーバー名と、TLS の証明書と鍵のファイルも検証します。
      受け付けられなかった場合も同じ exit 1 になり、どれが原因かは行の先頭（`upstream refused`、`tls refused`）で区別できます。
-   - `config check` は検査プロセスを起動しないので、作業ディレクトリ、検査プロセスの実行ファイル、Landlock は検証しません。
+   - `config check` は検査プロセスを起動しないので、作業ディレクトリ、検査プロセスの実行ファイル、Landlock、seccomp は検証しません。
 6. サービスを起動します（下の「systemd」）。
 7. 管理プロセスを使う場合は、そのユニットも起動して（下の「管理プロセスのユニット」）、最初のユーザーを作成します。
 
@@ -513,8 +518,9 @@ WantedBy=multi-user.target
 
 - ログのディレクトリ、制御ソケットを置くディレクトリ、管理データの保存先、managed ストアは、`ReadWritePaths` の中に置きます（上の例では `/var/lib/tukuyomi-core` の下）。
   別の場所に置く場合は、`ReadWritePaths` に追加してください。
-- ポート 80・443 で待ち受けるには、`CAP_NET_BIND_SERVICE` が必要です。
+- ポート 80・443 で待ち受けるには、`CAP_NET_BIND_SERVICE` が必要です。`http3` を使うときは、UDP のポート 443 も同じです。
   ambient ケーパビリティは検査プロセスにも引き継がれますが、検査プロセスは起動時にすべてのケーパビリティを破棄します。
+- `http3` を使うときは、再起動と停止で QUIC の接続も終わります。UDP のソケットは、新しいプロセスへ引き継ぎません。
 - `LimitNOFILE` は、受け付ける接続（`max_conns`）とアップストリームへの接続を合わせた数より大きくします。
   接続ごとにファイルディスクリプターを使います。
 - 設定のエラーなどで起動が拒否されると、`Restart=on-failure` により `RestartSec` ごとに再起動します。
@@ -564,7 +570,7 @@ WantedBy=multi-user.target
   監査ログは標準エラー（ジャーナル）にも出るため、journald のレート制限で失われないようにします。
 - 検査プロセスの実行ファイル（`kernel.inspector`）と作業ディレクトリ（`kernel.tmp_root`）は、プロキシと同じものを使います。
   ModSecurity の世代では、実行ファイルは `kernel.engines` の方を使います。
-  インポートの事前検証で起動する検査プロセスも、プロキシの場合と同じく、Landlock で自身の権限を制限します。
+  インポートの事前検証で起動する検査プロセスも、プロキシの場合と同じく、Landlock と seccomp のフィルターで自身の権限を制限します。
 - 管理プロセスは `admin.listen` のループバックアドレスで、平文の HTTP で待ち受けます。
   1024 以上のポートなら、`AmbientCapabilities` は不要です。
 - 管理プロセスは設定ファイルを起動時に 1 回だけ読み、プロキシと違って SIGHUP でリロードしません。
@@ -624,7 +630,7 @@ WantedBy=multi-user.target
   ログ送信プロセスにとって、SIGHUP は停止のシグナルです。
   変更したら、`systemctl restart` で再起動します。`ExecReload` は置きません。
 - ログ送信プロセスはプロキシと同じ設定ファイルを読み、未知の設定キーを含む設定ファイルは受け付けません。
-  設定に新しい設定キー（`managed`、`host_policies`、`kernel.default_engine`、アップストリームの `engine` など）を書く前に、ログ送信プロセスの実行ファイルをプロキシと同じビルドのものに入れ替えてください。
+  設定に新しい設定キー（`managed`、`host_policies`、`kernel.default_engine`、アップストリームの `engine`・`balance`・`health`・`sticky`、リスナーの `proxy_protocol` など）を書く前に、ログ送信プロセスの実行ファイルをプロキシと同じビルドのものに入れ替えてください。
   前のビルドのままだと、ログ送信プロセスは次の起動で設定を受け付けず、起動しません（[運用リファレンス](../operations/operator-reference.ja.md) の「ログ送信プロセスの起動」）。
 - プロキシが動作していなくても、ログ送信プロセスは起動し、ファイルにあるログを送ります。
   プロキシは `required` のルートへのリクエストを拒否して、ログ送信プロセスが動作していないこと（`ship.state` が 90 秒より古いこと）を示します。
@@ -701,24 +707,54 @@ WantedBy=timers.target
    - 一時ディレクトリの中で許可するのは、ファイルの作成・書き込み・読み込み・切り詰め・削除だけです。
      ディレクトリの作成と一覧、一時ディレクトリの外へのリネーム、プログラムの実行はできません。
    - Linux 6.7 以上（ABI 4 以上）では、TCP のバインドと接続も禁止します。
+   - Linux 6.12 以上（ABI 6 以上）では、抽象名前空間の Unix ドメインソケット（abstract socket。ファイルのパスではなく名前で指すもの）への接続と、検査プロセスの外のプロセス（たとえばプロキシ）へのシグナルの送信も禁止します。
+     Go の検査プロセスがシグナルを禁止するのは、ある条件を満たすときだけです（表の下を参照してください）。
 3. ケーパビリティを破棄します。
    ambient を空にし、effective・permitted・inheritable を 0 にします。
 4. `no_new_privs` を設定します。
-5. 最後に Landlock を有効にします。
+5. seccomp のフィルターをかけます。
+   - `socket`、`socketpair`、`io_uring_setup` は `EPERM` で失敗します。
+     これ以降、検査プロセスは、TCP、UDP、Unix ドメイン、MPTCP のどの種類のソケットも、新しく作れません。
+     `io_uring_setup` も拒否するのは、io_uring のリングが `socket` を呼ばずにソケットを作れるためです。
+     MPTCP のソケットも `socket` で作るので、検査プロセスのために `net.mptcp.enabled=0` にする必要はありません。
+   - CPU の標準の ABI 以外でシステムコールが呼ばれると（x86_64 では、32 ビットの互換 ABI と x32 ABI）、プロセスを強制終了します。別の ABI のシステムコール番号を使って、上の一覧をすり抜けられないようにするためです。
+   - ほかのシステムコールは許可します。
+6. 最後に Landlock を有効にします。
    この時点から、2 の制限が効きます。
 
 どの制限も、プロセスのすべてのスレッドに元に戻せない形でかけます。
-2 から 5 のどれかが失敗すると、検査プロセスは起動しません（exit 14）。
+2 から 6 のどれかが失敗すると、検査プロセスは起動しません（exit 14）。
 この後、検査プロセスはルールをその世代のエンジン（Coraza か ModSecurity）で検証して組み立て、リクエストの受け付けを始めます。
 ルールの検証や組み立てに失敗したときは、exit 11 で終了します。
 ModSecurity の検査プロセスは、ライブラリの準備ができないなど、環境に問題があるときは exit 14 で終了します。
 
+Linux のバージョンごとに制限できる範囲は、Landlock の ABI バージョンで決まります（どのバージョンで制限したかは、外からは分かりません）。
+seccomp のフィルターは、検査プロセスが起動するどの Linux でも同じです。
+
+| 制限するもの | 必要なもの |
+|---|---|
+| 一時ディレクトリの外のファイルへのアクセスと、プログラムの実行 | Linux 5.13 以上（Landlock の ABI 1 以上） |
+| 一時ディレクトリの外のファイルの切り詰め | Linux 6.2 以上（ABI 3 以上） |
+| TCP のバインドと接続 | Linux 6.7 以上（ABI 4 以上） |
+| 一時ディレクトリの外のデバイスファイルへの ioctl | Linux 6.10 以上（ABI 5 以上） |
+| 抽象名前空間の Unix ドメインソケットへの接続 | Linux 6.12 以上（ABI 6 以上） |
+| 検査プロセスの外のプロセスへのシグナルの送信 | Linux 6.12 以上（ABI 6 以上）。Go の検査プロセスは、Landlock の erratum 2 の修正が入った Linux カーネルも必要です（下を参照してください） |
+| 新しいソケットを作ること（TCP、UDP、Unix ドメイン、MPTCP のどれも。io_uring 経由も含む） | seccomp のフィルターを使える Linux カーネルと環境（使えないと検査プロセスは起動しません） |
+
+Landlock のシグナルの制限には、erratum 2 という既知の不具合があります。プロセスのスレッドを 1 つずつ制限すると、スレッドどうしがシグナルを送り合えなくなることがあります。
+Go の検査プロセスは多くのスレッドで動き、スレッドを 1 つずつ制限するため、Linux カーネルが不具合を修正済みと答えたときだけ、シグナルを制限します。
+修正済みと答えない Linux カーネルや、問い合わせに答えられない Linux カーネルでも、Go の検査プロセスは起動し、ほかの制限はすべてかけます。
+ModSecurity の検査プロセスは 1 つのスレッドで動くので、ABI 6 以上のどの Linux カーネルでもシグナルを制限します。
+シグナルの制限がかかったかどうかは、外からは分かりません。
+修正が入った Linux のバージョンは、確認していません。
+
 制限できないものもあります。
 
-- Landlock は UDP、Unix ドメインソケット、MPTCP のソケット（`IPPROTO_MPTCP` で作るもの）を制限しません。
-  検査プロセスは制限をかけた後も、これらを使って外部へ送信したり、1024 以上のポートで待ち受けたりできます。
-- MPTCP を使わないホストでは、`net.mptcp.enabled=0` にすると、MPTCP のソケットを作れなくなります。
-- Linux の `net.ipv4.ip_unprivileged_port_start` がデフォルトの 1024 のときは、ケーパビリティを破棄するため、1024 未満のポートは使えません。
+- シグナルの制限がかからない Linux（上の表を参照してください）では、検査プロセスは、同じ OS ユーザーで動くほかのプロセス（たとえばプロキシ）にシグナルを送れます。
+- リクエストを通すかどうかは検査プロセスの答えで決まるため、乗っ取られた検査プロセスは、プロキシにすべてのリクエストを拒否させられます。
+  この制限では防げず、検査プロセスが使う CPU とメモリも抑えられません。
+- 検査プロセスは、起動されたときに受け取ったファイルディスクリプター（特に、プロキシとの接続であるファイルディスクリプター 0）を持ち続けます。
+- System V IPC と POSIX メッセージキューは制限しません。この製品は、どちらも使いません。
 
 プロキシ側にはこの制限をかけません。
 プロキシは設定・ルールストア・証明書と鍵を読み、リスナーとアップストリームへの接続を持ちます。

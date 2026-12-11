@@ -8,6 +8,9 @@ import { lazy, t } from '../../i18n.js';
 
 const SERVER_FIELD = /^upstreams\.([A-Za-z0-9_-]{1,64})\.servers\[([0-9]{1,3})\]\.(address|weight|max_fails|fail_timeout_ms)$/;
 const TLS_FIELD = /^upstreams\.([A-Za-z0-9_-]{1,64})\.tls\.(ca|server_name)$/;
+const BALANCE_FIELD = /^upstreams\.([A-Za-z0-9_-]{1,64})\.(balance|hash_policy|hash_key)$/;
+const HEALTH_FIELD = /^upstreams\.([A-Za-z0-9_-]{1,64})\.health\.(path|host|interval_ms|timeout_ms|fails|passes|status)$/;
+const STICKY_FIELD = /^upstreams\.([A-Za-z0-9_-]{1,64})\.sticky\.(cookie|ttl_ms|path|domain|same_site)$/;
 const SERVERS = /^upstreams\.([A-Za-z0-9_-]{1,64})\.servers$/;
 export const ENGINE_FIELD = /^upstreams\.([A-Za-z0-9_-]{1,64})\.engine$/;
 const GROUP = /^upstreams\.([A-Za-z0-9_-]{1,64})$/;
@@ -15,7 +18,7 @@ const RATE_FIELD = /^rate_limit\.(rate|burst|keys|exempt_cidrs)$/;
 const FILE = /^files\[([0-9]{1,3})\]$/;
 const SITE = /^sites\[([0-9]{1,4})\](?:\.(name|hosts|certificate|certificate\.chain|certificate\.key|certificate\.acme))?$/;
 const SITE_HOST = /^sites\[([0-9]{1,4})\]\.hosts\[([0-9]{1,4})\]$/;
-const ROUTE = /^routes\[([0-9]{1,4})\](?:\.(host|path|upstream|max_body|records|access|stream|rewrite\.host|rewrite\.path|rewrite\.query|rewrite\.request_headers|rewrite\.response_headers))?$/;
+const ROUTE = /^routes\[([0-9]{1,4})\](?:\.(host|path|path_regex|priority|upstream|max_body|records|access|stream|rewrite\.host|rewrite\.path|rewrite\.query|rewrite\.request_headers|rewrite\.response_headers))?$/;
 const HOST_POLICY = /^host_policies\[([0-9]{1,4})\](?:\.(name|hosts|access|rate_limit|rate_limit\.rate|rate_limit\.burst|rate_limit\.keys|rate_limit\.exempt_cidrs))?$/;
 const HOST_POLICY_HOST = /^host_policies\[([0-9]{1,4})\]\.hosts\[([0-9]{1,4})\]$/;
 
@@ -28,6 +31,27 @@ const FIXED = new Map([
   ['sites', { screen: 'sites', panel: null, cid: 'sites', field: 'notice' }],
   ['routes', { screen: 'routes', panel: null, cid: 'routes', field: 'notice' }],
   ['host_policies', { screen: 'policy', panel: null, cid: 'host_policies', field: 'notice' }],
+]);
+
+// What a key of the health check of a group stands for, as the field of its panel. The range of the status codes is two
+// fields, and a refusal of it is told at the first. A `Map`, for the same reason as above.
+const HEALTH_FIELDS = new Map([
+  ['path', 'health_path'],
+  ['host', 'health_host'],
+  ['interval_ms', 'health_interval_ms'],
+  ['timeout_ms', 'health_timeout_ms'],
+  ['fails', 'health_fails'],
+  ['passes', 'health_passes'],
+  ['status', 'health_from'],
+]);
+
+// What a key of the sticky sessions of a group stands for, as the field of its panel. A `Map`, for the same reason as above.
+const STICKY_FIELDS = new Map([
+  ['cookie', 'sticky_cookie'],
+  ['ttl_ms', 'sticky_ttl_ms'],
+  ['path', 'sticky_path'],
+  ['domain', 'sticky_domain'],
+  ['same_site', 'sticky_same_site'],
 ]);
 
 // What a key under a site stands for, as the field of its panel. A `Map`, for the same reason as above.
@@ -44,6 +68,9 @@ const SITE_FIELDS = new Map([
 const ROUTE_FIELDS = new Map([
   ['host', 'host'],
   ['path', 'path'],
+  // The path and the regular expression are typed in one field.
+  ['path_regex', 'path'],
+  ['priority', 'priority'],
   ['upstream', 'upstream'],
   ['max_body', 'max_body'],
   ['records', 'records'],
@@ -131,6 +158,12 @@ export function locate(at, map) {
   }
   match = TLS_FIELD.exec(at);
   if (match !== null) return placeOfGroup(map, match[1], match[2]);
+  match = BALANCE_FIELD.exec(at);
+  if (match !== null) return placeOfGroup(map, match[1], match[2]);
+  match = HEALTH_FIELD.exec(at);
+  if (match !== null) return placeOfGroup(map, match[1], HEALTH_FIELDS.get(match[2]));
+  match = STICKY_FIELD.exec(at);
+  if (match !== null) return placeOfGroup(map, match[1], STICKY_FIELDS.get(match[2]));
   match = ENGINE_FIELD.exec(at);
   if (match !== null) return placeOfGroup(map, match[1], 'engine');
   match = SERVERS.exec(at);

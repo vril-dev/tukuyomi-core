@@ -15,12 +15,27 @@
 //! a fixed reason and the number of streams that reached the service. A stream is counted when the service is
 //! called, before anything is waited for.
 //!
+//! A WebSocket that the client opens with an extended CONNECT (see `head`) is a stream that hyper ends with the 200
+//! that answers it: it drops the body of the response unread, and the tunnel goes on over the `Upgraded` that it gives
+//! (the proxy tells it in `SETTINGS_ENABLE_CONNECT_PROTOCOL`, always: a route that does not let a WebSocket through
+//! answers the CONNECT with 400, see `conn`, and a `:protocol` other than `websocket` with 501, see
+//! `head::fields`). The tunnel runs as a task of its own, which the connection holds (it
+//! ends with the connection, or when the tunnel is over), and takes a second `Guard` of the stream, so that the stream
+//! counts as open for as long as the tunnel lives: without it the connection would be taken for idle, and wound down
+//! and dropped with the tunnel in it. The 200 puts the time of the connection off as the response of a route with a
+//! `stream` does, but a tunnel does not wind the connection down: a browser puts other requests on the connection.
+//! An answer to the CONNECT that is not a 101 of the upstream (a 401 or a 403, say) is an ordinary short answer, and
+//! does not wind the connection down either. A 2xx that is not the 200 of a tunnel (the answer of a rule that blocks
+//! with a 2xx status is one) is not given to the client, for hyper would make a tunnel of it: the stream is reset.
+//! A tunnel ends when the connection does, whatever the reason: the connection drops its tasks, which are aborted.
+//!
 //! A connection is wound down by one `graceful_shutdown` of hyper, which tells the client with a `GOAWAY` that no
 //! new stream is taken, and ends the connection when the streams that are open are done. That is done when one of
 //! these happens: the connection has served `keepalive_requests` streams or has lived `keepalive_time`, counted
 //! when a stream begins (the streams that the client sent in the same write are taken, so the number is a measure
 //! and the hard limit is `max_streams`); `keepalive_timeout` is 0 (after the first stream begins); the response of
-//! a route with a `stream` is ready, which is then the last one; the stop has begun; the setup that the connection
+//! a route with a `stream` is ready, which is then the last one (not the 200 of a tunnel, nor the answer to an
+//! extended CONNECT); the stop has begun; the setup that the connection
 //! holds has been replaced because the configuration was read again (the streams that are open finish, and none is
 //! turned away before the client has been told); the accept side calls to drain
 //! the connections and none of its streams is open; or no stream is open and none has begun in the time that a
@@ -35,8 +50,8 @@
 //! `lingering_timeout`, counted from the end of the last stream or from the `GOAWAY`, whichever is later: a client
 //! that answers the `PING` has that time to take the end of a response that began earlier. Only the streams that began
 //! before the client had its time can end later and put the drop off, and they keep their own limits. The time of the
-//! connection (`conn_total`) ends it in any case, and a response of a route with a `stream` puts that time off as it
-//! does for HTTP/1.1.
+//! connection (`conn_total`) ends it in any case, and a response of a route with a `stream`, and the 200 of a tunnel,
+//! put that time off as it does for HTTP/1.1.
 //!
 //! A client may also take no more of a response: h2 holds the next chunk back while the window of the client has no
 //! room for it, and does not ask the body for another one, so no write is pending and nothing in `io` times it. So
@@ -63,21 +78,27 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use http::{Request, Response};
+use bytes::Bytes;
+use http::request::Parts;
+use http::{Method, Request, Response};
 use http_body::Body;
 use hyper::body::Incoming;
 use hyper::server::conn::http2::Builder;
 use hyper::service::service_fn;
+use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::mpsc::{self, error::TrySendError};
+use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until, timeout_at};
 
 use super::frames::Watch;
-use super::head::{build, upstream_uri};
 use crate::config::{Http2Config, ProxyConfig};
+use crate::forward::tunnel::Tunnel;
 use crate::inbound::answer::{Abort, Noted, Reply, answer};
-use crate::inbound::conn::{Ctx, Handled, Scheme, Unanswered, after, peer_gone};
-use crate::inbound::head::{Limits, Reject};
+use crate::inbound::conn::{ClientBody, Ctx, Handled, Scheme, Unanswered, after, peer_gone};
+use crate::inbound::head::fields::{build, upstream_uri};
+use crate::inbound::head::{Limits, Reject, Source};
 use crate::inbound::session::{
     Progress, Proto, Session, Summary, Tracked, close_write, first_head_by, linger, lock,
 };
@@ -96,7 +117,8 @@ const HEADER_TABLE: u32 = 4096;
 struct Life {
     /// Streams that reached the service.
     served: AtomicU64,
-    /// Streams that are open: the service has been called and the response is not complete.
+    /// Streams that are open: the service has been called and the response is not complete, or a tunnel that the
+    /// stream opened is going on (it has a guard of its own).
     active: AtomicU64,
     /// When the last stream ended (the accept, before there was one).
     last_end: Mutex<Instant>,
@@ -113,7 +135,8 @@ struct Life {
     parked: Mutex<Option<Waker>>,
 }
 
-/// A stream that is open. It is dropped with the response, or with the service if that ends without one.
+/// A stream that is open. It is dropped with the response, or with the service if that ends without one. A tunnel has
+/// another for the stream (see `again`).
 struct Guard {
     life: Arc<Life>,
     /// The place of the stream among those that reached the service.
@@ -186,6 +209,46 @@ impl Life {
         let waker = lock(&self.parked).take();
         if let Some(waker) = waker {
             waker.wake();
+        }
+    }
+}
+
+impl Guard {
+    /// A second guard for the same stream, for a tunnel: hyper drops the first one with the response, which it ends the
+    /// stream with, and the stream is open for as long as the tunnel goes on. It is not a stream that reached the
+    /// service once more, so it is not counted in `served`.
+    fn again(&self) -> Guard {
+        self.life.active.fetch_add(1, Ordering::AcqRel);
+        Guard {
+            life: self.life.clone(),
+            n: self.n,
+            limit: self.limit,
+        }
+    }
+}
+
+/// What the service of a stream hands to the connection when the 200 that opens a tunnel is ready: the way to the
+/// client's side of the tunnel, the tunnel, and the guard that keeps the stream open.
+struct Opened {
+    on: OnUpgrade,
+    tunnel: Tunnel,
+    guard: Guard,
+}
+
+impl Opened {
+    /// The task of the tunnel: waits for the client's side, which hyper gives once the 200 has been sent, and runs the
+    /// tunnel over it. The guard is held until the tunnel is over. A client's side that does not come gives the tunnel
+    /// up.
+    async fn run(self, ctx: Arc<Ctx>) {
+        let Opened { on, tunnel, guard } = self;
+        let _guard = guard;
+        match on.await {
+            Ok(upgraded) => {
+                tunnel
+                    .run(&mut TokioIo::new(upgraded), Bytes::new(), &ctx.setup.cfg)
+                    .await;
+            }
+            Err(_) => tunnel.failed(),
         }
     }
 }
@@ -313,6 +376,14 @@ where
 {
     let ctx = &session.ctx;
     let cfg = &ctx.setup.cfg;
+    // The tunnels of the streams: the service sends each to the connection, which runs it in a task of its own. The set
+    // is here and not in `life`, which a tunnel's guard holds: a set that holds the task that holds the set would never
+    // be dropped, and a tunnel could outlive its connection. A stream sends one tunnel, once, and a tunnel that runs is
+    // a stream that is open still, so at most `max_streams` are on their way or running: the channel has room for that
+    // many, and the connection takes what is in it at each turn.
+    let room = usize::try_from(settings.max_streams).unwrap_or(1).max(1);
+    let (open, mut arrivals) = mpsc::channel(room);
+    let mut tunnels = JoinSet::new();
     let service = {
         let (session, life) = (session.clone(), life.clone());
         let limits = Limits {
@@ -323,7 +394,7 @@ where
             // A stream that begins too late has no guard, and `request` turns it away.
             let guard = life.enter(&session.ctx.setup.cfg, session.accept);
             Watched {
-                inner: Box::pin(request(session.clone(), limits, req, guard)),
+                inner: Box::pin(request(session.clone(), limits, req, guard, open.clone())),
                 log: session.ctx.shared.log.clone(),
                 id: session.id,
             }
@@ -342,7 +413,8 @@ where
         .header_table_size(HEADER_TABLE)
         .auto_date_header(true)
         .max_pending_accept_reset_streams(PENDING_RESETS)
-        .max_local_error_reset_streams(LOCAL_ERROR_RESETS);
+        .max_local_error_reset_streams(LOCAL_ERROR_RESETS)
+        .enable_connect_protocol();
     let mut stop = ctx.shared.ingress.watch();
     let mut changed = pin!(stop.changed());
     let mut replaced = ctx.setup.watch();
@@ -372,6 +444,21 @@ where
     poll_fn(|cx| {
         life.park(cx.waker());
         loop {
+            // The tunnels that streams have opened begin, and those that are over go. A tunnel does not end the
+            // connection, but its guard wakes this task when it ends, and the wait below goes by the streams that are
+            // open.
+            while let Poll::Ready(Some(opened)) = arrivals.poll_recv(cx) {
+                tunnels.spawn(opened.run(ctx.clone()));
+            }
+            while let Poll::Ready(Some(done)) = tunnels.poll_join_next(cx) {
+                if let Err(e) = done
+                    && e.is_panic()
+                {
+                    ctx.shared
+                        .log
+                        .line(&format!("conn {}: h2 tunnel panicked", session.id));
+                }
+            }
             if life.told.get().is_none()
                 && (down
                     || changed.as_mut().poll(cx).is_ready()
@@ -444,20 +531,24 @@ where
     .await
 }
 
-/// The service: one stream, from its head to its response.
+/// The service: one stream, from its head to its response. `open` is the way to the connection for the tunnel that the
+/// stream may open.
 async fn request(
     session: Arc<Session>,
     limits: Limits,
     req: Request<Incoming>,
     guard: Option<Guard>,
+    open: mpsc::Sender<Opened>,
 ) -> Result<Response<Tracked<Guard>>, Abort> {
     // A stream that began too late is reset, with no record.
     let mut guard = guard.ok_or(Abort)?;
     let start = Instant::now();
     let no_body = req.body().is_end_stream();
     let (mut parts, body) = req.into_parts();
-    let head = build(&parts, no_body, &limits).and_then(|head| {
+    let mut on = None;
+    let head = build(&parts, no_body, &limits, Source::Http2).and_then(|head| {
         parts.uri = upstream_uri(&head)?;
+        on = take_connect(&mut parts)?;
         Ok(head)
     });
     let head = match head {
@@ -468,14 +559,16 @@ async fn request(
             return Ok(session.track(noted, answer(reply.status), start, guard));
         }
     };
-    let conn = session.conn(head, start);
+    let conn = session.conn(head, session.peer, start);
     let _unanswered = Unanswered::new(&conn, &session, start);
     let Handled {
         noted,
         response,
+        tunnel,
         stream,
-        ..
-    } = conn.handle(parts, body).await;
+    } = conn
+        .handle(parts, ClientBody::hyper(body, session.gauge.clone()))
+        .await;
     match response {
         Ok(response) => {
             // The response may take long, so it is the last one, as on an HTTP/1.1 connection.
@@ -483,6 +576,32 @@ async fn request(
                 session.lengthen(stream);
                 guard.life.wind_down();
                 guard.limit = stream.idle;
+            }
+            // hyper makes a tunnel of any 2xx answer to a CONNECT, so a 2xx goes to the client only as the 200 of a
+            // tunnel that the connection runs (see `origin`), with its times from the 200 on and no wind down of the
+            // connection. Any other 2xx gets here with no tunnel (the answer of a rule that blocks with a 2xx status
+            // is one), and so does a 200 that the connection cannot take the tunnel of (it is over: the channel has
+            // room for every stream). Neither is given: the stream is reset, and the record of the request, which says
+            // what it came to, is the only one.
+            let given = match (on, tunnel) {
+                (Some(on), Some(tunnel)) => {
+                    session.lengthen(tunnel.stream());
+                    let guard = guard.again();
+                    match open.try_send(Opened { on, tunnel, guard }) {
+                        Ok(()) => true,
+                        Err(TrySendError::Full(opened) | TrySendError::Closed(opened)) => {
+                            opened.tunnel.failed();
+                            false
+                        }
+                    }
+                }
+                (Some(_), None) => !response.status().is_success(),
+                _ => true,
+            };
+            if !given {
+                let mut noted = noted;
+                session.note(&mut noted, start, 0);
+                return Err(Abort);
             }
             Ok(session.track(noted, response, start, guard))
         }
@@ -492,6 +611,21 @@ async fn request(
             Err(abort)
         }
     }
+}
+
+/// The handle on the client's side of the tunnel of an extended CONNECT, if the stream is one (its method is still
+/// CONNECT, for `build` has written the head of a `GET` of it and no other CONNECT passes the head). The method of
+/// `parts` becomes the `GET` that the upstream is sent. A CONNECT of hyper always has the handle.
+fn take_connect(parts: &mut Parts) -> Result<Option<OnUpgrade>, Reject> {
+    if parts.method != Method::CONNECT {
+        return Ok(None);
+    }
+    parts.method = Method::GET;
+    parts
+        .extensions
+        .remove::<OnUpgrade>()
+        .map(Some)
+        .ok_or(Reject::BadRequest)
 }
 
 /// A future whose panic has a line in the record before it goes on.

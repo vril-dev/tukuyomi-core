@@ -2,6 +2,116 @@
 
 The release notes as they were published, newest first.
 
+## 0.3.0
+
+### Summary
+
+- **An upstream can choose how a server is picked, and can keep a client on one server.**
+  - `balance` is `round_robin` (how servers were picked before, and the value when it is omitted), `least_conn`, or `hash`.
+  - `least_conn` picks the server with the fewest requests in progress for its weight.
+  - `hash` picks a server from a key: the client address, a header, or a cookie (`hash_policy` and `hash_key`). When a server cannot be used, only its keys move to other servers.
+  - `sticky` sets a signed cookie that brings a client back to the server that answered it. The cookie does not show the address of the server.
+- **An upstream can check its servers while the proxy runs.**
+  - `health` sends a `GET` to each server every `interval_ms`.
+  - A server that fails `fails` checks in a row is not chosen. It is chosen again after `passes` passed checks in a row.
+  - A check uses a new connection each time and does not follow redirects. It does not count toward the exclusion by `max_fails`.
+  - An upstream that has only one server is checked too. When that server is unhealthy, the proxy does not use it and answers 502.
+- **An operator can drain a server, override its weight, and clear its failure counts without a reload.**
+  - A drained server gets no new request. A weight override is from 1 to 100, and it replaces `weight` for every `balance`.
+  - A drain and an override stay through a configuration reload for the same server, and they are gone when the proxy restarts.
+  - The admin screens have a new Upstream status screen. The admin API has `GET /api/upstreams`, `GET /api/upstreams/<name>`, and `POST /api/upstreams/<name>/drain`, `weight`, and `clear`. The control socket has the matching requests `upstreams`, `servers`, `drain`, `weight`, and `clear`.
+  - `/metrics` shows the state of each server in five new gauges, `tukuyomi_upstream_server_usable`, `tukuyomi_upstream_server_excluded`, `tukuyomi_upstream_server_draining`, `tukuyomi_upstream_server_unhealthy`, and `tukuyomi_upstream_server_requests_in_progress`.
+  - The operator reference now shows how to send a small share of requests to a server of a new version, with a small weight, an override, and a drain.
+- **A route can match the path with a regular expression, and can have a priority.**
+  - `path_regex` takes the place of `path`, and at most 32 routes can have one. The expression is built into a DFA when the configuration is read, so matching takes time in proportion to the length of the path, whatever the expression is.
+  - `priority` is from -1000 to 1000, and it is 0 when omitted. It is compared after the host and before the path. Routes that have neither key are chosen as before.
+  - A request to a route with `path_regex` must also pass the `access` of the route that would have been chosen without `path_regex` and `priority`, so a regular expression cannot be used to get around `access`.
+- **A listener can take the PROXY protocol from a load balancer.**
+  - `proxy_protocol` with `trusted_cidrs` reads a version 1 or version 2 header and takes the client address from it.
+  - The header is required. A connection from a peer that is not in `trusted_cidrs` is closed without reading anything.
+  - `tukuyomi_proxy_protocol_refusals_total` counts the refused connections by reason.
+- **A WebSocket can be opened over HTTP/2 and HTTP/3.**
+  - A browser opens it with an extended CONNECT on a connection it already has. The proxy turns the request into an HTTP/1.1 handshake to the upstream.
+  - A route decides whether a WebSocket goes through, as with HTTP/1.1. A route that does not allow it answers 400.
+  - An extended CONNECT whose `:protocol` is not `websocket` gets 501.
+- **A TLS listener can take HTTP/3.**
+  - Write `http3` in the `tls` of a listener. The proxy then also opens a UDP socket at the address and port of the listener, takes QUIC connections (TLS 1.3, ALPN `h3`), and adds an `Alt-Svc` header to the responses of the listener.
+  - When `max_unvalidated_handshakes` handshakes are in progress with clients whose addresses are not verified, a new client gets a Retry.
+  - The proxy sends `GOAWAY` to a connection that has open requests, and closes the connection after the responses have reached the client. A stop or a reload does the same.
+  - The request log shows `h3` in `proto`, and three new counters, `tukuyomi_quic_retries_total`, `tukuyomi_quic_refusals_total`, and `tukuyomi_quic_handshake_failures_total`, count what happens before a request.
+  - 0-RTT, datagrams, WebTransport, and server push are not supported.
+- **An inspector process can no longer make a new socket.**
+  - At start, an inspector process installs a seccomp filter that makes `socket`, `socketpair`, and `io_uring_setup` fail.
+  - On Linux 6.12 or later, it also cannot connect to an abstract Unix socket or send a signal to a process outside it. For the Go inspector process, the signal restriction also needs a kernel that has the fix for a known fault of Landlock.
+  - A Linux that cannot install the filter is no longer supported (see the upgrade notes).
+- **Rule generations can be read and made from other generations.**
+  - `GET /api/generations/<fingerprint>/file?index=<n>` returns a file of a generation (operator or above).
+  - `rules import --base <fingerprint>`, and an import with `base` in the admin API, make a new generation from an existing one. They put, remove, and choose the files to load, and change the bypass routes and the mode, without collecting every file again.
+  - `--rules-before` (`rules_before` in the admin API) loads rule files before the rules of the CRS, so that a rule can remove or change a first-phase rule of the CRS.
+  - `--base` with `--crs` upgrades the CRS of a generation and keeps the rest of it.
+  - The new Edit rules screen edits a generation as a draft, and saves it as a new generation after a trial. The Rule generations screen can upgrade the CRS, and the Rule import screen has a field for the rules read before the CRS.
+- **The admin screens have fields for the new settings.**
+  - The Upstreams and Routes screens, which edit the managed configuration, have fields for `balance`, `hash_policy`, `hash_key`, `sticky`, `health`, `path_regex`, and `priority`.
+- **Fixes.**
+  - When an HTTP/2 client resets a stream or sends `GOAWAY` in the middle of a request body, the proxy no longer answers 400. It closes without an answer, as it does for HTTP/1.1.
+  - A stream that the HTTP/2 implementation resets because the client broke the protocol is still answered with 400.
+  - The locks of the rules store, the managed store, and the admin store are now released before the files are closed. Before, when another thread was starting a child process at that moment, a lock could stay held for a moment after the file was closed, and a command that followed at once was refused as in use.
+- **Dependencies and documentation.**
+  - `quinn` (QUIC), `regex-automata` and `regex-syntax` (path regular expressions), and `h2` are new direct dependencies of the proxy. The records shipper contains the proxy as a library, so the same crates are added to its dependencies too.
+  - The operator reference, the admin reference, and the build and deployment guide describe the new settings, screens, and API paths. The operations guide has new sections 9.5 to 9.8 on taking a server out of service, servers that fail the health check, keeping a client on one server, and sending a small share of requests to a new version.
+  - In the example configurations, `kernel.wait_queue` is now 62 (it was 16). The admin screens request about 50 files at once when they first load, and with a smaller value some of them can get 503. `records` must be at least `slots` plus `wait_queue`, so the examples keep `records` at 64.
+  - The README and the "Admin Screens" section of the admin reference now show samples of the main screens.
+
+### Upgrade notes
+
+- **Updates are supported from 0.2.2.** Until 1.0, only updates from the previous release are supported.
+  - The configuration file and the stores of 0.2.2 are read as they are. No new setting key is required.
+  - Some behaviors changed (see "These behaviors changed" below). Check any runbook, script, or monitoring that depends on them.
+- **Before you update from 0.2.2, take a backup.**
+  - The steps are in "Backup Before an Update" in the operator reference.
+  - After taking the backup, replace all the executables with those of this release. The admin process, the proxy, and the records shipper must be of the same release.
+  - Start the admin process, the proxy, and the records shipper in this order, and then start the certificate renewal timer.
+  - Write a new setting key only after all three are replaced. The records shipper and an earlier proxy reject a configuration file that has a setting key they do not know.
+- **If you run 0.2.1 or earlier, update to 0.2.2 first.** Follow the upgrade notes of the 0.2.2 release.
+- **To use HTTP/3, open the UDP port.**
+  - A listener with `http3` uses a UDP socket at the same port as the listener. Allow that port in the firewall and in any load balancer in front of the proxy.
+  - The details are in `proxy.listeners` in the operator reference and "Requirements" in the build and deployment guide.
+- **The inspector processes now need seccomp filters.**
+  - The Linux kernel must support seccomp filters, and the environment must not refuse the `seccomp` system call. A container profile can refuse it.
+  - Without it, the inspector process does not start (exit 14), and neither does the proxy.
+  - The details are in "Requirements" and "Restricting the Inspector Processes" in the build and deployment guide.
+- **These behaviors changed.**
+  - A configuration reload now carries over which upstream servers are excluded, with their failure counts, for each server that is the same as before. It used to start them all anew. For each upstream that has servers counted anew, the proxy writes one `reload: upstream <name>: failure counts started anew, servers <number>` line. A drain or an override of a server that is gone is dropped, and for each upstream that had such servers the proxy writes one `reload: upstream <name>: drain and weight overrides dropped, servers <number>` line. See "SIGHUP (Configuration Reload)" in the operator reference.
+  - When an HTTP/2 client resets a stream or sends `GOAWAY` in the middle of a request body, the proxy now closes without an answer. The request log has `class` `closed`, `status` 0, and `reason` `peer closed during the body`. It used to answer 400.
+  - An import through the admin API (`POST /api/generations`) now refuses `null` for `routes` or `engine` with 400. It used to read `null` as a key that was left out. See "Import" in the admin reference.
+  - `/metrics` has nine more metric families: 37 in all (38 when `records.ship` is set), up from 28 (29). See "Metrics (`/metrics`)" in the operator reference.
+  - A TLS listener with `http2` now always tells HTTP/2 clients that it accepts an extended CONNECT, so a browser opens a WebSocket on its HTTP/2 connection and not on a new HTTP/1.1 connection. The request log shows `status` 200 and `proto` `h2` (it was 101 and `h1`). The tunnel takes one of the `max_streams` of its connection and does not count toward `max_conns`. A route that does not allow a WebSocket answers 400 (on HTTP/1.1, the proxy forwards the request without `Upgrade`). See "Streaming Responses and WebSocket (`stream`)" in the operator reference.
+  - The text of the admin screens changed in English and Japanese. Check any runbook or script that relies on that text.
+- **To go back to 0.2.2, restore the backup taken before the update.**
+  - The steps are in "Going Back to the Previous Version" in the operator reference. Changes made after the update, such as generations imported or chosen and users created, are lost.
+  - Putting back only the executables is not enough once you have written a new setting key. 0.2.2 rejects a configuration file that has one with `configuration has an unknown key` (exit 2), and it refuses a managed configuration version that has one.
+  - The new setting keys are `balance`, `hash_policy`, `hash_key`, `health`, and `sticky` of an upstream, `path_regex` and `priority` of a route, and `proxy_protocol` and the `http3` of `tls` of a listener. Remove them before you go back if you do not restore the backup.
+
+### Validation
+
+- The whole test suite passed on the release tree, built with `--offline --locked`:
+  - the inspection kernel;
+  - the proxy: 1133 unit tests and 165 process tests;
+  - the ModSecurity inspector;
+  - the records shipper with its database tests;
+  - clippy and fmt.
+- The 189 admin UI tests also passed.
+- The admin screens, including the new rule editing screen, were checked in a browser at 1280 and 390 px wide, in English and Japanese, in the light and dark themes, with Coraza generations.
+- HTTP/3 was checked with the release executables: the QUIC handshake with ALPN `h3`, the refusal of a server name that has no certificate, no early data on a resumed session, Retry, HTTP/1.1 and HTTP/2 on the TCP listener of the same port, and stopping. Requests and WebSocket over HTTP/3 are covered by the process tests.
+- Built the four executables and the tarball, and verified the checksums. Two builds of the tarball are byte-identical.
+  - The release ModSecurity inspector, with a Core Rule Set generation, passed an ordinary request and blocked SQL injection.
+  - The dependencies changed from 0.2.2 in the proxy and the records shipper, as written in the summary. The Go inspector and the ModSecurity inspector have the same dependencies as in 0.2.2.
+  - Requirements: Linux x86_64 with Landlock (5.13 or later) and seccomp filters, glibc 2.39 or later, and for the ModSecurity inspector, libstdc++ with `GLIBCXX_3.4.29` and `CXXABI_1.3.15`.
+- Built the EPUB and PDF books from the same commit as the tarball. Two builds of each EPUB are byte-identical.
+  - Two builds of a PDF differ, because Chrome writes the build time and identifiers into it. The SHA-256 values of the PDFs are in `tukuyomi-core_v0.3.0_SHA256SUMS`.
+
+**Full changelog:** https://github.com/vril-dev/tukuyomi-core/compare/v0.2.2...v0.3.0
+
 ## 0.2.2
 
 ### Summary

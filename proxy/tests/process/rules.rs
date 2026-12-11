@@ -7,6 +7,7 @@ use std::thread;
 
 use serde_json::{Value, json};
 
+use crate::modsecurity::browser_request;
 use crate::support::*;
 
 /// Where a test moves the store to, so that a link in its place can lead to a store that is good in every other
@@ -656,4 +657,98 @@ fn a_request_that_is_let_through_by_a_detecting_generation_has_the_rules_that_ma
     });
     assert_detail(&record, "detect");
     proxy.finish(1);
+}
+
+/// A rule of an operator that takes rule 911100 of the Core Rule Set (a request method that its policy does not allow,
+/// here PATCH) away from the requests under `/x/`. The rule of the CRS acts in the first phase of a request, so a rule
+/// that is read after it has no say over it.
+const EXCLUDE_911100: &str = "SecRule REQUEST_URI \"@beginsWith /x/\" \"id:1000101,phase:1,pass,nolog,ctl:ruleRemoveById=911100\"\n";
+
+/// The file with `EXCLUDE_911100` imported with the Core Rule Set for `engine` twice, as a file that the CRS comes
+/// after (`--rules-before`) and as one that comes after the CRS (`--rules`), and the proxy started on the first. A
+/// PATCH under `/x/` is forwarded by the first and blocked by rule 911100 once the second is the generation that
+/// serves, and a PATCH under `/y/` is blocked by both.
+fn assert_an_exclusion_acts_only_before_the_crs(test: &str, engine: &str) {
+    let (mut before, mut after) = (String::new(), String::new());
+    let proxy = Proxy::start_with(test, Knobs::quick(), |root| {
+        if engine == "modsecurity" {
+            name_modsecurity_inspector(root);
+            use_modsecurity(root, "main");
+        }
+        let (crs, file) = (crs_dir(), root.join("exclusion.conf"));
+        fs::write(&file, EXCLUDE_911100).expect("write the rule file");
+        let import = |placing: &str| {
+            let imported = rules(
+                root,
+                "import",
+                &[
+                    OsStr::new("--engine"),
+                    OsStr::new(engine),
+                    OsStr::new("--crs"),
+                    crs.as_os_str(),
+                    OsStr::new(placing),
+                    file.as_os_str(),
+                ],
+            );
+            assert_eq!(imported.code, Some(0), "{}", imported.err);
+            imported
+                .out
+                .strip_suffix(" created\n")
+                .unwrap_or_else(|| panic!("unexpected output {:?}", imported.out))
+                .to_owned()
+        };
+        before = import("--rules-before");
+        after = import("--rules");
+        fs::remove_file(&file).expect("remove the rule file");
+        assert_ne!(before, after);
+        let chosen = rules(root, "activate", &[OsStr::new(&before)]);
+        assert_eq!(chosen.code, Some(0), "{}", chosen.err);
+    });
+    let patch = |path: &str| exchange(proxy.port, &browser_request(&format!("PATCH {path}"), None));
+    let record_of = |path: &str, generation: &str, want: &dyn Fn(&Value) -> bool| {
+        proxy.records.conn(&format!("the record of {path}"), |l| {
+            l["path"] == path && l["generation"] == generation[..16] && want(l)
+        })
+    };
+
+    // The generation with the rule before the CRS: the request under `/x/` is not stopped, and one under `/y/` is.
+    let reply = patch("/x/a");
+    assert_eq!(reply.status(), 200, "answer: {:?}", reply.text());
+    let record = record_of("/x/a", &before, &|l| {
+        is_answer(l, "forwarded", 200, "forwarded")
+    });
+    assert!(no(&record, "rule") && no(&record, "rules"), "{record}");
+    assert_empty_answer(&patch("/y/a"), 403);
+    let record = record_of("/y/a", &before, &|l| blocked_by(l, 949110));
+    assert_eq!(record["rules"], json!([911100]), "{record}");
+
+    // The same rule after the CRS: the rule of the CRS has run before it, and both requests are stopped.
+    let root = proxy.root().to_path_buf();
+    let chosen = rules(&root, "activate", &[OsStr::new(&after)]);
+    assert_eq!(chosen.code, Some(0), "{}", chosen.err);
+    proxy.signal("USR1");
+    let switched = format!("reload: generation {after} is ready, switched");
+    proxy
+        .records
+        .wait_lines("the switch", 1, |l| l == switched.as_str());
+    for path in ["/x/a", "/y/a"] {
+        assert_empty_answer(&patch(path), 403);
+        let record = record_of(path, &after, &|l| blocked_by(l, 949110));
+        assert_eq!(record["rules"], json!([911100]), "{record}");
+    }
+    proxy.finish(1);
+}
+
+#[test]
+#[ignore = "needs a built inspector and the Core Rule Set"]
+fn a_rule_file_read_before_the_crs_takes_a_rule_of_it_away_and_one_read_after_it_does_not_for_coraza()
+ {
+    assert_an_exclusion_acts_only_before_the_crs("rules_before_crs_coraza", "coraza");
+}
+
+#[test]
+#[ignore = "needs a built inspector and the Core Rule Set"]
+fn a_rule_file_read_before_the_crs_takes_a_rule_of_it_away_and_one_read_after_it_does_not_for_modsecurity()
+ {
+    assert_an_exclusion_acts_only_before_the_crs("rules_before_crs_modsecurity", "modsecurity");
 }

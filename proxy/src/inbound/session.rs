@@ -5,7 +5,13 @@
 //! HTTP/1.1 (see `http1`). On a TLS listener the handshake runs first, within the time that the first head has (it
 //! counts from the accept), and the rest is the same over the TLS stream, unless the handshake chose `h2` as the
 //! protocol, which is then spoken (see `http2`); a handshake that fails or is not done in time ends the connection
-//! with one record and no more. On a listener that redirects to https the first head is read as
+//! with one record and no more. A listener with `proxy_protocol` takes only the connections of the networks it
+//! trusts: a connection from any other address is closed without a byte read, and from a trusted one the header of
+//! the PROXY protocol is read first (see `transport::proxy_protocol`), within the time that the first head has,
+//! counted from the accept, so the handshake and the head have what is left of it. The source address that the
+//! header names is the peer of the connection from then on, in the records, the policies, the inspection and the
+//! upstream alike. A header that is malformed, not whole in time or cut off ends the connection with one record and
+//! no more, as a failed handshake does. On a listener that redirects to https the first head is read as
 //! everywhere else, and then it is answered with the redirect, or with 404, or with 403 or 429 when the policy of
 //! the configuration turns the client away, without hyper, the inspection or the upstream, and without reading its
 //! body (see `http1::redirect_to`). A plain listener and a listener that redirects first answer a request for the
@@ -14,15 +20,22 @@
 //! Every answer that is written to a client has a record of the type `request`, written when the response has been
 //! given to the connection or was cut off, and has a number (`RequestIds`) that the record and the response (in an
 //! `X-Request-ID` field) share. That includes the answer to a first head that was refused, the answers of a listener
-//! that redirects, and the answer to a stream whose head could not be made. The counters that `/metrics` shows (see
-//! `log::counters`) are added when the answer is noted, before its record is queued. The record has the address of the client that the
-//! inspection was told (see `conn`); a record that is written before a request has been read has the
+//! that redirects, and the answer to a stream whose head could not be made. On a listener that has `http3` the
+//! response also has exactly one `Alt-Svc` field, `h3=":<port>"; ma=<seconds>`, with the port of the listener and the
+//! `alt_svc_max_age_ms` of its `http3`, in place of any that the upstream or the route gave: it tells the client that
+//! the same origin speaks HTTP/3 at the same port, and it is added to the responses of HTTP/3 as well, so that a client
+//! that speaks only HTTP/3 is told again before the offer runs out. A head that is refused with bytes (see
+//! `Reject::response`), and a stream that hyper or h2 refuses before it reaches the service, have none. The counters
+//! that `/metrics` shows (see
+//! `log::counters`) are added when the answer is noted, before its record is queued. The record has the address of the
+//! client that the inspection was told (see `conn`); a record that is written before a request has been read has the
 //! address of the peer, and no method, `Host` or path, which are written only when the head of the request passed
 //! the head check. A request that was sent to an upstream has the group and the server in its record, and one that
 //! was judged by the rules has the generation and the mode of the rules and the rules that matched it. A connection
-//! that never had a response, one that was closed over a head that was refused after the first, and one that fails
-//! in the handshake of TLS have a record of the type `connection` when they end, and so does a connection that
-//! speaks HTTP/2, in any case. A tunnel has a record of its own, also one that never ran (see `tunnel`).
+//! that never had a response, one that was closed over a head that was refused after the first, one whose header of
+//! the PROXY protocol was refused, and one that fails in the handshake of TLS have a record of the type `connection`
+//! when they end, and so does a connection that speaks HTTP/2, in any case. A tunnel has a record of its own, also
+//! one that never ran (see `tunnel`).
 //!
 //! A connection is closed by whoever served it, after hyper is done with it: the writing direction is ended (on TLS
 //! that sends the closing alert of TLS first), and after a response that closed the connection, or a head that was
@@ -38,6 +51,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 
 use bytes::Bytes;
+use http::header::ALT_SVC;
 use http::{HeaderName, HeaderValue, Response};
 use http_body::{Body, Frame, SizeHint};
 use rustls::crypto::aws_lc_rs::default_provider;
@@ -47,11 +61,14 @@ use tokio::time::{Instant, timeout_at};
 use tukuyomi_kernel::Verdict;
 
 use crate::config::{Http2Config, ListenerKind, ProxyConfig, Stream};
+use crate::forward::client_ip::{Cidr, trusts};
 use crate::inbound::answer::{Class, Noted, Out, Reply, Sizes};
 use crate::inbound::conn::{Conn, Ctx, Scheme, after};
 use crate::inbound::head::Head;
 use crate::inbound::transport::io::Gauge;
+use crate::inbound::transport::proxy_protocol::{self, Failure};
 use crate::inbound::{http1, http2};
+use crate::log::counters::ProxyProtocolRefusal;
 use crate::log::record::{Connection, Record, Request, millis};
 
 /// Numbers the connections for the records. They say nothing else.
@@ -92,6 +109,7 @@ impl RequestIds {
 pub(super) enum Proto {
     H1,
     H2,
+    H3,
 }
 
 impl Proto {
@@ -99,6 +117,7 @@ impl Proto {
         match self {
             Proto::H1 => "h1",
             Proto::H2 => "h2",
+            Proto::H3 => "h3",
         }
     }
 }
@@ -168,6 +187,8 @@ pub(super) struct Session {
     /// connection speaks, for the records.
     listener: usize,
     proto: Proto,
+    /// The `Alt-Svc` field of the responses, if the listener has `http3` (see `alt_svc_of`).
+    alt_svc: Option<HeaderValue>,
     /// End of the connection. A response that may take long puts it off (`lengthen`).
     conn_by: Mutex<Instant>,
     pub(super) gauge: Gauge,
@@ -178,52 +199,111 @@ pub(super) struct Session {
     pub(super) last: Mutex<Reply>,
 }
 
-/// Serves one accepted connection of the listener at `listener` to its end, as that listener says.
+/// Serves one accepted connection of the listener at `listener` to its end, as that listener says. `peer` is the
+/// address that the connection comes from. The time of the accept is taken here, once, for the three that serve: the
+/// header of the PROXY protocol, the handshake of TLS and the first head all count from it.
 pub async fn serve_on(
-    sock: TcpStream,
+    mut sock: TcpStream,
     peer: SocketAddr,
     local: SocketAddr,
     ctx: Arc<Ctx>,
     listener: usize,
 ) {
-    match ctx.setup.cfg.listeners.get(listener).map(|l| &l.kind) {
-        Some(ListenerKind::Plain) => serve(sock, peer, local, ctx, listener).await,
-        Some(ListenerKind::Tls(tls)) => {
+    let accept = Instant::now();
+    let Some(config) = ctx.setup.cfg.listeners.get(listener) else {
+        return;
+    };
+    let peer = match &config.proxy_protocol {
+        Some(proxied) => {
+            match client_behind(&mut sock, peer, &proxied.trusted_cidrs, &ctx, accept).await {
+                Ok(client) => client,
+                // The record has the peer that the connection really came from.
+                Err(summary) => return finish(&ctx, summary, accept, peer, listener),
+            }
+        }
+        None => peer,
+    };
+    match &config.kind {
+        ListenerKind::Plain => serve(sock, peer, local, ctx, listener, accept).await,
+        ListenerKind::Tls(tls) => {
             let http2 = tls.http2;
-            serve_tls(sock, peer, local, ctx, listener, http2).await;
+            serve_tls(sock, peer, local, ctx, listener, accept, http2).await;
         }
-        Some(&ListenerKind::Redirect { https_port }) => {
-            serve_redirect(sock, peer, local, ctx, listener, https_port).await;
+        &ListenerKind::Redirect { https_port } => {
+            serve_redirect(sock, peer, local, ctx, listener, accept, https_port).await;
         }
-        None => {}
     }
 }
 
-/// Serves one accepted connection of the plain listener at `listener` to its end.
+/// The address of the client of a connection that a listener with `proxy_protocol` took from `peer`: the source that
+/// its header names, or `peer` itself when the header names none. `trusted` are the networks that the listener
+/// trusts. The connection of a peer that is not in them is not read at all. When it cannot be served, what is
+/// returned is the summary of its end, and the refusal is counted.
+async fn client_behind(
+    sock: &mut TcpStream,
+    peer: SocketAddr,
+    trusted: &[Cidr],
+    ctx: &Ctx,
+    accept: Instant,
+) -> Result<SocketAddr, Summary> {
+    let refuse = |why: ProxyProtocolRefusal, reason: &'static str| {
+        ctx.shared.counters.add_proxy_protocol_refusal(why);
+        Summary::unserved(reason)
+    };
+    if !trusts(trusted, peer.ip()) {
+        return Err(refuse(
+            ProxyProtocolRefusal::Untrusted,
+            "proxy protocol from an untrusted address",
+        ));
+    }
+    match timeout_at(
+        first_head_by(&ctx.setup.cfg, accept),
+        proxy_protocol::read(sock),
+    )
+    .await
+    {
+        Ok(Ok(Some(source))) => Ok(source),
+        Ok(Ok(None)) => Ok(peer),
+        Ok(Err(Failure::Invalid)) => Err(refuse(
+            ProxyProtocolRefusal::Invalid,
+            "proxy protocol header is malformed",
+        )),
+        Ok(Err(Failure::Closed)) => Err(refuse(
+            ProxyProtocolRefusal::Closed,
+            "connection closed before the proxy protocol header",
+        )),
+        Err(_) => Err(refuse(
+            ProxyProtocolRefusal::Timeout,
+            "proxy protocol header not finished in time",
+        )),
+    }
+}
+
+/// Serves one accepted connection of the plain listener at `listener` to its end. `accept` is when it was accepted.
 pub async fn serve(
     sock: TcpStream,
     peer: SocketAddr,
     local: SocketAddr,
     ctx: Arc<Ctx>,
     listener: usize,
+    accept: Instant,
 ) {
-    let accept = Instant::now();
     let summary = http1::run(sock, peer, local, &ctx, listener, accept, Scheme::Http).await;
     finish(&ctx, summary, accept, peer, listener);
 }
 
 /// Serves one accepted connection of the TLS listener at `listener` to its end. The handshake has the time that the
-/// first head has, and the head the time that is left. `http2` holds the settings of the listener for HTTP/2, if it
-/// speaks it.
+/// first head has, and the head the time that is left; both count from `accept`. `http2` holds the settings of the
+/// listener for HTTP/2, if it speaks it.
 async fn serve_tls(
     sock: TcpStream,
     peer: SocketAddr,
     local: SocketAddr,
     ctx: Arc<Ctx>,
     listener: usize,
+    accept: Instant,
     http2: Option<Http2Config>,
 ) {
-    let accept = Instant::now();
     let summary = match ctx.setup.tls.handshake(listener) {
         Some(handshake) => {
             match timeout_at(
@@ -268,15 +348,21 @@ async fn serve_redirect(
     local: SocketAddr,
     ctx: Arc<Ctx>,
     listener: usize,
+    accept: Instant,
     https_port: u16,
 ) {
-    let accept = Instant::now();
     let summary = http1::redirect_to(sock, peer, local, &ctx, listener, accept, https_port).await;
     finish(&ctx, summary, accept, peer, listener);
 }
 
 /// The record of the type `connection` that the end of a connection adds, if it has to.
-fn finish(ctx: &Ctx, summary: Summary, accept: Instant, peer: SocketAddr, listener: usize) {
+pub(super) fn finish(
+    ctx: &Ctx,
+    summary: Summary,
+    accept: Instant,
+    peer: SocketAddr,
+    listener: usize,
+) {
     if let Some(reply) = summary.line {
         ctx.shared.log.record(Record::Connection(Connection {
             conn: summary.id,
@@ -300,9 +386,26 @@ pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The `Alt-Svc` field that the responses of the listener at `listener` have: HTTP/3 at the port of the listener, for
+/// its `alt_svc_max_age_ms` in seconds (RFC 7838, section 3). None: the listener has no `http3`.
+fn alt_svc_of(cfg: &ProxyConfig, listener: usize) -> Option<HeaderValue> {
+    let listener = cfg.listeners.get(listener)?;
+    let ListenerKind::Tls(tls) = &listener.kind else {
+        return None;
+    };
+    let http3 = tls.http3?;
+    HeaderValue::from_str(&format!(
+        "h3=\":{}\"; ma={}",
+        listener.address.port(),
+        http3.alt_svc_max_age_ms / 1000,
+    ))
+    .ok()
+}
+
 impl Session {
     /// The state of a connection that the listener at `listener` took and that speaks `proto`. `gauge` counts the
-    /// bytes read from its stream.
+    /// bytes read from its stream. A connection of QUIC has no stream of bytes for a gauge to count (its streams are
+    /// read one by one, each with the windows of QUIC), and has `Gauge::unbounded`, which counts nothing.
     // One argument for each part of the connection that the state is made of; a struct of them would only repeat
     // their names.
     #[allow(clippy::too_many_arguments)]
@@ -325,6 +428,7 @@ impl Session {
             accept,
             listener,
             proto,
+            alt_svc: alt_svc_of(&ctx.setup.cfg, listener),
             conn_by: Mutex::new(after(accept, ctx.setup.cfg.conn_total)),
             gauge,
             recorded: AtomicU64::new(0),
@@ -337,17 +441,17 @@ impl Session {
         *lock(&self.conn_by)
     }
 
-    /// The state of the request whose checked head is `head` and whose time counts from `start`.
-    pub(super) fn conn(&self, head: Head, start: Instant) -> Conn {
+    /// The state of the request whose checked head is `head`, from the client at `peer`, and whose time counts from
+    /// `start`.
+    pub(super) fn conn(&self, head: Head, peer: SocketAddr, start: Instant) -> Conn {
         Conn::new(
             &self.ctx,
             self.id,
             self.ctx.shared.ids.mint(),
             head,
-            self.peer,
+            peer,
             self.local,
             self.scheme.clone(),
-            self.gauge.clone(),
             after(start, self.ctx.setup.cfg.request_total),
         )
     }
@@ -367,8 +471,9 @@ impl Session {
     }
 
     /// The response as it goes to hyper, with exactly one `X-Request-ID` field, the number of its request (also in
-    /// place of one that the upstream sent), followed by the record and the drop of `guard` once it is complete (see
-    /// `Tracked`).
+    /// place of one that the upstream sent), and, on a listener with `http3`, exactly one `Alt-Svc` field (also in
+    /// place of those that the upstream and the route gave), followed by the record and the drop of `guard` once it is
+    /// complete (see `Tracked`).
     pub(super) fn track<G>(
         self: &Arc<Self>,
         noted: Noted,
@@ -383,6 +488,9 @@ impl Session {
             Err(_) => {
                 response.headers_mut().remove(&X_REQUEST_ID);
             }
+        }
+        if let Some(alt_svc) = &self.alt_svc {
+            response.headers_mut().insert(ALT_SVC, alt_svc.clone());
         }
         response.map(|body| Tracked {
             body,

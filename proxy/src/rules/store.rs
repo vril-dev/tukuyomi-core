@@ -8,8 +8,8 @@
 //! makes it a generation or `discard` throws it away, and either gives the lock back. `activate` chooses a
 //! generation for its engine, `activate_if_current` does so only if the generation chosen for that engine is the one
 //! the caller saw (or none, which the caller saw), `deactivate` leaves an engine with none chosen, `remove` deletes
-//! one that is not chosen for any engine and not held, `list`, `verify`, `engine`, `mode`, `routes` and `manifest`
-//! only read.
+//! one that is not chosen for any engine and not held, `list`, `verify`, `engine`, `mode`, `routes`, `manifest` and
+//! `read` only read: `read` gives the bytes of one file of a generation, checked against its manifest.
 
 use std::any::Any;
 use std::path::PathBuf;
@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use tukuyomi_kernel::Engine;
 
 use crate::config::StoreConfig;
-use crate::rules::bundle::{Bundle, Fingerprint, Manifest, Mode};
+use crate::rules::bundle::{Bundle, BundlePath, Fingerprint, Manifest, Mode};
 use crate::rules::file_store::FileStore;
 use crate::rules::routes::Routes;
 
@@ -135,6 +135,10 @@ pub trait RuleStore {
     /// The manifest of a generation, read and checked as `verify` checks it: the files it lists with their sizes and
     /// digests, the order they are loaded in, the engine, the mode and the routes. The files are not read.
     fn manifest(&self, generation: Fingerprint) -> Result<Manifest, StoreError>;
+    /// The bytes of the file `path` of a generation: the manifest is read and checked as `verify` checks it, the file
+    /// must be one that the manifest lists, and what is read must be as long as the manifest says and have its
+    /// digest. A path that the manifest does not list is a refusal. The other files are not read.
+    fn read(&self, generation: Fingerprint, path: &BundlePath) -> Result<Vec<u8>, StoreError>;
     /// The routes of a generation, from its manifest, which is read and checked as `verify` checks it. The files are
     /// not read. The manifest of a generation is the very bytes its name says, so this and `mode` read the same
     /// manifest.

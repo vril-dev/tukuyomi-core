@@ -11,6 +11,7 @@ use super::serve::note_joined;
 use super::signals::{Event, Source, Waits};
 use super::{EXIT_FAILED, EXIT_OK};
 use crate::config::ProxyConfig;
+use crate::inbound::http3;
 use crate::inspect::driver::{End, Ingress, Msg};
 use crate::log::Log;
 
@@ -36,6 +37,8 @@ pub(super) enum Cause {
     /// The kernel was not ready within `ready_wait`.
     Late,
     Bind,
+    /// The keys of an endpoint of QUIC could not be made: the crypto provider has no random numbers.
+    Random,
 }
 
 impl Cause {
@@ -59,7 +62,9 @@ impl Cause {
             | Event::Control(_)
             | Event::Conn(_)
             | Event::AcceptErr(_)
-            | Event::Joined(_) => None,
+            | Event::Joined(_)
+            | Event::Quic(_)
+            | Event::QuicJoined(_) => None,
         }
     }
 }
@@ -101,6 +106,7 @@ impl Stop {
             }
             Cause::Late => log.line("stop: the kernel was not ready in time"),
             Cause::Bind => log.line("stop: a listen address cannot be bound"),
+            Cause::Random => log.line("stop: the keys of QUIC cannot be made"),
         }
         stop
     }
@@ -118,6 +124,7 @@ impl Stop {
                 ));
             }
             Event::Joined(done) => note_joined(done, log),
+            Event::QuicJoined(done) => http3::panicked(done, log),
             Event::Configuration => log.line("reload: configuration ignored while stopping"),
             Event::Reload => log.line("reload: ignored while stopping"),
             Event::Certificates => log.line("reload: certificates ignored while stopping"),
@@ -129,13 +136,24 @@ impl Stop {
             | Event::Control(_)
             | Event::Late
             | Event::Conn(_)
-            | Event::AcceptErr(_) => {}
+            | Event::AcceptErr(_)
+            | Event::Quic(_) => {}
         }
     }
 
     fn answered(&self) -> bool {
         self.ended.is_some() || self.end_lost
     }
+}
+
+/// Waits for one event until `by` and takes it in. True if the time passed instead.
+async fn wait_noting(waits: &mut Waits, by: Instant, stop: &mut Stop, log: &Log) -> bool {
+    let event = waits.wait(Some(by)).await;
+    if matches!(event, Event::Late) {
+        return true;
+    }
+    stop.note(event, log);
+    false
 }
 
 /// The stop procedure. `t0` is taken here, at the first cause.
@@ -155,8 +173,15 @@ pub(super) async fn stop(
     // The listeners are closed here; a connection that was not accepted yet is never accepted. The connections get
     // no sender for a request that starts from now on, and the ones that wait for a request end.
     waits.accept = None;
+    // The endpoints of QUIC turn the attempts that arrive from now on away, and are kept: their connections are wound
+    // down by their own tasks and served to their end first.
+    if let Some(quic) = waits.quic.as_mut() {
+        quic.leave();
+    }
     // The control socket is closed and its file removed first of all: a client that waits for an answer gets none.
     waits.control = None;
+    // No server is checked from here on: a check that is under way is ended.
+    waits.probes = None;
     connections.close();
 
     // The driver finishes what it holds by `inspect_by`. The channel has room for this message by construction;
@@ -167,16 +192,22 @@ pub(super) async fn stop(
     }
     drop(ingress);
 
-    // The connections get until `t0 + stop_wait`; what is left is aborted.
+    // The connections get until `t0 + stop_wait`, and then the endpoints of QUIC are closed and quinn's tasks, which
+    // send the close of the connections and wait for them to drain, get the rest of it; what is left is aborted.
     let abort_at = after(proxy.stop_wait);
-    while !waits.conns.is_empty() {
-        let event = waits.wait(Some(abort_at)).await;
-        if matches!(event, Event::Late) {
-            log.line("stop: the remaining connections are aborted");
-            waits.conns.abort_all();
-            break;
-        }
-        stop.note(event, log);
+    let mut late = false;
+    while !late && !waits.conns.is_empty() {
+        late = wait_noting(&mut waits, abort_at, &mut stop, log).await;
+    }
+    waits.quic = None;
+    while !late && !waits.quic_idle() {
+        late = wait_noting(&mut waits, abort_at, &mut stop, log).await;
+    }
+    if late {
+        log.line("stop: the remaining connections are aborted");
+        waits.conns.abort_all();
+        waits.abort_quic();
+        waits.quic = None;
     }
     // The status listener answered, also about the stop, until the connections were done or aborted; it closes now,
     // and the connections it is answering end with it.
@@ -186,6 +217,11 @@ pub(super) async fn stop(
     let end_by = abort_at.checked_add(kill_grace).unwrap_or(abort_at);
     while let Ok(Some(done)) = timeout_at(end_by, waits.conns.join_next()).await {
         note_joined(done, log);
+    }
+    if let Some(tasks) = waits.quic_tasks.as_mut() {
+        while let Ok(Some(done)) = timeout_at(end_by, tasks.join_next()).await {
+            http3::panicked(done, log);
+        }
     }
 
     // The driver's end.
