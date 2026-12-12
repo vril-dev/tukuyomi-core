@@ -20,6 +20,7 @@ use crate::inspect::engines::Gates;
 use crate::log::Log;
 use crate::log::counters::Counters;
 use crate::policy::country::Geo;
+use crate::policy::reputation::Reputation;
 use crate::policy::{Scope, Scopes};
 
 /// What every connection shares for as long as the process runs: the byte budget of held bodies and of the kernel's
@@ -27,7 +28,7 @@ use crate::policy::{Scope, Scopes};
 /// the generation that serves), the way to the driver, the numbers of the requests, the counters that `/metrics`
 /// shows, the logger, the setup that the connections that start now take, and the key that signs the cookies of the
 /// upstream groups with `sticky` (the same for every setup, so that the cookies stay good when the configuration is
-/// read again).
+/// read again), and the list of the reputation store, if the configuration has one (also the same for every setup).
 pub struct Shared {
     pub budget: Arc<Semaphore>,
     pub gates: Gates,
@@ -37,6 +38,7 @@ pub struct Shared {
     pub counters: Counters,
     pub setup: SharedSetup,
     pub sticky: Secret,
+    pub reputation: Option<Arc<Reputation>>,
 }
 
 /// What a configuration makes for the connections: the configuration, the SHA-256 of its file, the time the lookup of

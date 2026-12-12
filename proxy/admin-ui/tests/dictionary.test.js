@@ -68,7 +68,7 @@ test('the sentences that the API gives for the engines have their words in both 
 
 test('the sentences that the API gives for the host policies, and for what the main file may not hold while it has managed, have their words in both languages, spelled as the API gives them', () => {
   const sentences = [
-    'a host policy has none of access, rate_limit, expose_waf_debug_headers, block_response and upstream_error_response',
+    'a host policy has none of access, rate_limit, expose_waf_debug_headers, block_response, upstream_error_response and reputation',
     'the configuration has access or rate_limit while it has managed',
     'the configuration has host_policies while it has managed',
     'the configuration has expose_waf_debug_headers while it has managed',
@@ -94,6 +94,28 @@ test('the sentences that the API gives for the two response bodies have their wo
       `${key} body is not valid JSON with unique keys and ::REQUEST_ID:: only in string values`,
     );
   }
+  for (const text of sentences) {
+    setLanguage('ja');
+    assert.notEqual(sentence(text), text, text);
+    assert.equal(Object.hasOwn(dictionaries.en, text), true, text);
+    setLanguage('en');
+    assert.notEqual(sentence(text), text, text);
+  }
+  setLanguage('en');
+});
+
+test('the sentences that the API gives for the IP reputation have their words in both languages, spelled as the API gives them', () => {
+  const sentences = [
+    'the configuration has reputation while it has managed',
+    'reputation_store dir is not an absolute clean path of at most 3840 bytes',
+    'reputation_store max_age_ms is not 60000 to 2592000000',
+    'reputation_store exempt_cidrs has more than 256 entries',
+    'reputation_store exempt_cidrs has an entry that is not a network',
+    'reputation_store exempt_cidrs has a /0 network',
+    'reputation is enabled while reputation_store is left out',
+    'the reputation_store dir overlaps another working directory',
+    'reputation_store cannot change while running',
+  ];
   for (const text of sentences) {
     setLanguage('ja');
     assert.notEqual(sentence(text), text, text);

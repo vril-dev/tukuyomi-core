@@ -16,7 +16,7 @@ If you omit `records`, logs go only to standard error, and you cannot search the
 
 Each log has a `type` that shows its kind: one of `request`, `connection`, `tunnel`, `line`, `audit`, and `dropped`. Every log starts with `ts` (the time it was recorded) and `type`. `ts` is UTC in RFC 3339 format with milliseconds (example: `2026-10-27T03:53:27.123Z`). A field with no value is left out rather than set to `null`.
 
-The output of the short-lived commands (`config check`, `rules`, `managed`, `acme`, `admin bootstrap`, `admin reset`) is not a log; it is lines of text for people to read.
+The output of the short-lived commands (`config check`, `rules`, `managed`, `reputation`, `acme`, `admin bootstrap`, `admin reset`) is not a log; it is lines of text for people to read.
 
 ## 7.2 Request Logs and Other Logs
 
@@ -46,7 +46,7 @@ When you look up a request ID, note the following. Without `records`, log search
 
 - `forwarded`: the upstream's response was returned
 - `blocked`: a rule blocked the request
-- `rejected`: the header section or the body was refused (including refusals by access control and rate limits)
+- `rejected`: the header section or the body was refused (including refusals by access control, IP reputation, and rate limits)
 - `redirected`: the request was redirected to https
 - `answered`: the proxy responded to an ACME challenge
 - `failed`: the proxy could not respond because of a problem on its side (busy, unable to inspect, an upstream failure)
@@ -83,6 +83,7 @@ There are also the following messages.
 - `control:`: responses to requests on the control socket
 - `driver:`: restarts of the inspector process, and the start of a stop
 - `notify:`: a notification to systemd could not be sent
+- `reputation:`: switches of the IP reputation list, changes in its age, and failures to read the store and recovery from them
 - `conn <number>: internal fault: <reason>`: an inconsistency inside the proxy
 
 For the list of all messages, see "Other Log Lines" in Appendix A (Operator Reference).
@@ -159,7 +160,7 @@ For each route, you can choose what happens when logs cannot be kept and which l
 
 - Requests that a rule decided on (blocked requests, and requests that a rule would have blocked but that were let through in detect-only mode)
 - Requests that could not be inspected
-- Requests refused by the global `access` and `rate_limit` and by host policies
+- Requests refused by the global `access`, `rate_limit`, and `reputation` and by host policies
 - Requests cut off after they were accepted and before the response
 
 The log of a request that matched a rule and was let through as usual is not written. A response can have the WAF detection headers and still have no log line.
@@ -182,7 +183,7 @@ A refused request gets 503 and is counted in `tukuyomi_records_refused_total`. T
 
 - Logs are written after the response has been sent, so even `required` does not guarantee that the log exists before the client receives the response. The logs that can be missing are those of requests already accepted when writes started to fail, and, if the power goes off, those after the last sync.
 - `required` needs `records`. When you use both `ship` and `required`, set `files` to 3 or more.
-- The logs of requests answered before the route is chosen and of requests answered without reading the body (the 403 and 429 of the global `access` and `rate_limit`, requests refused by the header section checks, connection logs, and so on) are written with `best_effort` handling (discarded and counted if they cannot be written), whatever the route's value.
+- The logs of requests answered before the route is chosen and of requests answered without reading the body (the 403 and 429 of the global `access`, `reputation`, and `rate_limit`, requests refused by the header section checks, connection logs, and so on) are written with `best_effort` handling (discarded and counted if they cannot be written), whatever the route's value.
 
 For the exact rules of the three conditions for accepting a request, and the list of requests logged with `best_effort` handling, see "How Logs Are Kept (`keep` and the `records` of a Route)" in Appendix A (Operator Reference).
 
@@ -230,7 +231,7 @@ tukuyomi-records-ship <config>
 ```
 
 - For `<config>`, give the absolute path of the proxy's configuration file. It must have `records.ship`; if it does not, the records shipper writes a `records-ship: configuration refused: there is no records.ship object` line and exits.
-- It reads only the configuration file, not the versions in the managed store or the country database. It rejects a configuration file with unknown setting keys, so before you add a new setting key (`managed`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `kernel.default_engine`, the `engine` of an upstream, and so on) to the configuration, replace the records shipper with the same build as the proxy.
+- It reads only the configuration file, not the versions in the managed store or the country database. It rejects a configuration file with unknown setting keys, so before you add a new setting key (`managed`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `reputation_store`, `reputation`, `kernel.default_engine`, the `engine` of an upstream, and so on) to the configuration, replace the records shipper with the same build as the proxy.
 - Run it as the same OS user as the proxy. It will not run as root.
 - The file system that holds the log directory must report file creation times (the btime of `statx`). The records shipper has been tested on ext4 only. On a file system that does not report them, the records shipper does not start, and the proxy, unable to tell how far behind the records shipper is, refuses `required` requests.
 - The exit codes are 0 (stopped by SIGTERM, SIGINT, or SIGHUP), 1 (the connection string cannot be read, the DB refused the login, and so on), and 2 (an argument error, or the configuration was rejected).

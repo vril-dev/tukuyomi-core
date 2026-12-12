@@ -397,19 +397,19 @@ function rateNumbers(rate, panel, faults) {
   return built;
 }
 
-/** The item of the WAF detection headers that a version holds as `raw` (`true`, `false`, or undefined when it leaves the key out). */
-export function exposeOf(raw, cid) {
+/** The item of a switch that is off by default (the WAF detection headers, the IP reputation) that a version holds as `raw` (`true`, `false`, or undefined when it leaves the key out). */
+export function switchOf(raw, cid) {
   return { cid, on: raw === true, raw };
 }
 
 /**
- * The `expose_waf_debug_headers` of the policy screen, or undefined when it is left out. The headers are off by default,
- * so the key is not written when they are off unless the version wrote `false` (as `builtSticky` does for `http_only`,
- * which is on by default).
+ * The value of a switch of the policy screen (`expose_waf_debug_headers`, `reputation`), or undefined when it is left
+ * out. It is off by default, so the key is not written when it is off unless the version wrote `false` (as
+ * `builtSticky` does for `http_only`, which is on by default).
  */
-export function builtExpose(expose) {
-  if (expose.on) return true;
-  return expose.raw === false ? false : undefined;
+export function builtSwitch(item) {
+  if (item.on) return true;
+  return item.raw === false ? false : undefined;
 }
 
 // ---- the response bodies ----
@@ -560,8 +560,8 @@ function rateMode(raw) {
   return Object.keys(raw).length === 0 ? 'off' : 'own';
 }
 
-/** The state of the `expose_waf_debug_headers` of a host policy, from what the version holds (`raw`, or undefined): `inherit` (left out: the global one holds), `on` (`true`) or `off` (`false`). */
-function exposeMode(raw) {
+/** The state of a switch (`expose_waf_debug_headers`, `reputation`) of a host policy, from what the version holds (`raw`, or undefined): `inherit` (left out: the global one holds), `on` (`true`) or `off` (`false`). */
+function switchMode(raw) {
   if (raw === true) return 'on';
   return raw === false ? 'off' : 'inherit';
 }
@@ -581,7 +581,7 @@ export function hostPolicyText(policy) {
   const lists = access.mode === 'own' ? ACCESS_LISTS.map(([key]) => access[key]) : null;
   const numbers = rate.mode === 'own' ? [rate.rate, rate.burst, rate.keys, rate.exempt_cidrs] : null;
   const body = (part) => (part.mode === 'own' ? [part.content_type, part.body] : null);
-  return JSON.stringify([policy.name, policy.hosts, access.mode, lists, rate.mode, numbers, policy.expose, block.mode, body(block), upstreamError.mode, body(upstreamError)]);
+  return JSON.stringify([policy.name, policy.hosts, access.mode, lists, rate.mode, numbers, policy.expose, block.mode, body(block), upstreamError.mode, body(upstreamError), policy.reputation]);
 }
 
 /** The item of a host policy of a version. Its four parts have numbers of their own, made from its number, so that a refusal of a part as a whole goes when the part is written to. */
@@ -594,16 +594,17 @@ export function hostPolicyOf(raw) {
     hosts: linesText(raw.hosts),
     access: hostPart(accessOf(raw.access, `${cid}.access`), accessMode(raw.access)),
     rate: hostPart(rateOf(raw.rate_limit, `${cid}.rate`), rateMode(raw.rate_limit)),
-    expose: exposeMode(raw.expose_waf_debug_headers),
+    expose: switchMode(raw.expose_waf_debug_headers),
     block: hostPart(responseOf(raw.block_response, `${cid}.block`, 'block_response'), responseMode(raw.block_response)),
     upstreamError: hostPart(responseOf(raw.upstream_error_response, `${cid}.upstream_error`, 'upstream_error_response'), responseMode(raw.upstream_error_response)),
+    reputation: switchMode(raw.reputation),
     raw,
   };
   policy.origin = hostPolicyText(policy);
   return policy;
 }
 
-/** A new host policy, which inherits its two parts, the WAF detection headers and the two response bodies until it says otherwise. */
+/** A new host policy, which inherits its two parts, the WAF detection headers, the two response bodies and the IP reputation until it says otherwise. */
 export function newHostPolicy() {
   const cid = nextCid();
   return {
@@ -616,6 +617,7 @@ export function newHostPolicy() {
     expose: 'inherit',
     block: hostPart(responseOf(undefined, `${cid}.block`, 'block_response'), 'inherit'),
     upstreamError: hostPart(responseOf(undefined, `${cid}.upstream_error`, 'upstream_error_response'), 'inherit'),
+    reputation: 'inherit',
     raw: {},
   };
 }
@@ -623,7 +625,7 @@ export function newHostPolicy() {
 /** Whether the host policy `raw` of a version has the form that its item is made from. */
 export function readableHostPolicy(raw) {
   const part = (key) => !Object.hasOwn(raw, key) || plain(raw[key]);
-  return plain(raw) && typeof raw.name === 'string' && texts(raw.hosts) && part('access') && part('rate_limit') && readableFlag(raw, 'expose_waf_debug_headers') && readableResponse(raw.block_response, true) && readableResponse(raw.upstream_error_response, true);
+  return plain(raw) && typeof raw.name === 'string' && texts(raw.hosts) && part('access') && part('rate_limit') && readableFlag(raw, 'expose_waf_debug_headers') && readableResponse(raw.block_response, true) && readableResponse(raw.upstream_error_response, true) && readableFlag(raw, 'reputation');
 }
 
 /**
@@ -648,10 +650,10 @@ function builtHostRate(policy, faults) {
   return rateNumbers(rate, policy.cid, faults);
 }
 
-/** The `expose_waf_debug_headers` of a host policy, or undefined when it is inherited: both `true` and `false` are explicit overrides, and leaving the key out inherits the global setting. */
-function builtHostExpose(policy) {
-  if (policy.expose === 'on') return true;
-  return policy.expose === 'off' ? false : undefined;
+/** A switch (`expose_waf_debug_headers`, `reputation`) of a host policy in the state `state`, or undefined when it is inherited: both `true` and `false` are explicit overrides, and leaving the key out inherits the global setting. */
+function builtHostSwitch(state) {
+  if (state === 'on') return true;
+  return state === 'off' ? false : undefined;
 }
 
 /** The response body `part` (`block` or `upstreamError`) of a host policy, or undefined when it is inherited: `{}` when it is off, and its type and body written over what was read when it is its own. */
@@ -673,9 +675,10 @@ export function builtHostPolicy(policy, faults) {
   for (const [key, value] of [
     ['access', builtHostAccess(policy, faults)],
     ['rate_limit', builtHostRate(policy, faults)],
-    ['expose_waf_debug_headers', builtHostExpose(policy)],
+    ['expose_waf_debug_headers', builtHostSwitch(policy.expose)],
     ['block_response', builtHostResponse(policy, 'block', faults)],
     ['upstream_error_response', builtHostResponse(policy, 'upstreamError', faults)],
+    ['reputation', builtHostSwitch(policy.reputation)],
   ]) {
     if (value === undefined) delete built[key];
     else built[key] = value;

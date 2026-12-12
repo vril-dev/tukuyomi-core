@@ -32,7 +32,7 @@ tukuyomi-proxy <config>
   2. 設定ファイル（`managed` があれば、managed ストアの選択中のバージョンと、それが指すファイルも含みます。`geo` があれば、国のデータベースも読み込んで検証します）
   3. アップストリームのサーバーの名前解決と、アップストリームの CA のファイル
   4. TLS のリスナーの証明書と鍵
-  5. ルールストアと、エンジンごとの選択中の世代
+  5. ルールストアと、エンジンごとの選択中の世代。設定に `reputation_store` があるときは、レピュテーションストアと、その選択中のリストも
   6. ログファイルを開く（設定に `records` があるとき）
   7. 監視用のリスナーのバインド（設定に `status` があるとき）
   8. 制御ソケットのバインド（設定に `admin` があるとき）
@@ -63,7 +63,7 @@ tukuyomi-proxy <config>
 | 終了コード | 意味 |
 |---|---|
 | 0 | シグナルで停止し、検査カーネルの停止（検査プロセスの終了と作業ディレクトリの削除）まで確認できたとき |
-| 1 | それ以外の終了です。root での起動、起動前の検証の失敗、名前解決できないアップストリームの名前、使えない CA のファイル、受け付けない証明書や鍵、受け付けないルールストアや世代、選択中の世代が無いデフォルトのエンジンやアップストリームのエンジン、受け付けない managed ストアやバージョン、開けないログファイル、バインドできない監視用のリスナーや制御ソケットを含みます。これらの場合は何も起動していません |
+| 1 | それ以外の終了です。root での起動、起動前の検証の失敗、名前解決できないアップストリームの名前、使えない CA のファイル、受け付けない証明書や鍵、受け付けないルールストアや世代、受け付けないレピュテーションストアやリスト、選択中の世代が無いデフォルトのエンジンやアップストリームのエンジン、受け付けない managed ストアやバージョン、開けないログファイル、バインドできない監視用のリスナーや制御ソケットを含みます。これらの場合は何も起動していません |
 | 2 | 引数のエラー、または設定ファイルを受け付けなかったとき |
 
 ### `config check`
@@ -94,6 +94,8 @@ tukuyomi-proxy config check <config>
   選択中のバージョンが無ければ、`config check: managed store refused: no managed version is chosen` の行を出して exit 1 になります（下の「managed 設定」）。
   読んでいる間は、そのバージョンの削除を拒否します。
 - `geo` があれば、国のデータベースも起動のときと同じように読み込んで検証します（「アクセス制御とレート制限」の `geo`）。
+- `reputation_store` があれば、レピュテーションストアも起動のときと同じように調べ、選択中のリストを読みます（下の「アクセス制御とレート制限」の「IP レピュテーション」）。
+  ストアは読むだけで、ディレクトリもその中のファイルも作りません。
 - 次のものは検証しません。
   - SIGCHLD とファイルディスクリプター（上の 1 のうち、root でないこと以外）
   - 作業ディレクトリ（`kernel.tmp_root`。検査プロセスを起動するときに検証します）
@@ -310,6 +312,50 @@ managed 設定のバージョン（下の「managed 設定」）を扱うコマ�
 - 1: それ以外の終了です。受け付けない managed ストア・文書・ファイル、使用中の managed ストア、`activate` で名前解決できない名前や使えないファイル、`activate` が受け付けないバージョン、`remove` が拒否したバージョン、`list` で `current` が読めないか `current` が指すバージョンが無い managed ストア、root での実行を含みます
 - 2: 引数のエラーか、受け付けない設定ファイル（`managed` の無い設定ファイルを含みます）
 
+### `reputation`
+
+```text
+tukuyomi-proxy reputation import <config> <file>
+```
+
+IP レピュテーションのリストをレピュテーションストアに置き、選択する短時間のコマンドです（下の「アクセス制御とレート制限」の「IP レピュテーション」）。
+動作中のプロキシとは別のプロセスで動きます。
+設定ファイルに `reputation_store` が必要です。
+
+- `<file>` はリストで、8 MiB までの通常のファイルです（シンボリックリンクは受け付けません）。
+  パスは、カレントディレクトリからの相対パスでも指定できます。
+  形式は、下の「IP レピュテーション」の「リスト」を参照してください。
+- サービスと同じ OS ユーザーで実行してください。
+  コマンドは、ストアのディレクトリを作りません（下の「レピュテーションストア」）。
+  ディレクトリの中に、プロキシが想定しない状態のファイル（所有者や権限が違う、ストアのものではない名前など）があれば、実行を断ります。
+  コマンドがそのようなファイルを削除したり直したりすることはないので、手で直してください。
+- リストは、書いた時点で選択されます。選択のための別の手順はありません。
+  コマンドは、動作中のプロキシに知らせず、待ちません。
+  プロキシは 1 秒ごとにストアを見るので、シグナルもリロードも要らず、1 秒ほどで新しいリストを取り込みます（大きなリストでは、読む時間を足した時間です）。
+- リストは、何かを書く前に検査します。受け付けないリストは、選択中のリストを変えません。
+  理由は標準エラーに出て、行に関わる理由には行の番号が付きます（`reputation import: <理由> (line N)`）。
+  最初の実行では、ストアに `lock` のファイルが残ることがあります。
+- 書き始めた後に exit 1 で終わったとき（たとえば、前のリストを消せなかったとき）は、新しいリストがすでに選択されていることがあります。
+  `config check` と、動作中のプロキシのログで、どのリストが選択されているかを確かめてください。
+- ストアが持つリストは 1 つで、すべてのホストが共有します。
+  前に選択していたリストはすぐに消え、そのリストへ戻すコマンドもありません。戻したいときは、そのファイルをもう一度インポートします。使ったリストのファイルは、取っておいてください。
+  拒否の動作を試すときは、別のプロキシと、その専用のストアを使います。
+- 同じファイルをもう一度インポートすると、もう一度検査して、リストの古さの数え始めを今に戻します（下の「IP レピュテーション」の「リストが古い、または壊れているとき」）。動作中のプロキシは、これについて何も書きません。
+- コマンドは、ストアのロックを待ちません。
+  ほかの `reputation import` が動いていれば、リストを読む前に `reputation import: the reputation store is in use` の行を出して、exit 1 で終わります。
+- コマンドが途中で止まったとき（たとえば停電）は、もう一度実行してください（下の「IP レピュテーション」の「リストが古い、または壊れているとき」）。
+
+| 出力 | 内容 |
+|---|---|
+| 標準出力の 1 行目 | リストの SHA-256 と、`created`、`existing`（ストアに同じリストがすでにあり、コピーも正しかった）、`repaired, the stored copy was broken`（コピーが壊れていたので書き直した）のどれか |
+| 標準出力の 2 行目 | リストの中身の数。`entries`（空行とコメントを除いた行）、`blocked`（`!` で始まらない項目。重複と `special` の項目も含みます）、`allowed`（`!` で始まる行）、`special`（拒否する項目のうち、全部が特別な用途のアドレス範囲に入るため、使わないもの）、`ipv4_ranges`・`ipv6_ranges`（まとめた後の表の範囲の数）、`ipv4_addresses`・`ipv6_addresses`（表が持つアドレスの数） |
+| 標準エラー | ほかの行。どれも `reputation import:` で始まります。引数のエラーのときだけは `reputation:` で始まり、使い方の行が続きます。引数から来たパスは、0x20〜0x7e 以外のバイトを `\xNN` にして出します |
+
+終了コードは次のとおりです。
+0 は成功です。
+1 はそれ以外の終了です（受け付けないストア、読めない、または受け付けないリスト、使用中のストア、root での実行）。
+2 は引数のエラー、または設定ファイルを受け付けなかったときです（`reputation_store` の無い設定ファイルも含みます。`reputation import: configuration refused: there is no reputation_store object`）。
+
 ### `acme renew`
 
 ```text
@@ -423,10 +469,11 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
     アップストリームのサーバーの名前は、リロードのたびに名前解決をやり直します。
     アップストリームの `engine` は、変更後のエンジンが稼働していれば変更できます。
   - アップストリームの `ca_file`、リスナーの証明書と鍵、ACME のチャレンジ
-  - 全体の `access`・`rate_limit`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`geo`（国のデータベースを読み込みます）
+  - 全体の `access`・`rate_limit`、`reputation`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`geo`（国のデータベースを読み込みます）。
+    IP レピュテーションのリストは、リロードでは読みません。新しいリストは、プロキシが自分で取り込みます（下の「アクセス制御とレート制限」の「IP レピュテーション」）
   - 管理画面のルートの証明書と `access`
   - `records.keep`
-- 動作中に変更できない設定キーは、`proxy.max_conns`、`max_buffered_bytes`、`drive_slice_ms`、`ready_wait_ms`、`stop_inspect_ms`、`stop_wait_ms`、`records`（`keep` を除くすべてと、有無）、`status`、`admin`、`admin.route.host`、`rules.store`、`managed`（有無と `dir`）、`kernel`（`default_engine` を含むすべて）です。
+- 動作中に変更できない設定キーは、`proxy.max_conns`、`max_buffered_bytes`、`drive_slice_ms`、`ready_wait_ms`、`stop_inspect_ms`、`stop_wait_ms`、`records`（`keep` を除くすべてと、有無）、`status`、`admin`、`admin.route.host`、`rules.store`、`reputation_store`（有無と中身のすべて）、`managed`（有無と `dir`）、`kernel`（`default_engine` を含むすべて）です。
   どれかが起動のときと違えば、設定の全体を拒否します（`reload: configuration refused: <key> cannot change while running`）。
   これらを変更するときは、再起動してください。
   - `records`・`status`・`admin`・`rules.store`・`managed`・`kernel` を変更できないのは、管理プロセスとログ送信プロセスも、起動のときに同じファイルからこれらを読み込むためです。
@@ -570,7 +617,7 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 
 次のものは起動のときに読み込み、プロキシを再起動するまでそのままです。
 
-- 上の「SIGHUP（設定のリロード）」にある、動作中に変更できない設定キー（`records` の保存先とサイズ、`status`、`admin` の制御ソケットのパス、`admin.route.host`、`rules.store`、`managed`、`kernel` など）
+- 上の「SIGHUP（設定のリロード）」にある、動作中に変更できない設定キー（`records` の保存先とサイズ、`status`、`admin` の制御ソケットのパス、`admin.route.host`、`rules.store`、`reputation_store`、`managed`、`kernel` など）
 - 管理プロセスとログ送信プロセスは設定をリロードしません。
   どちらも SIGHUP を受けると停止します。
   設定を変更したら、この 2 つも再起動してください（[管理リファレンス](admin-reference.ja.md)、下の「ログ送信プロセス」）。
@@ -611,13 +658,14 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 
 ### 全体の構成
 
-最上位の設定キーをすべて示します。`managed` のある設定ファイルには、`access`・`rate_limit`・`host_policies`・`expose_waf_debug_headers`・`block_response`・`upstream_error_response` は書けません（下の説明）。
+最上位の設定キーをすべて示します。`managed` のある設定ファイルには、`access`・`rate_limit`・`host_policies`・`expose_waf_debug_headers`・`block_response`・`upstream_error_response`・`reputation` は書けません（下の説明）。
 
 ```text
-{"proxy": {..}, "forward": {..}, "kernel": {..}, "rules": {"store": {..}}, "acme": {..}, "status": {..}, "records": {..}, "access": {..}, "rate_limit": {..}, "host_policies": [..], "expose_waf_debug_headers": true, "block_response": {..}, "upstream_error_response": {..}, "geo": {..}, "admin": {..}, "managed": {..}}
+{"proxy": {..}, "forward": {..}, "kernel": {..}, "rules": {"store": {..}}, "acme": {..}, "status": {..}, "records": {..}, "access": {..}, "rate_limit": {..}, "host_policies": [..], "expose_waf_debug_headers": true, "block_response": {..}, "upstream_error_response": {..}, "reputation_store": {..}, "reputation": true, "geo": {..}, "admin": {..}, "managed": {..}}
 ```
 
-- `acme`、`status`、`records`、`access`、`rate_limit`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`geo`、`admin`、`managed` は省略できます（下のそれぞれの節）。
+- `acme`、`status`、`records`、`access`、`rate_limit`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation_store`、`reputation`、`geo`、`admin`、`managed` は省略できます（下のそれぞれの節）。
+  `reputation_store` と `reputation` は、下の「アクセス制御とレート制限」の「IP レピュテーション」を参照してください。
 
 - 設定ファイルは UTF-8 の JSON で、1 つのオブジェクトです。大きさは 256 KiB までです。
 - 省略できると書いていない設定キーに、デフォルト値はありません。必ず書いてください。
@@ -639,8 +687,8 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 - `geo` は、国の指定（全体の `access`、`host_policies` の `access`、ルートの `access` の `deny_countries`・`allow_countries`）が 1 つでもあるときは、必ず書きます。
   `managed` のある設定では、バージョンの国の指定にも必要です。
 - `managed` のある設定ファイルでは、`forward` は `resolve_timeout_ms` だけになります。
-  TLS のリスナーの `certificates`、全体の `access`・`rate_limit`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response` も書けません。書くと受け付けません（`expose_waf_debug_headers` は `false` でも受け付けません）。
-  これらはバージョンに書きます。
+  TLS のリスナーの `certificates`、全体の `access`・`rate_limit`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation` も書けません。書くと受け付けません（`expose_waf_debug_headers` と `reputation` は `false` でも受け付けません）。
+  `reputation` を含め、これらはバージョンに書きます。`reputation_store` は、設定ファイルに残します。
   `admin` があれば、`admin.route` が必要です（下の「managed 設定」）。
 
 ### 例
@@ -831,7 +879,7 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 - `tls` も `redirect` も無いとき: 通常のリスナーです。HTTP で受け付け、アップストリームへ転送します。
 - `tls` があるとき: TLS を終端してから、通常のリスナーと同じことをします。
 - `redirect` があるとき: すべてのリクエストに、https へのリダイレクト（308）か 404 で応答し、何も転送しません。
-  全体の `access` と `rate_limit`、ホストごとの設定に拒否されたクライアントには、403 か 429 で応答します（下の「アクセス制御とレート制限」）。
+  全体の `access`・`reputation`・`rate_limit`、ホストごとの設定に拒否されたクライアントには、403 か 429 で応答します（下の「アクセス制御とレート制限」）。
 - `tls` と `redirect` は一緒に書けません。
 - `proxy_protocol` があるとき: ロードバランサーの接続だけを受け付けるリスナーです。
   ロードバランサーは、接続ごとの先頭に PROXY protocol のヘッダーを付けます（下の「PROXY protocol（`proxy_protocol`）」）。
@@ -869,7 +917,7 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 - `*.` と名前は、名前の前のちょうど 1 つのラベルに一致します（`*.a.example` は `www.a.example` に一致し、`a.example` と `x.y.a.example` には一致しません）。
   英字の大小は区別しません。
 - TLS の接続のリクエストでは、`Host` がハンドシェイクで使った証明書のホストに入っていなければ、421 で応答します。
-  この検証は、全体の `access` と `rate_limit`、ホストごとの設定の後、ルートを選ぶ前に行います。
+  この検証は、全体の `access`・`reputation`・`rate_limit`、ホストごとの設定の後、ルートを選ぶ前に行います。
 
 `http2` の 5 つの設定キーは、すべて書きます。
 
@@ -1060,7 +1108,7 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 - リダイレクトするのは、`Host` がどれかの TLS のリスナーにある証明書のホストに入っていて、ルート（またはデフォルトのアップストリーム）がリクエストに一致するときだけです。
 - `Host` が IP リテラルのとき、読めないとき、上の条件に当てはまらないときは、404 になります。
 - ボディは読み込みません。
-- 全体の `access` と `rate_limit`、ホストごとの設定に拒否されたクライアントには、リダイレクトも 404 も返さずに 403 か 429 で応答します（下の「アクセス制御とレート制限」）。
+- 全体の `access`・`reputation`・`rate_limit`、ホストごとの設定に拒否されたクライアントには、リダイレクトも 404 も返さずに 403 か 429 で応答します（下の「アクセス制御とレート制限」）。
   この判定は、ACME のチャレンジの後、リダイレクトの前に行います。
   管理画面のルート（`admin.route`）のホストは、これらの判定をせずにリダイレクトします。
 - ACME のチャレンジのリクエストには、リダイレクトより先に応答します（下の「ACME」）。
@@ -1080,7 +1128,7 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
 
 - `trusted_cidrs` に入るホストは、どれでも好きなアドレスをクライアントとして名乗れます。
   プロキシは、ヘッダーの送信元のアドレスの中身を確認しません（未指定のアドレスやマルチキャストのアドレスも受け付けます）。
-  クライアントのアドレスは、`access`、`rate_limit`、ログ、アップストリームへ送る `X-Forwarded-For` に使います。
+  クライアントのアドレスは、`access`、`rate_limit`、`reputation`、ログ、アップストリームへ送る `X-Forwarded-For` に使います。
   書くのはロードバランサーのネットワークだけにして、それより広くしないでください。
 - ロードバランサーが、プロキシへの接続の送信元にクライアントのアドレスをそのまま使う設定だと、`trusted_cidrs` でロードバランサーとクライアントを見分けられません。
   AWS の Network Load Balancer では、インスタンス型のターゲットで client IP preservation が既定で on です。
@@ -1518,7 +1566,7 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
   - ここまでがすべて同じ `path_regex` のルートが 2 つあるときは、先に書いたほうを使います。
 - デフォルトのアップストリームには `access`・`rewrite`・`stream`・`max_body`・`records` がありません。
   そこへ回るリクエストのログは `records.keep` に従います。
-- ルートを選ぶ前には、管理画面のルート、全体の `access`・`rate_limit` とホストごとの設定、TLS の接続の `Host` の検証があります（下の「アクセス制御とレート制限」の「リクエストの検証の順序」）。
+- ルートを選ぶ前には、管理画面のルート、全体の `access`・`rate_limit`・`reputation` とホストごとの設定、TLS の接続の `Host` の検証があります（下の「アクセス制御とレート制限」の「リクエストの検証の順序」）。
 - ルートを選んだ後は、ボディを読み込む前と検査の前に、次のように応答します。
   - どのルートにも一致せず、デフォルトのアップストリームも無い: 404
   - `access` に拒否されたクライアント: 403
@@ -1744,7 +1792,7 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
 - HTTP/3 の接続では、リクエストの相手のアドレスは、プロキシがそのリクエストのストリームを受け取ったときにクライアントが使っているアドレスです。
   クライアントは 1 本の接続の途中で別のアドレスに移ることがあるので、同じ接続のリクエストでも `client` が違うことがあります。
   `connection` のログの `client` は、接続が始まったときのアドレスです。
-- こうして決めたクライアントのアドレスを、検査、全体の `access`、`rate_limit`、国の判定、ルートの `access`、`balance` が `hash` で `hash_policy` が `client_ip` のアップストリームのキー、ログに使います。
+- こうして決めたクライアントのアドレスを、検査、全体の `access`、`rate_limit`、`reputation`、国の判定、ルートの `access`、`balance` が `hash` で `hash_policy` が `client_ip` のアップストリームのキー、ログに使います。
 
 アップストリームへ送るリクエストには、次のヘッダーを付けます。
 
@@ -1820,7 +1868,7 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
 - `account_key_file`、`ca_file`、`acme` を持つ証明書（管理画面のルートの証明書を含みます）の `cert_file`・`key_file` は、すべて別のファイルにします。
   `acme` を持たない証明書の `cert_file`・`key_file` も、これらのどれとも別のファイルにします。
 - `challenge_dir` の直下に、これらのファイルや、ほかの証明書の `cert_file`・`key_file` を置かないでください（下の「配置の注意」）。
-- `challenge_dir` は、ルールストア、`records.dir`、管理データの保存先（`admin.store.dir`）、制御ソケットのあるディレクトリ、managed ストアのどれとも同じにはできません。
+- `challenge_dir` は、ルールストア、`records.dir`、管理データの保存先（`admin.store.dir`）、制御ソケットのあるディレクトリ、managed ストア、レピュテーションストア（`reputation_store.dir`）のどれとも同じにはできません。
   互いの中に置くこともできません。`managed` の無い設定でも同じです。
   重なりは書いたままのパスで比べます。シンボリックリンクは使わないでください（下の「値どうしの関係」）。
 - `managed` のある設定では、`account_key_file` と `ca_file` を managed ストアの中に置けません。
@@ -1876,7 +1924,7 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
 | `certificate` | `{"cert_file", "key_file", "acme"?}` | 管理画面のルートの証明書。リスナーの証明書（`hosts` が `host` だけのもの）と同じように、検証して読み込みます。`acme` を付けると `acme renew` が発行し、ファイルは起動のときに無くてもかまいません。`acme` を付けたときは、設定ファイルに `acme` が必要です |
 | `access` | ルートの `access` と同じ形。`allow_cidrs` は必ず書き、空にできません | 管理画面のルートに適用されるアクセス制御 |
 
-- 全体の設定（全体の `access`・`rate_limit`）も、ホストごとの設定も、管理画面のルートには適用されません。
+- 全体の設定（全体の `access`・`rate_limit`・`reputation`）も、ホストごとの設定も、管理画面のルートには適用されません。
   管理画面のルートの応答には、WAF 検出ヘッダーも、`block_response` と `upstream_error_response` の本文も付けません。
   管理画面のルートに適用されるネットワークの制限は、`access` だけです（下の「リクエストの検証の順序」）。
   WAF の検査は、デフォルトのエンジンで受けます（下の「検査エンジンの選択」）。
@@ -1889,7 +1937,7 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
 - 証明書と `access` は、設定のリロードで変更できます。
   `host` は動作中に変更できません。変更するときは、プロキシと管理プロセスを再起動してください。
 - `managed` の無い設定では、`admin.listen` を指すアップストリームとルートで、管理画面へ転送します（[管理リファレンス](admin-reference.ja.md) の「外部からの利用」）。
-  そのルートには、全体の設定とホストごとの設定が適用されます（`expose_waf_debug_headers`、`block_response`、`upstream_error_response` も同じです）。
+  そのルートには、全体の設定とホストごとの設定が適用されます（`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation` も同じです）。
   検査するエンジンは、そのアップストリームのエンジンです。`engine` を省略したときは、デフォルトのエンジンで検査します。
 
 #### 制御ソケット
@@ -1942,7 +1990,7 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
 | `uptime_ms` | プロキシが起動してからのミリ秒 |
 | `requests` | リクエストの数。ログの 7 つの `class` のすべてを数えます（`tukuyomi_requests_total` の合計） |
 | `blocked` | ルールがブロックしたリクエストの数（`tukuyomi_waf_rule_hits_total` の `block`） |
-| `policy_refused` | アクセス制御とレート制限で拒否したリクエストの数。数えるのは、全体の設定とホストごとの設定による、アクセス制御の 403 とレート制限の 429 です。ルートの `access` と `admin.route.access` の 403 は数えません（`tukuyomi_policy_refusals_total` の合計） |
+| `policy_refused` | アクセス制御、IP レピュテーション、レート制限で拒否したリクエストの数。数えるのは、全体の設定とホストごとの設定による、アクセス制御の 403、IP レピュテーションの 403、レート制限の 429 です。ルートの `access` と `admin.route.access` の 403 は数えません（`tukuyomi_policy_refusals_total` の合計） |
 | `upstream_failures` | 稼働中の設定にある、すべてのアップストリームのサーバーで起きた失敗の数（`tukuyomi_upstream_failures_total` の合計）。設定のリロードで設定が切り替わると、`/metrics` と同じく 0 から数え直します |
 | `config` | 稼働中の設定ファイル（起動のときか、最後に切り替えたリロードで読み込んだファイル）の SHA-256（64 桁の小文字の 16 進数）。リロードで切り替えた後は、その `reload: configuration replaced` の行に出た値と同じです |
 | `managed` | 稼働中の managed 設定のバージョン（64 桁の小文字の 16 進数）。`managed` の無い設定では `null` |
@@ -2123,6 +2171,8 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
 | `rules.store.dir`、`records.dir`、`admin.store.dir`、`admin.control` のあるディレクトリは、互いに同じでなく、どれも他の中にありません。`admin.control` 自身は、前の 3 つの中にありません | 一方のローテーションや書き換えが、他方の内容を置き換えないようにするためです |
 | `managed.dir` は、上の 4 つのディレクトリと同じでなく、どれの中にもなく、どれを含むこともありません | 同上 |
 | `acme.challenge_dir` は、上の 5 つ（`managed.dir` を含みます）と同じでなく、どれの中にもなく、どれを含むこともありません。`managed` の無い設定でも同じです | `acme renew` は、チャレンジのファイルを置き換えて削除します。チャレンジの応答で、ほかのディレクトリの中のファイルを返さないようにするためです |
+| `reputation_store.dir` は、ほかの作業ディレクトリ（`rules.store.dir`、`records.dir`、`admin.store.dir`、`admin.control` のあるディレクトリ、`managed.dir`、`acme.challenge_dir`、`kernel.tmp_root`）のどれとも同じでなく、どれの中にもなく、どれを含むこともありません。`managed` の無い設定でも同じです | プロキシとコマンドは、レピュテーションストアのディレクトリの中のファイルをすべて調べ、ストアのものではない名前を断ります。ほかのディレクトリを、その中に置いたり、同じにしたり、それを含めたりできません |
+| `reputation` が設定ファイル、バージョン、どれかのホストごとの設定で `true` なら、`reputation_store` もあります | 拒否の判定が読むリストは、レピュテーションストアに置くためです |
 | `managed` のある設定では、`acme.account_key_file`・`acme.ca_file`、`admin.route` の `cert_file`・`key_file` は `managed.dir` の中にありません | `acme renew` が、managed ストアの中の名前を上書きしないようにするためです |
 | `admin.listen` は、`proxy.listeners` と `status.listen` に重なりません | 同じポートを 2 つのリスナーでバインドできません |
 | ルートの `records` が `required` なら、`records` があります | 残す先のファイルが必要です |
@@ -2585,7 +2635,7 @@ kill -HUP <proxy-pid>
   - アップストリームは、検査除外のルートではなく、`forward` のルートかデフォルトのアップストリームで選びます。
     次のリクエストは、検査除外のルートに一致しても、応答は変わりません。
     - そこで 404・403・421 になるリクエスト
-    - 全体の `access` と `rate_limit`、ホストごとの設定で拒否されるリクエスト（403・429）
+    - 全体の `access`・`reputation`・`rate_limit`、ホストごとの設定で拒否されるリクエスト（403・429）
     - 管理画面のルート（`admin.route`）で拒否されるリクエスト（421・404・403）
   - 検査のスロットを使わないので、検査が混んでいるときや、検査プロセスが止まっているときも通ります。
 - ルートはエンジンの世代ごとに効きます。
@@ -2608,7 +2658,7 @@ kill -HUP <proxy-pid>
 ## managed 設定
 
 managed 設定は、設定の一部を設定ファイルの外にある managed ストアに、バージョンとして保存する仕組みです。
-対象は、サイト（ホストと証明書）、アップストリーム、ルート、デフォルトのアップストリーム、全体のアクセス制御とレート制限、ホストごとの設定、WAF 検出ヘッダーの設定（`expose_waf_debug_headers`）、ブロック時とアップストリーム障害時の応答本文（`block_response`、`upstream_error_response`）です。
+対象は、サイト（ホストと証明書）、アップストリーム、ルート、デフォルトのアップストリーム、全体のアクセス制御とレート制限、ホストごとの設定、WAF 検出ヘッダーの設定（`expose_waf_debug_headers`）、ブロック時とアップストリーム障害時の応答本文（`block_response`、`upstream_error_response`）、IP レピュテーションを使うかどうか（`reputation`）です。
 これらを管理画面と管理 API から編集して、動作中のプロキシに反映できます（[管理リファレンス](admin-reference.ja.md) の「managed 設定の操作」）。
 
 使い始めるには、設定ファイルに `managed` を書きます。
@@ -2631,8 +2681,8 @@ managed 設定でできることは、次のとおりです。
 その代わりに、次のことが必要になります。
 
 - **設定ファイルに書けなくなる設定キーがある**: `forward` に書けるのは `resolve_timeout_ms` だけになります。
-  TLS のリスナーの `certificates`、全体の `access`・`rate_limit`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response` も書けません。書くと、設定を受け付けません。
-  これらはバージョンに書きます。
+  TLS のリスナーの `certificates`、全体の `access`・`rate_limit`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation` も書けません。書くと、設定を受け付けません。
+  `reputation` を含め、これらはバージョンに書きます。IP レピュテーションのリストを置く場所を決める `reputation_store` は、設定ファイルに残します。
 - **設定に `admin` があれば、管理画面のルートが必須**: 管理画面のルート（`admin.route`。上の「`admin`」）はプロキシが作ります。
   このルートには、全体の設定もホストごとの設定も適用されません。
   適用されるネットワークの制限は、`admin.route.access` の `allow_cidrs` だけです。
@@ -2661,7 +2711,7 @@ managed 設定でできることは、次のとおりです。
 - **ディレクトリの条件**: シンボリックリンクではないディレクトリであること、所有者がプロキシの OS ユーザーであること、グループとその他のユーザーに権限が無いこと（0700）です。
   開くたびに検証し、条件に合わなければ受け付けません。
   このディレクトリはプロキシもコマンドも作らないので、先に作っておきます。
-- **ほかのディレクトリとの関係**: ルールストア、`records.dir`、管理データの保存先（`admin.store.dir`）、制御ソケットのあるディレクトリ、`acme.challenge_dir` とは、同じディレクトリにできません。
+- **ほかのディレクトリとの関係**: ルールストア、`records.dir`、管理データの保存先（`admin.store.dir`）、制御ソケットのあるディレクトリ、`acme.challenge_dir`、レピュテーションストア（`reputation_store.dir`）とは、同じディレクトリにできません。
   どちらかがもう一方の中にある配置もできません。
   `acme.account_key_file`・`acme.ca_file` と、管理画面のルートが使う証明書と秘密鍵のファイルは、managed ストアの中に置けません（上の「値どうしの関係」）。
 
@@ -2688,10 +2738,10 @@ managed ストアの中身は次のとおりです。
 バージョンは次の形の JSON です。
 
 ```text
-{"sites": [..], "upstreams": {..}, "routes": [..], "default_upstream": "..", "access"?: {..}, "rate_limit"?: {..}, "host_policies"?: [..], "expose_waf_debug_headers"?: true, "block_response"?: {..}, "upstream_error_response"?: {..}}
+{"sites": [..], "upstreams": {..}, "routes": [..], "default_upstream": "..", "access"?: {..}, "rate_limit"?: {..}, "host_policies"?: [..], "expose_waf_debug_headers"?: true, "block_response"?: {..}, "upstream_error_response"?: {..}, "reputation"?: true}
 ```
 
-- `upstreams`、`routes`、`default_upstream`、`access`、`rate_limit`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response` の形と決まりは、`managed` の無い設定ファイルと同じです（上の「`forward`」と、下の「アクセス制御とレート制限」）。受け付けないときの文も同じです。
+- `upstreams`、`routes`、`default_upstream`、`access`、`rate_limit`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation` の形と決まりは、`managed` の無い設定ファイルと同じです（上の「`forward`」と、下の「アクセス制御とレート制限」）。受け付けないときの文も同じです。
   違うのは次の 2 点です。
   アップストリームの `tls` は `{"ca", "server_name"?}` と書き、`ca` には managed ストアの `files/` にあるファイルの SHA-256 を書きます。
   ホストごとの設定の `hosts` には、管理画面のルートのホスト（`admin.route.host`）を書けません。そのホストを含む `*.` のホストはかまいません。
@@ -2790,7 +2840,7 @@ ACME のサイトについては、下の「ACME のサイト」を参照して�
    - `proxy` は `listeners` 以外の設定キーを省略して示しています。
      TLS のリスナーには `certificates` を書きません。`http2` と `http3` は書けます。
    - `forward` には、`resolve_timeout_ms` だけを書きます。
-     全体の `access`・`rate_limit`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response` は、バージョンに書きます。
+     全体の `access`・`rate_limit`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation` は、バージョンに書きます。
    - `admin.route.access` の `allow_cidrs` には、管理画面を使う人のネットワークを書きます。
 4. バージョンの文書を書きます（例: `/etc/tukuyomi-core/managed-import.json`）。
    サービスの OS ユーザーが読めるように置きます。
@@ -2869,8 +2919,8 @@ ACME のサイトについては、下の「ACME のサイト」を参照して�
 | ほかのアップストリーム | バージョンの `upstreams` |
 | `forward.routes` のうち、管理画面のホストのルート | 外し、その `access` を `admin.route.access` にコピーします（`allow_cidrs` が必要です） |
 | ほかのルートと `default_upstream` | バージョンの `routes`・`default_upstream` |
-| 全体の `access`・`rate_limit`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response` | バージョンの同じ設定キー。`host_policies` の `hosts` から管理画面のホストを外し、ホストが残らない項目は削除します（そのホストを含む `*.` のホストは残せます） |
-| `forward.resolve_timeout_ms`、`acme`、`admin` のほかの設定キー（`origin` を含む） | 設定ファイルにそのまま残します |
+| 全体の `access`・`rate_limit`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation` | バージョンの同じ設定キー。`host_policies` の `hosts` から管理画面のホストを外し、ホストが残らない項目は削除します（そのホストを含む `*.` のホストは残せます） |
+| `forward.resolve_timeout_ms`、`acme`、`reputation_store`、`admin` のほかの設定キー（`origin` を含む） | 設定ファイルにそのまま残します |
 
 - `admin.route.host` は、現在の管理画面のホスト（`admin.origin` のホスト）にします。
 - 管理画面のルートには全体の設定が適用されないので、現在のルートの `access` を正しくコピーしないと、管理画面に到達できる相手が変わります。
@@ -2934,7 +2984,7 @@ ACME のサイトについては、下の「ACME のサイト」を参照して�
      `resolve_timeout_ms` を長くすると、反映にかかる時間も長くなり、その間はコマンドも拒否されます。
    - 証明書の検証での拒否（`tls`）は、`acme renew` が証明書を置き換えている瞬間と検証が重なったときなどに起きます。
      管理プロセスが応答を待つ時間と、この拒否の扱いは、[管理リファレンス](admin-reference.ja.md) の「制御ソケット」を参照してください。
-2. **コマンドと SIGHUP**: `managed activate` が起動と同じ検証を実行して、`current` を変更します。
+2. **コマンドと SIGHUP**: `managed activate` が起動と同じ検証を実行して（レピュテーションストアとリストは検査しません）、`current` を変更します。
    コマンドはプロキシに依頼しません。
    動作中のプロキシが `current` のバージョンを読むのは、次の SIGHUP（`systemctl reload`）か起動のときです（上の「SIGHUP（設定のリロード）」）。
    - SIGHUP が拒否されても、`current` は動作中のプロキシが拒否したバージョンのまま残ります。
@@ -2947,7 +2997,7 @@ ACME のサイトについては、下の「ACME のサイト」を参照して�
 
 - リロードでは、バージョンと一緒に設定ファイルも読み込みます。
   設定ファイルを書き換えてまだ SIGHUP を送っていなければ、管理画面から反映したときに、その書き換えも効きます。
-  設定ファイルにエラーがあれば、反映も拒否されます（`configuration`）。
+  設定ファイルにエラーがあるとき、また、動作中は変更できない設定キーが別の値になっているとき（`reputation_store` など）も、反映は拒否されます（`configuration`）。
 - 同じバージョンでもリロードします。
   そのときも SIGHUP と同じく、待機中の keep-alive の接続を閉じ、HTTP/2 と HTTP/3 の接続には `GOAWAY` を送ります。
   アップストリームのサーバーの除外と失敗の数は、SIGHUP と同じ条件で持ち越すので、除外しているサーバーは、同じバージョンを反映しても除外を続けます（上の「SIGHUP（設定のリロード）」）。
@@ -3103,7 +3153,7 @@ ACME のチャレンジのディレクトリ、managed ストア、証明書の�
 
 ### ボディの型
 
-ボディの型は、ヘッダー部を検証し、ルートを選んだ後に検証します（下の「リクエストの検証の順序」の 10）。
+ボディの型は、ヘッダー部を検証し、ルートを選んだ後に検証します（下の「リクエストの検証の順序」の 11）。
 決まりは検査するルートかどうかで違います。
 
 - 検査するルートでは、空でないボディに `Content-Type` がちょうど 1 つ必要です。1 つでなければ 415 です。
@@ -3190,7 +3240,7 @@ SecRule XML://@* "@rx (?i)<script" "id:100001,phase:2,deny,status:403,msg:'scrip
 |---|---|
 | ルールのステータスコード | ルールがブロックした場合（200〜599 の外なら 500）。400〜599 のものには、`block_response` の本文が付くことがあります |
 | 400、408、413、414、415、417、431 | ヘッダー部かボディが拒否された場合。または、WebSocket のための拡張 CONNECT を、WebSocket を通さないルートが受けた場合（`websocket not allowed for the route`） |
-| 403 | 全体の `access`、ホストごとの設定の `access`、ルートの `access`、管理画面のルートの `admin.route.access`（`denied by route access`）に拒否された場合 |
+| 403 | 全体の `access`、ホストごとの設定の `access`、ルートの `access`、管理画面のルートの `admin.route.access`（`denied by route access`）に拒否された場合。または、IP レピュテーションに拒否された場合（`denied by reputation`） |
 | 404 | 一致するルートもデフォルトのアップストリームも無い場合、リダイレクトしない `Host` の場合、管理画面のルートのホストをリダイレクトのリスナーではない平文のリスナーで受けた場合（`admin host over plain http`） |
 | 421 | `Host` が TLS の証明書に入っていない場合、管理画面のルートのホストをその証明書ではない接続で受けた場合（`admin host on another certificate`） |
 | 429 | 全体の `rate_limit` かホストごとの設定の `rate_limit` に拒否された場合。応答は `Retry-After` を持ちます |
@@ -3257,7 +3307,7 @@ X-WAF-RuleIDs: 942100,949110
     省いたことを示す印は付けません。
   - リクエストが記録されていれば、応答の `X-Request-ID` でその行を探せます（下の「リクエストのログ（`request`）」）。
 - **付かない応答**:
-  - ルールがブロックしたリクエストへの応答、`access` の 403、`rate_limit` の 429
+  - ルールがブロックしたリクエストへの応答、`access` の 403、IP レピュテーションの 403、`rate_limit` の 429
   - 検査しないルート（検査除外のルート）の応答と、検査できなかったリクエストへの応答
   - プロキシが自分で作る応答（404、421、431、502、503 など）、ACME のチャレンジへの応答、https へのリダイレクト
   - 知らせるルールの ID が無い応答
@@ -3335,7 +3385,7 @@ X-WAF-RuleIDs: 942100,949110
   - プロキシが再試行したときは、最終的な結果で決めます。検査除外のルートでも付きます。
   - 応答のボディを転送している途中の失敗では、新しい 502 は返さないので、本文は付きません。
   - ステータスコードは 502 のままです。ほかのステータスコードには、この本文は付きません。
-- **どちらの本文も付かない応答**: `access` の 403、`rate_limit` の 429、ルートが無いときの 404、証明書が `Host` を含まないときの 421、ヘッダー部とボディの検証による拒否（400、413、415、431 など）、検査できないときの 503、混雑・ログの空き不足・リクエスト全体の時間切れの 503、プロキシの内部の失敗による 500・502・503、ACME のチャレンジへの応答、https へのリダイレクト、管理画面のルート（`admin.route`）の応答、読めない `Host` のリクエストへの応答です。
+- **どちらの本文も付かない応答**: `access` の 403、IP レピュテーションの 403、`rate_limit` の 429、ルートが無いときの 404、証明書が `Host` を含まないときの 421、ヘッダー部とボディの検証による拒否（400、413、415、431 など）、検査できないときの 503、混雑・ログの空き不足・リクエスト全体の時間切れの 503、プロキシの内部の失敗による 500・502・503、ACME のチャレンジへの応答、https へのリダイレクト、管理画面のルート（`admin.route`）の応答、読めない `Host` のリクエストへの応答です。
   アップストリームが自分で返した 403・502・503 などの応答は、そのボディのまま転送し、差し替えません。
 - **`Accept`**: 見ません。API のホストには、ホストごとの設定で JSON の本文を書いてください。
 - **HEAD と HTTP のバージョン**: HEAD のリクエストには、ヘッダーだけを送り、ボディは送りません。`Content-Length` には、送るはずだったボディの長さが入ります。
@@ -3361,12 +3411,13 @@ X-WAF-RuleIDs: 942100,949110
 
 ## アクセス制御とレート制限
 
-設定ファイルの最上位にある `access`、`rate_limit`、`host_policies`、`geo` は、ルートを探す前にリクエストを拒否するポリシーを決めます。
-`access` と `rate_limit` は、全体の設定（全体のアクセス制御と全体のレート制限）です。
+設定ファイルの最上位にある `access`、`rate_limit`、`reputation`、`host_policies`、`geo` は、ルートを探す前にリクエストを拒否するポリシーを決めます。
+`access`、`rate_limit`、`reputation` は、全体の設定（全体のアクセス制御、全体のレート制限、IP レピュテーションを使うかどうか）です。
 `host_policies` はホストごとの設定で、そのホストには全体の設定の代わりに適用します。
 
 どれも省略でき、省略したポリシーは適用されません。
-`managed` のある設定では、`access`・`rate_limit`・`host_policies` を設定ファイルではなく、バージョンに書きます（上の「managed ストアとバージョン」）。
+`reputation` を `true` にするときは、リストを置く場所を決める `reputation_store` も必要です（下の「IP レピュテーション」）。
+`managed` のある設定では、`access`・`rate_limit`・`reputation`・`host_policies` を設定ファイルではなく、バージョンに書きます（上の「managed ストアとバージョン」）。
 起動のときと設定のリロードのときに、値を読みます（上の「SIGHUP（設定のリロード）」）。
 管理画面のルート（`admin.route`）には、どのポリシーも適用されません。
 
@@ -3383,44 +3434,47 @@ X-WAF-RuleIDs: 942100,949110
 | 2 | ACME のチャレンジ（`acme` を持つ証明書があるときの、通常のリスナーとリダイレクトのリスナー） | チャレンジのファイルをボディにした 200、または 404 | `acme challenge` |
 | 3 | 管理画面のルート（`managed` のある設定で、`Host` が `admin.route.host` のとき）。TLS の接続でハンドシェイクに管理画面のルートの証明書を使ったか、平文の接続でないか、`admin.route.access` が許すか | 421、404、403 | `admin host on another certificate`、`admin host over plain http`、`denied by route access` |
 | 4 | そのリクエストに適用されるアクセス制御（`Host` が一致するホストごとの設定の `access`、無ければ全体の `access`） | 403 | `denied by access` |
-| 5 | そのリクエストに適用されるレート制限（同じく、ホストごとの設定か全体の `rate_limit`） | 429（`Retry-After: 1`） | `too many requests` |
-| 6 | TLS の接続の `Host` が、ハンドシェイクで使った証明書のホストに入っているか | 421 | `host not covered by the certificate` |
-| 7 | ルート（無ければデフォルトのアップストリーム） | 404 | `no route matches` |
-| 8 | ルートの `access` | 403 | `denied by route access` |
-| 9 | `Content-Length` とルートの `max_body` | 413 | `body over the limit of the route` |
-| 10 | ボディの型（上の「ボディの型」） | 415 | `body type not supported` |
+| 5 | IP レピュテーション（そのリクエストで使うとき。ホストごとの設定か全体の `reputation`。下の「IP レピュテーション」） | 403 | `denied by reputation` |
+| 6 | そのリクエストに適用されるレート制限（同じく、ホストごとの設定か全体の `rate_limit`） | 429（`Retry-After: 1`） | `too many requests` |
+| 7 | TLS の接続の `Host` が、ハンドシェイクで使った証明書のホストに入っているか | 421 | `host not covered by the certificate` |
+| 8 | ルート（無ければデフォルトのアップストリーム） | 404 | `no route matches` |
+| 9 | ルートの `access` | 403 | `denied by route access` |
+| 10 | `Content-Length` とルートの `max_body` | 413 | `body over the limit of the route` |
+| 11 | ボディの型（上の「ボディの型」） | 415 | `body type not supported` |
 
-10 は、`Content-Length` のあるボディでは読む前に、chunked のボディでは読んだ後に検証します。
-10 までの検証の後に、検査して転送します。
-リダイレクトのリスナーは、5 の後にリダイレクトか 404 で応答し、ボディは読みません。
+11 は、`Content-Length` のあるボディでは読む前に、chunked のボディでは読んだ後に検証します。
+11 までの検証の後に、検査して転送します。
+リダイレクトのリスナーは、6 の後にリダイレクトか 404 で応答し、ボディは読みません。
 
-- 3 に当たるリクエストは 4〜9 を通らずに管理プロセスへ転送しますが、WAF の検査は受けます。
+- 3 に当たるリクエストは 4〜10 を通らずに管理プロセスへ転送しますが、WAF の検査は受けます。
   ボディの上限は `proxy.max_body` です。
   - 3 で 421 になるのは、HTTP/2 か HTTP/3 のクライアントが別のサイトの証明書（`*.example.com` など）の接続で、管理画面のホストへのリクエストを送ったときです。
     クライアントは正しい SNI で接続し直します。
   - リダイレクトのリスナーは、ポリシーを適用せずに、管理画面のルートのホストへのリクエストを https へリダイレクトします。
-- 4 と 5 で適用される設定は、リクエストの `Host` で決まります（下の「ホストごとの設定（`host_policies`）」）。
-- 4 と 5 は検査除外のルートに一致するリクエストにも、リダイレクトのリスナーにも同じように効きます。
+- 4〜6 で適用される設定は、リクエストの `Host` で決まります（下の「ホストごとの設定（`host_policies`）」）。
+- 4〜6 は検査除外のルートに一致するリクエストにも、検知のみの世代にも、リダイレクトのリスナーにも同じように効きます。
   検査プロセスが止まっていても、拒否する応答は変わりません。
   監視用のリスナーには適用されません。
 - 拒否するのは、ヘッダー部を読んだ後のリクエストです。
   接続の受け付けと TLS のハンドシェイクは、拒否するクライアントにも行い、その間は `max_conns` の枠を使います。
-- 1 で拒否したリクエストと、2 で応答したチャレンジは、アクセス制御にもレート制限にも数えません。
-- 3〜9 で拒否したリクエストには、ボディを読む前に応答します。
+- 1 で拒否したリクエストと、2 で応答したチャレンジは、アクセス制御にも IP レピュテーションにもレート制限にも数えません。
+  4 か 5 で拒否したリクエストは、レート制限（6）のテーブルにも触れません（そのクライアントを数えません）。
+  ルートの `access`（9）で拒否したリクエストは、すでに 6 を通っています。
+- 3〜10 で拒否したリクエストには、ボディを読む前に応答します。
   HTTP/1.1 の接続では、ボディを持つリクエストを拒否すると応答の後に接続を閉じ、ボディの無いリクエストなら接続は続きます。
   HTTP/2 と HTTP/3 では、そのストリームだけが終わります。
 - 拒否したリクエストはログに出ます。ログの `class` は `rejected` です。
-  4 と 5 で拒否したリクエストは、全体の設定でもホストごとの設定でも、`/metrics` の `tukuyomi_policy_refusals_total` に数えます。
+  4、5、6 で拒否したリクエストは、全体の設定でもホストごとの設定でも、`/metrics` の `tukuyomi_policy_refusals_total` に数えます。
 
 ### クライアントと国
 
 アクセス制御とレート制限で、クライアントのアドレスと国をどう決めるかの注意です。
 
-- 全体の `access`、`rate_limit`、ホストごとの設定の `access`、`rate_limit`、ルートの `access`、`admin.route.access` は、どれも上の「クライアントのアドレス」で決めたアドレスを見ます。
+- 全体の `access`、`rate_limit`、`reputation`、ホストごとの設定の `access`、`rate_limit`、`reputation`、ルートの `access`、`admin.route.access` は、どれも上の「クライアントのアドレス」で決めたアドレスを見ます。
   国もそのアドレスから判定します。
 - `trusted_proxies` に入る相手でも、`X-Forwarded-For` の行を付けなければ、その相手がクライアントになります。`trusted_proxies` に入れていない相手も同じです。
   前に置いた中継がクライアントのアドレスを伝えないと、その後ろのクライアントは区別されません。
-  国は中継のアドレスで決まり、レート制限では 1 つのクライアントとして数えます。
+  国は中継のアドレスで決まり、レート制限では 1 つのクライアントとして数え、IP レピュテーションは中継のアドレスを調べます（下の「IP レピュテーション」の「拒否してはいけないアドレス」）。
 
 ### `access`
 
@@ -3495,7 +3549,7 @@ ACME のチャレンジと管理画面のルートには効きません。
   値は次の 1 件が通るまでの時間を秒に切り上げたもので、最小は 1 です。
   `rate` は 1 以上なので、次の 1 件までの時間は 1 秒を超えず、値はいつも `1` になります。
 - **除外するネットワーク**: `exempt_cidrs` に入るクライアントは数えません。監視プログラムなどを入れます。
-  なお、アクセス制御は先に適用されるので、そこで拒否されることはあります。
+  なお、アクセス制御と IP レピュテーションは先に適用されるので、そこで拒否されることはあります。
 - **テーブルのサイズ**
   - `keys` は、同時に数えるクライアントの数の上限です。
     1 クライアントあたり約 100 バイトを使うので、`keys` が 1048576 なら約 100 MB になります。
@@ -3521,10 +3575,10 @@ ACME のチャレンジと管理画面のルートには効きません。
 ### ホストごとの設定（`host_policies`）
 
 ```text
-[{"name", "hosts", "access"?, "rate_limit"?, "expose_waf_debug_headers"?, "block_response"?, "upstream_error_response"?}, ..]
+[{"name", "hosts", "access"?, "rate_limit"?, "expose_waf_debug_headers"?, "block_response"?, "upstream_error_response"?, "reputation"?}, ..]
 ```
 
-ホストごとに、全体のアクセス制御、レート制限、`expose_waf_debug_headers`、`block_response`、`upstream_error_response` の代わりに適用する設定です。省略できます。
+ホストごとに、全体のアクセス制御、レート制限、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation` の代わりに適用する設定です。省略できます。
 `managed` の無い設定ファイルでは、最上位に書きます。
 `managed` のある設定では、バージョンに書きます。設定ファイルに書くと受け付けません。
 
@@ -3537,13 +3591,14 @@ ACME のチャレンジと管理画面のルートには効きません。
 | `expose_waf_debug_headers` | `true` か `false` | このホストへの応答に WAF 検出ヘッダーを付けるかどうか（上の「WAF 検出ヘッダー」） |
 | `block_response` | `{}`、または全体の `block_response` と同じ形 | このホストへのリクエストをルールがブロックしたときの応答（ステータスコードが 400〜599 のもの）の本文（上の「ブロック時とアップストリーム障害時の応答本文」） |
 | `upstream_error_response` | `{}`、または全体の `upstream_error_response` と同じ形 | このホストで、原因がアップストリームの 502 のときの応答の本文 |
+| `reputation` | `true` か `false` | このホストへのリクエストを、IP レピュテーションのリストで調べるかどうか（下の「IP レピュテーション」）。`false` は、全体の `reputation` が `true` でも、このホストでは使いません |
 
 - 項目は 64 個まで、すべての項目のホストは合わせて 1024 個までです。
   同じホストは別の項目であっても 2 度書けません。
   管理画面のルートのホスト（`admin.route.host`）と同じホストも書けません。
   管理画面のルートが先に一致するため、`*.` のホストがそのホストを含むのはかまいません。
-- 項目には、`access`、`rate_limit`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response` のどれか 1 つ以上が必要です。どれも無い項目は、受け付けません。
-  `expose_waf_debug_headers` の `false` と、本文の `{}` は、書いてあるものとして数えます。
+- 項目には、`access`、`rate_limit`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation` のどれか 1 つ以上が必要です。どれも無い項目は、受け付けません。
+  `expose_waf_debug_headers` の `false`、`reputation` の `false`、本文の `{}` は、書いてあるものとして数えます。
 - **一致の方法**: リクエストの `Host` で、ルートと同じ方法で項目を選びます。
   大文字と小文字は区別せず、末尾の `.` を 1 つ落とし、ポートは見ません。
   名前のホストは `*.` のホストより先に一致し、長い `*.` のホストは短いものより先に一致します。
@@ -3553,6 +3608,7 @@ ACME のチャレンジと管理画面のルートには効きません。
   - たとえば、`*.example.com` の項目に `access` があるとき、`app.example.com` に `expose_waf_debug_headers` だけの項目を足すと、`app.example.com` には `*.example.com` の `access` が効かなくなり、全体の `access` が適用されます。
     必要なら、新しい項目にも `access` を書いてください。
   - 同じように、全体の `expose_waf_debug_headers` が `true` で `*.example.com` の項目が `false` のときも、`app.example.com` に `access` だけの項目があれば、`app.example.com` は全体の `true` を引き継ぐので、WAF 検出ヘッダーが有効になります。
+  - `reputation` も同じです。全体の `reputation` が `true` で `*.example.com` の項目が `false` のときも、`app.example.com` に `access` だけの項目があれば、`app.example.com` は全体の `true` を引き継ぐので、IP レピュテーションが効きます。
 - **重ね方**: アクセス制御とレート制限は、それぞれ次の 3 つのどれかになります（管理画面の語も示します）。
 
 | 書き方 | 管理画面の語 | アクセス制御 | レート制限 |
@@ -3565,6 +3621,11 @@ ACME のチャレンジと管理画面のルートには効きません。
   省略すると全体の値を引き継ぎます（管理画面の語は「引き継ぐ」）。
   `true` はこのホストへの応答の WAF 検出ヘッダーを有効に（「有効」）、`false` は無効に（「無効」）します。
   `{}` は書けません。
+- `reputation` の書き方も同じ 3 つです。
+  省略すると全体の値を引き継ぎます（「引き継ぐ」）。
+  `true` はこのホストで IP レピュテーションを使い（「有効」）、`false` は使いません（「無効」）。
+  `{}` は書けません。
+  `reputation` を `true` にするホストごとの設定にも、全体の `reputation` と同じように `reputation_store` が必要です。
 - `block_response` と `upstream_error_response` も、書き方は 3 つです。
   省略すると全体の本文を使います（管理画面の語は「引き継ぐ」）。
   `{}` は、このホストには本文を付けません（「使わない」）。
@@ -3581,6 +3642,7 @@ ACME のチャレンジと管理画面のルートには効きません。
 - 読めない `Host` は、どのホストへのリクエストにもなりうるものとして扱います。
   たとえば、ヘッダー部の検証には通っても、ポートが `0` で始まる `www.example.com:0443` などです。
   アクセス制御では、全体の `access` と、自分の `access` を持つすべての項目の `access` の全部に通らなければ拒否します。
+  全体か、どれかの項目で `reputation` が `true` なら、その後で、リストを 1 回だけ調べます。
   レート制限では、全体のテーブルと、自分のテーブルを持つすべての項目のテーブルで順に数え、最初に拒否したテーブルで止めます。
   このリクエストへの応答には、WAF 検出ヘッダーも、`block_response` と `upstream_error_response` の本文も付けません。
 - リダイレクトのリスナーも、同じ方法で、適用される設定を決めます。
@@ -3597,13 +3659,13 @@ ACME のチャレンジと管理画面のルートには効きません。
   - 2 つの項目の `name` を入れ替えると、テーブルも名前に付いて移ります。
   - `/metrics` の `tukuyomi_rate_limit_keys` と `tukuyomi_rate_limit_evicted_total` は、すべてのテーブルの合計です。
     全体の設定を引き継ぐホストは、全体のテーブルで数えるので、2 度は数えません。
-- ホストごとの設定で拒否したリクエストでも、ログの `reason`（`denied by access`、`too many requests`）と `/metrics` のラベルは、全体の設定のものと同じです。
+- ホストごとの設定で拒否したリクエストでも、ログの `reason`（`denied by access`、`denied by reputation`、`too many requests`）と `/metrics` のラベルは、全体の設定のものと同じです。
   どのホストへのリクエストかは、ログの `host` で分かります。
 - `host_policies` を知らない前のビルドは、未知の設定キーのあるものとして、これを書いた設定ファイルやバージョンを受け付けません。
   ビルドを前に戻すときは注意してください。
   ログ送信プロセスも設定ファイルを読みます。
   設定ファイルに `host_policies` を書く前に、ログ送信プロセスをプロキシと同じビルドにしてください（下の「ログ送信プロセスの起動」）。
-- 前のビルドは、`expose_waf_debug_headers`、`block_response`、`upstream_error_response` も未知の設定キーとして、値にかかわらず受け付けません。
+- 前のビルドは、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation` も未知の設定キーとして、値にかかわらず受け付けません。
   設定ファイルに書く前に、ログ送信プロセスをプロキシと同じビルドにしてください。
   前のビルドへ戻すときは、下の「前のバージョンへの切り戻し」を参照してください。
 
@@ -3615,6 +3677,7 @@ ACME のチャレンジと管理画面のルートには効きません。
   {"name": "api", "hosts": ["api.example.com", "*.api.example.com"], "rate_limit": {"rate": 20, "burst": 40, "keys": 65536}},
   {"name": "status", "hosts": ["status.example.com"], "access": {}, "rate_limit": {}},
   {"name": "check", "hosts": ["check.example.com"], "expose_waf_debug_headers": true},
+  {"name": "partner", "hosts": ["partner.example.com"], "reputation": false},
   {"name": "gateway", "hosts": ["gateway.example.com"], "block_response": {"content_type": "application/json", "body": "{\"error\": \"blocked\", \"request_id\": \"::REQUEST_ID::\"}"}, "upstream_error_response": {}}
 ]
 ```
@@ -3628,8 +3691,229 @@ ACME のチャレンジと管理画面のルートには効きません。
 - `status.example.com` には、アクセス制御もレート制限も適用されません。
 - `check.example.com` では、WAF 検出ヘッダーが有効です。
   全体の `access` とレート制限が適用されます。
+- `partner.example.com` では、IP レピュテーションを使いません。
+  全体の `access` とレート制限が適用されます。
 - `gateway.example.com` では、ルールが 400〜599 のステータスコードでブロックしたときに、JSON の本文を返します（HEAD にはボディを送りません）。
   アップストリームの障害のときは、全体の本文があっても、本文を付けません。
+
+### IP レピュテーション
+
+IP レピュテーションは、レピュテーションリストに載っている IP アドレスからのリクエストを、403 で拒否する機能です。
+レピュテーションリストは、IP アドレスとネットワークを書いたテキストファイルで、ブロックリストとして公開されているものなどがあります。
+リストは運用者が用意し、`reputation import` でインポートします。
+プロキシはリストを同梱せず、取得も更新もしません。
+使うリストの利用条件は、運用者が確かめてください。
+
+報告だけをするモードはありません。
+ホストで IP レピュテーションを有効にした時点から、リストに載っているアドレスからのリクエストは拒否されます。
+有効にする前に、下の「拒否してはいけないアドレス」を読んでください。
+
+#### 始め方
+
+1. リストを置くディレクトリを、サービスの OS ユーザーの持ち物にして、権限 0700 で作ります。ほかの用途には使いません（下の「レピュテーションストア」）。
+
+   ```bash
+   sudo install -d -m 0700 -o tukuyomi -g tukuyomi /var/lib/tukuyomi-core/reputation
+   ```
+
+2. 設定ファイルに `reputation_store` を書き、リストで拒否してはいけないネットワークを `exempt_cidrs` に入れます。サービスの OS ユーザーで `config check` を実行して、プロキシを再起動します。
+   `reputation_store` の変更は、リロードでは読みません。
+   起動のログに `start: reputation list is not chosen yet` の行が出ます。リストをインポートするまでは、誰も拒否しません。ここでは、どこでも `reputation` を有効にしないでください。
+3. サービスの OS ユーザーでリストをインポートします（上の「コマンド」の「`reputation`」）。
+
+   ```bash
+   sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy reputation import /etc/tukuyomi-core/config.json /var/lib/tukuyomi-core/list.txt
+   ```
+
+   動作中のプロキシは、1 秒ほどでリストを取り込みます。
+   ログに、コマンドが 1 行目に出した SHA-256 と同じ `reputation: list <SHA-256>` の行が出ることを確かめてください。`status` を設定していれば、`/metrics` の `tukuyomi_reputation_loaded` も 1 になります。
+4. `reputation` を `true` にして（設定ファイル、または `managed` のあるときはバージョンに書きます）、リロードします（SIGHUP、例のユニットなら `sudo systemctl reload tukuyomi-core.service`、またはバージョンの反映）。
+   ログの `reload: configuration replaced <sha256>` の行を確かめます（`managed` のあるときは、上の「managed 設定」の「反映」を参照してください）。
+   リロードの後に受け付けた接続から新しい値になり、開いている接続は、終わるまで前の値のままです。
+   `tukuyomi_reputation_loaded` が 1 でも、リストを使っていることが分かるだけで、IP レピュテーションが有効かどうかは分かりません。
+
+#### 設定キー
+
+```text
+{"reputation_store": {"dir", "max_age_ms"?, "exempt_cidrs"?}, "reputation"?: true}
+```
+
+| 設定キー | 範囲 | 意味 |
+|---|---|---|
+| `reputation_store.dir` | 必須。3840 バイトまでの絶対パス。ほかのディレクトリと同じ書き方 | リストを置くディレクトリ（下の「レピュテーションストア」） |
+| `reputation_store.max_age_ms` | 60000〜2592000000（60 秒〜30 日）。省略すると 86400000（24 時間） | インポートからどれだけたつと、リストを古いとみなすか（下の「リストが古い、または壊れているとき」） |
+| `reputation_store.exempt_cidrs` | 0〜256 個のネットワーク。省略すると空 | リストで拒否しないネットワーク（下の「拒否してはいけないアドレス」）。書き方は `trusted_proxies` と同じで（単独のアドレスは `/32` か `/128` を付けて書きます）、`/0` は受け付けません |
+| `reputation` | `true` か `false`。省略すると、IP レピュテーションは使いません | リクエストをリストで調べるかどうか。ホストごとの設定の `reputation` は、そのホストでは全体の値の代わりになります（`false` も同じ。上の「ホストごとの設定（`host_policies`）」） |
+
+- `reputation_store` は、`managed` を使うときも使わないときも、設定ファイルに書きます。
+  `reputation` は、`managed` の無い設定では設定ファイルに、`managed` のある設定ではバージョンに書きます（`managed` のある設定ファイルには、`false` も含めて書けません）。
+  バージョンには `reputation_store` を書けません。
+- 最上位では、`reputation` を省略すると `false` です。
+  ホストごとの設定で `reputation` を省略すると、全体の値を引き継ぎ、`false` を書くと、そのホストでは使いません。
+  最上位の `false` を書いたバージョンと省略したバージョンは、別のバージョンになります（名前が違います）。
+- 全体かどれかのホストごとの設定で `reputation` が `true` なら、`reputation_store` が必要です。無ければ設定を受け付けません（`reputation is enabled while reputation_store is left out`）。
+  `false` だけなら、ストアは要りません。
+  `reputation_store` だけを書いたときは、起動のときにストアを検査してリストを読み、メトリクスも出しますが、拒否はしません。
+- `reputation_store` は、動作中には変更できません。
+  リロードのときの設定ファイルに別の `reputation_store`（`exempt_cidrs` も含みます）があれば、リロード全体を断ります（`reputation_store cannot change while running`）。管理画面からの反映でも同じです。変更するときは、プロキシを再起動してください。
+  `reputation` は、リロードで変わります。
+  リストは、`reputation import` で、リロードなしに変わります。
+- `reputation_store.dir` は、ほかのディレクトリと同じように検査します。ほかの作業ディレクトリと、同じでも、その中でも、それを含んでもいけません（上の「値どうしの関係」）。
+
+例:
+
+```json
+"reputation_store": {
+  "dir": "/var/lib/tukuyomi-core/reputation",
+  "exempt_cidrs": ["198.51.100.40/32"]
+},
+"reputation": true,
+"host_policies": [
+  {"name": "no-reputation", "hosts": ["off.example.com"], "reputation": false}
+]
+```
+
+この例では、`off.example.com` 以外のすべてのホストで、リクエストをリストで調べます。`198.51.100.40` のクライアントは、リストで拒否することはありません（`198.51.100.40` は文書用の範囲のアドレスで、もともと IP レピュテーションでは拒否しないので、この例は書き方を示すだけです）。
+
+#### リスト
+
+- ファイルは ASCII のテキストで、0x20〜0x7e のバイトとタブだけを使います。
+  行末は LF か CRLF で、最後の行に行末が無くてもかまいません。
+  ほかのバイト（NUL、ほかの制御文字、UTF-8 のバイトオーダーマークを含む 0x80 以上のバイト、CRLF の一部でない CR）が 1 つでもあれば、リスト全体を、行の番号を付けて断ります。
+- 1 行は 1 つの項目で、IP アドレス 1 つ（IPv4 か IPv6）か、`アドレス/長さ` のネットワークです。
+  ネットワークの書き方は `trusted_proxies` と同じです。長さは符号も前置きの 0 も無い 10 進数で（`/08` は断ります）、アドレスのうち長さより下のビットは 0 にします（`10.0.0.1/24` は断ります）。
+- `#` か `;` から行末まではコメントで、項目の後ろにも書けます。
+  空行とコメントだけの行は無いものとし、残った部分の両端の空白は落とします。
+- 次のものは受け付けません。ホスト名、`a-b` のような範囲、ポート、URL、中に空白のある項目、IPv4-mapped IPv6 アドレス（`::ffff:192.0.2.1`。IPv4 で書きます）。
+  クライアントのアドレスが mapped の形で届いたときは、IPv4 として調べます。
+- `!` で始まり、すぐ後ろにアドレスかネットワークが続く行は、許可行です。`allowed` に数えるだけで、無いものとして扱います。同じ範囲の拒否する項目を取り消すことはなく、ネットワークの広さの上限と特別な用途のアドレス範囲も、この行には使いません。
+  許可行の書式に誤りがあると（`! 1.2.3.4`）、リスト全体を受け付けません。
+- 同じ項目、ほかの項目の中にある項目、重なる項目、隣り合う項目は、1 つの範囲にまとめます。
+- 拒否するネットワークが 1 つも残らないリスト（空、コメントだけ、許可行だけ、特別な用途のアドレス範囲だけ）は、受け付けません。
+
+形の例です（アドレスは、文書用に予約された範囲のもので、プロキシは決して拒否しません。そのため、この例のままではインポートできません。自分のリストのアドレスを書いてください）。
+
+```text
+# a comment line
+; another kind of comment
+198.51.100.0/24 ; comment
+203.0.113.7
+2001:db8:1::/48
+!198.51.100.64/26
+```
+
+| 上限 | 値 | 断る文（行に関わるものには、行の番号が付きます） |
+|---|---|---|
+| ファイルの大きさ | 8 MiB（8388608 バイト） | `reputation import: the list is not a regular file or is over 8 MiB: "<パス>"`。ストアの中のコピーが 8 MiB を超えているときは、起動で `a file of the reputation store cannot be read` と断ります |
+| 行の数（空行とコメントの行も数えます） | 200000 | `the reputation list has more than 200000 lines` |
+| 1 行の長さ | 256 バイト（行末は数えません） | `a reputation list line is over 256 bytes` |
+| 項目の数（許可行と、拒否に使わない項目も数えます） | 100000 | `the reputation list has more than 100000 entries` |
+| 拒否する項目のいちばん短いネットワーク | IPv4 は `/8`、IPv6 は `/16`（これより広いものは断ります。ただし、全部が下の特別な用途のアドレス範囲に入るものは別です） | `a reputation list network is too wide` |
+| まとめた後のアドレスの数 | IPv4 は 2^26（67108864）、IPv6 は 2^112 | `the reputation list covers too many addresses` |
+| 項目でない行、テキストでないバイト | | `a reputation list entry is malformed` |
+| 拒否するネットワークが残らない | | `the reputation list has no blocked address` |
+
+そのほかの断った理由は、コマンドでは `reputation import: <理由>`、起動のときは `start: reputation store refused: <理由>`（`config check` では `config check: reputation store refused: <理由>`）として出ます。
+
+- 特別な用途のアドレス範囲: インターネットから届かないアドレスは、リストに書いてあっても拒否しません。
+  全部がこの範囲に入る項目は、拒否に使いません（`special` に数えます）。一部だけが重なる項目は、そのまま残します。
+  リストに当たったクライアントのアドレスがこの範囲にあれば、通します。
+  範囲は固定で、設定では変えられません。
+  - IPv4: `0.0.0.0/8`、`10.0.0.0/8`、`100.64.0.0/10`、`127.0.0.0/8`、`169.254.0.0/16`、`172.16.0.0/12`、`192.0.0.0/24`、`192.0.2.0/24`、`192.88.99.0/24`、`192.168.0.0/16`、`198.18.0.0/15`、`198.51.100.0/24`、`203.0.113.0/24`、`224.0.0.0/3`
+  - IPv6: `::/127`、`64:ff9b:1::/48`、`100::/63`、`2001::/23`、`2001:db8::/32`、`3fff::/20`、`5f00::/16`、`fc00::/7`、`fe80::/10`、`fec0::/10`、`ff00::/8`
+  - たとえば、リストに `203.0.112.0/23` があると、半分は範囲の外なので残り、`203.0.112.5` は拒否しますが、`203.0.113.5` は通します。
+
+#### 拒否するリクエスト
+
+- クライアントのアドレス（上の「クライアントのアドレス」）がリストにあり、そのアドレスが `exempt_cidrs` にも特別な用途のアドレス範囲にもなく、リクエストのホストで IP レピュテーションを使うとき、リクエストを拒否します。
+  判定は、アクセス制御の後、レート制限の前です（上の「リクエストの検証の順序」）。
+  選択中のリストがまだ無いとき、またはプロキシがリストを取り込めていないときは、誰も拒否しません。
+- 判定は、HTTP/1.1、HTTP/2、HTTP/3 のどれでも、リクエストごとに行います。
+  処理の途中のリクエストや、開いているストリーム、始まった WebSocket を、改めて調べることはありません。
+- 検査除外のルートにも、検知のみの世代にも、検査プロセスが止まっているときにも、https へリダイレクトするリスナーにも効きます（リダイレクトか 404 を返す前に判定します）。
+- ACME のチャレンジへの応答、管理画面のルート（`admin.route`）のホスト、監視用のリスナーには効きません。ヘッダー部の検証で拒否済みのリクエストも、調べません。
+- どのホストで使うかは、ほかの設定と同じように、リクエストの `Host` が選ぶホストごとの設定で決まります（上の「ホストごとの設定（`host_policies`）」）。
+  `reputation` を省略したホストごとの設定は、全体の値を使います。
+  読めない `Host` のリクエストは、全体か、どれかのホストごとの設定で IP レピュテーションを使うなら、適用されうるすべての `access` を通った後で、1 回だけ調べます。
+- 応答は、ボディが空の 403 です（`block_response` は使いません）。`Retry-After` も、`expose_waf_debug_headers` が有効なときの WAF 検出ヘッダーも付きません。`X-Request-ID` はいつもどおり付きます。
+  HTTP/1.1 の接続で、ボディのあるリクエストを拒否すると、応答の後に接続を閉じます。
+- ログでは、`class` が `rejected`、`status` が 403、`reason` が `denied by reputation` の行を探してください。`client` は、調べたアドレスです。
+  ルールのブロックとしては数えず、レート制限にも数えず、`tukuyomi_policy_refusals_total{policy="reputation"}` に数えます。
+
+#### 拒否してはいけないアドレス
+
+- アドレスが `exempt_cidrs` に入るクライアントは、リストを見ずに通します。ほかの検証（アクセス制御、レート制限、ルート、検査）は、そのクライアントにも適用します。
+- `exempt_cidrs` には、次のものを書きます。
+  - 自分たちの固定のアドレス（事務所、監視、ヘルスチェック、取引先）のうち、公開のリストに載るおそれがあるもの。
+  - プロキシの前に置いた CDN やロードバランサーのアドレスのうち、プロキシがクライアントとして扱うもの。
+  - 管理者のアドレス。`managed` の無い設定で、通常のルートから管理画面を使うときです。`managed` の管理画面のルートは、調べません。
+- 書き忘れて、CDN やロードバランサーのアドレスがリストに載っていて、プロキシがそれをクライアントのアドレスとして扱うと（装置が `X-Forwarded-For` を付けない、またはそのネットワークが `trusted_proxies` に無い。上の「クライアントのアドレス」）、その装置を通るすべての利用者が 403 で拒否されます。
+  プロキシが本当のクライアントのアドレスを見られるようにして（装置のネットワークを `trusted_proxies` に書いて `X-Forwarded-For` を付けさせるか、`proxy_protocol` を使います）、装置のアドレスも `exempt_cidrs` に書いてください。
+  有効にする前に、プロキシへ届く経路ごとに、ログの `client` を見てください。多くの利用者の `client` が同じなら、そのアドレスを拒否すると全員を拒否することになります。
+- あとから `exempt_cidrs` にネットワークを足すときは、設定ファイルを変え、`config check` を実行して、プロキシを再起動します。`reputation_store` が動作中のものと違うと、リロードは全体を断り、再起動するまでは、プロキシは前の例外のままです。
+  そのネットワークのアドレスを含む新しいリストは、再起動してからインポートしてください。
+- ほかの設定に書いたアドレスは、自動では例外になりません。`access.allow_cidrs`、`trusted_proxies`、`proxy_protocol` の信頼するネットワーク、`admin.route.access`、`rate_limit` の `exempt_cidrs` に書いてあっても、リストにあれば拒否します。
+  インポートのときに、`exempt_cidrs` と重なる項目を取り除くこともしません。
+- 特別な用途のアドレス範囲にあるアドレス（ループバックや私設のアドレスなど）は、リストに書いてあっても、IP レピュテーションでは拒否しません（上の「リスト」）。ほかの検証は、そのクライアントにも適用します。
+
+#### リストが古い、または壊れているとき
+
+- 古い: リストの古さは、最後の `reputation import` の時刻（ストアの `current` の更新時刻。同じファイルをもう一度インポートすると、今から数え直します）から数えます。
+  `max_age_ms` に達すると、起動のときは `start: reputation list is old`、動作中は `reputation: list is old` の行を出し、`tukuyomi_reputation_stale` が 1 になります。
+  拒否は続けます。古いリストで IP レピュテーションが止まることはありません。新しくするには、リストをインポートし直します。
+- まだリストが無い: プロキシは起動し、`reputation` が `true` でも誰も拒否しません（`start: reputation list is not chosen yet`、`tukuyomi_reputation_loaded` は 0）。`config check` もこれを受け付けます。
+- 起動と `config check` では、プロキシが選択中のリストを全部読みます。ストアか選択中のリストが壊れていれば（リストのファイルが無い、または壊れている場合も）、プロキシは起動せず、`config check` は exit 1 で失敗します（`start: reputation store refused: <理由>`、または `config check: reputation store refused: <理由>`）。
+  プロキシが、ほかのファイルを自分で選ぶことはありません。
+  ストアにリストはあるのに、選択の記録が無いときも同じです（`the reputation store has a list and no record of the one that was chosen`）。最初のインポートが途中で止まると、こうなることがあります。
+  リストをインポートし直せば直ります。
+- `systemctl reload` は、SIGHUP を送る前に `config check` を実行します（[ビルドと配置](../build/binary-deployment.ja.md) の「systemd」）。ストアか選択中のリストが壊れている間は、`config check` が失敗して SIGHUP は送られません。ストアを直すまで、この状態が続きます。
+  `managed activate`、直接の SIGHUP、管理画面と管理 API からの反映は、ストアを検査せず、リストも読み直しません。
+- 動作中は、プロキシが 1 秒ごとにディレクトリと `current` を見ます。
+  `current` の SHA-256 が使っているリストと同じなら、リストのファイルは読み直しません。
+  そのため、使っているリストのファイルが消えたり壊れたりしても、`current` が同じままなら、プロキシは手元のリストで拒否を続け、`tukuyomi_reputation_loaded` は 1 のまま、失敗も数えません。次の起動か `config check` で分かります。
+  `current` が別のリストを指していれば、そのリストを読んで切り替えます。
+- 新しい選択を取り込めないとき（ストアのディレクトリか中のファイルが、決まった状態でなくなった（下の「レピュテーションストア」）、`current` が壊れた、または無い、選択中のリストが無い、または壊れている）は、今のリストで続けます。まだリストが無ければ、誰も拒否しません。
+  同じ対象の同じ理由の失敗を、続けて 2 回見つけると、`reputation: <理由>` の行を出し、`tukuyomi_reputation_reload_errors_total` を 1 増やします。
+  同じ失敗は、30 秒の間は書かず、数えません。
+  読み込みに失敗したリストは、SHA-256 が同じなら 30 秒たってから読み直し、別の SHA-256 のリストは、次に見たときに読みます。
+  次に見たときには消えている失敗（たとえば、インポートの最中のもの）は、数えません。
+- 書いた失敗の後で、ストアが元の状態に戻ると、`reputation: the store is read again` の行を出します。
+  新しいリストを使い始めたときは、`reputation: list <SHA-256>` の行を出します（同じファイルをインポートし直しても、何も書きません）。
+- 壊れたコピーを直すには、元のファイルをもう一度インポートします（出力は `repaired, the stored copy was broken` になります）。
+  ストアの中のファイルの所有者や権限が違う、ストアのものではない名前がある、ディレクトリの項目が 32 を超える、といった理由でインポートを断られたときは、手で直してください。コマンドは、そのようなファイルを削除したり変えたりしません。
+- ホストの時計を、インポートの時刻より前に戻したときは、古さは出さず、判定は変えません。
+
+#### 多くの利用者が拒否されたとき
+
+急ぐ順に、次のとおりです。
+
+1. IP レピュテーションを止めます。全体と、`true` にしているすべてのホストごとの設定で `reputation` を `false` にして、リロードします（`managed` を使うときは、バージョンで。保存して反映するか、`managed import` と `managed activate` のあとにリロードします）。全体だけを `false` にしても、`true` にしているホストごとの設定では、拒否が続きます。
+2. ストアのために `systemctl reload` が `config check` で止まるときは、管理画面から反映するか、プロキシに SIGHUP を直接送ります（上の「SIGHUP（設定のリロード）」）。どちらもストアを検査しません。
+3. 原因が間違ったリストなら、前のリストのファイルをもう一度インポートします。managed 設定のバージョンをロールバックしても、前のリストは戻りません。IP レピュテーションを有効にしているバージョンは、今使っているリストで判定します。
+4. 原因が通すべきアドレスなら、`exempt_cidrs` に書きます。これには再起動が要ります（上の「拒否してはいけないアドレス」）。それまでは、プロキシは前の例外のままです。
+
+リストのファイルやストアを消しても、動作中のプロキシは、手元のリストで拒否を続けます。
+
+#### レピュテーションストア
+
+- ディレクトリは、運用者が作ります。プロキシもコマンドも作りません。
+  `reputation_store` が、存在しないディレクトリを指すと、起動と `config check` は断ります（`the reputation store cannot be read`）。
+- サービスの OS ユーザーの持ち物で、権限がちょうど 0700 のディレクトリを使います。シンボリックリンクは使えません。
+  中のファイルは、同じユーザーの持ち物の通常のファイルで、権限は 0600、ほかのハードリンクはありません。
+  `reputation import` は、書く前にディレクトリの中の項目をすべて調べます。起動と `config check` では、プロキシがディレクトリと選択中のリストを調べます（リストが選ばれていないときは、すべての項目を調べます）。動作中は、1 秒ごとにディレクトリと `current` を見ます。
+- ストアのためだけに使います。ストアのものではない名前があると、まだリストをインポートしていないときはプロキシが起動を断り、`reputation import` も断ります。
+  中に作られるのは、`lock`、`current`（選択中のリストの記録）、`<64 桁の 16 進数>.list`（リスト。SHA-256 が名前です）と、一時的な `list.new`・`current.new` です。
+- リストは 1 つ（インポートの間だけ 2 つ）なので、使うのは多くても約 16 MiB です。前に選択していたリストは残りません。
+- ネットワークファイルシステムには置かないでください。読み取りが止まると、プロキシがストアを見られなくなります。
+- プロキシはストアを読むだけです。書き込むのは `reputation import` だけなので、サービスの OS ユーザーで、ディレクトリに書き込める場所から実行してください。
+- バックアップは、下の「更新前のバックアップ」を参照してください。ストアには選択中のリストだけが入っていて、元のファイルは運用者のものなので、取っておいてください。バックアップと復元の間は、`reputation import` を実行しないでください。
+  ディレクトリが空なら、プロキシはリスト無しで起動します。ディレクトリを失ったときは、サービスの OS ユーザーの持ち物で権限 0700 のディレクトリを作り直し、リストをインポートし直します。バックアップから戻したときは、所有者と権限を保ってください（上）。リストの古さは、`current` の更新時刻から数えます。
+
+#### できないこと
+
+- リストの取得も、自動の更新もしません。
+- リストは、すべてのホストで共有する 1 つです。ホストごとのリストや例外、拒否のための別のステータスコードや本文はありません。
+- 管理画面でできるのは、IP レピュテーションを使うかどうかの選択だけです（[管理リファレンス](admin-reference.ja.md) の「ホストごとの設定の画面」）。リストは表示しません。状態は、ログと `/metrics` で見ます。
 
 ### 国のデータベース（`geo`）
 
@@ -3671,7 +3955,7 @@ ACME のチャレンジと管理画面のルートには効きません。
 - **読み込み**
   - 設定の全体を読むコマンド（プロキシの起動、`config check`、SIGHUP と制御ソケットの `reload` によるリロード、`acme renew`、`managed import`、`managed activate`）は、`geo` のファイルを読んで検証します。
     どれも、サービスの OS ユーザーがファイルを読める必要があります。
-  - 設定ファイルだけを読むコマンド（`rules` の各コマンド、`managed list`・`managed remove`、`admin` の各コマンドと管理プロセス、ログ送信プロセス）は、`geo` の値の形だけを検証し、ファイルは読みません。
+  - 設定ファイルだけを読むコマンド（`rules` の各コマンド、`managed list`・`managed remove`、`reputation import`、`admin` の各コマンドと管理プロセス、ログ送信プロセス）は、`geo` の値の形だけを検証し、ファイルは読みません。
   - 検証するのは、次の点です。
     - 通常のファイルで、シンボリックリンクでなく、256 MiB までであること。全体を読みます。
     - SHA-256 が `sha256` と一致すること。
@@ -3699,7 +3983,7 @@ ACME のチャレンジと管理画面のルートには効きません。
 さらに `records.ship` があれば、別のプロセス（ログ送信プロセス）がファイルの行を PostgreSQL か MySQL へ送ります（下の「ログ送信プロセス」）。
 
 ログを残せないときにリクエストを通すか拒否するかは、ルートごとに選べます（下の「ログの残し方」）。
-短時間で終わるコマンド（`config check`・`rules`・`managed`・`acme`・`admin bootstrap`・`admin reset`）の出力は、人が読む文の行のままです。
+短時間で終わるコマンド（`config check`・`rules`・`managed`・`reputation import`・`acme`・`admin bootstrap`・`admin reset`）の出力は、人が読む文の行のままです。
 
 どのログも、次の 2 つの項目で始まります。
 
@@ -3733,7 +4017,7 @@ ACME のチャレンジと管理画面のルートには効きません。
 | `cut` | 上限で切った項目の名前の一覧（例: `["path"]`） |
 | `class` | 下の表 |
 | `status` | 応答したステータスコード（何も応答しなかったときは 0） |
-| `reason` | 決まった英語の語句（例: `malformed request head`、`body over the limit`、`inspection queue full`、`upstream connection failed`、`denied by access`、`too many requests`） |
+| `reason` | 決まった英語の語句（例: `malformed request head`、`body over the limit`、`inspection queue full`、`upstream connection failed`、`denied by access`、`denied by reputation`、`too many requests`） |
 | `ms` | かかった時間（ミリ秒） |
 | `upstream`、`server` | アップストリームの名前と、最後に接続を試みたサーバーのアドレス（試していなければ `server` はありません） |
 | `mode`、`engine`、`generation` | 判定したルールの世代のモード（`block` か `detect`）と、そのエンジン（`coraza` か `modsecurity`）と、世代のフィンガープリントの先頭 16 桁。検査しなかったリクエスト（検査除外のルートで通したリクエストを含みます）にはありません |
@@ -3752,7 +4036,7 @@ ACME のチャレンジと管理画面のルートには効きません。
 |---|---|
 | `forwarded` | アップストリームの応答を返した場合 |
 | `blocked` | ルールがブロックした場合 |
-| `rejected` | ヘッダー部かボディが拒否された場合。全体の `access`・`rate_limit` とホストごとの設定の 403・429、ルートで拒否した 403・404・421、管理画面のルートで拒否した 421・404・403、リダイレクトのリスナーの 404 も含みます |
+| `rejected` | ヘッダー部かボディが拒否された場合。全体の `access`・`reputation`・`rate_limit` とホストごとの設定の 403・429、ルートで拒否した 403・404・421、管理画面のルートで拒否した 421・404・403、リダイレクトのリスナーの 404 も含みます |
 | `redirected` | https へリダイレクトした場合 |
 | `answered` | ACME のチャレンジに応答した場合 |
 | `failed` | こちらの理由で応答できなかった場合（混んでいる、検査できない、アップストリームの失敗） |
@@ -3788,8 +4072,9 @@ ACME のチャレンジと管理画面のルートには効きません。
 
 | 文 | 場合 |
 |---|---|
-| `start: ...` | 起動の各段階（`start: managed version <version>`、起動するエンジンごとの `start: rules generation <fingerprint>`・`start: rules engine <name>`・`start: rules mode block`（か `detect`）・`start: rules routes <count>`（デフォルトのエンジンが先）、検知のみの世代を選択しているエンジンへ向くアップストリームごとの `start: upstream <name>: engine <engine>, mode detect`、`start: rules store refused: <reason>`、`start: rules generation refused: <reason>`、`start: tls certificate not issued yet (<place>)`、`start: the kernel is ready`、`start: listening`、`start: record file refused: <reason>`、`start: control socket refused: <reason>` など） |
+| `start: ...` | 起動の各段階（`start: managed version <version>`、起動するエンジンごとの `start: rules generation <fingerprint>`・`start: rules engine <name>`・`start: rules mode block`（か `detect`）・`start: rules routes <count>`（デフォルトのエンジンが先）、検知のみの世代を選択しているエンジンへ向くアップストリームごとの `start: upstream <name>: engine <engine>, mode detect`、`start: rules store refused: <reason>`、`start: rules generation refused: <reason>`、`start: tls certificate not issued yet (<place>)`、`start: the kernel is ready`、`start: listening`、`start: record file refused: <reason>`、`start: control socket refused: <reason>`、`start: reputation list <SHA-256>`、`start: reputation list is not chosen yet`、`start: reputation list is old`、`start: reputation store refused: <reason>` など） |
 | `reload: ...` | SIGHUP・SIGUSR1・SIGUSR2 と、制御ソケットの `reload` の依頼を受けたこと（`reload: SIGHUP`、`reload: control reload <version>` など）。設定のリロードの各段階と結果（`reload: configuration replaced <sha256>`、`managed` のある設定では `reload: configuration replaced <sha256> managed <version>`、`reload: configuration refused: <reason>`、`reload: tls certificate not issued yet (<place>)`、`reload: rate limit table started anew`、`reload: rate limit table of host policy <name> started anew`、0 から数え直すサーバーがあるアップストリームごとの `reload: upstream <name>: failure counts started anew, servers <number>`、drain か重みの上書きがあったサーバーが新しい設定に無いアップストリームごとの `reload: upstream <name>: drain and weight overrides dropped, servers <number>`、ヘルスチェックで異常と判定していたサーバーが、リロードの後は異常でなくなる、新しい設定にもあるアップストリームごとの `reload: upstream <name>: health state started anew, servers <number>`、検知のみの世代を選択しているエンジンへ向くアップストリームごとの `reload: upstream <name>: engine <engine>, mode detect` など。上の「SIGHUP（設定のリロード）」）。切り替え（SIGUSR1 と制御ソケット。エンジンごとに、始めるときに `reload: starting generation <fingerprint>`・`reload: rules engine <name>`・`reload: rules mode block`（か `detect`）・`reload: rules routes <count>`、準備ができたときに `reload: generation <fingerprint> is ready, switched`、前の世代を停止したときに `reload: generation <fingerprint> retired, engine <engine>, clean true`（か `false`）、すでに稼働している世代のときに `reload: generation <fingerprint> is already running`、起動に失敗したときに `reload: generation <fingerprint> failed to start: <reason>`、切り替えの途中のときに `reload: a switch is in progress, ignored`、拒否したときに `reload: rules store refused: <reason>`）と、証明書の入れ替えの結果 |
+| `reputation: ...` | 動作中の IP レピュテーションのリストの行です。新しいリストを使い始めたときの `reputation: list <SHA-256>`、`reputation: list is old` と `reputation: list is not old`、ストアか選択中のリストを取り込めないときの `reputation: <reason>`、その後の `reputation: the store is read again`（上の「IP レピュテーション」の「リストが古い、または壊れているとき」）。ここの `<SHA-256>` は、設定ファイルでなく、リストのものです |
 | `control: switch ...`、`control: reload ...`、`control: drain ...`、`control: weight ...`、`control: clear ...` | 制御ソケットの切り替え、リロード、drain、重み、消去の依頼への応答（`control: reload <version>: <result> (<reason>)`、`control: drain upstream <name> server <index> <address>: on (<result>[ <reason>])` など。上の「制御ソケット」） |
 | `driver: inspector incarnation changed, engine <engine>, inc <count>, restarts <count>` | 検査プロセスが再起動した場合 |
 | `driver: stop, engine <engine>, records <count>, held <count>, waiting <count>` | 停止の始めに、起動しているエンジンごとに 1 つ出ます（上の「停止」） |
@@ -3898,7 +4183,7 @@ ACME のチャレンジと管理画面のルートには効きません。
 |---|---|---|
 | `best_effort` | ログを捨てて数え、リクエストは通します（上の「ログを書けないとき」） | すべて |
 | `required` | そのルートの新しいリクエストを 503 で拒否します | すべて |
-| `security` | `best_effort` と同じです | ルールが判定したリクエスト（ブロックと、検知のみのモードでブロックするはずだったもの）、検査できなかったリクエスト（検査プロセスに依頼できなかった 503 を含みます）、全体の `access`・`rate_limit` とホストごとの設定で拒否したリクエスト、受け付けた後に応答の前に切れたリクエスト（下）だけ。通常どおり許可したリクエストのログは書きません。ブロックしないルールに一致しただけで、応答に WAF 検出ヘッダーが付いたリクエストも同じです |
+| `security` | `best_effort` と同じです | ルールが判定したリクエスト（ブロックと、検知のみのモードでブロックするはずだったもの）、検査できなかったリクエスト（検査プロセスに依頼できなかった 503 を含みます）、全体の `access`・`reputation`・`rate_limit` とホストごとの設定で拒否したリクエスト、受け付けた後に応答の前に切れたリクエスト（下）だけ。通常どおり許可したリクエストのログは書きません。ブロックしないルールに一致しただけで、応答に WAF 検出ヘッダーが付いたリクエストも同じです |
 
 `required` のルートは、次の 3 つがそろうときだけ、リクエストを受け付けます。
 
@@ -3931,7 +4216,7 @@ ACME のチャレンジと管理画面のルートには効きません。
 
 次のリクエストのログは、ルートの値と `records.keep` にかかわらず `best_effort` の扱いで書き、書けなければ捨てて数えます。
 
-- 全体の `access`・`rate_limit` とホストごとの設定の 403 と 429
+- 全体の `access`・`reputation`・`rate_limit` とホストごとの設定の 403 と 429
 - TLS の接続で、証明書が `Host` を持たないリクエストの 421
 - どのルートにも一致せず、デフォルトのアップストリームも無いリクエストの 404
 - ヘッダー部の検証で拒否したリクエスト、https へのリダイレクト、ACME のチャレンジへの応答
@@ -3977,7 +4262,7 @@ tukuyomi-records-ship <config>
   無ければ、`records-ship: configuration refused: there is no records.ship object` の行を出して終わります。
 - 読むのは設定ファイルだけで、managed ストアのバージョンと国のデータベースは読みません。
 - 未知の設定キーのある設定ファイルは受け付けません。
-  設定に新しい設定キー（`managed`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`kernel.default_engine`、アップストリームの `engine`、`http3` など）を書く前に、ログ送信プロセスをプロキシと同じビルドに入れ替えてください（[ビルドと配置](../build/binary-deployment.ja.md) の「ログ送信プロセスのユニット」）。
+  設定に新しい設定キー（`managed`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation_store`、`reputation`、`kernel.default_engine`、アップストリームの `engine`、`http3` など）を書く前に、ログ送信プロセスをプロキシと同じビルドに入れ替えてください（[ビルドと配置](../build/binary-deployment.ja.md) の「ログ送信プロセスのユニット」）。
 - プロキシと同じ OS ユーザーで動かします。
   root では動きません。ユーザー ID の 4 つのどれかが 0 なら、起動しません。
   ログのディレクトリについても、この OS ユーザーのディレクトリであること、シンボリックリンクではないこと、グループとその他のユーザーに権限が無いことを検証します。
@@ -4166,12 +4451,12 @@ DB に接続したとき、ログ送信プロセスはテーブルを探し、�
   それを超えた接続は、受け付けてすぐに閉じます。
   ヘッダー部を待つのは 2 秒まで、応答を書くのも 2 秒までです。
 - 監視のリクエストは検査も転送もせず、ログにも記録しません。
-  全体の `access` と `rate_limit`、ホストごとの設定も適用されません。
+  全体の `access`・`rate_limit`・`reputation`、ホストごとの設定も適用されません。
 - 監視用のリスナーは検査プロセスより前にバインドし、停止の 3 の後に閉じます。それまで `/healthz` は 200 を返します。
 
 ### メトリクス（`/metrics`）
 
-メトリクスの値はプロキシのメモリの中にあり、再起動すると 0 から数えます。
+メトリクスの値はプロキシのメモリの中にあります。カウンターは再起動すると 0 から数え、ゲージはそのときの状態を示します。
 ラベルの値は、決まった語、設定の名前、アップストリームの中でのサーバーの番号（10 進数）だけで、リクエストから来る値はラベルにしません。
 
 | 名前 | 型 | ラベル | 内容 |
@@ -4179,8 +4464,12 @@ DB に接続したとき、ログ送信プロセスはテーブルを探し、�
 | `tukuyomi_requests_total` | `counter` | `class` | リクエストの数。ログを書かないリクエストも数えます（`class` はログと同じ 7 つ） |
 | `tukuyomi_waf_rule_hits_total` | `counter` | `decision`（`block`、`detect`） | `block` はルールがブロックしたリクエスト、`detect` は検知のみのモードでルールがブロックするはずだったリクエストのうち、アップストリームの応答を返したものです。どちらも、WAF 検出ヘッダーを付けた応答の数ではありません |
 | `tukuyomi_uninspectable_total` | `counter` | `reason` | 検査できなかったリクエスト（`invalid`、`queue_full`、`unavailable`、`wait_deadline`、`verdict_deadline`、`inspector_lost`、`protocol`、`inspector_error`、`not_created`、`cancelled`） |
-| `tukuyomi_policy_refusals_total` | `counter` | `policy`（`access`、`rate_limit`） | アクセス制御とレート制限で拒否したリクエスト（全体の設定とホストごとの設定の、アクセス制御の 403 とレート制限の 429）。ルートの `access` と `admin.route.access` の 403 は数えません |
+| `tukuyomi_policy_refusals_total` | `counter` | `policy`（`access`、`reputation`、`rate_limit`） | アクセス制御、IP レピュテーション、レート制限で拒否したリクエスト（全体の設定とホストごとの設定の、アクセス制御の 403、IP レピュテーションの 403、レート制限の 429）。ルートの `access` と `admin.route.access` の 403 は数えません |
 | `tukuyomi_proxy_protocol_refusals_total` | `counter` | `reason`（`untrusted`、`invalid`、`timeout`、`closed`） | `proxy_protocol` のあるリスナーで、リクエストの前に閉じた接続。相手が `trusted_cidrs` に入らない、ヘッダーを受け付けない、時間内にヘッダーがそろわない、ヘッダーがそろう前に接続が閉じた、のどれかです（上の「PROXY protocol（`proxy_protocol`）」）。リスナーごとには分けません |
+| `tukuyomi_reputation_loaded` | `gauge` | | IP レピュテーションのリストを使っているときは 1、使っていないとき（選択中のリストがまだ無い、またはリストを取り込めていない）は 0。全部のホストで IP レピュテーションを無効にしていても 1 になります。設定に `reputation_store` があるときだけ出ます |
+| `tukuyomi_reputation_age_seconds` | `gauge` | | 使っているリストを最後にインポートした時刻（`current` の更新時刻）から今までの秒数（整数）で、再起動の直後も同じです。使っているリストが無いときと、時計がその時刻より前のときは、値がありません。設定に `reputation_store` があるときだけ出ます |
+| `tukuyomi_reputation_stale` | `gauge` | | 使っているリストが `max_age_ms` 以上古ければ 1、そうでなければ 0。拒否は止めません。値が無いのは、古さと同じときです。設定に `reputation_store` があるときだけ出ます |
+| `tukuyomi_reputation_reload_errors_total` | `counter` | | 動作中に、選択中のリストをプロキシが取り込めなかった回数（上の「IP レピュテーション」の「リストが古い、または壊れているとき」）。設定に `reputation_store` があるときだけ出ます |
 | `tukuyomi_rate_limit_keys` | `gauge` | | レート制限が今数えているクライアントの数。全体とホストごとの設定のすべてのテーブルの合計（`keys` のうち使っている分）。レート制限が無ければ 0 |
 | `tukuyomi_rate_limit_evicted_total` | `counter` | | カウントが残っているのに、場所を空けるためにテーブルから外したクライアントの数。すべてのテーブルの合計で、設定のリロードでテーブルが切り替わっても減りません。レート制限が無ければ 0 |
 | `tukuyomi_connections_accepted_total` | `counter` | | 受け付けた接続（QUIC の接続を含みます） |
@@ -4318,9 +4607,11 @@ tukuyomi-core のバージョンを上げる手順と、前のバージョンへ
 - ルールストア（`rules.store.dir`）
 - managed ストア（`managed.dir`。managed 設定を使う場合）
 - 管理データの保存先（`admin.store.dir`。管理プロセスを使う場合）
+- レピュテーションストア（`reputation_store.dir`。IP レピュテーションを使う場合）。選択中のリストだけが入っているので、失ったときは、リストをインポートし直せば足ります
 
 バックアップを取る間は、管理プロセス、プロキシ、ログ送信プロセスと、証明書の更新のタイマーを止めておきます。
 ルールストアなどは所有者と権限が検証されるため、どちらもそのまま保ちます。
+バックアップの間は `reputation import` を実行せず、実行中のものがあれば、終わるのを待ってください。
 
 バックアップには、管理データの保存先にあるパスワードのハッシュと API トークン、managed ストアの秘密鍵なども入ります。
 root だけが読めるディレクトリに置いてください。
@@ -4330,7 +4621,7 @@ root だけが読めるディレクトリに置いてください。
 ```bash
 sudo systemctl stop tukuyomi-core-admin.service tukuyomi-core.service tukuyomi-core-records-ship.service tukuyomi-core-acme.timer
 sudo install -d -m 0700 /var/backups/tukuyomi-core
-sudo tar -C / -cpf /var/backups/tukuyomi-core/before-update.tar etc/tukuyomi-core/config.json var/lib/tukuyomi-core/store var/lib/tukuyomi-core/managed var/lib/tukuyomi-core/admin
+sudo tar -C / -cpf /var/backups/tukuyomi-core/before-update.tar etc/tukuyomi-core/config.json var/lib/tukuyomi-core/store var/lib/tukuyomi-core/managed var/lib/tukuyomi-core/admin var/lib/tukuyomi-core/reputation
 ```
 
 ログのディレクトリ（`records.dir`）、証明書と鍵、作業ディレクトリ（`kernel.tmp_root`）は、バックアップに含めません。
@@ -4397,6 +4688,11 @@ sudo tar -C / -cpf /var/backups/tukuyomi-core/before-update.tar etc/tukuyomi-cor
   `--accept-block` でも、検査できないことは受け入れられません。
   ルールが先にブロックしたときは、事前検証に通っても、ビルドがそろっているとは限らず、稼働中のプロキシへ送った XML のボディが 503 になることがあります。
   古いプロキシに新しい検査プロセスを組み合わせると、プロキシは XML をこれまでどおり 415 で拒否しますが、新しい検査プロセスが受け付けないルール（上のルール ID、変数名、値の無い `setvar`、`%{JSON}`）の制限は適用されます。
+- IP レピュテーション（`reputation_store` と `reputation`）は新しい機能で、使わなくても構いません。
+  使わないときは、何も変える必要はありません。
+  プロキシ、管理プロセス、ログ送信プロセスのすべてを入れ替えるまでは、この設定キーを書かないでください。前のビルドは、`configuration has an unknown key` で受け付けません。
+  使うときは、上の「アクセス制御とレート制限」の「IP レピュテーション」を参照してください。
+  書いた後で前のバージョンへ戻すときは、下の「前のバージョンへの切り戻し」を参照してください。
 
 ### 前のバージョンへの切り戻し
 
@@ -4408,27 +4704,27 @@ sudo tar -C / -cpf /var/backups/tukuyomi-core/before-update.tar etc/tukuyomi-cor
 4. 実行ファイルを前のバージョンに戻し、前のバージョンの `config check` が `accepted` を出すことを確認します。
 5. 管理プロセス、プロキシ、ログ送信プロセスの順に起動し、証明書の更新のタイマーを起動します。
 
-上の「更新前のバックアップ」の例で取ったバックアップの場合、2 と 3 は次のとおりです。
+上の「更新前のバックアップ」の例で取ったバックアップの場合、2 と 3 は次のとおりです。バックアップに含めなかったディレクトリの行は外し、その間は `reputation import` を実行しないでください。
 
 ```bash
 sudo mv /etc/tukuyomi-core/config.json /etc/tukuyomi-core/config.json.after-update
 sudo mv /var/lib/tukuyomi-core/store /var/lib/tukuyomi-core/store.after-update
 sudo mv /var/lib/tukuyomi-core/managed /var/lib/tukuyomi-core/managed.after-update
 sudo mv /var/lib/tukuyomi-core/admin /var/lib/tukuyomi-core/admin.after-update
+sudo mv /var/lib/tukuyomi-core/reputation /var/lib/tukuyomi-core/reputation.after-update
 sudo tar -C / -xpf /var/backups/tukuyomi-core/before-update.tar
 ```
 
 - 更新の後に変更したものは失われます。
-  インポートや選択をした世代、managed 設定のバージョンと反映、作成したユーザー、API トークン、セッション、管理データの保存先にある監査ログの行が、これに当たります。
+  インポートや選択をした世代、インポートした IP レピュテーションのリスト、managed 設定のバージョンと反映、作成したユーザー、API トークン、セッション、管理データの保存先にある監査ログの行が、これに当たります。
   監査ログの行は標準エラー（ジャーナル）にも出ています。
 - ログのディレクトリは戻さないので、更新の後のログは残ります。
-- 前のビルドは、`expose_waf_debug_headers`、`block_response`、`upstream_error_response` を、値にかかわらず受け付けません。
-  更新前のバックアップにはこれらの設定キーが無いので、上のとおりバックアップを戻せば足ります。
-  更新の後に変更した設定のまま戻すときは、先に、設定ファイルと、バージョンとして取り込む文書から、これらの設定キーを消します。最上位と、すべてのホストごとの設定が対象です。
-  `access` も `rate_limit` も残らないホストごとの設定は、項目ごと消します。前のビルドは、そのような項目を受け付けないためです。
-  消すと、そのホストに適用される設定が変わるので、その確認もしてください。
-  そのあと、文書を `managed import` で取り込み、できたバージョンを `managed activate` で選択します。
-  保存したバージョンは変わらず、管理画面は、バージョンの最上位にすでにある `expose_waf_debug_headers` の `false` を残すので、管理画面ではできません。
-  最後に、前のビルドの `config check` でファイルを確かめます。
+- 前のビルドは、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation_store`、`reputation` を、値にかかわらず受け付けません（`false` と `{}` も同じです）。
+  更新前のバックアップには、そのときに使っていなかった設定キーが無いので、バックアップを戻す場合は、次のことは要りません。
+  更新の後に変更した設定のまま戻すときは、これらの設定キーをすべて消して、2 と 3 の代わりに次の手順を行います。
+  1. `managed` を使うときは、新しいバージョンの実行ファイルで、前のビルドが読めるバージョンを作ります。バージョンとして取り込む文書から、これらの設定キーを消します。最上位と、すべてのホストごとの設定が対象です。`name` と `hosts` だけが残るホストごとの設定は、項目ごと消し、消したことで、そのホストに適用される設定がどう変わるかも確認してください。そのあと、文書を `managed import` で取り込んで、できたバージョンを `managed activate` で選択します（これらの設定キーが無い既存のバージョンを `managed activate` で選択してもかまいません）。保存したバージョンは変わらず、管理画面は、バージョンの最上位にすでにある `false`（`expose_waf_debug_headers`、`reputation`）を残すので、管理画面ではできません。
+  2. 設定ファイルから、これらの設定キー（`reputation_store` と、設定ファイルに書いていたほかのもの）を消します。`managed` を使わないときは、ホストごとの設定も、1 と同じように直します。
+  3. 実行ファイルを前のバージョンに戻し、前のバージョンの `config check` が `accepted` を出すことを確認します。
+  前のビルドはレピュテーションストアを読まないので、ディレクトリはそのままで構いません。リストはバージョンに含まれないので、バックアップを戻すときも戻さないときも、前のリストには戻りません。
 - managed ストアの `acme/` にある ACME のサイトの証明書は、バックアップを取ったときのものに戻ります。
   次の `acme renew` で、有効期間の残りに応じて更新されます（上の「ACME」）。

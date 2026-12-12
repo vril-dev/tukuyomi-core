@@ -28,6 +28,7 @@ use crate::inspect::engines::Gates;
 use crate::log::counters::Counters;
 use crate::log::{Lines, recording};
 use crate::policy::RateLimit;
+use crate::policy::reputation::Reputation;
 use crate::route::{Rule, Table};
 use crate::rules::bundle::{self, Fingerprint};
 use crate::rules::routes::{Route, Routes};
@@ -270,6 +271,7 @@ impl Rig {
                 None,
             )),
             sticky: Secret::fixed(),
+            reputation: None,
         });
         let ctx = Arc::new(Ctx {
             setup: shared.setup.current(),
@@ -314,6 +316,7 @@ impl Rig {
             counters,
             setup: current,
             sticky,
+            reputation,
         } = shared;
         // The shared state held the setup too; with it gone, the context holds the setup alone.
         drop(current);
@@ -329,10 +332,25 @@ impl Rig {
             counters,
             setup: SharedSetup::new(setup),
             sticky,
+            reputation,
         });
         self.ctx = Arc::new(Ctx {
             setup: shared.setup.current(),
             shared,
+        });
+        self
+    }
+
+    /// The same rig, with the list of a reputation store in use. No connection has started.
+    pub(in crate::gateway::inbound) fn with_reputation(mut self, reputation: Reputation) -> Rig {
+        let Ctx { shared, setup } =
+            Arc::try_unwrap(self.ctx).unwrap_or_else(|_| panic!("no connection has started"));
+        let mut shared =
+            Arc::try_unwrap(shared).unwrap_or_else(|_| panic!("no connection has started"));
+        shared.reputation = Some(Arc::new(reputation));
+        self.ctx = Arc::new(Ctx {
+            setup,
+            shared: Arc::new(shared),
         });
         self
     }
@@ -1522,7 +1540,7 @@ fn a_client_over_the_rate_limit_gets_429_with_retry_after_and_a_body_that_is_not
         let counters = &rig.ctx.shared.counters;
         assert_eq!(
             counters.policy_refusals.samples(),
-            [("access", 0), ("rate_limit", 2)]
+            [("access", 0), ("rate_limit", 2), ("reputation", 0)]
         );
         assert_eq!(rig.ctx.setup.scopes.keys(), 1);
         let seen = rig.finish(third).await;
@@ -1557,7 +1575,7 @@ fn a_request_the_access_of_the_configuration_turns_away_is_recorded_as_rejected_
         assert!(rig.finish(task).await.is_empty());
         assert_eq!(
             ctx.shared.counters.policy_refusals.samples(),
-            [("access", 1), ("rate_limit", 0)]
+            [("access", 1), ("rate_limit", 0), ("reputation", 0)]
         );
         let reasons: Vec<_> = lines
             .take()
@@ -1572,6 +1590,156 @@ fn a_request_the_access_of_the_configuration_turns_away_is_recorded_as_rejected_
                 serde_json::json!("denied by access")
             )]
         );
+    });
+}
+
+// ---- the list of the reputation store ----
+
+use crate::config::{HostPolicyConfig, HostRateLimit, HostResponse};
+use crate::policy::reputation::tests::reputation_of;
+
+/// A rig whose trusted peer is the loopback address, so that the client of a request is the address that its
+/// `X-Forwarded-For` names, with `reputation` on for every host but `off.test`, a rate limit of one request a second,
+/// a body for the responses of a rule, and the list `20.0.0.0/8` with the exception `20.9.0.0/16`. The driver blocks
+/// every request that it is asked about, so that one that is inspected is told from one that is turned away.
+async fn with_a_list() -> Rig {
+    let cfg = ProxyConfig {
+        trusted_proxies: nets(&["127.0.0.0/8"]),
+        ..config()
+    };
+    let off = HostPolicyConfig {
+        name: "off".to_owned(),
+        access: None,
+        rate_limit: HostRateLimit::Inherited,
+        expose_waf_debug_headers: None,
+        block_response: HostResponse::Inherited,
+        upstream_error_response: HostResponse::Inherited,
+        reputation: Some(false),
+    };
+    let rule = Rule::forward(Some("off.test"), None).unwrap();
+    let policy = PolicyConfig {
+        rate_limit: Some(RateLimitConfig {
+            rate: 1,
+            burst: 0,
+            keys: 1024,
+            exempt: Vec::new(),
+        }),
+        host_policies: vec![off],
+        by_host: Table::new(vec![(rule, 0)]).unwrap(),
+        expose_waf_debug_headers: true,
+        reputation: true,
+        ..with_bodies(false)
+    };
+    let list = reputation_of(
+        "20.0.0.0/8\n",
+        &["20.9.0.0/16"],
+        std::time::Duration::from_secs(3600),
+        std::time::SystemTime::now(),
+    );
+    Rig::new(cfg, Mode::Answer(BLOCK))
+        .await
+        .with_scopes(policy)
+        .with_reputation(list)
+}
+
+/// A GET for `host` that a trusted peer sends for the client `client`, and what came back, with the class and the
+/// reason of its record.
+async fn listed(rig: &Rig, host: &str, client: &str) -> (Parsed, Vec<(String, String)>) {
+    let request = format!(
+        "GET /a HTTP/1.1\r\nHost: {host}\r\nX-Forwarded-For: {client}\r\nConnection: close\r\n\r\n"
+    );
+    let response = answered_by(rig, request.as_bytes()).await;
+    let records = rig
+        .lines
+        .take()
+        .into_iter()
+        .filter(|record| record["type"] == "request")
+        .map(|record| {
+            let text = |key: &str| record[key].as_str().unwrap_or_default().to_owned();
+            (text("class"), text("reason"))
+        })
+        .collect();
+    (response, records)
+}
+
+#[test]
+fn a_client_in_the_list_of_the_reputation_store_gets_an_empty_403_and_is_not_counted_by_the_rate_limit()
+ {
+    run(async {
+        let rig = with_a_list().await;
+        let ctx = rig.ctx.clone();
+        let (response, records) = listed(&rig, "a.test", "20.1.2.3").await;
+        // The answer is the 403 of the access: no body of a rule, no field of the rules, and the number of the request.
+        assert_eq!(response.status, 403);
+        assert!(response.body.is_empty() && response.all("content-type").is_empty());
+        assert_eq!(response.all("content-length"), ["0"]);
+        assert!(response.all("x-waf-hit").is_empty() && response.all("x-waf-ruleids").is_empty());
+        assert!(response.all("retry-after").is_empty());
+        assert_eq!(response.all("x-request-id").len(), 1);
+        assert_eq!(
+            records,
+            [("rejected".to_owned(), "denied by reputation".to_owned())]
+        );
+        // It was counted as the reputation's and by nothing else, and the rate limit did not see the client.
+        assert_eq!(
+            ctx.shared.counters.policy_refusals.samples(),
+            [("access", 0), ("rate_limit", 0), ("reputation", 1)]
+        );
+        assert_eq!(ctx.setup.scopes.keys(), 0);
+        // So the same client's one request a second is still there for a request that the list lets through, to a
+        // host that has the list off (the table of the rate limit is the same): it is inspected (blocked by the
+        // driver, as every request that is), and then the limit answers the next.
+        let (response, records) = listed(&rig, "off.test", "20.1.2.3").await;
+        assert_eq!(response.status, 403);
+        assert_eq!(records[0].0, "blocked");
+        assert_eq!(ctx.setup.scopes.keys(), 1);
+        let (response, _) = listed(&rig, "off.test", "20.1.2.3").await;
+        assert_eq!(response.status, 429);
+        // Another client is told apart from it by the same rules.
+        let (response, records) = listed(&rig, "a.test", "21.1.2.3").await;
+        assert_eq!(response.status, 403);
+        assert_eq!(records[0].0, "blocked");
+        let (response, _) = listed(&rig, "a.test", "21.1.2.3").await;
+        assert_eq!(response.status, 429);
+        assert_eq!(
+            ctx.shared.counters.policy_refusals.samples(),
+            [("access", 0), ("rate_limit", 2), ("reputation", 1)]
+        );
+        rig.finish(tokio::spawn(async {})).await;
+    });
+}
+
+#[test]
+fn the_list_does_not_turn_away_an_exception_a_host_that_has_it_off_or_a_client_that_it_does_not_have()
+ {
+    run(async {
+        let rig = with_a_list().await;
+        let ctx = rig.ctx.clone();
+        // The exception is inspected, as are the host that has `reputation` off and the client that is not in the list;
+        // each by another client of the rate limit, which counts one request of each.
+        for (host, client) in [
+            ("a.test", "20.9.0.1"),
+            ("off.test", "20.1.2.3"),
+            ("Off.Test.", "20.1.2.4"),
+            ("a.test", "21.0.0.1"),
+        ] {
+            let (response, records) = listed(&rig, host, client).await;
+            assert_eq!(response.status, 403, "{host} {client}");
+            assert_eq!(records[0].0, "blocked", "{host} {client}");
+        }
+        assert_eq!(ctx.setup.scopes.keys(), 4);
+        // A `Host` that cannot be read is asked by every policy at once, and the list is on for the file and for all
+        // the hosts but one, so it turns the client away whichever host the request names.
+        let (response, records) = listed(&rig, "a.test:0443", "20.1.2.5").await;
+        assert_eq!(response.status, 403);
+        assert_eq!(records[0].1, "denied by reputation");
+        let (_, records) = listed(&rig, "off.test:0443", "20.1.2.6").await;
+        assert_eq!(records[0].1, "denied by reputation");
+        assert_eq!(
+            ctx.shared.counters.policy_refusals.samples(),
+            [("access", 0), ("rate_limit", 0), ("reputation", 2)]
+        );
+        rig.finish(tokio::spawn(async {})).await;
     });
 }
 

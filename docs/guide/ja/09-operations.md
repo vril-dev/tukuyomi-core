@@ -37,17 +37,18 @@
 ロードバランサーで準備状態を確認するときは、`/readyz` を使ってください。
 
 - 監視のリクエストは検査も転送もせず、ログにも記録しません。
-  全体の `access` と `rate_limit` や、ホストごとの設定も適用されません。
+  全体の `access`・`rate_limit`・`reputation` や、ホストごとの設定も適用されません。
 - 監視用のリスナーは検査プロセスより前にバインドし、停止の途中で閉じます。閉じるまで `/healthz` は 200 を返します。
 - 同時に応答する接続の数などの細かい決まりは、付録A 運用リファレンスの「監視」を参照してください。
 
 ### メトリクス
 
-`/metrics` の値はプロキシのメモリの中にあるため、再起動すると 0 から数え直します。
+`/metrics` のカウンターはプロキシのメモリの中にあるため、再起動すると 0 から数え直します。IP レピュテーションのリストの経過時間は、インポートした時刻から数えるので、再起動しても続きます。
 ラベルの値は決まった語か設定の名前だけで、リクエストから来る値はラベルにしません。
 メトリクスは見る対象ごとに次のようにまとまっています。
 
-- **リクエストの結果**: `tukuyomi_requests_total`（`class` ラベルは、リクエストのログの `class` と同じ 7 つ）、`tukuyomi_waf_rule_hits_total`（`decision` が `block` か `detect`。WAF 検出ヘッダーを付けた応答の数とは一致しません）、`tukuyomi_uninspectable_total`（検査できなかったリクエスト）、`tukuyomi_policy_refusals_total`（アクセス制御とレート制限で拒否したリクエスト）
+- **リクエストの結果**: `tukuyomi_requests_total`（`class` ラベルは、リクエストのログの `class` と同じ 7 つ）、`tukuyomi_waf_rule_hits_total`（`decision` が `block` か `detect`。WAF 検出ヘッダーを付けた応答の数とは一致しません）、`tukuyomi_uninspectable_total`（検査できなかったリクエスト）、`tukuyomi_policy_refusals_total`（アクセス制御、レート制限、IP レピュテーションで拒否したリクエスト。`policy` ラベルは `access`・`rate_limit`・`reputation`）
+- **IP レピュテーション**: `reputation_store` を書いたときだけ出る `tukuyomi_reputation_loaded`（リストを使っていれば 1、そうでなければ 0）、`tukuyomi_reputation_age_seconds`（リストをインポートしてからの秒数）、`tukuyomi_reputation_stale`（経過時間が `max_age_ms` 以上なら 1）、`tukuyomi_reputation_reload_errors_total`（動作中にリストを読み直せなかった数）。リストが無いときは、経過時間と古さの値は出ません（6.12）
 - **検査プロセスとルールの世代**: `tukuyomi_inspector_up`（起動しているエンジンの検査カーネルがすべて準備できていれば 1、そうでなければ 0）、`tukuyomi_inspector_restarts_total`、エンジンごとの `tukuyomi_inspector_engine_up` と `tukuyomi_inspector_engine_restarts_total`、リクエストを受けている世代を示す `tukuyomi_rules_generation_info`
 - **操作の結果（`result` ラベル）**: `tukuyomi_rules_switches_total`（SIGUSR1 と制御ソケットによる世代の切り替え）、`tukuyomi_certificate_reloads_total`（SIGUSR2）、`tukuyomi_config_reloads_total`（SIGHUP と制御ソケットの `reload`）
 - **ログ**: `tukuyomi_records_dropped_total`、`tukuyomi_record_write_errors_total`、`tukuyomi_record_file_errors_total`、`tukuyomi_records_refused_total`、`tukuyomi_records_healthy`、`tukuyomi_records_admitting`、`tukuyomi_records_unshipped_bytes`（第7章）
@@ -112,7 +113,7 @@ SIGHUP を受けると、プロキシは起動のときと同じパスの設定�
   `managed` のある設定では、バージョンのサイト、アップストリーム、ルート、デフォルトのアップストリームがこれに当たります。
   アップストリームの `engine` は、変更後のエンジンが稼働していれば変更できます。
 - アップストリームの `ca_file`、リスナーの証明書と鍵、ACME のチャレンジ
-- 全体の `access`・`rate_limit`・`expose_waf_debug_headers`・`block_response`・`upstream_error_response`、`host_policies`、`geo`
+- 全体の `access`・`rate_limit`・`reputation`・`expose_waf_debug_headers`・`block_response`・`upstream_error_response`、`host_policies`、`geo`
 - 管理画面のルートの証明書と `access`
 - `records.keep`
 
@@ -120,7 +121,7 @@ SIGHUP を受けると、プロキシは起動のときと同じパスの設定�
 
 - `proxy.max_conns`、`max_buffered_bytes`、`drive_slice_ms`、`ready_wait_ms`、`stop_inspect_ms`、`stop_wait_ms`
 - `records`（`keep` を除くすべてと、有無）、`status`、`admin`、`admin.route.host`
-- `rules.store`、`managed`（有無と `dir`）、`kernel`（`default_engine` を含むすべて）
+- `rules.store`、`managed`（有無と `dir`）、`reputation_store`（有無と中身のすべて）、`kernel`（`default_engine` を含むすべて）
 
 どれかが起動のときと違うと、設定の全体を拒否します（`reload: configuration refused: <key> cannot change while running`）。
 これらを変更するときは、`systemctl restart` で再起動してください。
@@ -182,6 +183,8 @@ UDP のアドレスも切り替える前にバインドし、バインドでき�
   詳しくは、付録A 運用リファレンスの「`forward`」の `upstreams` を参照してください。
 - アップストリームごとの失敗の合計（`tukuyomi_upstream_failures_total`）、アップストリームへの待機中の接続、リスナーの TLS のセッションは作り直します。
   ファイルの内容とバージョンが前と同じでも作り直し、待機中の接続を閉じます。
+- 設定をリロードしても、使っている IP レピュテーションのリストと、保管場所の監視は、そのまま続きます。
+  リストが変わるのは `reputation import` をしたときです（6.12）。
 - ルールの世代には触れません。
   稼働中の世代はそのままで、ルールストアも読み込みません。世代を切り替えるのは SIGUSR1 です。
   リロードは検査プロセスを起動しないため、新しい設定のアップストリームが使うエンジンが稼働していなければ、リロードを拒否します（`reload: configuration refused: the engine of an upstream is not ready (upstream <name>)`）。
@@ -242,6 +245,8 @@ UDP のアドレスも切り替える前にバインドし、バインドでき�
 
 更新の前に、次を確かめてください。
 
+- IP レピュテーション（6.12）は、使わなければ、何もしなくてかまいません。
+  使うときは、先に実行ファイルを入れ替えてから、`reputation_store` と `reputation` を書きます。前のビルドは、この 2 つを未知の設定キーとして拒否します。
 - Coraza の世代は、これまで 415 で拒否していた XML のボディを検査し、検査を通ったリクエストをアップストリームへ転送するようになります。
   更新直後から XML を拒否するには、4.10 の `Content-Type` で拒否するルールを入れた、ブロックする世代を用意します。
   新しいプロキシを起動する前に、その世代をインポートし、`rules activate` で選択してください（インポートだけでは、選択中の世代は変わりません）。
@@ -272,6 +277,10 @@ sudo tar -C / -cpf /var/backups/tukuyomi-core/before-update.tar etc/tukuyomi-cor
 ```
 
 ログのディレクトリ（`records.dir`）、証明書と鍵、作業ディレクトリ（`kernel.tmp_root`）は、バックアップに含めません。
+
+IP レピュテーションを使っていて、保管場所（`reputation_store.dir`）も取るときは、バックアップの間は `reputation import` を止め、`tar` の最後に `var/lib/tukuyomi-core/reputation` を足します。
+戻すときは、展開の前に、今の保管場所を `sudo mv /var/lib/tukuyomi-core/reputation /var/lib/tukuyomi-core/reputation.after-update` で退避します。
+戻すと、バックアップの後にインポートしたリストも、元に戻ります。使っていなければ、足しません。
 
 ### 0.1.0 からの更新
 
@@ -334,7 +343,7 @@ managed 設定のバージョンは変えられません。これらの設定キ
 管理画面で全体の WAF 検出ヘッダーを無効にしても、元のバージョンの全体に `expose_waf_debug_headers` の `false` が書いてあれば、`false` が残ります。
 最後に、前のバージョンの `config check` で確かめます。
 
-ほかの注意点は、付録A 運用リファレンスの「前のバージョンへの切り戻し」を参照してください。
+`reputation_store` と `reputation` を書いたときの戻し方と、ほかの注意点は、付録A 運用リファレンスの「前のバージョンへの切り戻し」を参照してください。
 
 ## 9.5　アップストリームのサーバーを止めずに外す
 

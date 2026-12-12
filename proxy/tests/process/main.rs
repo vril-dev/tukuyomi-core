@@ -54,6 +54,7 @@ mod quic;
 mod records;
 mod refusals;
 mod reload;
+mod reputation;
 mod rewrite;
 mod rules;
 mod status;

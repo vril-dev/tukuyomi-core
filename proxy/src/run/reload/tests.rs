@@ -112,6 +112,7 @@ fn shared() -> Shared {
             None,
         )),
         sticky: Secret::fixed(),
+        reputation: None,
     }
 }
 

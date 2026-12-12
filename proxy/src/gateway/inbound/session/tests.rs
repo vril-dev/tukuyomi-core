@@ -1806,7 +1806,7 @@ fn a_redirect_listener_turns_away_what_the_policy_turns_away_instead_of_redirect
         assert_eq!((head.status, body), (200, b"abc.def".to_vec()));
         assert_eq!(
             rig.ctx.shared.counters.policy_refusals.samples(),
-            [("access", 2), ("rate_limit", 0)]
+            [("access", 2), ("rate_limit", 0), ("reputation", 0)]
         );
         let lines = rig.lines.take();
         let count = |class: &str, status: u16, reason: &str| {
@@ -1839,7 +1839,7 @@ fn a_redirect_listener_turns_away_what_the_policy_turns_away_instead_of_redirect
         assert_eq!(head.status, 200);
         assert_eq!(
             rig.ctx.shared.counters.policy_refusals.samples(),
-            [("access", 0), ("rate_limit", 1)]
+            [("access", 0), ("rate_limit", 1), ("reputation", 0)]
         );
         let lines = rig.lines.take();
         let count = |class: &str, status: u16, reason: &str| {

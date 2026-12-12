@@ -15,6 +15,10 @@
 //! the admin process, which the main file keeps (see `admin`), never rests on a file of the store, which is the part
 //! to be changed from the admin screens.
 //!
+//! The directory of `reputation_store`, when it is there, is checked last, with or without `managed`, against every
+//! one of the places above (the `managed.dir` and the `challenge_dir` of `acme` included) and against `tmp_root` of the
+//! kernel, in the same way: the list and the record of its choice are kept there and nothing else may write there.
+//!
 //! The `managed` object itself, `{"dir"}`, is read here too: its directory is written as the rules store `dir` is.
 
 use std::os::unix::ffi::OsStrExt;
@@ -23,8 +27,8 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use super::{
-    AcmeConfig, AdminConfig, AdminRoute, AdminStoreConfig, ConfigError, MAX_STORE_DIR, Records,
-    clean_abs, ensure,
+    AcmeConfig, AdminConfig, AdminRoute, AdminStoreConfig, ConfigError, KernelSettings,
+    MAX_STORE_DIR, Records, ReputationStore, clean_abs, ensure,
 };
 
 /// Where the managed store is, as the file names it.
@@ -56,6 +60,8 @@ fn overlap(a: &Path, b: &Path) -> bool {
 }
 
 /// Checks the places against each other. `rules` is the rules store `dir`, and `route` the way to the admin process.
+// One argument for each object of the file whose places are looked at; a struct of them would only repeat their names.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn separate(
     rules: &Path,
     records: Option<&Records>,
@@ -63,6 +69,8 @@ pub(super) fn separate(
     managed: Option<&ManagedConfig>,
     acme: Option<&AcmeConfig>,
     route: Option<&AdminRoute>,
+    reputation: Option<&ReputationStore>,
+    kernel: &KernelSettings,
 ) -> Result<(), ConfigError> {
     let mut places = vec![rules];
     places.extend(records.map(|records| records.dir.as_path()));
@@ -97,18 +105,26 @@ pub(super) fn separate(
                 .all(|place| !overlap(&acme.challenge_dir, place)),
             "acme challenge_dir is the same as, inside or around the rules store dir, the records dir, the admin store dir, the directory of admin control or the managed dir",
         )?;
+        places.push(&acme.challenge_dir);
     }
-    let Some(managed) = managed else {
-        return Ok(());
-    };
-    let commands = acme.map(|acme| [&acme.account_key_file, &acme.ca_file]);
-    let route = route.map(|route| [&route.certificate.cert_file, &route.certificate.key_file]);
-    ensure(
-        commands
-            .into_iter()
-            .chain(route)
-            .flatten()
-            .all(|file| !file.starts_with(&managed.dir)),
-        "the acme account_key_file or ca_file, or a cert or key file of admin route, is inside the managed dir",
-    )
+    if let Some(managed) = managed {
+        let commands = acme.map(|acme| [&acme.account_key_file, &acme.ca_file]);
+        let route = route.map(|route| [&route.certificate.cert_file, &route.certificate.key_file]);
+        ensure(
+            commands
+                .into_iter()
+                .chain(route)
+                .flatten()
+                .all(|file| !file.starts_with(&managed.dir)),
+            "the acme account_key_file or ca_file, or a cert or key file of admin route, is inside the managed dir",
+        )?;
+    }
+    if let Some(reputation) = reputation {
+        places.push(&kernel.0.tmp_root);
+        ensure(
+            places.iter().all(|place| !overlap(&reputation.dir, place)),
+            "the reputation_store dir overlaps another working directory",
+        )?;
+    }
+    Ok(())
 }

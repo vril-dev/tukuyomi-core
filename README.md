@@ -17,6 +17,7 @@ Main features:
 - Optional response headers that report the IDs of the matched rules (`X-WAF-Hit` and `X-WAF-RuleIDs`; disabled by default)
 - Optional bodies for rule-blocked responses and for the 502 on upstream failures (disabled by default)
 - Access control by IP address and country, and rate limiting (global and per host)
+- Optional IP reputation: requests from IP addresses on a list that the operator imports are refused with 403 (disabled by default)
 - Certificate issuance and renewal with ACME (HTTP-01)
 - Admin API and admin UI (editing the managed configuration and applying it without stopping the proxy, rule set generations, log search, audit log)
 - Log files, and log shipping to PostgreSQL / MySQL

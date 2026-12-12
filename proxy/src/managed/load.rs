@@ -94,6 +94,7 @@ pub(crate) fn whole(
         admin,
         admin_route,
         managed,
+        reputation_store,
         sha256,
     } = main;
     Loaded {
@@ -109,6 +110,7 @@ pub(crate) fn whole(
         admin_route,
         managed,
         version,
+        reputation_store,
         sha256,
     }
 }

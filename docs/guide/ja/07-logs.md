@@ -24,7 +24,7 @@
 `ts` は UTC の RFC 3339 形式で、ミリ秒まで入ります（例: `2026-10-27T03:53:27.123Z`）。
 値の無い項目は `null` にせず、項目ごと書きません。
 
-なお、短時間で終わるコマンド（`config check`・`rules`・`managed`・`acme`・`admin bootstrap`・`admin reset`）の出力はログではなく、人が読むための文の行です。
+なお、短時間で終わるコマンド（`config check`・`rules`・`managed`・`reputation`・`acme`・`admin bootstrap`・`admin reset`）の出力はログではなく、人が読むための文の行です。
 
 ## 7.2　リクエストのログとほかのログ
 
@@ -63,7 +63,7 @@ ID でログを探すときは、次の点に注意してください。
 
 - `forwarded`: アップストリームの応答を返した
 - `blocked`: ルールがブロックした
-- `rejected`: ヘッダー部かボディが拒否された（アクセス制御とレート制限の拒否も含みます）
+- `rejected`: ヘッダー部かボディが拒否された（アクセス制御、IP レピュテーション、レート制限の拒否も含みます）
 - `redirected`: https へリダイレクトした
 - `answered`: ACME のチャレンジに応答した
 - `failed`: プロキシ側の理由で応答できなかった（混んでいる、検査できない、アップストリームの失敗）
@@ -108,6 +108,7 @@ ID でログを探すときは、次の点に注意してください。
 - `control:`: 制御ソケットの依頼への応答
 - `driver:`: 検査プロセスの再起動と、停止の始まり
 - `notify:`: systemd への通知を送れなかった場合
+- `reputation:`: IP レピュテーションのリストの切り替え、古さの変化、保管場所の読み込みの失敗と回復
 - `conn <number>: internal fault: <reason>`: プロキシの内部の不整合
 
 すべての文の一覧は、付録A 運用リファレンスの「ほかのログ」を参照してください。
@@ -200,7 +201,7 @@ sudo install -d -m 0700 -o tukuyomi -g tukuyomi /var/lib/tukuyomi-core/records
 
 - ルールが判定したリクエスト（ブロックしたものと、検知のみのモードでブロックするはずだったリクエストを通したもの）
 - 検査できなかったリクエスト
-- 全体の `access`・`rate_limit` と、ホストごとの設定で拒否したリクエスト
+- 全体の `access`・`rate_limit`・`reputation` と、ホストごとの設定で拒否したリクエスト
 - 受け付けた後、応答の前に切れたリクエスト
 
 ルールに一致しても、通常どおり通したリクエストのログは書きません。
@@ -236,7 +237,7 @@ WAF 検出ヘッダーが付いた応答でも、そのログが無いことが�
 - `required` を使うには `records` が必要です。
   `ship` と `required` を両方使うときは、`files` を 3 以上にします。
 - ルートを決める前に応答するリクエストや、ボディを読まずに応答するリクエストのログは、ルートの値にかかわらず `best_effort` の扱いで書きます。書けなければ捨てて数えます。
-  全体の `access`・`rate_limit` の 403 と 429、ヘッダー部の検証で拒否したリクエスト、接続のログなどが、これに当たります。
+  全体の `access`・`reputation`・`rate_limit` の 403 と 429、ヘッダー部の検証で拒否したリクエスト、接続のログなどが、これに当たります。
 
 受け付ける 3 つの条件の細かい決まりと、`best_effort` の扱いで書くリクエストの一覧は、付録A 運用リファレンスの「ログの残し方（`keep` とルートの `records`）」を参照してください。
 
@@ -308,7 +309,7 @@ tukuyomi-records-ship <config>
   無い場合は、`records-ship: configuration refused: there is no records.ship object` の行を出して終了します。
 - 読むのは設定ファイルだけで、managed ストアのバージョンと国のデータベースは読みません。
   未知の設定キーがある設定ファイルは受け付けません。
-  設定に新しい設定キー（`managed`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`kernel.default_engine`、アップストリームの `engine` など）を書く前に、ログ送信プロセスをプロキシと同じビルドに入れ替えてください。
+  設定に新しい設定キー（`managed`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation_store`、`reputation`、`kernel.default_engine`、アップストリームの `engine` など）を書く前に、ログ送信プロセスをプロキシと同じビルドに入れ替えてください。
 - プロキシと同じ OS ユーザーで動かします。root では動きません。
 - ログのディレクトリを置くファイルシステムは、ファイルの作成時刻（`statx` の btime）を返す必要があります。動作を確認しているのは ext4 だけです。
   作成時刻を返さないファイルシステムでは、ログ送信プロセスは起動しません。

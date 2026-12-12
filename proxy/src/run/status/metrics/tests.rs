@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::time::Duration;
 
 use tukuyomi_kernel::{Engine, Reason};
 
@@ -7,6 +8,7 @@ use crate::forward::group::HealthState;
 use crate::inspect::driver::State;
 use crate::log::counters::{Policy, ProxyProtocolRefusal, ReloadResult, RuleHit};
 use crate::log::ship::Unshipped;
+use crate::policy::reputation::Standing;
 use crate::rules::bundle::{Fingerprint, Mode};
 
 /// The state of the kernel of `engine`, which runs the generation of 64 times the digit `digit`.
@@ -48,6 +50,7 @@ fn scrape<'a>(counters: &'a Counters, groups: Vec<(&'a str, u64)>) -> Scrape<'a>
         records_healthy: true,
         records_admitting: true,
         records_unshipped: Some(Unshipped::Bytes(11)),
+        reputation: None,
     }
 }
 
@@ -111,6 +114,7 @@ fn every_family_has_its_help_and_type_once_and_its_samples_follow_them() {
         "tukuyomi_uninspectable_total{reason=\"inspector_lost\"} 1",
         "tukuyomi_policy_refusals_total{policy=\"access\"} 1",
         "tukuyomi_policy_refusals_total{policy=\"rate_limit\"} 0",
+        "tukuyomi_policy_refusals_total{policy=\"reputation\"} 0",
         "tukuyomi_proxy_protocol_refusals_total{reason=\"untrusted\"} 0",
         "tukuyomi_proxy_protocol_refusals_total{reason=\"invalid\"} 1",
         "tukuyomi_config_reloads_total{result=\"replaced\"} 0",
@@ -160,6 +164,53 @@ fn the_health_of_the_records_is_1_or_0_and_the_unshipped_bytes_are_there_only_wi
     // No shipper: nothing of it.
     seen.records_unshipped = None;
     assert!(!render(&seen).contains("tukuyomi_records_unshipped_bytes"));
+}
+
+#[test]
+fn the_list_of_the_reputation_store_has_four_families_only_with_a_store_and_a_sample_of_the_age_only_when_it_is_known()
+ {
+    let counters = Counters::start();
+    let mut seen = scrape(&counters, Vec::new());
+    // Without a store there is nothing of it, and the count of the families is the one that it was.
+    let text = render(&seen);
+    assert!(!text.contains("tukuyomi_reputation_"));
+    let families = |text: &str| text.lines().filter(|l| l.starts_with("# HELP ")).count();
+    assert_eq!(families(&text), 38);
+    // A list in use that is as old as the limit: 1, and 1 for old.
+    let standing = |loaded, age: Option<u64>, stale, reload_errors| Standing {
+        loaded,
+        age: age.map(Duration::from_secs),
+        stale,
+        reload_errors,
+    };
+    seen.reputation = Some(standing(true, Some(90), Some(true), 4));
+    let text = render(&seen);
+    assert_eq!(families(&text), 42);
+    for line in [
+        "tukuyomi_reputation_loaded 1",
+        "tukuyomi_reputation_age_seconds 90",
+        "tukuyomi_reputation_stale 1",
+        "tukuyomi_reputation_reload_errors_total 4",
+    ] {
+        assert!(text.lines().any(|have| have == line), "{line} in {text}");
+    }
+    // No list yet, or a clock before the check: the families, and no sample of the age or of the old.
+    for standing in [
+        standing(false, None, None, 0),
+        standing(true, None, None, 1),
+    ] {
+        seen.reputation = Some(standing);
+        let text = render(&seen);
+        assert_eq!(families(&text), 42);
+        assert!(text.contains("# TYPE tukuyomi_reputation_age_seconds gauge\n"));
+        assert!(text.contains("# TYPE tukuyomi_reputation_stale gauge\n"));
+        assert!(!text.contains("\ntukuyomi_reputation_age_seconds "));
+        assert!(!text.contains("\ntukuyomi_reputation_stale "));
+        assert!(text.contains(&format!(
+            "\ntukuyomi_reputation_loaded {}\n",
+            u8::from(standing.loaded)
+        )));
+    }
 }
 
 #[test]

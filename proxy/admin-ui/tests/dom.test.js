@@ -666,7 +666,7 @@ function differingApi(asked = []) {
       if (path === '/api/managed') return { managed: true, current: FP, serving: OTHER, reachable: true, reloading: false, rollback_to: null, job: null };
       if (path === '/api/managed/versions') return { reachable: true, versions: [{ name: FP, made: 1, current: true, serving: false }, { name: OTHER, made: 1, current: false, serving: true }] };
       if (path === '/api/status') return { proxy: { config: 'c'.repeat(64) } };
-      if (path === `/api/managed/versions/${OTHER}`) return { name: OTHER, made: 1, current: false, serving: true, version: { sites: [], upstreams: {}, routes: [], default_upstream: 'a', secret: 'the secret', block_response: { content_type: 'text/plain', body: 'Blocked' } } };
+      if (path === `/api/managed/versions/${OTHER}`) return { name: OTHER, made: 1, current: false, serving: true, version: { sites: [], upstreams: {}, routes: [], default_upstream: 'a', secret: 'the secret', block_response: { content_type: 'text/plain', body: 'Blocked' }, reputation: false } };
       return { sha256: 'c'.repeat(64), forward: {} };
     },
   };
@@ -731,6 +731,7 @@ test('once the content of a version is closed, nothing that the screen keeps rea
     return name.parent.children[name.parent.children.indexOf(name) + 1].textContent;
   };
   assert.deepEqual([valueOf('Global block response'), valueOf('Global upstream error response')], ['Set', 'Not set']);
+  assert.equal(valueOf('Global IP reputation'), 'Disabled');
   let panel = pre;
   while (panel.tag !== 'section') panel = panel.parent;
   const foot = panel.querySelector('[class="tc-panel__foot"]');
@@ -1298,7 +1299,7 @@ test('the screen of the policy turns on the WAF detection headers for all and ch
   assert.equal((await confirmation()).includes(reach), false);
   // A refusal of a policy that inherits all five is told at the policy, whose panel opens again, and is taken away with what is chosen.
   choose('Access control', 'inherit');
-  refusal = { at: 'host_policies[0]', sentence: 'a host policy has none of access, rate_limit, expose_waf_debug_headers, block_response and upstream_error_response' };
+  refusal = { at: 'host_policies[0]', sentence: 'a host policy has none of access, rate_limit, expose_waf_debug_headers, block_response, upstream_error_response and reputation' };
   pressed('Close');
   pressed('Check');
   await wait();
@@ -1354,6 +1355,101 @@ test('a confirmation and the content of a version tell the WAF detection headers
   assert.equal(row(countsOf([]), on).now, '—');
   assert.equal(row(null, on).now, '—');
   assert.equal(row(on, countsOf(null)).after, '—');
+  // The IP reputation is told the same way, and apart from the WAF detection headers.
+  const reputation = (before, after) => diffRows(FP, OTHER, before, after).find((one) => String(one.label) === 'Global IP reputation');
+  const [none, written, enabled] = [{}, { reputation: false }, { reputation: true }].map((more) => countsOf(version(more)));
+  assert.deepEqual([String(reputation(none, enabled).now), String(reputation(none, enabled).after), reputation(none, enabled).changed], ['Disabled (default)', 'Enabled', true]);
+  assert.deepEqual([String(reputation(none, written).after), reputation(none, written).changed, reputation(written, written).changed], ['Disabled', true, false]);
+  assert.equal(row(none, enabled).changed, false);
+  assert.equal(reputation(countsOf(version({ reputation: 'false' })), enabled).now, '—');
+  assert.equal(reputation(countsOf([]), enabled).now, '—');
+});
+
+test('the screen of the policy chooses the IP reputation for all and for a host policy, says what a change does not reach in the screen and in the confirmation, says when the file has no place for the lists, and tells a refusal at the place that the API names', async () => {
+  const policy = { name: 'shop', hosts: ['shop.example'], access: { deny_cidrs: ['192.0.2.0/24'] } };
+  const version = { sites: [], upstreams: groupOfOne, routes: [], default_upstream: '', host_policies: [policy] };
+  let refusal = null;
+  const config = {};
+  const { root, screen, sent, pressed, control, errorOf } = await editScreen('policy', version, () => refusal, { config, answer: () => (refusal === null ? { version: OTHER, detect: [] } : null) });
+  const choose = (label, value) => {
+    control(label).value = value;
+    control(label).dispatch('change');
+  };
+  const use = () => root.querySelectorAll('label').find((item) => item.textContent.startsWith('Refuse requests from IP addresses')).querySelector('input');
+  const describedBy = (node) => root.querySelector(`[id="${node.getAttribute('aria-describedby')}"]`)?.textContent ?? '';
+  const reach = 'Per-host settings that do not inherit the global IP reputation: 1 (shop)';
+  const confirmation = async () => {
+    pressed('Save and apply');
+    await wait();
+    await wait();
+    const dialog = root.querySelector('dialog');
+    const said = dialog.textContent;
+    press(dialog.querySelectorAll('button').find((item) => item.textContent === 'Cancel'));
+    await wait();
+    return said;
+  };
+  // Off at first, and the file that was read has no place for the lists: that is read out with the choice.
+  assert.equal(use().checked, false);
+  assert.equal(heldDraft().changed, false);
+  assert.equal(root.querySelector(`[id="${use().getAttribute('aria-describedby')}"]`).textContent.startsWith('The configuration file has no reputation_store'), true);
+  use().checked = true;
+  use().dispatch('change');
+  assert.equal(heldDraft().build().version.reputation, true);
+  // The choice of a host policy is one of three, and a host policy that holds one does not follow the global choice: the screen and the confirmation both say which.
+  pressed('Edit');
+  assert.deepEqual(control('IP reputation').querySelectorAll('option').map((one) => [one.getAttribute('value'), one.textContent]), [['inherit', 'Inherit'], ['on', 'Enabled'], ['off', 'Disabled']]);
+  assert.equal(root.textContent.includes(reach), false);
+  choose('IP reputation', 'off');
+  assert.equal(heldDraft().build().version.host_policies[0].reputation, false);
+  assert.equal(root.querySelector('[data-row]').textContent.includes('Changed'), true);
+  assert.equal(root.textContent.includes(reach), true);
+  const asked = await confirmation();
+  assert.equal(sent[0], '/api/managed/check');
+  assert.equal(asked.includes('Add Global IP reputation'), true);
+  assert.equal(asked.includes(reach), true);
+  choose('IP reputation', 'inherit');
+  assert.equal(root.textContent.includes(reach), false);
+  assert.equal((await confirmation()).includes(reach), false);
+  // A refusal about the whole proxy is told in the panel of the IP reputation, which takes the focus; one about the choice of a host policy is told at the choice.
+  refusal = { at: 'reputation', sentence: 'reputation is enabled while reputation_store is left out' };
+  pressed('Close');
+  pressed('Check');
+  await wait();
+  await wait();
+  assert.equal(document.activeElement.textContent, refusal.sentence);
+  pressed('Edit');
+  choose('IP reputation', 'on');
+  refusal = { at: 'host_policies[0].reputation', sentence: 'reputation is enabled while reputation_store is left out' };
+  pressed('Close');
+  pressed('Check');
+  await wait();
+  await wait();
+  assert.equal(document.activeElement, control('IP reputation'));
+  assert.equal(errorOf(control('IP reputation')), refusal.sentence);
+  // A reading again that finds a place for the lists in the file, with the draft kept, says so at the choice and at the panel that is open; and one that finds none says it again.
+  refusal = null;
+  choose('IP reputation', 'on');
+  const sayings = () => [describedBy(use()).startsWith('The configuration file has no reputation_store'), describedBy(control('IP reputation')).includes('The configuration file has no reputation_store')];
+  assert.deepEqual(sayings(), [true, true]);
+  config.reputation_store = { dir: true };
+  pressed('Reload');
+  await wait();
+  await wait();
+  assert.deepEqual([...sayings(), root.textContent.includes('no reputation_store'), heldDraft().build().version.host_policies[0].reputation], [false, false, false, true]);
+  delete config.reputation_store;
+  pressed('Reload');
+  await wait();
+  await wait();
+  assert.deepEqual(sayings(), [true, true]);
+  screen.stop();
+  forgetDraft();
+  // With a place for the lists in the file, nothing is said of it, and nothing either of a file that was not read: an answer with no SHA-256 (a body that was cut short) is that.
+  for (const more of [{ reputation_store: { dir: true } }, { sha256: undefined }]) {
+    const placed = await editScreen('policy', version, () => null, { config: more, answer: { version: OTHER, detect: [] } });
+    assert.equal(placed.root.textContent.includes('no reputation_store'), false, JSON.stringify(more));
+    placed.screen.stop();
+    forgetDraft();
+  }
 });
 
 test('a confirmation tells each response body as set, not set or not read, and tells the two apart', () => {

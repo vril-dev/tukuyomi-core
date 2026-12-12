@@ -11,10 +11,13 @@ import { w } from '../../i18n.js';
 import { emptyField } from '../../parts.js';
 import { isJob, sameJob } from '../job.js';
 import { notReached, same } from './changes.js';
-import { NAME, accessOf, builtAccess, builtExpose, builtHealth, builtHostPolicy, builtRate, builtResponse, builtServer, builtSite, builtSticky, builtTls, exposeOf, fault, groupOf, hostPolicyOf, hostPolicyText, linesOf, newGroup, newHostPolicy, newServer, newSite, plain, rateOf, readableFlag, readableHealth, readableHostPolicy, readableResponse, readableSite, readableSticky, responseFault, responseOf, siteOf, siteText, snapshot, withBalance } from './items.js';
+import { NAME, accessOf, builtAccess, builtHealth, builtHostPolicy, builtRate, builtResponse, builtServer, builtSite, builtSticky, builtSwitch, builtTls, fault, groupOf, hostPolicyOf, hostPolicyText, linesOf, newGroup, newHostPolicy, newServer, newSite, plain, rateOf, readableFlag, readableHealth, readableHostPolicy, readableResponse, readableSite, readableSticky, responseFault, responseOf, siteOf, siteText, snapshot, switchOf, withBalance } from './items.js';
 import { builtRoute, makeForm, newRoute, readableRoute, routeChanged, routeLine, routeOf } from './route-items.js';
 
-/** The part of a host policy that holds the global `kind`, other than the WAF detection headers, which are a choice of their own. */
+/** The field of a host policy that holds the global `kind` when it is a switch (the WAF detection headers, the IP reputation): a state of its own, not a part with a `mode`. */
+const HOST_SWITCHES = { expose_waf_debug_headers: 'expose', reputation: 'reputation' };
+
+/** The part of a host policy that holds the global `kind`, for the others. */
 const HOST_PARTS = { access: 'access', rate_limit: 'rate', block_response: 'block', upstream_error_response: 'upstreamError' };
 
 // An edit of a draft with changes that comes this long after the last request keeps the session alive: an edit is use.
@@ -42,6 +45,7 @@ export function readableVersion(version) {
     readableFlag(version, 'expose_waf_debug_headers') &&
     readableResponse(version.block_response) &&
     readableResponse(version.upstream_error_response) &&
+    readableFlag(version, 'reputation') &&
     (!Object.hasOwn(version, 'host_policies') || (Array.isArray(version.host_policies) && version.host_policies.every(readableHostPolicy)))
   );
 }
@@ -94,7 +98,8 @@ export class Draft {
     this.sites = source.sites.map(siteOf);
     this.access = accessOf(source.access, 'access');
     this.rate = rateOf(source.rate_limit, 'rate');
-    this.expose = exposeOf(source.expose_waf_debug_headers, 'expose');
+    this.expose = switchOf(source.expose_waf_debug_headers, 'expose');
+    this.reputation = switchOf(source.reputation, 'reputation');
     this.block = responseOf(source.block_response, 'block', 'block_response');
     this.upstreamError = responseOf(source.upstream_error_response, 'upstream_error', 'upstream_error_response');
     this.hostPolicies = (source.host_policies ?? []).map(hostPolicyOf);
@@ -462,7 +467,7 @@ export class Draft {
 
   /**
    * The names of the host policies that a change of the global `kind` (`access`, `rate_limit`,
-   * `expose_waf_debug_headers`, `block_response` or `upstream_error_response`) would not reach, as the draft holds them now (see `notReached`). The global part is
+   * `expose_waf_debug_headers`, `block_response`, `upstream_error_response` or `reputation`) would not reach, as the draft holds them now (see `notReached`). The global part is
    * built alone and compared with the base version, and one that is not in its form is told as a change.
    */
   unreached(kind) {
@@ -472,9 +477,10 @@ export class Draft {
     else if (kind === 'rate_limit') global = builtRate(this.rate, null, faults);
     else if (kind === 'block_response') global = builtResponse(this.block, null, faults);
     else if (kind === 'upstream_error_response') global = builtResponse(this.upstreamError, null, faults);
-    else global = builtExpose(this.expose);
+    else if (kind === 'reputation') global = builtSwitch(this.reputation);
+    else global = builtSwitch(this.expose);
     // Of a host policy only its name and whether it writes the key count, so the bodies of the policies are not built again for each character that is typed.
-    const writes = (policy) => (kind === 'expose_waf_debug_headers' ? policy.expose : policy[HOST_PARTS[kind]].mode) !== 'inherit';
+    const writes = (policy) => (Object.hasOwn(HOST_SWITCHES, kind) ? policy[HOST_SWITCHES[kind]] : policy[HOST_PARTS[kind]].mode) !== 'inherit';
     const after = { [kind]: global, host_policies: this.hostPolicies.filter(writes).map((policy) => ({ name: policy.name.trim(), [kind]: true })) };
     return notReached(this.baseVersion, after, kind, faults.length > 0);
   }
@@ -570,7 +576,8 @@ export class Draft {
     const routes = this.routes.map((route) => builtRoute(route, this.nameOf(route.ref), faults));
     const access = builtAccess(this.access, 'policy', null, faults);
     const rate = builtRate(this.rate, null, faults);
-    const expose = builtExpose(this.expose);
+    const expose = builtSwitch(this.expose);
+    const reputation = builtSwitch(this.reputation);
     const block = builtResponse(this.block, null, faults);
     const upstreamError = builtResponse(this.upstreamError, null, faults);
     const hostPolicies = this.hostPolicies.map((policy) => builtHostPolicy(policy, faults));
@@ -587,12 +594,14 @@ export class Draft {
     delete version.expose_waf_debug_headers;
     delete version.block_response;
     delete version.upstream_error_response;
+    delete version.reputation;
     delete version.host_policies;
     if (access !== undefined) version.access = access;
     if (rate !== undefined) version.rate_limit = rate;
     if (expose !== undefined) version.expose_waf_debug_headers = expose;
     if (block !== undefined) version.block_response = block;
     if (upstreamError !== undefined) version.upstream_error_response = upstreamError;
+    if (reputation !== undefined) version.reputation = reputation;
     if (hostPolicies.length > 0 || Object.hasOwn(this.source, 'host_policies')) version.host_policies = hostPolicies;
     map.sites = this.sites.map((site) => ({ cid: site.cid, hostLines: linesOf(site.hosts).map((entry) => entry.line) }));
     map.routes = this.routes.map((route) => route.cid);

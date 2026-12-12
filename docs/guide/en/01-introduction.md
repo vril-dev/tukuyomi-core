@@ -13,6 +13,7 @@ Main features:
 - Receiving HTTP/1.1 requests, and HTTP/2 and HTTP/3 requests over TLS, and forwarding them to upstreams
 - Request inspection with Coraza or ModSecurity v3 (managing rule set generations, and a detect-only mode)
 - Access control by IP address and country, and rate limiting (global and per host)
+- IP reputation, which refuses requests from IP addresses on a list that the operator provides (off when omitted; global and per host)
 - WAF detection headers, which show in the response headers the rule IDs that the WAF reports for a request that passed inspection (off when omitted; global and per host)
 - Bodies that you set for the response to a request that a rule blocked with a status code of 400 to 599, and for the 502 that the proxy returns when the upstream fails (no body when omitted; global and per host)
 - Certificate issuance and renewal with ACME (HTTP-01)
@@ -45,6 +46,7 @@ Besides the proxy, the same executable provides the following commands, which ar
 - The certificate command (`acme renew`)
 - The configuration check (`config check`)
 - The managed configuration commands (`managed`)
+- The command for importing an IP reputation list (`reputation import`)
 - The admin process (`admin`)
 
 ### Inspector Processes
@@ -80,7 +82,7 @@ Running the inspector processes and the records shipper as different OS users or
 A request from a client is handled in the following order. Only the main stages are shown here; for the exact order, see "Order of Request Checks" in Appendix A (Operator Reference).
 
 1. **Header checks**: before HTTP parsing, the header section is strictly checked for its format and limits. A request that breaks them is refused with a fixed response that has no body (400, 408, 413, 414, 415, 417, 431), and nothing is sent to the upstream.
-2. **Access control and rate limits**: a request refused by access control by IP address and country gets 403, and a request over the rate limit gets 429. Both checks come before the route is chosen. If there are host policies (`host_policies`), they apply in place of the global settings (they can also inherit the global settings).
+2. **Access control, IP reputation, and rate limits**: a request refused by access control by IP address and country gets 403, a request from an IP address on the reputation list also gets 403, and a request over the rate limit gets 429. All three checks come before the route is chosen. If there are host policies (`host_policies`), they apply in place of the global settings (they can also inherit the global settings).
 3. **Route selection**: the upstream is chosen by the `Host` and path of the request. If no route matches and there is no default upstream, the response is 404.
 4. **Inspection**: on a route that is inspected, the inspector process of the engine that the destination upstream uses inspects the URI, the headers, and the start of the request body. The result is one of three: allow, block, or uninspectable. A request that matches a bypass route is forwarded without inspection.
 5. **Forwarding**: allowed requests, and requests that a rule would have blocked in detect-only mode, are forwarded to the upstream. A blocked request is not forwarded, and the proxy responds with the status code of the rule. If the status code is 400 to 599, you can set a body for that response (see Chapter 6). On a host that has the WAF detection headers on, the forwarded response gets the rule IDs that the WAF reports (see Chapter 6).
@@ -97,10 +99,10 @@ Keep the following in mind when you run tukuyomi core:
 The proxy, the admin process, and the records shipper read the same configuration file. The file is one JSON object in UTF-8, up to 256 KiB. The top-level setting keys are as follows.
 
 ```text
-{"proxy": {..}, "forward": {..}, "kernel": {..}, "rules": {"store": {..}}, "acme": {..}, "status": {..}, "records": {..}, "access": {..}, "rate_limit": {..}, "host_policies": [..], "expose_waf_debug_headers": .., "block_response": {..}, "upstream_error_response": {..}, "geo": {..}, "admin": {..}, "managed": {..}}
+{"proxy": {..}, "forward": {..}, "kernel": {..}, "rules": {"store": {..}}, "acme": {..}, "status": {..}, "records": {..}, "access": {..}, "rate_limit": {..}, "reputation_store": {..}, "reputation": .., "host_policies": [..], "expose_waf_debug_headers": .., "block_response": {..}, "upstream_error_response": {..}, "geo": {..}, "admin": {..}, "managed": {..}}
 ```
 
-Of these, `acme`, `status`, `records`, `access`, `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `geo`, `admin`, and `managed` are optional. Every setting key must be written unless it is defined as optional. The effect of omitting a setting key depends on the setting key and where it appears. Omitting the top-level `expose_waf_debug_headers` turns the headers off. Omitting it from a host policy inherits the global value. With `managed`, some settings belong in a version (see Chapter 5). The first configuration file is long because many setting keys must be written (see Chapter 2).
+Of these, `acme`, `status`, `records`, `access`, `rate_limit`, `reputation_store`, `reputation`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `geo`, `admin`, and `managed` are optional. Every setting key must be written unless it is defined as optional. The effect of omitting a setting key depends on the setting key and where it appears. Omitting the top-level `expose_waf_debug_headers` turns the headers off. Omitting it from a host policy inherits the global value. With `managed`, some settings belong in a version (see Chapter 5). The first configuration file is long because many setting keys must be written (see Chapter 2).
 
 Keep the following in mind about the configuration file:
 
@@ -128,7 +130,7 @@ The CRS is not bundled. It is fetched with a script that pins the version and th
 
 ### Managed Configuration
 
-The managed configuration moves part of the configuration out of the configuration file, so that it can be changed from the admin screens and the admin API. It covers sites and certificates, upstreams, routes, the default upstream, the global access control, rate limits, WAF detection headers, and response bodies, and host policies. These are saved as versions in the managed store (the directory set in `managed.dir` in the configuration).
+The managed configuration moves part of the configuration out of the configuration file, so that it can be changed from the admin screens and the admin API. It covers sites and certificates, upstreams, routes, the default upstream, the global access control, rate limits, WAF detection headers, response bodies, and whether to use IP reputation, and host policies. For IP reputation, a version stores only the setting for whether to use it. The list and `exempt_cidrs` are not part of a version. These are saved as versions in the managed store (the directory set in `managed.dir` in the configuration).
 
 - The name of a version is the SHA-256 of its content, and the content of a saved version does not change. A version is not the same thing as a rule set generation.
 - From the admin screens and the admin API, you can check and save a version and apply it to the running proxy without stopping it. Saved versions remain, so you can go back to a previous version.
@@ -157,6 +159,7 @@ This section summarizes what 0.3.0 implements, following the items of "Current S
 | HTTP/HTTPS receiving and forwarding | Listeners for plain HTTP, TLS, and redirect to https. A TLS listener can also receive HTTP/2 and HTTP/3 (HTTP/3 over QUIC, on a UDP socket at the address and port of the listener), and the responses of a listener that receives HTTP/3 carry an `Alt-Svc` header that names the port of HTTP/3. A listener can also be one that a TCP load balancer sends its connections to with the PROXY protocol (`proxy_protocol`), and it takes the client address from the header. TLS connections to each upstream, server selection by weight, marking failing servers as failed, and forwarding of WebSocket (opened with `Upgrade` on HTTP/1.1, and on HTTP/2 and HTTP/3 with an extended CONNECT, which the proxy always tells clients that it accepts; frames are not inspected). An upstream can choose how a server is picked (`balance`: `round_robin`, `least_conn`, or `hash`), keep a client on one server (`sticky`), and check its servers (`health`), and an operator can drain a server and override its weight while the proxy runs. A route can match the path with a regular expression (`path_regex`) and can have a `priority` |
 | Access control and rate limits | Global allow and deny by IP address and country, and per-client rate limits. Both can be set differently for each host with host policies. The country database is not bundled; the operator provides it |
 | Response bodies | The proxy adds a body that you set to the response to a request that a rule blocked (with a status code of 400 to 599), and to the 502 that it returns because the upstream failed (HTML, plain text, or JSON). There is no body when they are omitted, and they are switched with the global settings and the host policies. Anyone can see the body |
+| IP reputation | The operator imports a reputation list with `reputation import`, and the proxy refuses requests from the IP addresses on it with 403. You can set networks that are excluded from the IP reputation check, and switch IP reputation on or off with the global settings and the host policies. The list is not bundled and is not fetched automatically |
 | WAF detection headers | The proxy adds the headers `X-WAF-Hit` and `X-WAF-RuleIDs` to the response of the upstream, with the rule IDs that the WAF reports for a request that passed inspection. They are off when omitted, and are switched with the global settings and the host policies. Clients can see the rule IDs |
 | Managed configuration | Sites and certificates, upstreams, routes, and so on are saved as versions. They are changed from the admin screens and the admin API and applied without stopping the proxy |
 | Logs | One JSON object per line is written to standard error and, if configured, also to log files. The records shipper can ship the lines to PostgreSQL or MySQL. The admin API and the admin screens can search the log files |
@@ -174,6 +177,7 @@ For the changes since 0.1.0, see Appendix C (Release Notes).
 - In HTTP/3: 0-RTT, datagrams, WebTransport, and server push
 - Inspection of the following bodies: XML bodies in ModSecurity generations, JSON types other than `application/json` and `application/<name>+json` (such as `text/json`), and bodies with a Content-Encoding other than `gzip`
 - Response inspection
+- Fetching and updating the reputation list automatically, and an admin screen that shows the state of the list. The operator provides the list and imports it with `reputation import`
 - Editing the configuration file itself through the admin API or the admin screens. What the admin screens can edit is the managed configuration; the configuration file is only displayed
 - The admin process and the records shipper changing the values of their own configuration while running
 - Replacing the executables without dropping connections

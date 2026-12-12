@@ -12,7 +12,7 @@ use super::{
     Built, ConfigError, GIB, KIB, MAX_CONN_MS, MAX_MS, MAX_STORE_DIR, MIB, MainFile, Object,
     ProxyConfig, RawFile, RawRules, Routing, STREAM_HOLD, StoreConfig, acme, addresses, admin,
     bytes, clean_abs, ensure, forward, kernel, millis, networks, places, policy, records,
-    uses_countries, within,
+    reputation_at, uses_countries, within,
 };
 
 pub(super) fn build(file: RawFile, sha256: [u8; 32]) -> Result<Built, ConfigError> {
@@ -33,6 +33,8 @@ pub(super) fn build(file: RawFile, sha256: [u8; 32]) -> Result<Built, ConfigErro
         geo: ge,
         admin: ad,
         managed: m,
+        reputation_store: rs,
+        reputation: rp,
     } = file;
     // The routing of a file with `managed` is in its version. Without `managed`, the three keys of the routing are
     // required, and a missing one is found before any value is checked, as serde finds a missing key that is not
@@ -198,13 +200,24 @@ pub(super) fn build(file: RawFile, sha256: [u8; 32]) -> Result<Built, ConfigErro
         managed.is_none() || ue.is_none(),
         "the configuration has upstream_error_response while it has managed",
     )?;
-    let policy = policy::check(ac, rl, hp, ex, br, ue, ge)?;
+    ensure(
+        managed.is_none() || rp.is_none(),
+        "the configuration has reputation while it has managed",
+    )?;
+    let reputation_store = rs
+        .map(|Object(raw)| policy::reputation_store(raw))
+        .transpose()?;
+    let policy = policy::check(ac, rl, hp, ex, br, ue, rp, ge)?;
     if let Some(forward) = &forward {
         ensure(
             policy.geo.is_some() || !uses_countries(&policy, forward),
             "access has a list of countries while geo is left out",
         )?;
     }
+    ensure(
+        reputation_store.is_some() || reputation_at(&policy).is_none(),
+        "reputation is enabled while reputation_store is left out",
+    )?;
     // Unlike the status listener, the admin process may be the server of an upstream: `bound` above does not hold
     // its address.
     let (admin, admin_route) = admin::check(ad, &listeners, status, versioned)?;
@@ -223,6 +236,8 @@ pub(super) fn build(file: RawFile, sha256: [u8; 32]) -> Result<Built, ConfigErro
         managed.as_ref(),
         acme.as_ref(),
         admin_route.as_ref(),
+        reputation_store.as_ref(),
+        &kernel,
     )?;
 
     let proxy = ProxyConfig {
@@ -271,6 +286,7 @@ pub(super) fn build(file: RawFile, sha256: [u8; 32]) -> Result<Built, ConfigErro
         admin,
         admin_route,
         managed,
+        reputation_store,
         sha256,
     };
     let routing = match forward {

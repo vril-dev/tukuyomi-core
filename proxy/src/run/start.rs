@@ -9,6 +9,7 @@
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use tukuyomi_kernel::Engine;
 
@@ -19,7 +20,7 @@ use crate::acme;
 use crate::admin;
 use crate::config::{
     self, AdminConfig, AdminWay, ForwardConfig, Keep, KernelSettings, PolicyConfig, ProxyConfig,
-    Records, StatusConfig, StoreConfig, addresses,
+    Records, ReputationStore, StatusConfig, StoreConfig, addresses,
 };
 use crate::forward::group::Secret;
 use crate::forward::resolve;
@@ -31,6 +32,7 @@ use crate::inspect::driver::Start;
 use crate::log::Log;
 use crate::log::sink::RecordFile;
 use crate::managed::{self, Choice, LoadError};
+use crate::policy::reputation::{self, Reputation, Selection};
 use crate::rules::bundle::{Mode, hex};
 use crate::rules::command;
 use crate::rules::store::{self, StoreError, engines_from};
@@ -91,6 +93,15 @@ pub fn start(log: &Log) -> u8 {
         let args: Vec<OsString> = args.collect();
         return admin_command(&args, log);
     }
+    if args.peek().is_some_and(|arg| arg == "reputation") {
+        args.next();
+        let args: Vec<OsString> = args.collect();
+        return match reputation::command::run(&args, &mut io::stdout(), log) {
+            reputation::command::Exit::Done => EXIT_OK,
+            reputation::command::Exit::Failed => EXIT_FAILED,
+            reputation::command::Exit::Usage => EXIT_USAGE,
+        };
+    }
     let path = match (args.next(), args.next()) {
         (Some(path), None) if config::clean_abs(Path::new(&path)) => PathBuf::from(path),
         _ => {
@@ -119,6 +130,7 @@ pub fn start(log: &Log) -> u8 {
         managed,
         hold,
         fixed,
+        reputation,
     } = match prepare(&path, "start", log) {
         Ok(prepared) => prepared,
         Err(code) => return code,
@@ -181,6 +193,7 @@ pub fn start(log: &Log) -> u8 {
         managed,
         hold,
         fixed,
+        reputation,
         log.clone(),
     ))
 }
@@ -202,7 +215,8 @@ struct Prepared {
     records: Option<Records>,
     /// The admin process settings, if the configuration has them; the proxy binds its control socket.
     admin: Option<AdminConfig>,
-    /// The `access`, the `rate_limit`, the host policies and the `expose_waf_debug_headers` of the configuration.
+    /// The `access`, the `rate_limit`, the host policies, the `expose_waf_debug_headers` and the `reputation` of the
+    /// configuration.
     policy: PolicyConfig,
     /// The SHA-256 of the bytes of the configuration file.
     sha256: [u8; 32],
@@ -212,6 +226,8 @@ struct Prepared {
     hold: Option<managed::Hold>,
     /// The values that a reading of the file again may not change.
     fixed: Fixed,
+    /// The list of the reputation store with the list that the store has chosen, if the configuration has the store.
+    reputation: Option<Reputation>,
 }
 
 /// What the steps before the rules store give: the configuration with the addresses of the upstream servers in it, the
@@ -236,6 +252,8 @@ pub(crate) struct Parts {
     pub(super) managed: Option<[u8; 32]>,
     /// The shared lock on that version (see `managed::Hold`), which goes with the parts if they are not served with.
     pub(super) hold: Option<managed::Hold>,
+    /// The `reputation_store` of the file, if it has one.
+    pub(super) reputation_store: Option<ReputationStore>,
 }
 
 impl Parts {
@@ -432,6 +450,7 @@ pub(crate) fn read_parts(
         sha256: loaded.sha256,
         managed,
         hold,
+        reputation_store: loaded.reputation_store,
     })
 }
 
@@ -518,6 +537,14 @@ fn prepare(path: &Path, name: &str, log: &Log) -> Result<Prepared, u8> {
             kernel,
         });
     }
+    let reputation = match &parts.reputation_store {
+        Some(settings) => {
+            let (reputation, lines) = reputation_start(name, settings, log)?;
+            said.extend(lines);
+            Some(reputation)
+        }
+        None => None,
+    };
     for line in &said {
         log.line(line);
     }
@@ -537,7 +564,35 @@ fn prepare(path: &Path, name: &str, log: &Log) -> Result<Prepared, u8> {
         managed: parts.managed,
         hold: parts.hold,
         fixed: parts.fixed,
+        reputation,
     })
+}
+
+/// The check of the reputation store, which is made whether or not any host has the list on: the directory, and the
+/// list that is chosen, whole. A store that has nothing chosen yet is a line, and the proxy runs with no list; a store
+/// whose choice is broken (the record, the list it names or the list's content) is refused, and no other list is
+/// taken in its place. A list that was put in longer ago than `max_age_ms` is a line too, and is used. The list is made
+/// into the `Reputation` that the proxy serves with, and the lines are for the caller to write after the refusals.
+fn reputation_start(
+    name: &str,
+    settings: &ReputationStore,
+    log: &Log,
+) -> Result<(Reputation, Vec<String>), u8> {
+    let selection = reputation::load(settings).map_err(|e| {
+        log.line(&format!("{name}: reputation store refused: {e}"));
+        EXIT_FAILED
+    })?;
+    let mut lines = match &selection {
+        Selection::Unchosen => vec![format!("{name}: reputation list is not chosen yet")],
+        Selection::Chosen(chosen) => {
+            vec![format!("{name}: reputation list {}", hex(&chosen.sha256))]
+        }
+    };
+    let reputation = Reputation::new(settings, selection);
+    if reputation.standing(SystemTime::now()).stale == Some(true) {
+        lines.push(format!("{name}: reputation list is old"));
+    }
+    Ok((reputation, lines))
 }
 
 /// A line for each upstream group whose engine runs a generation that only detects: the requests to the group are

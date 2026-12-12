@@ -2,14 +2,16 @@
 //! The proxy process: start-up, the wait for the kernel, the listeners and the stop. When the first argument is
 //! `rules` the process is a short command on the rules store instead (`rules::command`), when it is `acme` it is
 //! the short command that issues and renews the certificates that have `acme` (`acme::command`), when it is
-//! `config` it is the short command `config check <config>`, and when it is `managed` it is a short command on the
-//! managed store (`managed::command`); nothing of the proxy starts in any of them. When it is `admin` the process is
+//! `config` it is the short command `config check <config>`, when it is `managed` it is a short command on the
+//! managed store (`managed::command`), and when it is `reputation` it is the short command that puts a list of
+//! addresses to turn away into the reputation store (`policy::reputation::command`); nothing of the proxy starts in
+//! any of them. When it is `admin` the process is
 //! the admin process (`admin <config>`, see `admin`) or one of the short commands `admin bootstrap <config> <name>`
 //! and `admin reset <config> <name>`.
 //!
 //! This file starts the logger and the panic hook, runs `run::start` (see `run` for the rest), and flushes the log
 //! before the process ends with the exit code that `start` gave, or the failure code if it panicked. The logger
-//! writes JSON, except in the four short commands and in `admin bootstrap` and `admin reset`, which write texts for
+//! writes JSON, except in the short commands and in `admin bootstrap` and `admin reset`, which write texts for
 //! a person to read.
 
 use std::io::{self, Write};
@@ -29,7 +31,11 @@ fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     let format = match (args.next(), args.next()) {
         (Some(first), _)
-            if first == "rules" || first == "acme" || first == "config" || first == "managed" =>
+            if first == "rules"
+                || first == "acme"
+                || first == "config"
+                || first == "managed"
+                || first == "reputation" =>
         {
             Format::Text
         }

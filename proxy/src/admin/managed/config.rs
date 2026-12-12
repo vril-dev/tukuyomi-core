@@ -193,6 +193,15 @@ static TOP: Shown = Object(&[
     ("expose_waf_debug_headers", Plain),
     ("block_response", Plain),
     ("upstream_error_response", Plain),
+    ("reputation", Plain),
+    (
+        "reputation_store",
+        Object(&[
+            ("dir", Path),
+            ("max_age_ms", Plain),
+            ("exempt_cidrs", Plain),
+        ]),
+    ),
     ("geo", Object(&[("country_db", Path), ("sha256", Plain)])),
     (
         "admin",

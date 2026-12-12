@@ -6,14 +6,16 @@
 //! (everything but its `keep`, which each setup has of its own), `status`, `admin`, the `host` of `admin.route` (the
 //! admin process takes `admin.origin` once and is never told of another host; the certificate and the access list of
 //! the route may change), `rules.store`, `managed` (whether it is there, and its `dir`; the version it reads may
-//! change) and `kernel`. A file that has another value for one of them is refused whole, and the refusal names the
+//! change), `kernel` and `reputation_store` (whether it is there, its `dir`, `max_age_ms` and `exempt_cidrs`). A file
+//! that has another value for one of them is refused whole, and the refusal names the
 //! first of them, in this order, by its place in the file. It never shows a value. The listeners are not among them: a
 //! file may add, remove and reorder them (see `config`).
 
 use std::time::Duration;
 
 use crate::config::{
-    AdminConfig, Keep, KernelSettings, Loaded, ManagedConfig, Records, StatusConfig, StoreConfig,
+    AdminConfig, Keep, KernelSettings, Loaded, ManagedConfig, Records, ReputationStore,
+    StatusConfig, StoreConfig,
 };
 
 /// The values of one configuration file that a reading of the file again may not change.
@@ -32,6 +34,7 @@ pub(in crate::run) struct Fixed {
     store: StoreConfig,
     managed: Option<ManagedConfig>,
     kernel: KernelSettings,
+    reputation_store: Option<ReputationStore>,
 }
 
 impl Fixed {
@@ -55,6 +58,7 @@ impl Fixed {
             store: loaded.store.clone(),
             managed: loaded.managed.clone(),
             kernel: loaded.kernel.clone(),
+            reputation_store: loaded.reputation_store.clone(),
         }
     }
 
@@ -83,6 +87,10 @@ impl Fixed {
             ("rules.store", self.store == other.store),
             ("managed", self.managed == other.managed),
             ("kernel", self.kernel == other.kernel),
+            (
+                "reputation_store",
+                self.reputation_store == other.reputation_store,
+            ),
         ]
         .into_iter()
         .find_map(|(key, same)| (!same).then_some(key))

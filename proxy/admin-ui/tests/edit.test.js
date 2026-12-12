@@ -1632,3 +1632,96 @@ test('the lines of a saving tell a change of a body, of its type or of one lette
   assert.deepEqual(draft.unreached('upstream_error_response'), ['quiet']);
   forgetDraft();
 });
+
+/** A version whose global IP reputation is written as `false`: three host policies inherit it, one turns it on and one turns it off, and the last has nothing else. */
+function reputedVersion() {
+  const version = hostedVersion();
+  version.reputation = false;
+  version.host_policies.push({ name: 'on', hosts: ['on.example'], reputation: true }, { name: 'off', hosts: ['off.example'], reputation: false });
+  return version;
+}
+
+test('the IP reputation is built back as the version held it: left out stays out, false stays, true goes when it is turned off, and a value that is not a boolean is not edited', () => {
+  const version = sampleVersion();
+  const draft = draftOf(version);
+  assert.deepEqual([draft.reputation.on, draft.changed], [false, false]);
+  assert.equal(Object.hasOwn(draft.build().version, 'reputation'), false);
+  draft.write(draft.reputation, 'on', true);
+  assert.equal(draft.build().version.reputation, true);
+  draft.write(draft.reputation, 'on', false);
+  assert.deepEqual(draft.build().version, version);
+  assert.equal(draft.changed, false);
+  // A version that wrote `false` keeps it, and one that wrote `true` loses the key when it is turned off; the other switch of the screen is not touched.
+  const written = { ...version, reputation: false, expose_waf_debug_headers: true };
+  const kept = draftOf(written);
+  assert.deepEqual(kept.build().version, written);
+  kept.write(kept.reputation, 'on', true);
+  kept.write(kept.reputation, 'on', false);
+  assert.deepEqual([kept.build().version, kept.changed], [written, false]);
+  const live = draftOf({ ...version, reputation: true });
+  live.write(live.reputation, 'on', false);
+  assert.equal(Object.hasOwn(live.build().version, 'reputation'), false);
+  // Made from another version, or with another base, it holds what that version wrote.
+  const carried = new Draft({ base: FP, baseVersion: version, source: written, fromVersion: true });
+  assert.deepEqual([carried.build().version.reputation, carried.changed], [false, true]);
+  kept.rebase(OTHER, version);
+  assert.equal(kept.build().version.reputation, false);
+  for (const value of [null, 'false', 'true', 0, 1, {}, []]) {
+    assert.equal(readableVersion({ ...version, reputation: value }), false, JSON.stringify(value));
+    const hosts = reputedVersion().host_policies.map((policy, at) => (at === 3 ? { ...policy, reputation: value } : policy));
+    assert.equal(readableVersion({ ...reputedVersion(), host_policies: hosts }), false, JSON.stringify(value));
+  }
+  forgetDraft();
+});
+
+test('a host policy chooses to inherit the IP reputation, to turn it on or to turn it off; a change of the global one names the host policies that hold a value, and a refusal is found at its place', () => {
+  const version = reputedVersion();
+  assert.equal(readableVersion(version), true);
+  const draft = draftOf(version);
+  assert.deepEqual(draft.hostPolicies.map((policy) => policy.reputation), ['inherit', 'inherit', 'inherit', 'on', 'off']);
+  assert.deepEqual([draft.build().version, draft.changed], [version, false]);
+  const [open, , , on, off] = draft.hostPolicies;
+  // Each state is written as it is: `false` is a value, and inheriting is no key.
+  draft.write(open, 'reputation', 'off');
+  draft.write(on, 'reputation', 'inherit');
+  draft.write(off, 'reputation', 'on');
+  const hosts = draft.build().version.host_policies;
+  assert.deepEqual([hosts[0].reputation, Object.hasOwn(hosts[3], 'reputation'), hosts[4].reputation], [false, false, true]);
+  assert.deepEqual([open, on, off].map((policy) => draft.hostPolicyChanged(policy)), [true, true, true]);
+  draft.write(open, 'reputation', 'inherit');
+  draft.write(on, 'reputation', 'on');
+  draft.write(off, 'reputation', 'off');
+  assert.deepEqual(draft.build().version, version);
+  assert.deepEqual([open, on, off].map((policy) => draft.hostPolicyChanged(policy)), [false, false, false]);
+  // A word that is none of the three is not read as `true`, and a new policy inherits and, with only this choice, is built whole.
+  draft.write(open, 'reputation', 'false');
+  assert.equal(Object.hasOwn(draft.build().version.host_policies[0], 'reputation'), false);
+  const fresh = draft.addHostPolicy();
+  assert.equal(fresh.reputation, 'inherit');
+  draft.write(fresh, 'name', 'new');
+  draft.write(fresh, 'hosts', 'new.example');
+  draft.write(fresh, 'reputation', 'on');
+  assert.deepEqual(draft.build().version.host_policies[5], { name: 'new', hosts: ['new.example'], reputation: true });
+  forgetDraft();
+  // Turned on, the global switch does not reach the host policies that say `true` or `false`; left out and `false` are the same for the requests.
+  const before = reputedVersion();
+  const omitted = { ...reputedVersion() };
+  delete omitted.reputation;
+  const turnedOn = { ...reputedVersion(), reputation: true };
+  assert.deepEqual(notReached(before, omitted, 'reputation'), []);
+  assert.deepEqual(notReached(before, turnedOn, 'reputation'), ['on', 'off']);
+  assert.deepEqual(changesBetween(before, omitted).map((line) => [line.area, line.action]), [['reputation', 'remove']]);
+  assert.deepEqual(changesBetween(before, turnedOn).map((line) => [line.area, line.action]), [['reputation', 'change']]);
+  const now = draftOf(reputedVersion());
+  assert.deepEqual(now.unreached('reputation'), []);
+  now.write(now.reputation, 'on', true);
+  assert.deepEqual(now.unreached('reputation'), ['on', 'off']);
+  // The top is told at the note of its panel, a policy at its note, and the choice of a policy at its choice.
+  const { map } = now.build();
+  const policy = now.hostPolicies[3];
+  assert.deepEqual(locate('reputation', map), { screen: 'policy', panel: null, cid: 'reputation', field: 'notice' });
+  assert.deepEqual(locate('host_policies[3]', map), { screen: 'policy', panel: policy.cid, cid: policy.cid, field: 'notice' });
+  assert.deepEqual(locate('host_policies[3].reputation', map), { screen: 'policy', panel: policy.cid, cid: policy.cid, field: 'reputation' });
+  assert.equal(locate('host_policies[5].reputation', map), null);
+  forgetDraft();
+});

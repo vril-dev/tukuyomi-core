@@ -16,8 +16,8 @@ use crate::config::{
 };
 use crate::managed::store::MAX_BYTES;
 
-/// The keys at the top of a version: the four that it has, then the six that it may leave out.
-const KEYS: [&str; 10] = [
+/// The keys at the top of a version: the four that it has, then the seven that it may leave out.
+const KEYS: [&str; 11] = [
     "sites",
     "upstreams",
     "routes",
@@ -28,6 +28,7 @@ const KEYS: [&str; 10] = [
     "expose_waf_debug_headers",
     "block_response",
     "upstream_error_response",
+    "reputation",
 ];
 const REQUIRED: usize = 4;
 
@@ -164,6 +165,7 @@ fn item(version: &Value) -> Option<Objection> {
         .or_else(|| one("expose_waf_debug_headers", reads::<bool>))
         .or_else(|| one("block_response", reads::<Object<RawResponse>>))
         .or_else(|| one("upstream_error_response", reads::<Object<RawResponse>>))
+        .or_else(|| one("reputation", reads::<bool>))
 }
 
 /// The reading of an item of a version in its form, a refusal as its sentence.

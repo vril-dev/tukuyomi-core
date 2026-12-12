@@ -14,12 +14,12 @@
 
 | 構成要素 | 内容 |
 |---|---|
-| `tukuyomi-proxy`（Rust、`proxy/`） | HTTP/HTTPS のリクエストを受信して転送します。検査カーネル（`kernel/`、Rust のライブラリ）を組み込み、検査プロセスの起動・停止・再起動を受け持ちます。同じ実行ファイルに、ルールストアのコマンド（`rules`）、証明書のコマンド（`acme renew`）、設定の検証（`config check`）、管理プロセス（`admin`）も入っています |
+| `tukuyomi-proxy`（Rust、`proxy/`） | HTTP/HTTPS のリクエストを受信して転送します。検査カーネル（`kernel/`、Rust のライブラリ）を組み込み、検査プロセスの起動・停止・再起動を受け持ちます。同じ実行ファイルに、ルールストアのコマンド（`rules`）、managed 設定のコマンド（`managed`）、IP レピュテーションのリストのコマンド（`reputation import`）、証明書のコマンド（`acme renew`）、設定の検証（`config check`）、管理プロセス（`admin`）も入っています |
 | `tukuyomi-inspector`（Go、`inspector/`） | Coraza でリクエストを検査します。プロキシが子プロセスとして起動し、引き継いだ Unix ドメインソケットのペアで通信します。待ち受けるポートは持ちません。設定の `kernel.inspector` に指定します |
 | `tukuyomi-inspector-modsecurity`（Rust と C++、`inspector-modsecurity/`） | ModSecurity v3（libmodsecurity 3.0.17）でリクエストを検査します。必要になるのは、ModSecurity の世代（`rules import --engine modsecurity`）を使う場合と、デフォルトのエンジンかアップストリームのエンジンに `modsecurity` を指定する場合だけです。使わないホストでは省略できます。プロキシが子プロセスとして起動し、引き継いだ Unix ドメインソケットのペアで通信します。待ち受けるポートは持ちません。設定の `kernel.engines.modsecurity.inspector` に指定します |
 | `tukuyomi-records-ship`（Rust、`records-ship/`） | ログ送信プロセスで、プロキシのログファイルの行を PostgreSQL か MySQL のテーブルへ送ります。ログを DB へ送る場合だけ必要で、送らないホストでは省略できます。プロキシとは別のユニットで動き、同じ設定ファイルを読みます。待ち受けるポートは持ちません |
 | 管理プロセス | 同じ実行ファイルの `tukuyomi-proxy admin <config>` です。プロキシとは別のユニットで動かします。ループバックアドレスで待ち受け、管理 API と管理画面（実行ファイルに組み込み済み）を提供します。ルールの世代を操作し、制御ソケットを通じてプロキシに切り替えを依頼します |
-| 設定ファイル | 1 つの JSON ファイルです。省略できると決まっている設定キー（`acme`、`records`、`access`、`rate_limit`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`geo`、`admin` など）以外には、デフォルト値がないので、すべて書きます。プロキシと管理プロセスが同じファイルを読みます |
+| 設定ファイル | 1 つの JSON ファイルです。省略できると決まっている設定キー（`acme`、`records`、`access`、`rate_limit`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation_store`、`reputation`、`geo`、`admin` など）以外には、デフォルト値がないので、すべて書きます。プロキシと管理プロセスが同じファイルを読みます |
 | ルールストア | ルールの世代を置くディレクトリです（設定の `rules.store.dir`）。`rules import` が世代を作り、`rules activate` が使う世代をエンジン（Coraza か ModSecurity）ごとに選択します。管理プロセスも同じ操作をします |
 | 検査プロセスの作業ディレクトリ | 起動ごとの一時ディレクトリを作る親ディレクトリです（設定の `kernel.tmp_root`） |
 | 証明書と鍵 | TLS のリスナーで使います。`acme renew` で発行・更新するか、運用者が置きます |
@@ -27,6 +27,7 @@
 | 接続文字列のファイル | ログ送信プロセスが DB に接続するための文字列（パスワードを含む）を書いたファイルです（設定の `records.ship.db_dsn_file`）。ログ送信プロセスだけが読みます |
 | 管理データの保存先 | 管理プロセスが、ユーザー、API トークン、監査ログ、切り替えの履歴を置くディレクトリです（設定の `admin.store.dir`） |
 | 制御ソケット | プロキシが管理プロセスからの依頼を受ける Unix ドメインソケットです（設定の `admin.control`） |
+| レピュテーションストア | IP レピュテーションのリストを置くディレクトリです（設定の `reputation_store.dir`）。IP レピュテーションを使うときだけ必要です。`reputation import` がリストを置き、プロキシが読みます。リストは運用者が用意し、製品には含まれません |
 | 国のデータベース | アクセス制御（`access`）の国の指定に使う、MaxMind DB 形式のファイルです（設定の `geo.country_db`）。運用者が用意します |
 
 検査プロセス、管理プロセス、ログ送信プロセスは、プロキシと同じ OS ユーザーで動きます。
@@ -257,6 +258,7 @@ sudo -u tukuyomi scripts/fetch-crs.sh /var/lib/tukuyomi-core/crs-4.23.0
 | `/var/lib/tukuyomi-core/records` | `records.dir` | サービスの OS ユーザー。権限は 0700。中の `records.log` などはプロキシが、`ship.state` はログ送信プロセスが、0600 で作ります |
 | `/etc/tukuyomi-core/records-db.dsn` | `records.ship.db_dsn_file`（ログ送信プロセスを使う場合） | 所有者はサービスの OS ユーザーで、権限は 0600。設定ファイルと違い、root を所有者にしません（ログ送信プロセスが所有者と権限を検証します） |
 | `/var/lib/tukuyomi-core/admin` | `admin.store.dir`（管理データの保存先） | サービスの OS ユーザー。権限は 0700。中の `users/`・`tokens/`・`audit/` などは管理プロセスが作ります |
+| `/var/lib/tukuyomi-core/reputation` | `reputation_store.dir`（IP レピュテーションを使う場合） | サービスの OS ユーザー。権限はちょうど 0700。ストアだけに使います。プロキシは読むだけで、`reputation import` が、中に `current`、`lock`、リストを 0600 で作ります |
 | `/var/lib/tukuyomi-core/control` | `admin.control` を置くディレクトリ（例のソケットは `/var/lib/tukuyomi-core/control/proxy.sock`） | サービスの OS ユーザー。権限は 0700。ソケットはプロキシが 0600 で作ります。ソケットのパスは 107 バイトまで |
 | `/var/lib/tukuyomi-core/crs-4.23.0` | `admin.crs_dir`（管理 API で CRS をインポートする場合） | 「CRS の取得」で作ったディレクトリ。サービスの OS ユーザーが読める必要があります |
 | `/etc/tukuyomi-core/country.mmdb` | `geo.country_db` | root。サービスの OS ユーザーが読めて、書き換えられない形にします（0644）。プロキシは所有者と権限を検証しません |
@@ -271,13 +273,15 @@ sudo -u tukuyomi scripts/fetch-crs.sh /var/lib/tukuyomi-core/crs-4.23.0
   - managed ストアの中のものは、コマンド、管理プロセス、`acme renew`
   - 管理データの保存先の中身は、管理プロセス
   - ログファイルと制御ソケットは、プロキシ
-- ルールストア、ログのディレクトリ、管理データの保存先、制御ソケットを置くディレクトリ、managed ストア、`challenge_dir` は、別々のディレクトリにします。
+- ルールストア、ログのディレクトリ、管理データの保存先、制御ソケットを置くディレクトリ、managed ストア、`challenge_dir`、レピュテーションストアは、別々のディレクトリにします。
   同じディレクトリにすることも、互いの中に置くこともできません（設定を受け付けません）。
+  レピュテーションストアは、`kernel.tmp_root` とも別にします（どちらも、もう一方の中には置けません）。
   上の表の例は、どれも `/var/lib/tukuyomi-core` の下にある別々のディレクトリです。
   重なりは書いたままのパスで比べます。シンボリックリンクは使わないでください。
 - 下の「systemd」にある例のユニットは、`ReadWritePaths=/var/lib/tukuyomi-core` で、この下のディレクトリに書き込めるようにしています。
   managed ストアもこの下に置けば、ユニットを変更する必要はありません。
   別の場所に置く場合は、`ReadWritePaths` に追加してください。
+  プロキシはレピュテーションストアを読むだけなので、`ReadWritePaths` に入れる必要はありません。`reputation import` は、サービスの OS ユーザーで、ストアに書き込める場所から実行してください。
 - ルールストア、作業ディレクトリ、ログのディレクトリ、管理データの保存先、制御ソケットを置くディレクトリ、managed ストアについては、次の条件を検証します。
   - シンボリックリンクではないディレクトリであること
   - 所有者がプロセスの OS ユーザーであること
@@ -297,6 +301,8 @@ sudo -u tukuyomi scripts/fetch-crs.sh /var/lib/tukuyomi-core/crs-4.23.0
     条件を満たさなければ、プロキシは起動しません（exit 1）。
   - 管理データの保存先は、管理プロセスの起動と、`admin bootstrap`・`admin reset` で検証します。
     条件を満たさなければ、exit 1 で拒否します。
+  - レピュテーションストアは、プロキシの起動、`config check`、`reputation import` で検証し、プロキシは動作中も 1 秒ごとに、ディレクトリと `current` を見直します。
+    ここまでのものより厳しく、ディレクトリの権限はちょうど 0700 で、中のファイルはどれも、サービスの OS ユーザーの持ち物の通常のファイルで、権限は 0600、ほかのハードリンクは無い、という条件です（[運用リファレンス](../operations/operator-reference.ja.md) の「IP レピュテーション」）。
   - `config check` と `acme renew` は、作業ディレクトリを検証しません。
     `config check` は、ログのディレクトリ、制御ソケットを置くディレクトリ、管理データの保存先も検証しません。
 - 上のディレクトリの親ディレクトリは検証しません。
@@ -321,7 +327,7 @@ sudo -u tukuyomi scripts/fetch-crs.sh /var/lib/tukuyomi-core/crs-4.23.0
   サイズは 256 MiB までです。
 - 設定の全体を読むコマンド（プロキシの起動とリロード、`config check`、`acme renew`、`managed import`・`managed activate`）は、どれもサービスの OS ユーザーでこのファイルの全体を読みます。
   このファイルを読めない OS ユーザーで実行したコマンドは、設定を読む段階で受け付けません。
-  `rules` と `admin` のコマンド、管理プロセス、ログ送信プロセスは、このファイルを読みません。
+  `rules`、`reputation import`、`admin` のコマンド、管理プロセス、ログ送信プロセスは、このファイルを読みません。
 - 国の指定があれば、プロキシは検証したファイルの全体をメモリに保持します。
   ファイルを読むコマンドは、読むたびに全体を検証するので、大きいファイルでは時間とメモリを使います。
 - ファイルの SHA-256 を求めて、設定の `geo.sha256` に書きます。
@@ -414,6 +420,9 @@ managed 設定を使うかどうかは、同じ文書の「managed 設定を使�
    設定に `records.ship` を書いて、ログ送信プロセスのユニットを起動します（下の「ログ送信プロセスのユニット」）。
    テーブルは、ログ送信プロセスが最初に接続したときに作成します。
    テーブルの権限と接続文字列の形式は、[運用リファレンス](../operations/operator-reference.ja.md) の「ログ送信プロセス」を参照してください。
+9. IP レピュテーションを使う場合は、レピュテーションストアのディレクトリ（権限 0700。ストアだけに使います）を作り、設定に `reputation_store` を書き、`config check` を実行して、プロキシを再起動します。
+   そのあとでリストをインポートし、インポートした後で初めて `reputation` を有効にします。
+   手順と、拒否してはいけないアドレスについては、[運用リファレンス](../operations/operator-reference.ja.md) の「アクセス制御とレート制限」の「IP レピュテーション」を参照してください。
 
 ## systemd
 
@@ -632,7 +641,7 @@ WantedBy=multi-user.target
   ログ送信プロセスにとって、SIGHUP は停止のシグナルです。
   変更したら、`systemctl restart` で再起動します。`ExecReload` は置きません。
 - ログ送信プロセスはプロキシと同じ設定ファイルを読み、未知の設定キーを含む設定ファイルは受け付けません。
-  設定に新しい設定キー（`managed`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`kernel.default_engine`、アップストリームの `engine`・`balance`・`health`・`sticky`、リスナーの `proxy_protocol` など）を書く前に、ログ送信プロセスの実行ファイルをプロキシと同じビルドのものに入れ替えてください。
+  設定に新しい設定キー（`managed`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation_store`、`reputation`、`kernel.default_engine`、アップストリームの `engine`・`balance`・`health`・`sticky`、リスナーの `proxy_protocol` など）を書く前に、ログ送信プロセスの実行ファイルをプロキシと同じビルドのものに入れ替えてください。
   前のビルドのままだと、ログ送信プロセスは次の起動で設定を受け付けず、起動しません（[運用リファレンス](../operations/operator-reference.ja.md) の「ログ送信プロセスの起動」）。
 - プロキシが動作していなくても、ログ送信プロセスは起動し、ファイルにあるログを送ります。
   プロキシは `required` のルートへのリクエストを拒否して、ログ送信プロセスが動作していないこと（`ship.state` が 90 秒より古いこと）を示します。

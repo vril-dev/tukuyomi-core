@@ -203,6 +203,6 @@ To close the chapter, here are the points to watch when you run ACME.
 - If a configuration reload (SIGHUP, `reload` on the control socket), `managed activate`, `config check`, or a start happens between the two replacements, the certificate check can be refused (`tls refused`). If that happens, run it again. For how applying from the admin screens and the admin API handles this, see "Control Socket" in Appendix B (Admin Reference).
 - The key is written with 0600 and the certificate with 0644 (minus the umask).
 - Do not use symbolic links for `acme.challenge_dir` or the managed store, because the check for overlapping directories compares the paths as written.
-- Do not place `acme.account_key_file`, or the certificate and private key files that the admin route uses, inside the rules store, `records.dir`, the admin store, or the managed store. `acme renew` rewrites these files.
+- Do not place `acme.account_key_file`, or the certificate and private key files that the admin route uses, inside the rules store, `records.dir`, the admin store, the managed store, or the reputation list store. `acme renew` rewrites these files.
 
 For the conditions not covered here, see "ACME" and "ACME Sites" in Appendix A (Operator Reference).

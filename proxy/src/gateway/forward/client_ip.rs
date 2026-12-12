@@ -78,6 +78,12 @@ impl Cidr {
         v6 == self.v6 && (bits ^ self.net) & mask(self.bits) == 0
     }
 
+    /// The network as it is held: whether it is IPv6, its address from the top bit of 128 (an IPv4 address is shifted up
+    /// by 96 bits) and the length of its prefix.
+    pub(crate) fn parts(&self) -> (bool, u128, u8) {
+        (self.v6, self.net, self.bits)
+    }
+
     /// Whether the network is every address of its family: its prefix length is 0.
     pub fn is_everything(&self) -> bool {
         self.bits == 0

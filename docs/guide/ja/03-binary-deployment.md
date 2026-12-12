@@ -110,6 +110,7 @@ CRS（OWASP Core Rule Set）は同梱していないので、第2章の 2.6 の�
 | `/var/lib/tukuyomi-core/store` | `rules.store.dir` | サービスの OS ユーザー。0700 |
 | `/var/lib/tukuyomi-core/tmp` | `kernel.tmp_root` | サービスの OS ユーザー。0700。setgid は付けません |
 | `/var/lib/tukuyomi-core/managed` | `managed.dir`（managed 設定を使う場合） | サービスの OS ユーザー。0700 |
+| `/var/lib/tukuyomi-core/reputation` | `reputation_store.dir`（IP レピュテーションを使う場合） | サービスの OS ユーザー。0700。レピュテーションリストの保管場所専用 |
 | `/var/lib/tukuyomi-core/tls/` | `cert_file`・`key_file` | サービスの OS ユーザー（`acme renew` が書きます） |
 | `/var/lib/tukuyomi-core/acme/account.key` | `acme.account_key_file` | `acme renew` が初回の実行時に作ります（0600） |
 | `/var/lib/tukuyomi-core/challenges` | `acme.challenge_dir` | サービスの OS ユーザー。チャレンジ専用のディレクトリ |
@@ -128,10 +129,11 @@ CRS（OWASP Core Rule Set）は同梱していないので、第2章の 2.6 の�
   - ルールストアの中の `generations/`・`staging/`・`using/` など: コマンドとプロキシ
   - ログファイルと制御ソケット: プロキシ
   - 管理データの保存先の中身: 管理プロセス
-- ルールストア、ログのディレクトリ、管理データの保存先、制御ソケットを置くディレクトリ、managed ストア、`challenge_dir` は、別々のディレクトリにします。
+  - レピュテーションリストの保管場所の中身: `reputation import` コマンド
+- ルールストア、ログのディレクトリ、管理データの保存先、制御ソケットを置くディレクトリ、managed ストア、レピュテーションリストの保管場所、`challenge_dir` は、別々のディレクトリにします。
   同じディレクトリにした設定も、互いの中に置いた設定も受け付けません。
   重なりは書いたままのパスで比べます。シンボリックリンクは使わないでください。
-- ルールストア、作業ディレクトリ、ログのディレクトリ、管理データの保存先、制御ソケットを置くディレクトリ、managed ストアについては、次の条件を検証します。
+- ルールストア、作業ディレクトリ、ログのディレクトリ、管理データの保存先、制御ソケットを置くディレクトリ、managed ストア、レピュテーションリストの保管場所については、次の条件を検証します。
   - シンボリックリンクではないこと
   - 所有者がプロセスの OS ユーザーであること
   - グループとその他のユーザーに権限が無いこと
@@ -224,7 +226,7 @@ WantedBy=multi-user.target
   ambient ケーパビリティは検査プロセスにも引き継がれますが、検査プロセスは起動時にすべてのケーパビリティを破棄します。
 - `LimitNOFILE` は、受け付ける接続の数（`max_conns`）とアップストリームへの接続の数の合計より大きくします。
   接続ごとにファイルディスクリプターを使うためです。
-- ログのディレクトリ、制御ソケットを置くディレクトリ、管理データの保存先、managed ストアは、`ReadWritePaths` の中に置きます（上の例では `/var/lib/tukuyomi-core` の下）。
+- ログのディレクトリ、制御ソケットを置くディレクトリ、管理データの保存先、managed ストア、レピュテーションリストの保管場所は、`ReadWritePaths` の中に置きます（上の例では `/var/lib/tukuyomi-core` の下）。
   別の場所に置く場合は、`ReadWritePaths` に追加してください。
 - 設定のエラーなどで起動が拒否されると、`Restart=on-failure` によって `RestartSec` ごとに再起動します。
 
@@ -326,7 +328,7 @@ WantedBy=multi-user.target
 - 設定ファイルと接続文字列のファイルは起動時に 1 回だけ読み、SIGHUP でリロードしません。
   変更したら、`systemctl restart` で再起動します。`ExecReload` は置きません。
 - ログ送信プロセスはプロキシと同じ設定ファイルを読み、未知の設定キーを含む設定ファイルを受け付けません。
-  設定に新しい設定キー（`managed`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`kernel.default_engine`、アップストリームの `engine` など）を書く前に、ログ送信プロセスの実行ファイルをプロキシと同じビルドのものに入れ替えてください。
+  設定に新しい設定キー（`managed`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation_store`、`reputation`、`kernel.default_engine`、アップストリームの `engine` など）を書く前に、ログ送信プロセスの実行ファイルをプロキシと同じビルドのものに入れ替えてください。
 - プロキシが動作していなくても、ログ送信プロセスは起動し、ファイルにあるログを送ります。
 - テーブルの権限、接続文字列の形式、送信の仕組みは、第7章を参照してください。
 
@@ -420,6 +422,8 @@ sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy config check /etc/tukuyom
   設定ファイルそのものに誤りがある場合は、exit 2 になります。
 - アップストリームのサーバー名と、TLS の証明書と鍵のファイルも検証します。受け付けられなかったときも exit 1 です。
   どれで拒否されたかは、行の先頭（`upstream refused`、`tls refused`）で区別できます。
+- `reputation_store` を書いてあれば、レピュテーションリストの保管場所とリストも読んで確かめます。
+  保管場所には、ディレクトリもファイルも作りません。使うリストが壊れているときは、exit 1 で拒否します（6.12）。
 - `config check` は検査プロセスを起動しないので、作業ディレクトリ、検査プロセスの実行ファイル、Landlock、seccomp は検証しません。
   これらの問題は起動のときに分かります。
 - ユニットの `ExecReload` も、この `config check` を使います。
@@ -561,7 +565,7 @@ ModSecurity の検査プロセスは 1 つのスレッドで動くので、ABI 6
 TCP のロードバランサー（AWS の Network Load Balancer など）の後ろにプロキシを置くと、プロキシが見る接続元のアドレスは、クライアントのアドレスとは限りません。
 ロードバランサーが接続のたびに、最初に PROXY protocol のヘッダーを付けて送るなら、プロキシはそのヘッダーからクライアントのアドレスを読み取れます。
 使うには、ロードバランサーが接続を送るリスナーに `proxy_protocol` を書きます。
-ヘッダーの送信元のアドレスがクライアントのアドレスになり、`access`、`rate_limit`、ログ、アップストリームへ送る `X-Forwarded-For` に使われます。
+ヘッダーの送信元のアドレスが接続の相手になり、そこから決めたクライアントのアドレス（6.3）が、`access`、`rate_limit`、IP レピュテーション、ログ、アップストリームへ送る `X-Forwarded-For` に使われます。
 
 `trusted_cidrs` には、ロードバランサーの接続が来るネットワークを書きます（1〜256 個で、書き方は `trusted_proxies` と同じです）。
 次の例は TLS のリスナーです（`tls` は、ふつうの TLS のリスナーと同じように書きます）。
@@ -623,3 +627,4 @@ TCP のロードバランサー（AWS の Network Load Balancer など）の後�
   UDP のソケットを新しいプロセスへ引き継がないためです。
 - **ロードバランサーの後ろに置くとき**: `trusted_cidrs` に書くのはロードバランサーのネットワークだけにし、AWS の Network Load Balancer では client IP preservation を off にします。
   配置したら、ロードバランサーのヘルスチェックが通ることを確認してください（3.9）。
+- **IP レピュテーションを使うとき**: ロードバランサーや CDN のネットワークを、`reputation_store.exempt_cidrs` にも書きます（6.12）。

@@ -103,6 +103,7 @@ pub(in crate::gateway::forward) fn ctx_of(forward: &ForwardConfig, cfg: ProxyCon
             None,
         )),
         sticky: Secret::fixed(),
+        reputation: None,
     });
     Ctx {
         setup: shared.setup.current(),

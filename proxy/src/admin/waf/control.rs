@@ -157,7 +157,7 @@ pub struct Status {
     pub requests: Option<u64>,
     /// The requests that a rule blocked.
     pub blocked: Option<u64>,
-    /// The requests that the access list or the rate limit turned away.
+    /// The requests that the access list, the list of the reputation store or the rate limit turned away.
     pub policy_refused: Option<u64>,
     /// The failures of the servers of the upstream groups of the configuration in force.
     pub upstream_failures: Option<u64>,

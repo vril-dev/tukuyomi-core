@@ -3,9 +3,9 @@
 //!
 //! A version is one JSON object `{"sites": [..], "upstreams": {..}, "routes": [..], "default_upstream": "..",
 //! "access"?: {..}, "rate_limit"?: {..}, "host_policies"?: [..], "expose_waf_debug_headers"?: true,
-//! "block_response"?: {..}, "upstream_error_response"?: {..}}`. `upstreams`,
-//! `routes`, `default_upstream`, `access`, `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`
-//! and `upstream_error_response` are
+//! "block_response"?: {..}, "upstream_error_response"?: {..}, "reputation"?: true}`. `upstreams`,
+//! `routes`, `default_upstream`, `access`, `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`,
+//! `upstream_error_response` and `reputation` are
 //! written and checked as in a main file without `managed` (see `config`, whose sentences the refusals are), except the
 //! `tls` of a group, `{"ca", "server_name"?}`, whose `ca` is the SHA-256 of a file of the store: the file of the
 //! authorities. `sites` is a list of 0 to 64 sites `{"name", "hosts", "certificate"}`: the name is written as the
@@ -28,8 +28,9 @@
 //! to that address is refused when it is looked up), then the `records` of the routes with the `records` of the main
 //! file, then
 //! `access`, `rate_limit`, `host_policies` (no host of which is the host of the way), `expose_waf_debug_headers`,
-//! `block_response` and `upstream_error_response`, and last that the main file has `geo` if a list of countries is
-//! there. The files that it names are read by `load`.
+//! `block_response`, `upstream_error_response` and `reputation`, and last that the main file has `geo` if a list of
+//! countries is there and `reputation_store` if `reputation` is `true` anywhere. The files that it names are read by
+//! `load`.
 //!
 //! A refusal of `check` is its sentence alone, as for the main file. The admin process checks a version that a request
 //! sends with `check_sent`, the same check, whose refusal (`Objection`) also tells the place in the version it is
@@ -49,7 +50,7 @@
 //! are refused about no place. For any other refusal of that reading, the version is read again item by item, in the
 //! order of the check: the keys at the top (an unknown one is about no place, a missing one about its key), then each
 //! site, each group in the byte order of the names, each route, `default_upstream`, `access`, `rate_limit`, each host
-//! policy, `expose_waf_debug_headers`, `block_response` and `upstream_error_response`, each
+//! policy, `expose_waf_debug_headers`, `block_response`, `upstream_error_response` and `reputation`, each
 //! read in its form; the first item that is refused gives both the sentence and the place, which is the item
 //! (`sites[1]`, `upstreams.app`, `routes[0]`). When no item is refused, the refusal is the sentence of the first
 //! reading, about no place.
@@ -129,6 +130,8 @@ pub(crate) struct Raw<C, T> {
     block_response: Option<Object<RawResponse>>,
     #[serde(default, deserialize_with = "present")]
     upstream_error_response: Option<Object<RawResponse>>,
+    #[serde(default, deserialize_with = "present")]
+    reputation: Option<bool>,
 }
 
 /// A version as the store keeps it.
@@ -280,8 +283,8 @@ pub(crate) struct Checked<F> {
     pub(crate) sites: Vec<SiteOf<F>>,
     /// The groups, the routes and the default group, with the `resolve_timeout` of the main file.
     pub(crate) forward: ForwardSettings,
-    /// The `access`, the `rate_limit`, the host policies, the `expose_waf_debug_headers`, the `block_response` and the
-    /// `upstream_error_response`, with the `geo` of the main file.
+    /// The `access`, the `rate_limit`, the host policies, the `expose_waf_debug_headers`, the `block_response`, the
+    /// `upstream_error_response` and the `reputation`, with the `geo` of the main file.
     pub(crate) policy: PolicyConfig,
 }
 
@@ -397,6 +400,7 @@ impl<C: Certificate, T> Raw<C, T> {
             self.expose_waf_debug_headers,
             self.block_response,
             self.upstream_error_response,
+            self.reputation,
             geo,
             admin,
         );
@@ -418,6 +422,14 @@ impl<C: Certificate, T> Raw<C, T> {
         {
             return Err(refuse(
                 "access has a list of countries while geo is left out",
+                at,
+            ));
+        }
+        if main.reputation_store.is_none()
+            && let Some(at) = config::reputation_at(&policy)
+        {
+            return Err(refuse(
+                "reputation is enabled while reputation_store is left out",
                 at,
             ));
         }

@@ -25,8 +25,8 @@
 //! without `engines` is the answer of a proxy of an older version, which runs one engine for everything. The same
 //! object holds the figures of the proxy: `uptime_ms` (the milliseconds since the proxy started), `requests` (the
 //! requests of every class of the records, `closed` included, which got no answer, and those of a route that writes no
-//! record for them), `blocked` (the requests a rule blocked), `policy_refused` (the requests the access list or the
-//! rate limit turned away), `upstream_failures` (the failures of the servers of every upstream group of the
+//! record for them), `blocked` (the requests a rule blocked), `policy_refused` (the requests the access list, the list of the
+//! reputation store or the rate limit turned away), `upstream_failures` (the failures of the servers of every upstream group of the
 //! configuration in force; they start from 0 when a reading of the configuration file again replaces it, as they do in
 //! `/metrics`), `config` (the 64 digits of the SHA-256 of the configuration file in force), `managed` (the 64 digits of
 //! the name of the managed version in force, or `null` for a file without `managed`), `resolve_timeout_ms` (the

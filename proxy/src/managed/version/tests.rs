@@ -142,6 +142,16 @@ fn a_document_becomes_the_version_that_names_its_files_by_their_sha256() {
             "the managed document cannot be made into a version"
         ))
     );
+    // `reputation` is the version's as the document writes it, `false` included, and a document that leaves it out
+    // makes another version.
+    let mut written = document.clone();
+    written["reputation"] = json!(false);
+    written["host_policies"] = json!([{"name": "a", "hosts": ["a.test"], "reputation": false}]);
+    let kept = version_of(&serde_json::to_vec(&written).unwrap(), &names).unwrap();
+    let value: Value = serde_json::from_slice(&kept).unwrap();
+    assert_eq!(value["reputation"], json!(false));
+    assert_eq!(value["host_policies"][0]["reputation"], json!(false));
+    assert_ne!(kept, version);
     // A site with acme names no file, and is in the version as the document writes it.
     let mut issued = document.clone();
     issued["sites"][0]["certificate"] = json!({"acme": {"renew_before_days": 30}});
@@ -540,7 +550,7 @@ fn the_host_policies_are_bounded_and_a_refusal_is_about_the_policy_the_host_or_t
     assert_eq!(
         one(json!({"name": "a", "hosts": ["a.test"]})),
         (
-            "a host policy has none of access, rate_limit, expose_waf_debug_headers, block_response and upstream_error_response",
+            "a host policy has none of access, rate_limit, expose_waf_debug_headers, block_response, upstream_error_response and reputation",
             at("host_policies[0]")
         )
     );
@@ -630,6 +640,117 @@ fn expose_waf_debug_headers_is_a_key_of_a_version_and_of_a_host_policy_and_a_wro
             (wrong, at("host_policies[0]"))
         );
     }
+}
+
+/// The main file of `fixture` with a reputation store, checked.
+fn with_store(fixture: &Fixture) -> Built {
+    let path = fixture.main_file(|m| {
+        m["reputation_store"] = json!({"dir": "/var/lib/tukuyomi-reputation"});
+    });
+    config::main_file(&fs::read(path).unwrap()).unwrap()
+}
+
+#[test]
+fn reputation_is_a_key_of_a_version_and_of_a_host_policy_and_a_refusal_is_about_its_place() {
+    let fixture = Fixture::new();
+    let (plain, stored) = (with_admin(&fixture), with_store(&fixture));
+    let base = fixture.plain_version(b"chain", b"key");
+    let with = |top: Option<Value>, policies: Option<Value>| {
+        let mut version = base.clone();
+        if let Some(top) = top {
+            version["reputation"] = top;
+        }
+        if let Some(policies) = policies {
+            version["host_policies"] = policies;
+        }
+        version
+    };
+    let policy = |value: Value| json!([{"name": "a", "hosts": ["a.test"], "reputation": value}]);
+    // Left out, it is off; written, `true` and `false` are values, and a policy with the key alone is a policy, the
+    // one that is `false` too.
+    assert!(!accepted(&stored, &with(None, None)).reputation);
+    for value in [true, false] {
+        let policies = accepted(
+            &stored,
+            &with(Some(json!(value)), Some(policy(json!(!value)))),
+        );
+        assert_eq!(policies.reputation, value);
+        assert_eq!(policies.host_policies[0].reputation, Some(!value));
+    }
+    // `false` is no need of the store, and is not the same version as a key that is left out.
+    accepted(
+        &plain,
+        &with(Some(json!(false)), Some(policy(json!(false)))),
+    );
+    let written = |version: Value| sent(json!({ "version": version }).to_string().as_bytes());
+    assert_ne!(
+        written(with(None, None)).unwrap(),
+        written(with(Some(json!(false)), None)).unwrap()
+    );
+    // A host policy with the same `access`, and `reputation: false` or no `reputation`, are two versions.
+    let with_access = |reputation: Option<Value>| {
+        let mut host = json!({"name": "a", "hosts": ["a.test"], "access": {}});
+        if let Some(reputation) = reputation {
+            host["reputation"] = reputation;
+        }
+        written(with(None, Some(json!([host])))).unwrap()
+    };
+    assert_ne!(with_access(Some(json!(false))), with_access(None));
+    // A value of another type, `null` among them, is about the key at the top and about the policy in a policy; the
+    // policies are read before the key at the top.
+    let wrong = "configuration has a value of the wrong type";
+    let place = |version: Value| unread(&json!({ "version": version }).to_string());
+    for value in [json!(null), json!("true"), json!(1), json!({})] {
+        assert_eq!(
+            place(with(Some(value.clone()), None)),
+            (wrong, at("reputation"))
+        );
+        assert_eq!(
+            place(with(Some(json!(true)), Some(policy(value.clone())))),
+            (wrong, at("host_policies[0]"))
+        );
+        assert_eq!(
+            place(with(Some(value.clone()), Some(policy(value)))),
+            (wrong, at("host_policies[0]"))
+        );
+    }
+    // Where it is `true` without the store of the main file, the refusal is about the key at the top, or else about the
+    // key of the first policy that has it on; and a policy that has no key at all is about the policy.
+    let needs = "reputation is enabled while reputation_store is left out";
+    let two = json!([
+        {"name": "a", "hosts": ["a.test"], "reputation": false},
+        {"name": "b", "hosts": ["b.test"], "reputation": true},
+        {"name": "c", "hosts": ["c.test"], "reputation": true},
+    ]);
+    assert_eq!(
+        objection(&plain, &with(Some(json!(true)), Some(two.clone()))),
+        (needs, at("reputation"))
+    );
+    assert_eq!(
+        objection(&plain, &with(None, Some(two.clone()))),
+        (needs, at("host_policies[1].reputation"))
+    );
+    accepted(&stored, &with(None, Some(two)));
+    assert_eq!(
+        objection(
+            &stored,
+            &with(None, Some(json!([{"name": "a", "hosts": ["a.test"]}])))
+        ),
+        (
+            "a host policy has none of access, rate_limit, expose_waf_debug_headers, block_response, upstream_error_response and reputation",
+            at("host_policies[0]")
+        )
+    );
+    // The store is the main file's: a version has no key for it, at the top or in a policy.
+    let unknown = "configuration has an unknown key";
+    let mut version = with(None, None);
+    version["reputation_store"] = json!({"dir": "/r"});
+    assert_eq!(place(version), (unknown, None));
+    let policies = json!([{"name": "a", "hosts": ["a.test"], "reputation_store": {"dir": "/r"}}]);
+    assert_eq!(
+        place(with(None, Some(policies))),
+        (unknown, at("host_policies[0]"))
+    );
 }
 
 #[test]

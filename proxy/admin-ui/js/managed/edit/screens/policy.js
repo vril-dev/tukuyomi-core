@@ -1,8 +1,8 @@
-// The policy screen edits global and per-host settings for access control, rate limits, WAF detection headers and the
-// bodies of two responses of the proxy (those of a block by a rule, and of a failure of an upstream). A host policy
-// holds, for the requests of its hosts, each of the two parts and each of the two response bodies in one of three states:
-// inherited from the global one, its own in the place of the global one, or not used; the WAF detection headers are one
-// more choice of three states, inherited, on or off. The list of the host policies is above one panel that edits the
+// The policy screen edits global and per-host settings for access control, rate limits, WAF detection headers, the IP
+// reputation and the bodies of two responses of the proxy (those of a block by a rule, and of a failure of an upstream).
+// A host policy holds, for the requests of its hosts, each of the two parts and each of the two response bodies in one of
+// three states: inherited from the global one, its own in the place of the global one, or not used; the WAF detection
+// headers and the IP reputation are two more choices of three states, inherited, on or off. The list of the host policies is above one panel that edits the
 // policy that is open. What is typed goes to the draft, and nothing is saved here: the band above the form checks and
 // saves it. A global part can be turned off, and a part of a host policy can be put in another state, and what it holds
 // stays in the draft meanwhile. A body is shown as text in a box and nowhere as markup. The list is drawn again with
@@ -31,8 +31,8 @@ const MODES = {
   off: () => w('edit.host.off'),
 };
 
-/** The states of the WAF detection headers of a host policy, in the order of its choice. */
-const EXPOSE_MODES = {
+/** The states of a switch of a host policy (the WAF detection headers, the IP reputation), in the order of its choice. */
+const SWITCH_MODES = {
   inherit: () => w('edit.host.inherit'),
   on: () => w('managed.waf.on'),
   off: () => w('managed.waf.off'),
@@ -74,7 +74,7 @@ const TYPE_NOTES = {
 };
 
 /** The items whose places stay when the panel of a host policy is drawn again: the global parts and the list. */
-const OUTSIDE_PANEL = new Set(['access', 'rate', 'expose', 'block', 'upstream_error', 'host_policies']);
+const OUTSIDE_PANEL = new Set(['access', 'rate', 'expose', 'reputation', 'block', 'upstream_error', 'host_policies']);
 
 const nameOf = (policy) => (policy.name.trim() === '' ? w('edit.group.unnamed') : policy.name.trim());
 
@@ -94,6 +94,8 @@ class PolicyScreen extends EditScreen {
     this.rateBox = el('div', { class: 'tc-stack' });
     this.exposeNote = el('div', { class: 'tc-stack', tabindex: '-1' });
     this.exposeBox = el('div', { class: 'tc-stack' });
+    this.reputationNote = el('div', { class: 'tc-stack', tabindex: '-1' });
+    this.reputationBox = el('div', { class: 'tc-stack' });
     this.blockNote = el('div', { class: 'tc-stack', tabindex: '-1' });
     this.blockBox = el('div', { class: 'tc-stack' });
     this.upstreamNote = el('div', { class: 'tc-stack', tabindex: '-1' });
@@ -102,12 +104,15 @@ class PolicyScreen extends EditScreen {
     this.accessReach = el('div');
     this.rateReach = el('div');
     this.exposeReach = el('div');
+    this.reputationReach = el('div');
     this.blockReach = el('div');
     this.upstreamReach = el('div');
     /** The draft that the list was drawn from, what the lines of the list were last drawn from, and the names that the notice of each global part was last drawn from. */
     this.shown = null;
     this.listKey = null;
-    this.reachKeys = { access: null, rate_limit: null, expose_waf_debug_headers: null, block_response: null, upstream_error_response: null };
+    this.reachKeys = { access: null, rate_limit: null, expose_waf_debug_headers: null, reputation: null, block_response: null, upstream_error_response: null };
+    /** What the file said, when the choice of the IP reputation was drawn, of a place for its lists (null: not known). */
+    this.storeSeen = null;
     this.hostsNote = el('div', { class: 'tc-stack', tabindex: '-1' });
     this.panelBox = el('div');
     /** The host policy whose panel is drawn. */
@@ -119,12 +124,14 @@ class PolicyScreen extends EditScreen {
       empty: { title: w('edit.hosts.empty') },
       fold: true,
       dense: true,
+      snug: true,
       columns: [
         { key: 'name', label: w('edit.col.name'), value: (policy) => policy.name.trim(), mono: true, long: true, cell: (policy) => nameOf(policy) },
         { key: 'hosts', label: w('edit.col.hosts'), value: (policy) => linesOf(policy.hosts).map((entry) => entry.text).join(' '), mono: true, long: true, cell: (policy) => hostsCell(policy) },
         { key: 'access', label: w('edit.access.title'), value: (policy) => policy.access.mode, filter: false, cell: (policy) => MODES[policy.access.mode]() },
         { key: 'rate', label: w('edit.rate.title'), value: (policy) => policy.rate.mode, filter: false, cell: (policy) => MODES[policy.rate.mode]() },
-        { key: 'expose', label: w('edit.waf_headers.title'), value: (policy) => policy.expose, filter: false, cell: (policy) => EXPOSE_MODES[policy.expose]() },
+        { key: 'expose', label: w('edit.waf_headers.title'), value: (policy) => policy.expose, filter: false, cell: (policy) => SWITCH_MODES[policy.expose]() },
+        { key: 'reputation', label: w('edit.reputation.column'), value: (policy) => policy.reputation, filter: false, cell: (policy) => SWITCH_MODES[policy.reputation]() },
         { key: 'block', label: w('edit.response.block.column'), value: (policy) => policy.block.mode, filter: false, cell: (policy) => MODES[policy.block.mode]() },
         { key: 'upstream_error', label: w('edit.response.upstream.column'), value: (policy) => policy.upstreamError.mode, filter: false, cell: (policy) => MODES[policy.upstreamError.mode]() },
         { key: 'marks', label: w('col.state'), value: (policy) => this.marksOf(policy).map((name) => MARKS[name].text()).join(' '), cell: (policy) => this.marksCell(policy) },
@@ -137,6 +144,7 @@ class PolicyScreen extends EditScreen {
       panelWith(w('edit.area.access'), [], this.accessNote, this.accessReach, this.accessBox).node,
       panelWith(w('edit.area.rate_limit'), [], this.rateNote, this.rateReach, this.rateBox).node,
       panelWith(w('edit.area.waf_headers'), [], this.exposeNote, this.exposeReach, this.exposeBox).node,
+      panelWith(w('edit.reputation.title'), [], el('p', { class: 'tc-muted tc-small' }, w('edit.reputation.where')), this.reputationNote, this.reputationReach, this.reputationBox).node,
       panelWith(RESPONSES.block.title(), [], el('p', { class: 'tc-muted tc-small' }, RESPONSES.block.hint()), el('p', { class: 'tc-muted tc-small' }, w('edit.response.accept')), this.blockNote, this.blockReach, this.blockBox).node,
       panelWith(RESPONSES.upstreamError.title(), [], el('p', { class: 'tc-muted tc-small' }, RESPONSES.upstreamError.hint()), el('p', { class: 'tc-muted tc-small' }, w('edit.response.accept')), this.upstreamNote, this.upstreamReach, this.upstreamBox).node,
       panelWith(w('edit.hosts.list_title'), [this.addButton], el('p', { class: 'tc-muted tc-small' }, w('edit.hosts.hint')), el('p', { class: 'tc-muted tc-small' }, w('edit.hosts.hint_other')), this.hostsNote, this.table.node).node,
@@ -149,23 +157,30 @@ class PolicyScreen extends EditScreen {
     this.placeNote('access', 'notice', this.accessNote);
     this.placeNote('rate', 'notice', this.rateNote);
     this.placeNote('expose', 'notice', this.exposeNote);
+    this.placeNote('reputation', 'notice', this.reputationNote);
     this.placeNote('block', 'notice', this.blockNote);
     this.placeNote('upstream_error', 'notice', this.upstreamNote);
     this.placeNote('host_policies', 'notice', this.hostsNote);
     this.drawAccess(draft);
     this.drawRate(draft);
     this.drawExpose(draft);
+    this.drawReputation(draft);
     this.drawResponse(draft, draft.block, this.blockBox, 'block');
     this.drawResponse(draft, draft.upstreamError, this.upstreamBox, 'upstreamError');
     this.listKey = null;
-    this.reachKeys = { access: null, rate_limit: null, expose_waf_debug_headers: null, block_response: null, upstream_error_response: null };
+    this.reachKeys = { access: null, rate_limit: null, expose_waf_debug_headers: null, reputation: null, block_response: null, upstream_error_response: null };
     this.drawPanel(draft);
   }
 
   drawList(draft) {
     this.shown = draft;
+    // A reading again may find that the file has, or no longer has, a place for the lists, while the draft stays: what is said of it, and the panel that is open, are drawn again from the draft.
+    if ((this.data?.file?.reputationStore ?? null) !== this.storeSeen) {
+      this.drawReputation(draft);
+      this.drawPanel(draft);
+    }
     // Only when a line would change: a drawing writes the count, which is read out, and takes the focus from a button of the list.
-    const key = JSON.stringify(draft.hostPolicies.map((policy) => [policy.cid, policy.name, policy.hosts, policy.access.mode, policy.rate.mode, policy.expose, policy.block.mode, policy.upstreamError.mode, this.marksOf(policy)]));
+    const key = JSON.stringify(draft.hostPolicies.map((policy) => [policy.cid, policy.name, policy.hosts, policy.access.mode, policy.rate.mode, policy.expose, policy.reputation, policy.block.mode, policy.upstreamError.mode, this.marksOf(policy)]));
     if (key !== this.listKey) {
       this.listKey = key;
       this.table.update({ rows: draft.hostPolicies, loading: false });
@@ -176,6 +191,7 @@ class PolicyScreen extends EditScreen {
       ['access', this.accessReach],
       ['rate_limit', this.rateReach],
       ['expose_waf_debug_headers', this.exposeReach],
+      ['reputation', this.reputationReach],
       ['block_response', this.blockReach],
       ['upstream_error_response', this.upstreamReach],
     ]) {
@@ -243,6 +259,22 @@ class PolicyScreen extends EditScreen {
     const warning = el('p', { class: 'tc-muted tc-small', id: nextId('waf-headers-warning') }, w('edit.waf_headers.warning'));
     use.setAttribute('aria-describedby', warning.getAttribute('id'));
     mount(this.exposeBox, choice(w('edit.waf_headers.use'), use, w('edit.waf_headers.hint')), warning);
+  }
+
+  /** The choice of the IP reputation: whether the proxy refuses the requests of the IP addresses that the list names. */
+  drawReputation(draft) {
+    const { reputation } = draft;
+    this.storeSeen = this.data?.file?.reputationStore ?? null;
+    const use = checkbox((checked) => draft.write(reputation, 'on', checked));
+    use.checked = reputation.on;
+    // Said only when the file was read and has no place for the lists: the choice cannot work before it has one, and the saving is refused. It is read out with the choice.
+    const notes = [];
+    if (this.data?.file?.reputationStore === false) {
+      const note = el('p', { class: 'tc-muted tc-small', id: nextId('reputation-store') }, w('edit.reputation.no_store'));
+      use.setAttribute('aria-describedby', note.getAttribute('id'));
+      notes.push(note);
+    }
+    mount(this.reputationBox, choice(w('edit.reputation.use'), use, w('edit.reputation.hint')), notes);
   }
 
   /** The choice of a global response body: its switch, and below it, while it is on, its type and its body. */
@@ -360,6 +392,7 @@ class PolicyScreen extends EditScreen {
         this.accessPart(draft, policy),
         this.ratePart(draft, policy),
         this.exposePart(draft, policy),
+        this.reputationPart(draft, policy),
         this.responsePart(draft, policy, 'block'),
         this.responsePart(draft, policy, 'upstreamError'),
         el('div', { class: 'tc-actions' }, button('small danger', w('edit.host.remove'), remove)),
@@ -456,13 +489,30 @@ class PolicyScreen extends EditScreen {
 
   /** The part of a panel for the WAF detection headers: the choice of whether the global setting holds (`inherit`) or they are on or off for these hosts. */
   exposePart(draft, policy) {
-    const options = Object.entries(EXPOSE_MODES).map(([mode, words]) => ({ value: mode, label: words() }));
+    const options = Object.entries(SWITCH_MODES).map(([mode, words]) => ({ value: mode, label: words() }));
     const box = selectBox(w('edit.waf_headers.title'), options, policy.expose, {
       hint: w('edit.host.waf_headers_hint'),
       onChange: (value) => draft.write(policy, 'expose', value),
     });
     this.placeField(policy.cid, 'expose', box);
     return el('div', { class: 'tc-stack' }, el('h3', {}, w('edit.waf_headers.title')), el('div', { class: 'tc-fields' }, box.node));
+  }
+
+  /** The part of a panel for the IP reputation: the choice of whether the global setting holds (`inherit`) or it is on or off for these hosts. */
+  reputationPart(draft, policy) {
+    const options = Object.entries(SWITCH_MODES).map(([mode, words]) => ({ value: mode, label: words() }));
+    const box = selectBox(w('edit.reputation.title'), options, policy.reputation, {
+      hint: this.reputationHint(),
+      onChange: (value) => draft.write(policy, 'reputation', value),
+    });
+    this.placeField(policy.cid, 'reputation', box);
+    return el('div', { class: 'tc-stack' }, el('h3', {}, w('edit.reputation.title')), el('div', { class: 'tc-fields' }, box.node));
+  }
+
+  /** What is said below the choice of a host policy: how the choice works, and, when the file was read and has no place for the lists, that the IP reputation cannot be used yet. */
+  reputationHint() {
+    if (this.data?.file?.reputationStore !== false) return w('edit.host.reputation_hint');
+    return lazy(() => `${t('edit.host.reputation_hint')} ${t('edit.reputation.no_store')}`);
   }
 }
 

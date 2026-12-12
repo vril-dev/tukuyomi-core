@@ -4,8 +4,8 @@
 //! the inspection or the upstream, and without reading its body; the connection is closed with the same `linger`
 //! after the answer as any other. The challenge of the CA that issues the certificates with `acme` is answered
 //! first, before the redirect is decided (see `challenge`). Next the policy for the `Host` is asked (see
-//! `policy`), as at the start of every request on the other listeners: a client that it turns away gets 403, or 429
-//! with a `Retry-After`, instead of the redirect or the 404.
+//! `policy`), as at the start of every request on the other listeners: a client that it turns away gets 403 (the
+//! `access` or the list of the reputation store), or 429 with a `Retry-After`, instead of the redirect or the 404.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -77,6 +77,7 @@ pub(in crate::gateway::inbound) async fn redirect_to(
                 &ctx.shared.counters,
                 client.ip(),
                 country_of(ctx, client.ip()),
+                ctx.shared.reputation.as_deref(),
             )
         } {
             Err(refusal) => (Reply::refused(refusal), turned_away(refusal, &id), 0),

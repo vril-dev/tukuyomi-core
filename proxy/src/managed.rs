@@ -1,6 +1,7 @@
 //! The managed configuration: the part of the configuration that is to be changed from the admin screens (the sites
 //! with their certificates, the upstream groups, the routes, the default group, and the `access`, `rate_limit`,
-//! `host_policies`, `expose_waf_debug_headers`, `block_response` and `upstream_error_response` of the proxy), kept in
+//! `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response` and `reputation` of the
+//! proxy), kept in
 //! versions in a directory of its own, the managed store, which the `managed` object of the main
 //! file names (see `config`). The main file keeps the rest, and does not write what a version holds.
 //!

@@ -55,11 +55,18 @@ fn the_values_of_the_main_file_are_shown_without_its_paths() {
     assert_eq!(managed["forward"], json!({"resolve_timeout_ms": 30000}));
     // A key that the file leaves out is not shown, and one that it writes as `false` is.
     assert_eq!(managed.get("expose_waf_debug_headers"), None);
+    assert_eq!(managed.get("reputation_store"), None);
     // Without `managed` the file writes its routing, which is shown, the paths in it too.
     fixture_without_managed(&rig.fixture);
     let unmanaged = values(&path);
     assert_eq!(unmanaged["managed"], json!(false));
     assert_eq!(unmanaged["expose_waf_debug_headers"], json!(false));
+    // The store is shown without its directory, and without the age that the file leaves out.
+    assert_eq!(unmanaged["reputation"], json!(true));
+    assert_eq!(
+        unmanaged["reputation_store"],
+        json!({"dir": true, "exempt_cidrs": ["198.51.100.40/32"]})
+    );
     assert_eq!(
         unmanaged["forward"]["upstreams"]["app"],
         json!({
@@ -111,6 +118,9 @@ fn fixture_without_managed(fixture: &crate::managed::store::tests::Fixture) {
         }});
         m["kernel"]["default_engine"] = json!("coraza");
         m["expose_waf_debug_headers"] = json!(false);
+        m["reputation"] = json!(true);
+        m["reputation_store"] =
+            json!({"dir": "/var/lib/tukuyomi-reputation", "exempt_cidrs": ["198.51.100.40/32"]});
         m["proxy"]["listeners"][0]["proxy_protocol"] = json!({"trusted_cidrs": ["10.0.0.0/8"]});
         m["forward"]["routes"] = json!([]);
         m["forward"]["default_upstream"] = json!("app");

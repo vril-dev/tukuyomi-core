@@ -23,7 +23,7 @@ tukuyomi-proxy <config>
   2. The configuration file (if `managed` is present, also the selected version in the managed store and the files it points to; if `geo` is present, also loading and checking the country database)
   3. Upstream server name resolution, and the upstream CA files
   4. The TLS listeners' certificates and keys
-  5. The rules store, and the chosen generation of each engine
+  5. The rules store, and the chosen generation of each engine. When the configuration has `reputation_store`, also the reputation store and the list that it has chosen
   6. Opening the log files (when the configuration has `records`)
   7. Binding the monitoring listener (when the configuration has `status`)
   8. Binding the control socket (when the configuration has `admin`)
@@ -44,7 +44,7 @@ tukuyomi-proxy <config>
 | Exit code | Meaning |
 |---|---|
 | 0 | Stopped by a signal, and the inspection kernels were confirmed to have stopped (the inspector processes ended and the work directories were removed) |
-| 1 | Any other exit. This includes starting as root, a failed check before start, an upstream name that cannot be resolved, an unusable CA file, a rejected certificate or key, a rejected rules store or generation, a default engine or upstream engine without a chosen generation, a rejected managed store or version, a log file that cannot be opened, and a monitoring listener or control socket that cannot be bound (nothing has started in these cases) |
+| 1 | Any other exit. This includes starting as root, a failed check before start, an upstream name that cannot be resolved, an unusable CA file, a rejected certificate or key, a rejected rules store or generation, a rejected reputation store or list, a default engine or upstream engine without a chosen generation, a rejected managed store or version, a log file that cannot be opened, and a monitoring listener or control socket that cannot be bound (nothing has started in these cases) |
 | 2 | An argument error, or a configuration file that was rejected |
 
 ### `config check`
@@ -63,6 +63,7 @@ tukuyomi-proxy config check <config>
   - For each upstream that points to an engine whose chosen generation is detect-only, it writes a `config check: upstream <name>: engine <engine>, mode detect` line.
 - If `managed` is present, it loads and checks the selected version of the managed store (`current`) as start does, and writes a `config check: managed version <version>` line. If no version is selected, it writes a `config check: managed store refused: no managed version is chosen` line and exits 1 (see "Managed Configuration" below). While it is reading the version, that version cannot be deleted.
 - If `geo` is present, it also loads and checks the country database as start does (`geo` in "Access Control and Rate Limits").
+- If `reputation_store` is present, it also checks the reputation store and reads the list that it has chosen, as start does (see "IP Reputation" under "Access Control and Rate Limits" below). It only reads the store: it does not create the directory or a file in it.
 - What it does not check:
   - SIGCHLD and file descriptors (the parts of step 1 above other than the root check)
   - The work directory (`kernel.tmp_root`). It is checked when an inspector process starts
@@ -197,6 +198,32 @@ These are short-lived commands that work with managed configuration versions (se
 
 The exit codes are as follows. 0 is success. 1 is any other exit (a rejected managed store, document, or file, a managed store in use, a name that cannot be resolved or a file that cannot be used in `activate`, a version that `activate` rejects, a version that `remove` refused, a managed store in which `current` cannot be read or in which the version `current` points to does not exist in `list`, and running as root). 2 is an argument error, or a configuration file that was rejected (this includes a configuration file without `managed`).
 
+### `reputation`
+
+```text
+tukuyomi-proxy reputation import <config> <file>
+```
+
+This short-lived command puts a list for IP reputation into the reputation store and chooses it (see "IP Reputation" under "Access Control and Rate Limits" below). It runs as a process separate from the running proxy. The configuration file must have `reputation_store`.
+
+- `<file>` is the list: a regular file of at most 8 MiB (a symbolic link is refused). The path can be relative to the current directory. For the format, see "The List" under "IP Reputation" below.
+- Run it as the same OS user as the service. The command does not create the directory of the store (see "The Reputation Store" below). It refuses to run if a file in the directory is not as the proxy expects it (a wrong owner or permission, or a name that is not its own). It never deletes or repairs such a file, so fix it by hand.
+- The list is chosen as soon as it is written: there is no separate step to choose it. The command does not tell the running proxy and does not wait for it. The proxy looks at the store every second, so it takes up the new list in about a second (plus the time to read a large list), without a signal or a reload.
+- The list is checked before anything is written, and a list that is refused leaves the chosen list as it was. The reason goes to standard error, with the number of the line if it is about a line (`reputation import: <reason> (line N)`). The first run may leave the file `lock` in the store.
+- If the command ends with exit 1 after it has started to write (for example, it could not remove the old list), the new list may already be chosen. Check which list is chosen with `config check` and with the log of the running proxy.
+- The store keeps only one list, and all the hosts share it. The list that was chosen before is removed at once, and there is no command to go back to it: import its file again. Keep the file of every list that you use. To try the refusal, use a separate proxy with its own store.
+- Importing the same file again checks it again and starts the age of the list from now (see "When the List Is Old or Broken" below). The running proxy writes no line for it.
+- The command does not wait for the lock of the store. If another `reputation import` is running, it writes `reputation import: the reputation store is in use` and exits 1, before it reads the list.
+- If the command is stopped partway, for example by a power failure, run it again (see "When the List Is Old or Broken" below).
+
+| Output | Content |
+|---|---|
+| Standard output, line 1 | The SHA-256 of the list, and `created`, `existing` (the store already had this list, and the copy was right), or `repaired, the stored copy was broken` |
+| Standard output, line 2 | What the list held: `entries` (the lines that are not blank or comments), `blocked` (the entries that do not start with `!`, duplicates and `special` entries included), `allowed` (the lines that start with `!`), `special` (the blocked entries that lie only in special-purpose ranges, which are set aside), `ipv4_ranges` and `ipv6_ranges` (the ranges of the table after merging), and `ipv4_addresses` and `ipv6_addresses` (the number of addresses that the table holds) |
+| Standard error | The other lines, each starting with `reputation import:`. Only an argument error gives a line that begins with `reputation:`, followed by a usage line. A path that came from the arguments is printed with the bytes outside 0x20 to 0x7e as `\xNN` |
+
+The exit codes are as follows. 0 is success. 1 is any other end (a store that is refused, a list that cannot be read or is refused, a store that is in use, and running as root). 2 is an argument error, or a configuration file that was rejected (this includes a configuration file without `reputation_store`: `reputation import: configuration refused: there is no reputation_store object`).
+
 ### `acme renew`
 
 ```text
@@ -266,10 +293,10 @@ Earlier versions stop when they receive SIGHUP. When upgrading from such a versi
   - The `proxy` setting keys (except those that cannot change, below), and the listeners (adding, removing, reordering, TLS and certificates, `http2`, `http3`, `redirect`, `proxy_protocol`)
   - `forward` (the upstreams and the routes). The names of the upstream servers are resolved again at every reload. An upstream's `engine` can change if the new engine is running. With `managed`, this means the version's sites, upstreams, routes, and default upstream
   - An upstream's `ca_file`, the listeners' certificates and keys, and the ACME challenges
-  - The global `access` and `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, and `geo` (the country database is loaded)
+  - The global `access` and `rate_limit`, `reputation`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, and `geo` (the country database is loaded). The list of IP reputation is not read by a reload: the proxy takes up a new list by itself (see "IP Reputation" under "Access Control and Rate Limits" below)
   - The admin route's certificate and `access`
   - `records.keep`
-- Setting keys that cannot change while running: `proxy.max_conns`, `max_buffered_bytes`, `drive_slice_ms`, `ready_wait_ms`, `stop_inspect_ms`, `stop_wait_ms`, `records` (everything except `keep`, and whether it is present), `status`, `admin`, `admin.route.host`, `rules.store`, `managed` (whether it is present, and `dir`), and `kernel` (everything, including `default_engine`). A configuration in which any of them differs from start is refused as a whole (`reload: configuration refused: <key> cannot change while running`). To change them, restart.
+- Setting keys that cannot change while running: `proxy.max_conns`, `max_buffered_bytes`, `drive_slice_ms`, `ready_wait_ms`, `stop_inspect_ms`, `stop_wait_ms`, `records` (everything except `keep`, and whether it is present), `status`, `admin`, `admin.route.host`, `rules.store`, `reputation_store` (everything, and whether it is present), `managed` (whether it is present, and `dir`), and `kernel` (everything, including `default_engine`). A configuration in which any of them differs from start is refused as a whole (`reload: configuration refused: <key> cannot change while running`). To change them, restart.
   - The admin process and the records shipper also read `records`, `status`, `admin`, `rules.store`, `managed`, and `kernel` from the same file at start, so if only the proxy changed them, the values would no longer match. `admin.route.host` is used together with `admin.origin`, which the admin process reads at start, so it cannot change.
 - Connections:
   - Connections accepted after the switch use the new configuration. Open connections keep using the configuration they were accepted with, and are closed as follows. Requests are not refused.
@@ -339,7 +366,7 @@ Earlier versions stop when they receive SIGHUP. When upgrading from such a versi
 
 The following are read at start and stay as they are until the proxy is restarted.
 
-- The setting keys that cannot change while running, listed under "SIGHUP (Configuration Reload)" above (the location and size of `records`, `status`, the control socket path of `admin`, `admin.route.host`, `rules.store`, `managed`, `kernel`, and so on)
+- The setting keys that cannot change while running, listed under "SIGHUP (Configuration Reload)" above (the location and size of `records`, `status`, the control socket path of `admin`, `admin.route.host`, `rules.store`, `reputation_store`, `managed`, `kernel`, and so on)
 - The admin process and the records shipper do not reload the configuration (both stop on SIGHUP). After you change the configuration, restart them (see the [admin reference](admin-reference.md) and "Records Shipper" below).
 
 ## Stopping
@@ -363,13 +390,13 @@ At the end, a `stop: kernel ..., engine <engine>, bye ..., exit_confirmed ..., d
 
 ### Overall Structure
 
-This lists every top-level setting key. A configuration file that has `managed` cannot have `access`, `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, or `upstream_error_response` (see below).
+This lists every top-level setting key. A configuration file that has `managed` cannot have `access`, `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, or `reputation` (see below).
 
 ```text
-{"proxy": {..}, "forward": {..}, "kernel": {..}, "rules": {"store": {..}}, "acme": {..}, "status": {..}, "records": {..}, "access": {..}, "rate_limit": {..}, "host_policies": [..], "expose_waf_debug_headers": true, "block_response": {..}, "upstream_error_response": {..}, "geo": {..}, "admin": {..}, "managed": {..}}
+{"proxy": {..}, "forward": {..}, "kernel": {..}, "rules": {"store": {..}}, "acme": {..}, "status": {..}, "records": {..}, "access": {..}, "rate_limit": {..}, "host_policies": [..], "expose_waf_debug_headers": true, "block_response": {..}, "upstream_error_response": {..}, "reputation_store": {..}, "reputation": true, "geo": {..}, "admin": {..}, "managed": {..}}
 ```
 
-- `acme`, `status`, `records`, `access`, `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `geo`, `admin`, and `managed` can be omitted (see the sections below).
+- `acme`, `status`, `records`, `access`, `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `reputation_store`, `reputation`, `geo`, `admin`, and `managed` can be omitted (see the sections below). For `reputation_store` and `reputation`, see "IP Reputation" under "Access Control and Rate Limits" below.
 
 - The file is one JSON object in UTF-8, up to 256 KiB.
 - A setting key that is not described as optional has no default value, so write it. What happens when an optional setting key is omitted is described with that setting key.
@@ -383,7 +410,7 @@ This lists every top-level setting key. A configuration file that has `managed` 
 - For the setting keys that give a number of bytes, 1 KiB is 1024 and 1 MiB is 1048576.
 - Without `managed`, write `acme` only when a certificate has `acme`, and in that case it is required. With `managed`, `acme` is required if the admin route's certificate has `acme`, and can be written even if it does not, because the ACME sites are in the version (see "ACME Sites" below).
 - Write `geo` whenever there is any country list (`deny_countries` or `allow_countries` in the global `access`, the `access` of `host_policies`, or the `access` of a route). With `managed`, it is also needed for the country lists in the version.
-- With `managed`, `forward` has only `resolve_timeout_ms`, and the TLS listeners' `certificates`, the global `access` and `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, and `upstream_error_response` cannot be written (they are rejected if written, and so is `expose_waf_debug_headers` with the value `false`). These go in the version. If `admin` is present, `admin.route` is needed (see "Managed Configuration" below).
+- With `managed`, `forward` has only `resolve_timeout_ms`, and the TLS listeners' `certificates`, the global `access` and `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, and `reputation` cannot be written (they are rejected if written, and so are `expose_waf_debug_headers` and `reputation` with the value `false`). These go in the version. `reputation_store` stays in the configuration file. If `admin` is present, `admin.route` is needed (see "Managed Configuration" below).
 
 ### Example
 
@@ -568,7 +595,7 @@ A listener is `{"address", "tls"?, "redirect"?, "proxy_protocol"?}`.
 - `address`: An IP literal and a port (`[..]:port` for IPv6). Port 0 is rejected.
 - Neither `tls` nor `redirect` present: a normal listener. It accepts HTTP and forwards to the upstreams.
 - `tls` present: it terminates TLS and then does the same.
-- `redirect` present: it responds to every request with a redirect to https (308) or 404, and forwards nothing. A client refused by the global `access` or `rate_limit`, or by a host policy, gets 403 or 429 (see "Access Control and Rate Limits" below).
+- `redirect` present: it responds to every request with a redirect to https (308) or 404, and forwards nothing. A client refused by the global `access`, `reputation`, or `rate_limit`, or by a host policy, gets 403 or 429 (see "Access Control and Rate Limits" below).
 - `tls` and `redirect` cannot be written together.
 - `proxy_protocol` present: the listener takes the connections of load balancers that start each connection with a PROXY protocol header (see "PROXY Protocol (`proxy_protocol`)" below). It can be written with a normal listener, with `tls` (but not when the `tls` has `http3`, see `http3` below), and with `redirect`.
 - Rules between listeners:
@@ -595,7 +622,7 @@ A listener is `{"address", "tls"?, "redirect"?, "proxy_protocol"?}`.
   - The validity period is not checked.
 - In the handshake, the certificate is chosen from `hosts` by the server name that the client sent. An exact name matches before a wildcard. A handshake without a server name, and a handshake with no matching host, fail.
 - `*.` followed by a name matches exactly one label before the name (`*.a.example` matches `www.a.example`, and does not match `a.example` or `x.y.a.example`). Matching is case-insensitive.
-- A request on a TLS connection gets 421 if its `Host` is not among the hosts of the certificate used in the handshake (this check comes after the global `access` and `rate_limit` and the host policies, and before the route is chosen).
+- A request on a TLS connection gets 421 if its `Host` is not among the hosts of the certificate used in the handshake (this check comes after the global `access`, `reputation`, and `rate_limit` and the host policies, and before the route is chosen).
 
 All five setting keys of `http2` must be written.
 
@@ -701,7 +728,7 @@ All eight setting keys of `http3` must be written. A listener with `http3` also 
 - The proxy redirects only when `Host` is among the hosts of a certificate on one of the TLS listeners and a route (or the default upstream) matches the request.
 - If `Host` is an IP literal, cannot be read, or does not meet the condition above, the response is 404.
 - The body is not read.
-- A client refused by the global `access` or `rate_limit`, or by a host policy, gets neither the redirect nor 404, but 403 or 429 (see "Access Control and Rate Limits" below). This decision is made after the ACME challenge and before the redirect. Requests for the admin route's host (`admin.route`) are redirected without these checks.
+- A client refused by the global `access`, `reputation`, or `rate_limit`, or by a host policy, gets neither the redirect nor 404, but 403 or 429 (see "Access Control and Rate Limits" below). This decision is made after the ACME challenge and before the redirect. Requests for the admin route's host (`admin.route`) are redirected without these checks.
 - The proxy answers ACME challenge requests before redirecting (see "ACME" below).
 
 #### PROXY Protocol (`proxy_protocol`)
@@ -714,7 +741,7 @@ All eight setting keys of `http3` must be written. A listener with `http3` also 
 
 Read this first.
 
-- Every host in `trusted_cidrs` can make the proxy take any address as the client. The proxy does not check the source address in a header (an unspecified address and a multicast address are accepted too). The client address is used for `access`, `rate_limit`, the logs, and the `X-Forwarded-For` that the upstream gets. Write only the networks of the load balancers, and no wider.
+- Every host in `trusted_cidrs` can make the proxy take any address as the client. The proxy does not check the source address in a header (an unspecified address and a multicast address are accepted too). The client address is used for `access`, `rate_limit`, `reputation`, the logs, and the `X-Forwarded-For` that the upstream gets. Write only the networks of the load balancers, and no wider.
 - If the load balancer keeps the client's address as the source of its connections to the proxy, `trusted_cidrs` cannot tell the load balancer from the clients. With an AWS Network Load Balancer, client IP preservation is on by default for a target of the instance type. Turn it off, so that the peer of the proxy is the load balancer. It can be switched on and off in a TCP or TLS target group.
 - A network of `/0` (`0.0.0.0/0` and `::/0`) is rejected. This is only a guard against a typing mistake. Two networks that together cover every address (such as `0.0.0.0/1` and `128.0.0.0/1`) are not rejected, and are as wide as `/0`.
 
@@ -971,7 +998,7 @@ A route is `{"host"?, "path"?, "path_regex"?, "priority"?, "upstream", "access"?
   - Then the path: a route for exactly that path before a route with a `path_regex`, a route with a `path_regex` before a prefix, a longer prefix before a shorter one, and a route with a path before one without.
   - Of two routes with a `path_regex` that are equal in all of these, the one written first is used.
 - The default upstream has no `access`, `rewrite`, `stream`, `max_body`, or `records`. The log of a request that goes to the default upstream follows `records.keep`.
-- Before a route is chosen, the proxy handles the admin route, applies the global `access` and `rate_limit` and the host policies, and checks `Host` on TLS connections (see "Order of Request Checks" under "Access Control and Rate Limits" below).
+- Before a route is chosen, the proxy handles the admin route, applies the global `access`, `reputation`, and `rate_limit` and the host policies, and checks `Host` on TLS connections (see "Order of Request Checks" under "Access Control and Rate Limits" below).
 - After a route is chosen, and before reading the body or inspecting, the proxy responds as follows.
   - No route matches and there is no default upstream: 404
   - A client refused by `access`: 403
@@ -1074,7 +1101,7 @@ Notes on using `access`:
 - Even for a trusted peer, if the request has no `X-Forwarded-For` line, the peer is the client.
 - On a listener with `proxy_protocol`, the peer is the source address in the PROXY protocol header, or the address that the connection came from if the header has no address. The rules above apply to that peer: `trusted_proxies` is checked against it, and the last item of the `X-Forwarded-For` that the upstream gets is it. For a client behind a CDN and a load balancer that sends the header, write the networks of the CDN in `trusted_proxies`, so that the `X-Forwarded-For` of the CDN is read.
 - On an HTTP/3 connection, the peer address of a request is the address that the client is using when the proxy takes the stream of the request. A client can move to another address during one connection, so the `client` of the requests on one connection can differ. The `client` of the `connection` log is the address at the start of the connection.
-- This client address is used for inspection, the global `access`, `rate_limit`, the country lookup, route `access`, the key of an upstream whose `balance` is `hash` and `hash_policy` is `client_ip`, and logs.
+- This client address is used for inspection, the global `access`, `rate_limit`, `reputation`, the country lookup, route `access`, the key of an upstream whose `balance` is `hash` and `hash_policy` is `client_ip`, and logs.
 
 The following headers are added to the request sent to the upstream.
 
@@ -1139,7 +1166,7 @@ Without `managed`, write it only when a certificate has `acme`. With `managed`, 
 
 - `account_key_file`, `ca_file`, and the `cert_file` and `key_file` of every certificate that has `acme` (including the admin route's certificate) must all be different files. The `cert_file` and `key_file` of certificates without `acme` must also differ from all of these.
 - Do not place these files, or the `cert_file` and `key_file` of other certificates, directly under `challenge_dir` (see "Placement Notes" below).
-- `challenge_dir` and the rules store, `records.dir`, the admin store (`admin.store.dir`), the control socket's directory, and the managed store cannot be the same directory, and none of them can be inside another. This also applies without `managed`. Overlaps are compared by the path as written, so do not use symbolic links (see "Relations Between Values" below).
+- `challenge_dir` and the rules store, `records.dir`, the admin store (`admin.store.dir`), the control socket's directory, the managed store, and the reputation store (`reputation_store.dir`) cannot be the same directory, and none of them can be inside another. This also applies without `managed`. Overlaps are compared by the path as written, so do not use symbolic links (see "Relations Between Values" below).
 - With `managed`, `account_key_file` and `ca_file` cannot be placed inside the managed store.
 - At least one normal listener or redirect listener is needed, because the CA fetches the challenge over plaintext HTTP.
 
@@ -1182,11 +1209,11 @@ With `managed`, `route` is the route through which the proxy forwards requests t
 | `certificate` | `{"cert_file", "key_file", "acme"?}` | The admin route's certificate. It is checked and loaded in the same way as a listener certificate whose `hosts` is only `host`. With `acme`, `acme renew` issues it, and the files do not have to exist at start (in that case the configuration file needs `acme`) |
 | `access` | The same form as a route's `access`. `allow_cidrs` must be written and cannot be empty | The access control that applies to the admin route |
 
-- The global settings (the global `access` and `rate_limit`) and the host policies do not apply to the admin route, and its responses do not have the WAF detection headers or the bodies of `block_response` and `upstream_error_response`. The only network restriction that applies to the admin route is `access` (see "Order of Request Checks" below). The default engine does the WAF inspection (see "Choosing the Inspection Engine" below).
+- The global settings (the global `access`, `rate_limit`, and `reputation`) and the host policies do not apply to the admin route, and its responses do not have the WAF detection headers or the bodies of `block_response` and `upstream_error_response`. The only network restriction that applies to the admin route is `access` (see "Order of Request Checks" below). The default engine does the WAF inspection (see "Choosing the Inspection Engine" below).
 - A TLS listener chooses the admin route's certificate by SNI, along with the certificates of the version's sites. A request for the admin host is not forwarded: it gets 421 if it arrives on a connection that uses another certificate, and 404 if it arrives on a plaintext listener that is not a redirect listener. A redirect listener redirects it to https.
 - The name in `host` cannot be written in the `hosts` of a version's site, a route's `host`, or a host policy's `hosts` (being covered by a `*.` wildcard is fine; the admin route matches first).
 - The certificate and `access` can be changed by a configuration reload. `host` cannot change while running, so to change it, restart the proxy and the admin process.
-- Without `managed`, an upstream and a route that point to `admin.listen` forward to the admin screens (see "Access from Outside" in the [admin reference](admin-reference.md)). The global settings and the host policies, `expose_waf_debug_headers`, `block_response`, and `upstream_error_response` included, apply to that route. Requests are inspected by the upstream's engine (the default engine if `engine` is omitted).
+- Without `managed`, an upstream and a route that point to `admin.listen` forward to the admin screens (see "Access from Outside" in the [admin reference](admin-reference.md)). The global settings and the host policies, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, and `reputation` included, apply to that route. Requests are inspected by the upstream's engine (the default engine if `engine` is omitted).
 
 #### Control Socket
 
@@ -1222,7 +1249,7 @@ The `status` counts and values are read when the response is built. Except for `
 | `uptime_ms` | Milliseconds since the proxy started |
 | `requests` | The number of requests. All seven `class` values of the log are counted (the total of `tukuyomi_requests_total`) |
 | `blocked` | The number of requests that rules blocked (`block` of `tukuyomi_waf_rule_hits_total`) |
-| `policy_refused` | The number of requests refused by access control and rate limits. These are the 403 responses from access control and the 429 responses from rate limits in the global settings and the host policies; 403 responses from a route's `access` and from `admin.route.access` are not counted (the total of `tukuyomi_policy_refusals_total`) |
+| `policy_refused` | The number of requests refused by access control, IP reputation, and rate limits. These are the 403 responses from access control, the 403 responses from IP reputation, and the 429 responses from rate limits in the global settings and the host policies; 403 responses from a route's `access` and from `admin.route.access` are not counted (the total of `tukuyomi_policy_refusals_total`) |
 | `upstream_failures` | The number of failures that occurred on all the upstream servers in the running configuration (the total of `tukuyomi_upstream_failures_total`). When the configuration is switched by a reload, it counts from 0 again, as `/metrics` does |
 | `config` | The SHA-256 of the running configuration file (the file read at start or at the last reload that switched) (64 lowercase hexadecimal digits). After a switch by a reload, it is the same as the value in the `reload: configuration replaced` line |
 | `managed` | The version of the running managed configuration (64 lowercase hexadecimal digits). `null` for a configuration without `managed` |
@@ -1361,6 +1388,8 @@ Besides the range of each value, start and `config check` check the following re
 | `rules.store.dir`, `records.dir`, `admin.store.dir`, and the directory of `admin.control` are not the same as one another, and none is inside another. `admin.control` itself is not inside any of the first three | Prevents rotating or rewriting one from replacing the contents of another |
 | `managed.dir` is not the same as any of the four directories above, is not inside any of them, and does not contain any of them | Same as above |
 | `acme.challenge_dir` is not the same as any of the five above (including `managed.dir`), is not inside any of them, and does not contain any of them. This also applies without `managed` | `acme renew` replaces and deletes the challenge files, and a challenge response must never return a file inside another directory |
+| `reputation_store.dir` is not the same as any of the other working directories (`rules.store.dir`, `records.dir`, `admin.store.dir`, the directory of `admin.control`, `managed.dir`, `acme.challenge_dir`, and `kernel.tmp_root`), is not inside any of them, and does not contain any of them. This also applies without `managed` | The proxy and the command check every file in the directory of the reputation store, and refuse a name that is not the store's own, so no other directory can be inside it, around it, or the same |
+| If `reputation` is `true` in the configuration file, the version, or any host policy, `reputation_store` is present | The list that the check reads is kept in the reputation store |
 | With `managed`, `acme.account_key_file`, `acme.ca_file`, and the `cert_file` and `key_file` of `admin.route` are not inside `managed.dir` | Keeps `acme renew` from overwriting a name inside the managed store |
 | `admin.listen` does not overlap `proxy.listeners` and `status.listen` | The same port cannot be bound by two listeners |
 | If `records` of a route is `required`, `records` is present | A file to keep the logs in is needed |
@@ -1639,7 +1668,7 @@ The file for `rules import --routes <file>` is a JSON array of the following for
 - `host` is optional. Other setting keys are rejected. `action` can only be `bypass`.
 - A request that matches a route is not inspected and is forwarded to the upstream. Its response does not have the WAF detection headers.
   - The proxy does its own checks (the header section and the body size limit) before that. It does not check the body type (see "Body Types" below).
-  - The upstream is chosen by a `forward` route or the default upstream, not by the bypass route. Matching a bypass route does not change the response to a request that gets 404, 403, or 421 there, a request refused by the global `access` and `rate_limit` or by the host policies (403, 429), or a request refused by the admin route (`admin.route`) (421, 404, 403).
+  - The upstream is chosen by a `forward` route or the default upstream, not by the bypass route. Matching a bypass route does not change the response to a request that gets 404, 403, or 421 there, a request refused by the global `access`, `reputation`, or `rate_limit` or by the host policies (403, 429), or a request refused by the admin route (`admin.route`) (421, 404, 403).
   - A bypass request does not take an inspection slot, so it passes even when inspection is busy or the inspector process is stopped.
 - Routes belong to each engine's generation. A request is affected only by the routes of the running generation of the engine that inspects it (its upstream's engine). Routes in other engines' generations do not make that request a bypass.
 - The form and the matching of `path` and `host` are the same as for `forward` routes. In addition:
@@ -1653,7 +1682,7 @@ The file for `rules import --routes <file>` is a JSON array of the following for
 
 ## Managed Configuration
 
-The managed configuration is a mechanism that stores sites (hosts and certificates), upstreams, routes, the default upstream, the global access control and rate limits, host policies, `expose_waf_debug_headers`, `block_response`, and `upstream_error_response` as versions in the managed store, outside the configuration file. Write `managed` in the configuration file to use it. You can edit it from the admin screens and the admin API and apply it to the running proxy (see "Managed Configuration Operations" in the [admin reference](admin-reference.md)). For the commands, see "`managed`" above. A configuration file without `managed` is read as before.
+The managed configuration is a mechanism that stores sites (hosts and certificates), upstreams, routes, the default upstream, the global access control and rate limits, host policies, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, and `reputation` as versions in the managed store, outside the configuration file. Write `managed` in the configuration file to use it. You can edit it from the admin screens and the admin API and apply it to the running proxy (see "Managed Configuration Operations" in the [admin reference](admin-reference.md)). For the commands, see "`managed`" above. A configuration file without `managed` is read as before.
 
 ### Whether to Use the Managed Configuration
 
@@ -1665,7 +1694,7 @@ What you can do:
 
 What you need instead:
 
-- Some setting keys can no longer be written in the configuration file. `forward` can have only `resolve_timeout_ms`, and the `certificates` of a TLS listener, the global `access` and `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, and `upstream_error_response` cannot be written either (the configuration is rejected if you write them). Write these in a version.
+- Some setting keys can no longer be written in the configuration file. `forward` can have only `resolve_timeout_ms`, and the `certificates` of a TLS listener, the global `access` and `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, and `reputation` cannot be written either (the configuration is rejected if you write them). Write these in a version. `reputation_store`, which says where the list of IP reputation is kept, stays in the configuration file.
 - If the configuration has `admin`, the admin route (`admin.route`) is required (see "`admin`" above). The proxy creates the admin route, and neither the global settings nor the host policies apply to it. The only network restriction that applies to the admin route is `allow_cidrs` of `admin.route.access`.
 - `managed` (whether it is present) and `managed.dir` are setting keys that cannot change while running, so when you add or remove `managed`, restart the proxy and the admin process (a configuration reload is refused).
 - Requests to the admin route are also inspected by the WAF, with the default engine. Check and save requests from the admin screens can contain a certificate and a private key, and the HTML of a response body, so a generation in block mode can block them. For the default engine, use a generation that has those two paths as bypass routes (see "Admin Route with the Managed Configuration" in the [admin reference](admin-reference.md)). When you change the default engine, put the same routes into the new default engine's generation as well (see "Choosing the Inspection Engine" above).
@@ -1679,7 +1708,7 @@ If you manage the configuration with the file only and do not change it from the
 The setting key `managed` has only `{"dir"}`. `dir` is the managed store directory, an absolute path of at most 3840 bytes.
 
 - The directory must not be a symbolic link, must be owned by the proxy's OS user, and must have no permissions for the group and other users (0700). Neither the proxy nor the commands create this directory, so create it first. It is checked every time it is opened, and a directory that does not meet the conditions is rejected.
-- It cannot be the same directory as the rules store, `records.dir`, the admin store directory (`admin.store.dir`), the directory for the control socket, or `acme.challenge_dir`, and none of them can be inside another. `acme.account_key_file`, `acme.ca_file`, and the certificate and private key files used by the admin route cannot be placed inside the managed store (see "Relations Between Values" above).
+- It cannot be the same directory as the rules store, `records.dir`, the admin store directory (`admin.store.dir`), the directory for the control socket, `acme.challenge_dir`, or the reputation store (`reputation_store.dir`), and none of them can be inside another. `acme.account_key_file`, `acme.ca_file`, and the certificate and private key files used by the admin route cannot be placed inside the managed store (see "Relations Between Values" above).
 
 Contents of the managed store:
 
@@ -1699,10 +1728,10 @@ Contents of the managed store:
 A version is JSON in the following form.
 
 ```text
-{"sites": [..], "upstreams": {..}, "routes": [..], "default_upstream": "..", "access"?: {..}, "rate_limit"?: {..}, "host_policies"?: [..], "expose_waf_debug_headers"?: true, "block_response"?: {..}, "upstream_error_response"?: {..}}
+{"sites": [..], "upstreams": {..}, "routes": [..], "default_upstream": "..", "access"?: {..}, "rate_limit"?: {..}, "host_policies"?: [..], "expose_waf_debug_headers"?: true, "block_response"?: {..}, "upstream_error_response"?: {..}, "reputation"?: true}
 ```
 
-- `upstreams`, `routes`, `default_upstream`, `access`, `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, and `upstream_error_response` are written in the same form and with the same rules as `forward` in a configuration file without `managed` (see "`forward`" above) and as in "Access Control and Rate Limits" below, and they are rejected with the same messages. There are two differences. The `tls` of an upstream is `{"ca", "server_name"?}`, and `ca` is the SHA-256 of a file in `files/` of the managed store. The `hosts` of a host policy cannot contain the host of the admin route (`admin.route.host`), but a `*.` host that covers it can. The `engine` of an upstream can be written in the same form as in `forward`.
+- `upstreams`, `routes`, `default_upstream`, `access`, `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, and `reputation` are written in the same form and with the same rules as `forward` in a configuration file without `managed` (see "`forward`" above) and as in "Access Control and Rate Limits" below, and they are rejected with the same messages. There are two differences. The `tls` of an upstream is `{"ca", "server_name"?}`, and `ca` is the SHA-256 of a file in `files/` of the managed store. The `hosts` of a host policy cannot contain the host of the admin route (`admin.route.host`), but a `*.` host that covers it can. The `engine` of an upstream can be written in the same form as in `forward`.
 - `sites` is the list of sites, 0 to 64 of them. A site is written as `{"name", "hosts", "certificate"}`.
   - `name` follows the same rule as the name of an upstream (1 to 64 characters of letters and digits, `-`, and `_`), and the same name cannot be used for two sites.
   - `hosts` has 1 to 64 entries and is written like the `hosts` of a listener's certificate (a name, or `*.` and a name). The same host cannot be written in two sites.
@@ -1765,7 +1794,7 @@ The example has a redirect listener, a TLS listener, one site with a certificate
    ```
 
    - `proxy` shows only `listeners`; its other setting keys are left out here. Do not write `certificates` in a TLS listener (`http2` and `http3` can be written).
-   - Write only `resolve_timeout_ms` in `forward`. Write the global `access` and `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, and `upstream_error_response` in the version.
+   - Write only `resolve_timeout_ms` in `forward`. Write the global `access` and `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, and `reputation` in the version.
    - In the `allow_cidrs` of `admin.route.access`, write the networks that the people who use the admin screens connect from.
 4. Write the version document (for example, `/etc/tukuyomi-core/managed-import.json`). Place it where the OS user of the service can read it.
 
@@ -1831,8 +1860,8 @@ The settings move as follows.
 | Other upstreams | `upstreams` of the version |
 | The route for the host of the admin screens, among `forward.routes` | Remove it and copy its `access` to `admin.route.access` (`allow_cidrs` is required) |
 | Other routes and `default_upstream` | `routes` and `default_upstream` of the version |
-| Global `access` and `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, and `upstream_error_response` | The same setting keys of the version. Remove the host of the admin screens from the `hosts` of `host_policies`, and remove an entry that is left without a host (a `*.` host that covers it can stay) |
-| `forward.resolve_timeout_ms`, `acme`, and the other setting keys of `admin` (including `origin`) | Leave them as they are in the configuration file |
+| Global `access` and `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, and `reputation` | The same setting keys of the version. Remove the host of the admin screens from the `hosts` of `host_policies`, and remove an entry that is left without a host (a `*.` host that covers it can stay) |
+| `forward.resolve_timeout_ms`, `acme`, `reputation_store`, and the other setting keys of `admin` (including `origin`) | Leave them as they are in the configuration file |
 
 - Set `admin.route.host` to the current host of the admin screens (the host of `admin.origin`).
 - The global settings do not apply to the admin route, so if you forget to copy the `access` of the current route, who can reach the admin screens changes.
@@ -1881,13 +1910,13 @@ There are two ways to make the running proxy use another version.
    - While applying, the admin process holds the managed store lock, so `managed import`, `managed activate`, and `managed remove` are refused (`the managed store is in use by another command`).
    - The proxy responds when the reload ends, waiting up to the `forward.resolve_timeout_ms` of the running configuration plus 5 seconds. A longer `resolve_timeout_ms` makes applying take longer, and commands are also refused for that time.
    - For how long the admin process waits for the response, and how it handles a refusal in the certificate check (`tls`; for example, when the check overlaps with `acme renew` replacing a certificate), see "Control Socket" in the [admin reference](admin-reference.md).
-2. Commands and SIGHUP: `managed activate` runs the same checks as start and changes `current`. The command does not send a request to the proxy, so the running proxy reads the `current` version at the next SIGHUP (`systemctl reload`) or start (see "SIGHUP (Configuration Reload)" above).
+2. Commands and SIGHUP: `managed activate` runs the same checks as start (it does not check the reputation store or the list) and changes `current`. The command does not send a request to the proxy, so the running proxy reads the `current` version at the next SIGHUP (`systemctl reload`) or start (see "SIGHUP (Configuration Reload)" above).
    - If SIGHUP is refused (for example, because a setting key that cannot change while running differs, an upstream uses an engine that is not running, or a new listener cannot be bound), `current` stays at the version that the running proxy refused, and that version is used at the next start.
    - To change the version of the running proxy, use the admin screens or the admin API. When you change it with a command, run `systemctl reload` immediately and check the line `reload: configuration replaced <sha256> managed <version>`.
 
 Both ways work as follows.
 
-- A reload also reads the configuration file together with the version. If you have rewritten the configuration file and have not yet sent SIGHUP, applying from the admin screens also puts that rewrite into effect. If the configuration file has an error, applying is also refused (`configuration`).
+- A reload also reads the configuration file together with the version. If you have rewritten the configuration file and have not yet sent SIGHUP, applying from the admin screens also puts that rewrite into effect. If the configuration file has an error, or has a setting key that cannot change while running with another value (`reputation_store`, for example), applying is also refused (`configuration`).
 - The proxy reloads even for the same version. As with SIGHUP, it closes idle keep-alive connections, sends `GOAWAY` to HTTP/2 and HTTP/3 connections, and carries over which upstream servers are marked as failed, with their failure counts, under the same conditions (see "SIGHUP (Configuration Reload)" above), so a server that is excluded stays excluded even when the same version is applied. The drains and weights that an operator set are carried over too, and so is what the health check found of a server, under the conditions given there.
 - The log shows `reload: control reload <version>` (when the reload was started by a request on the control socket), the same `reload:` lines as for SIGHUP, and `control: reload <version>: <result> (<reason>)` (see "Other Log Lines" below).
 
@@ -1975,7 +2004,7 @@ Other violations get 400. A response that refuses a request has no body.
 
 ### Body Types
 
-The body type is checked after the header section checks, once the route has been chosen (check 10 in "Order of Request Checks" below). The rules differ depending on whether the route is inspected.
+The body type is checked after the header section checks, once the route has been chosen (check 11 in "Order of Request Checks" below). The rules differ depending on whether the route is inspected.
 
 - On an inspected route, a non-empty body has exactly one `Content-Type`, which is one of the following (the part before the first `;`, with the white space around it removed, is compared ignoring ASCII case). Otherwise the response is 415.
   - `application/x-www-form-urlencoded`
@@ -2028,7 +2057,7 @@ The proxy removes the per-connection headers (`Connection` and the headers it na
 |---|---|
 | The status code of the rule | A rule blocked the request (500 if the code is outside 200 to 599). A status code of 400 to 599 can have the body of `block_response` |
 | 400, 408, 413, 414, 415, 417, 431 | The header section or the body was refused; or an extended CONNECT for a WebSocket went to a route that does not let one through (`websocket not allowed for the route`) |
-| 403 | Refused by the global `access`, the `access` of a host policy, the `access` of a route, or the `admin.route.access` of the admin route (`denied by route access`) |
+| 403 | Refused by the global `access`, the `access` of a host policy, the `access` of a route, or the `admin.route.access` of the admin route (`denied by route access`); or refused by IP reputation (`denied by reputation`) |
 | 404 | No route matches and there is no default upstream; a `Host` that is not redirected; or the host of the admin route received on a plain listener that is not a redirect listener (`admin host over plain http`) |
 | 421 | The `Host` is not in the TLS certificate; or the host of the admin route was received on a connection that does not use its certificate (`admin host on another certificate`) |
 | 429 | Refused by the global `rate_limit` or the `rate_limit` of a host policy. The response has `Retry-After` |
@@ -2076,7 +2105,7 @@ X-WAF-RuleIDs: 942100,949110
   - There are at most 16 IDs. When the ID in `rule` is appended to a list of 16 IDs, it takes the place of the 16th. The value does not show that IDs were left out.
   - If the request was logged, you can find its line with the `X-Request-ID` of the response (see "Request Log (`request`)" below).
 - Responses that do not have them:
-  - A response to a request that a rule blocked, and the 403 of `access` and the 429 of `rate_limit`
+  - A response to a request that a rule blocked, and the 403 of `access`, the 403 of IP reputation, and the 429 of `rate_limit`
   - A response on a route that is not inspected (a bypass route), and a response to a request that could not be inspected
   - A response that the proxy creates itself (404, 421, 431, 502, 503, and so on), the answer to an ACME challenge, and a redirect to https
   - A response when there is no rule ID to report
@@ -2128,7 +2157,7 @@ By default, the response to a request that a rule blocked and the 502 that the p
   - If the proxy retries, the final outcome decides. A bypass route gets the body too.
   - A failure while the proxy forwards the response body does not give a new 502, so it gets no body.
   - The status code stays 502, and no other status code gets this body.
-- Neither body is added to the following responses: the 403 of `access` and the 429 of `rate_limit`, the 404 for a request with no route, the 421 for a host that the certificate does not cover, the refusals by the checks of the header section and the body (400, 413, 415, 431, and so on), the 503 when the request cannot be inspected, the 503 because of congestion, a lack of room for records, or the end of the request time, a 500, 502, or 503 for a failure inside the proxy, the answer to an ACME challenge, a redirect to https, the responses of the admin route (`admin.route`), and the response to a request whose `Host` cannot be parsed. A response that the upstream itself returned (a 403, 502, or 503, for example) keeps its own body.
+- Neither body is added to the following responses: the 403 of `access`, the 403 of IP reputation, and the 429 of `rate_limit`, the 404 for a request with no route, the 421 for a host that the certificate does not cover, the refusals by the checks of the header section and the body (400, 413, 415, 431, and so on), the 503 when the request cannot be inspected, the 503 because of congestion, a lack of room for records, or the end of the request time, a 500, 502, or 503 for a failure inside the proxy, the answer to an ACME challenge, a redirect to https, the responses of the admin route (`admin.route`), and the response to a request whose `Host` cannot be parsed. A response that the upstream itself returned (a 403, 502, or 503, for example) keeps its own body.
 - The proxy does not look at `Accept`. For a host that serves an API, write a JSON body in a host policy.
 - HEAD and the protocols: for a HEAD request, the proxy sends the header fields without the body, and `Content-Length` is the size of the body that it would have sent. HTTP/1.1, HTTP/2, and HTTP/3 work the same way. If reading the upstream response body fails while the proxy forwards it, the proxy closes the HTTP/1.1 connection, and ends the HTTP/2 or HTTP/3 stream. If sending to the client stalls until the time runs out, the proxy closes the connection on all three.
 - The response has `Content-Type`, `Content-Length`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, and `Pragma: no-cache`. It has `X-Request-ID` as before and does not have the WAF detection headers. The `response_headers` of a route do not change it.
@@ -2144,7 +2173,7 @@ By default, the response to a request that a rule blocked and the 502 that the p
 
 ## Access Control and Rate Limits
 
-The top-level `access`, `rate_limit`, `host_policies`, and `geo` of the configuration file define the policies that refuse requests before a route is looked up. `access` and `rate_limit` are the global settings (the global access control and the global rate limit), and `host_policies` holds the host policies, which apply to each host instead of the global settings. All of them are optional, and a policy that is omitted is not applied. In a configuration with `managed`, `access`, `rate_limit`, and `host_policies` are written in the version, not in the configuration file (see "Managed Store and Versions" above). The values are read at start and at a configuration reload (see "SIGHUP (Configuration Reload)" above). No policy applies to the admin route (`admin.route`).
+The top-level `access`, `rate_limit`, `reputation`, `host_policies`, and `geo` of the configuration file define the policies that refuse requests before a route is looked up. `access`, `rate_limit`, and `reputation` are the global settings (the global access control, the global rate limit, and whether IP reputation is used), and `host_policies` holds the host policies, which apply to each host instead of the global settings. All of them are optional, and a policy that is omitted is not applied. A `reputation` that is `true` also needs `reputation_store`, which says where the list of IP reputation is kept (see "IP Reputation" below). In a configuration with `managed`, `access`, `rate_limit`, `reputation`, and `host_policies` are written in the version, not in the configuration file (see "Managed Store and Versions" above). The values are read at start and at a configuration reload (see "SIGHUP (Configuration Reload)" above). No policy applies to the admin route (`admin.route`).
 
 `expose_waf_debug_headers`, `block_response`, and `upstream_error_response` are written in the same places (the top level and the host policies), but they do not refuse requests: they decide whether a response has the WAF detection headers or a body (see "WAF Detection Headers" above and "Response Bodies for Blocked Requests and Upstream Errors" above).
 
@@ -2158,27 +2187,28 @@ A request is checked in the following order. The first check that refuses it dec
 | 2 | ACME challenge (on a normal listener and a redirect listener, when there is a certificate that has `acme`) | 200 with the challenge file as the body, or 404 | `acme challenge` |
 | 3 | Admin route (in a configuration with `managed`, when `Host` is `admin.route.host`). Whether a TLS connection used the certificate of the admin route in the handshake, whether the connection is not plain, and whether `admin.route.access` allows it | 421, 404, 403 | `admin host on another certificate`, `admin host over plain http`, `denied by route access` |
 | 4 | The access control that applies to the request (the `access` of the host policy whose hosts match the `Host`, or the global `access` if there is none) | 403 | `denied by access` |
-| 5 | The rate limit that applies to the request (likewise, the `rate_limit` of the host policy or the global one) | 429 (`Retry-After: 1`) | `too many requests` |
-| 6 | Whether the `Host` of a TLS connection is among the hosts of the certificate used in the handshake | 421 | `host not covered by the certificate` |
-| 7 | Route (the default upstream if there is none) | 404 | `no route matches` |
-| 8 | The `access` of the route | 403 | `denied by route access` |
-| 9 | `Content-Length` and the `max_body` of the route | 413 | `body over the limit of the route` |
-| 10 | Body type (see "Body Types" above) | 415 | `body type not supported` |
+| 5 | IP reputation, when it is used for the request (the `reputation` of the host policy or the global one; see "IP Reputation" below) | 403 | `denied by reputation` |
+| 6 | The rate limit that applies to the request (likewise, the `rate_limit` of the host policy or the global one) | 429 (`Retry-After: 1`) | `too many requests` |
+| 7 | Whether the `Host` of a TLS connection is among the hosts of the certificate used in the handshake | 421 | `host not covered by the certificate` |
+| 8 | Route (the default upstream if there is none) | 404 | `no route matches` |
+| 9 | The `access` of the route | 403 | `denied by route access` |
+| 10 | `Content-Length` and the `max_body` of the route | 413 | `body over the limit of the route` |
+| 11 | Body type (see "Body Types" above) | 415 | `body type not supported` |
 
-Check 10 is done before the body is read for a body with `Content-Length`, and after the body is read for a chunked body. After that, the proxy inspects and forwards the request. The redirect listener responds with a redirect or 404 after check 5 and does not read the body.
+Check 11 is done before the body is read for a body with `Content-Length`, and after the body is read for a chunked body. After that, the proxy inspects and forwards the request. The redirect listener responds with a redirect or 404 after check 6 and does not read the body.
 
-- A request that check 3 applies to skips checks 4 to 9 and is forwarded to the admin process (it is still inspected by the WAF, and the body limit is `proxy.max_body`). The 421 in check 3 happens when an HTTP/2 or HTTP/3 client sends a request for the host of the admin screens on a connection made for another site's certificate (such as `*.example.com`). The client reconnects with the correct SNI. The redirect listener redirects the host of the admin route to https without applying policies.
-- The settings that apply in checks 4 and 5 are decided by the `Host` of the request (see "Host Policies (`host_policies`)" below).
-- Checks 4 and 5 work the same way for requests that match a bypass route and on the redirect listener, and they refuse with the same response even when the inspector process is stopped. They do not apply to the monitoring listener.
+- A request that check 3 applies to skips checks 4 to 10 and is forwarded to the admin process (it is still inspected by the WAF, and the body limit is `proxy.max_body`). The 421 in check 3 happens when an HTTP/2 or HTTP/3 client sends a request for the host of the admin screens on a connection made for another site's certificate (such as `*.example.com`). The client reconnects with the correct SNI. The redirect listener redirects the host of the admin route to https without applying policies.
+- The settings that apply in checks 4 to 6 are decided by the `Host` of the request (see "Host Policies (`host_policies`)" below).
+- Checks 4 to 6 work the same way for requests that match a bypass route, for a generation in detect-only mode, and on the redirect listener, and they refuse with the same response even when the inspector process is stopped. They do not apply to the monitoring listener.
 - Requests are refused after their header section has been read. Connections from clients that will be refused are still accepted and go through the TLS handshake, and in the meantime they use a `max_conns` slot.
-- A request refused in check 1 and a challenge responded to in check 2 are not counted by either the access control or the rate limit.
-- A request refused in checks 3 to 9 gets its response before the body is read. On an HTTP/1.1 connection, when a request with a body is refused, the connection is closed after the response. If the request has no body, the connection continues. In HTTP/2 and HTTP/3, only that stream ends.
-- A refused request appears in the log (`class` is `rejected`). A request refused in check 4 or 5 is counted in `tukuyomi_policy_refusals_total` of `/metrics`, whether by the global settings or by a host policy.
+- A request refused in check 1 and a challenge responded to in check 2 are not counted by the access control, IP reputation, or the rate limit. A request refused in check 4 or 5 does not touch the rate limit table (check 6): the client is not counted. A request that the `access` of a route refuses (check 9) has already passed check 6.
+- A request refused in checks 3 to 10 gets its response before the body is read. On an HTTP/1.1 connection, when a request with a body is refused, the connection is closed after the response. If the request has no body, the connection continues. In HTTP/2 and HTTP/3, only that stream ends.
+- A refused request appears in the log (`class` is `rejected`). A request refused in check 4, 5, or 6 is counted in `tukuyomi_policy_refusals_total` of `/metrics`, whether by the global settings or by a host policy.
 
 ### Client and Country
 
-- The global `access` and `rate_limit`, the `access` and `rate_limit` of the host policies, the `access` of a route, and `admin.route.access` all look at the address decided in "Client Address" above. The country is also determined from that address.
-- Even a peer that is in `trusted_proxies` is the client if it does not add an `X-Forwarded-For` line. The same applies to a peer that is not in `trusted_proxies`. If an intermediary in front of the proxy does not pass on the client address, the clients behind it cannot be told apart, the country is taken from the intermediary's address, and the rate limit counts them as one client.
+- The global `access`, `rate_limit`, and `reputation`, the `access`, `rate_limit`, and `reputation` of the host policies, the `access` of a route, and `admin.route.access` all look at the address decided in "Client Address" above. The country is also determined from that address.
+- Even a peer that is in `trusted_proxies` is the client if it does not add an `X-Forwarded-For` line. The same applies to a peer that is not in `trusted_proxies`. If an intermediary in front of the proxy does not pass on the client address, the clients behind it cannot be told apart, the country is taken from the intermediary's address, the rate limit counts them as one client, and IP reputation checks the address of the intermediary (see "Addresses That Must Not Be Refused" under "IP Reputation" below).
 
 ### `access`
 
@@ -2240,7 +2270,7 @@ This is the global rate limit. If a host policy has its own `rate_limit`, reques
   - An IPv4-mapped IPv6 address (`::ffff:192.0.2.1`) is counted as IPv4. The port is not looked at.
   - If a trusted peer does not add `X-Forwarded-For`, that peer becomes the client (see "Client and Country" above). In that case, `rate` and `burst` apply to all the clients behind that peer together.
 - A refused request gets 429 with an empty body and `Retry-After`. The value is the time until the next request can pass, rounded up to whole seconds, with a minimum of 1. Because `rate` is at least 1, that time never exceeds 1 second, so the value is always `1`.
-- Clients in `exempt_cidrs` are not counted, but the access control still applies to them first and can refuse them. Put monitoring programs there, for example.
+- Clients in `exempt_cidrs` are not counted, but the access control and IP reputation still apply to them first and can refuse them. Put monitoring programs there, for example.
 - Table size:
   - `keys` is the maximum number of clients counted at the same time. One client takes about 100 bytes, so a `keys` of 1048576 takes about 100 MB.
   - The total of the global `keys` and the `keys` of the host policies that have their own table is at most 1048576. If it exceeds that, the configuration is rejected (`the rate limits keep count of more than 1048576 clients in all`).
@@ -2253,10 +2283,10 @@ This is the global rate limit. If a host policy has its own `rate_limit`, reques
 ### Host Policies (`host_policies`)
 
 ```text
-[{"name", "hosts", "access"?, "rate_limit"?, "expose_waf_debug_headers"?, "block_response"?, "upstream_error_response"?}, ..]
+[{"name", "hosts", "access"?, "rate_limit"?, "expose_waf_debug_headers"?, "block_response"?, "upstream_error_response"?, "reputation"?}, ..]
 ```
 
-These are per-host settings that apply instead of the global access control, rate limit, `expose_waf_debug_headers`, `block_response`, and `upstream_error_response`. They are optional. In a configuration file without `managed`, write them at the top level. In a configuration with `managed`, write them in the version (they are rejected if written in the configuration file).
+These are per-host settings that apply instead of the global access control, rate limit, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, and `reputation`. They are optional. In a configuration file without `managed`, write them at the top level. In a configuration with `managed`, write them in the version (they are rejected if written in the configuration file).
 
 | Setting key | Range | Meaning |
 |---|---|---|
@@ -2267,13 +2297,15 @@ These are per-host settings that apply instead of the global access control, rat
 | `expose_waf_debug_headers` | `true` or `false` | Whether the responses for these hosts have the WAF detection headers (see "WAF Detection Headers" above) |
 | `block_response` | `{}`, or the same form as the global `block_response` | The body of the response to a request for these hosts that a rule blocked, with a status code of 400 to 599 (see "Response Bodies for Blocked Requests and Upstream Errors" above) |
 | `upstream_error_response` | `{}`, or the same form as the global `upstream_error_response` | The body of the 502 for these hosts when the upstream is the cause |
+| `reputation` | `true` or `false` | Whether requests for these hosts are checked against the list of IP reputation (see "IP Reputation" below). `false` turns it off for these hosts even if the global `reputation` is `true` |
 
 - There are at most 64 entries, and at most 1024 hosts in all entries together. The same host cannot be written twice (not even in different entries). The host of the admin route (`admin.route.host`) cannot be written (a `*.` host may contain it; the admin route matches first).
-- An entry must have at least one of `access`, `rate_limit`, `expose_waf_debug_headers`, `block_response`, and `upstream_error_response`, or it is rejected. An `expose_waf_debug_headers` of `false` and a body of `{}` count as written.
+- An entry must have at least one of `access`, `rate_limit`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, and `reputation`, or it is rejected. An `expose_waf_debug_headers` of `false`, a `reputation` of `false`, and a body of `{}` count as written.
 - How matching works: the proxy chooses an entry by the `Host` of the request, in the same way as for routes. Case is ignored, one trailing `.` is dropped, and the port is ignored. A named host matches before a `*.` host, and a longer `*.` host before a shorter one. The global settings apply to a request that matches no entry.
   - Only one entry applies to a request. A setting key that the chosen entry omits takes the global value, not the value of another entry that the `Host` also matches.
   - For example, `*.example.com` has `access`, and you add an entry for `app.example.com` that has only `expose_waf_debug_headers`. The `access` of `*.example.com` no longer applies to `app.example.com`, and the global `access` applies instead. If you need it, write `access` in the new entry too.
   - In the same way, when the global `expose_waf_debug_headers` is `true` and the entry for `*.example.com` has `false`, `app.example.com`, which has an entry with only `access`, inherits the global `true`, so WAF detection headers are enabled for it.
+  - The same holds for `reputation`: when the global `reputation` is `true` and the entry for `*.example.com` has `false`, `app.example.com`, which has an entry with only `access`, inherits the global `true`, so IP reputation applies to it.
 - How they combine: access control and rate limiting each take one of the following three forms (the table also shows the wording of the admin screens).
 
 | How to write | Admin screen wording | Access control | Rate limit |
@@ -2283,11 +2315,12 @@ These are per-host settings that apply instead of the global access control, rat
 | `{}` | Not used | Nobody is refused | Not counted |
 
 - `expose_waf_debug_headers` also has three ways to write it. Omit it to inherit the global value (admin screens: Inherit), write `true` to enable the WAF detection headers for these hosts (Enabled), or write `false` to disable them (Disabled). `{}` is rejected.
+- `reputation` has the same three ways: omit it to inherit the global value (Inherit), write `true` to use IP reputation for these hosts (Enabled), or write `false` to leave it off for them (Disabled). `{}` is rejected. A host policy with `reputation` set to `true` needs `reputation_store`, as the global `reputation` does.
 - `block_response` and `upstream_error_response` have three ways to write them too. Omit one to use the global body (admin screens: Inherit). Write `{}` to give these hosts no body (Not used). Write both `content_type` and `body` to use this body for these hosts instead of the global one (Settings for this host). `null`, and an object that has only one of the two keys, are rejected.
 - With "Settings for this host" and "Not used" for the access control, refusals by the global `access` (including a `deny_cidrs` added in a hurry) do not apply to that host. When you change the global settings, also review the host policies that do not inherit them.
 - A host policy is chosen by the `Host` of the request, whatever upstream the request goes to. A request whose `Host` is in no entry (an IP address, or a name that no entry covers) gets only the global settings, also when it reaches the same upstream as a covered host through the default upstream, a route without `host`, or a `*.` route. If you write a route for each host and leave the default upstream empty, this cannot happen.
   - A `Host` that is an IPv6 address (such as `[2001:db8::1]`) matches no entry. Write an internationalized domain name in Punycode form (a name that starts with `xn--`).
-- A request whose `Host` cannot be parsed (it passes the header section checks, but, for example, the port of `www.example.com:0443` starts with `0`) is treated as if it could be for any host. It is refused unless it passes both the global `access` and the `access` of every entry that has its own `access`. For the rate limit, it is counted in the global table and then in the tables of all the entries that have their own table, in order, and counting stops at the first table that refuses it. Its response never has the WAF detection headers, and never has the body of `block_response` or `upstream_error_response`.
+- A request whose `Host` cannot be parsed (it passes the header section checks, but, for example, the port of `www.example.com:0443` starts with `0`) is treated as if it could be for any host. It is refused unless it passes both the global `access` and the `access` of every entry that has its own `access`. If `reputation` is `true` in the global settings or in any entry, the list is checked once after that. For the rate limit, it is counted in the global table and then in the tables of all the entries that have their own table, in order, and counting stops at the first table that refuses it. Its response never has the WAF detection headers, and never has the body of `block_response` or `upstream_error_response`.
 - The redirect listener also chooses the applicable settings in the same way. Host policies do not apply to the admin route.
 - A country list requires `geo`.
 - Rate limit tables:
@@ -2295,9 +2328,9 @@ These are per-host settings that apply instead of the global access control, rat
   - Each entry that has its own `rate_limit` has a separate table, which all the hosts of that entry share. A host that inherits the global `rate_limit` uses the global table. Requests that separate tables count are not limited together.
   - At a configuration reload, if an entry with the same `name` has its own table both before and after, and `keys`, `rate`, and `burst` are all the same, the table is carried over (also when only `hosts` is changed). Among the entries that have their own table, an entry that was renamed, switched from "Inherit" or "Not used" to "Settings for this host", or newly added starts counting from empty, and the proxy writes a `reload: rate limit table of host policy <name> started anew` line. If you swap the names of two entries, the tables move with the names.
   - `tukuyomi_rate_limit_keys` and `tukuyomi_rate_limit_evicted_total` in `/metrics` are totals over all tables. Hosts that inherit are counted in the global table, so they are not counted twice.
-- Requests that a host policy refuses have the same `reason` in the log (`denied by access`, `too many requests`) and the same labels in `/metrics` as those refused by the global settings. You can tell which host they were for from the `host` in the log.
+- Requests that a host policy refuses have the same `reason` in the log (`denied by access`, `denied by reputation`, `too many requests`) and the same labels in `/metrics` as those refused by the global settings. You can tell which host they were for from the `host` in the log.
 - An earlier build that does not know the setting key `host_policies` rejects a configuration file or a version that contains it, as having an unknown setting key. Be careful when you go back to an earlier build. The records shipper also reads the configuration file, so before you write `host_policies` in the configuration file, replace the records shipper with the same build as the proxy (see "Starting the Records Shipper" below).
-- An earlier build also rejects `expose_waf_debug_headers`, `block_response`, and `upstream_error_response` as unknown setting keys, whatever their values. Replace the records shipper with the same build as the proxy before you write them in the configuration file. To go back to an earlier build, see "Going Back to the Previous Version" below.
+- An earlier build also rejects `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, and `reputation` as unknown setting keys, whatever their values. Replace the records shipper with the same build as the proxy before you write them in the configuration file. To go back to an earlier build, see "Going Back to the Previous Version" below.
 
 Example:
 
@@ -2307,11 +2340,170 @@ Example:
   {"name": "api", "hosts": ["api.example.com", "*.api.example.com"], "rate_limit": {"rate": 20, "burst": 40, "keys": 65536}},
   {"name": "status", "hosts": ["status.example.com"], "access": {}, "rate_limit": {}},
   {"name": "check", "hosts": ["check.example.com"], "expose_waf_debug_headers": true},
+  {"name": "partner", "hosts": ["partner.example.com"], "reputation": false},
   {"name": "gateway", "hosts": ["gateway.example.com"], "block_response": {"content_type": "application/json", "body": "{\"error\": \"blocked\", \"request_id\": \"::REQUEST_ID::\"}"}, "upstream_error_response": {}}
 ]
 ```
 
-In this example, only clients in `203.0.113.0/24` can use `app.example.com` (the global `access` does not apply), and its rate limit is counted in the global table. The global `access` applies to `api.example.com` and `*.api.example.com`, and their rate limit is counted in this entry's table. Neither access control nor a rate limit applies to `status.example.com`. WAF detection headers are enabled for `check.example.com`, and the global `access` and rate limit apply to it. For `gateway.example.com`, a block by a rule with a status code from 400 to 599 gets a JSON body (a HEAD response carries no body), and an upstream failure gets no body, whatever the global bodies are.
+In this example, only clients in `203.0.113.0/24` can use `app.example.com` (the global `access` does not apply), and its rate limit is counted in the global table. The global `access` applies to `api.example.com` and `*.api.example.com`, and their rate limit is counted in this entry's table. Neither access control nor a rate limit applies to `status.example.com`. WAF detection headers are enabled for `check.example.com`, and the global `access` and rate limit apply to it. IP reputation is not used for `partner.example.com`, and the global `access` and rate limit apply to it. For `gateway.example.com`, a block by a rule with a status code from 400 to 599 gets a JSON body (a HEAD response carries no body), and an upstream failure gets no body, whatever the global bodies are.
+
+### IP Reputation
+
+IP reputation refuses, with 403, the requests from IP addresses that are on a reputation list. A reputation list is a text file of IP addresses and networks, such as the lists that some organizations publish as blocklists. The operator prepares the list and imports it with `reputation import`. The proxy does not include a list, and does not fetch or update one. Check the terms of use of the list.
+
+There is no mode that only reports. As soon as IP reputation is on for a host, a request from an address on the list is refused. Read "Addresses That Must Not Be Refused" below before you turn it on.
+
+#### Getting Started
+
+1. Create the directory that keeps the list, owned by the OS user of the service, with permissions 0700. Use it for nothing else (see "The Reputation Store" below).
+
+   ```bash
+   sudo install -d -m 0700 -o tukuyomi -g tukuyomi /var/lib/tukuyomi-core/reputation
+   ```
+
+2. Write `reputation_store` in the configuration file, with the networks that must never be refused in `exempt_cidrs`. Run `config check` as the OS user of the service, and restart the proxy. A reload does not read a change of `reputation_store`. At start, the log has a `start: reputation list is not chosen yet` line, and until you import a list, the proxy refuses no one. Leave `reputation` off everywhere for now.
+3. Import the list as the OS user of the service (see "`reputation`" under "Commands" above).
+
+   ```bash
+   sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy reputation import /etc/tukuyomi-core/config.json /var/lib/tukuyomi-core/list.txt
+   ```
+
+   The running proxy takes up the list in about a second. Check that the log has a `reputation: list <SHA-256>` line with the same SHA-256 as the first line that the command printed. If `status` is configured, `tukuyomi_reputation_loaded` in `/metrics` is 1.
+4. Set `reputation` to `true` (in the configuration file, or in the version with `managed`) and reload (SIGHUP, `sudo systemctl reload tukuyomi-core.service` with the example unit, or apply the version). Check the `reload: configuration replaced <sha256>` line in the log (with `managed`, see "Applying" under "Managed Configuration" above). Connections that are accepted after the reload use the new value, and open connections keep the old value until they end. `tukuyomi_reputation_loaded` being 1 only shows that a list is in use, not that IP reputation is on.
+
+#### Setting Keys
+
+```text
+{"reputation_store": {"dir", "max_age_ms"?, "exempt_cidrs"?}, "reputation"?: true}
+```
+
+| Setting key | Range | Meaning |
+|---|---|---|
+| `reputation_store.dir` | Required. An absolute path of at most 3840 bytes, written as the other directories are | The directory that keeps the list (see "The Reputation Store" below) |
+| `reputation_store.max_age_ms` | 60000 to 2592000000 (60 seconds to 30 days). 86400000 (24 hours) if omitted | How long after its import the list counts as old (see "When the List Is Old or Broken" below) |
+| `reputation_store.exempt_cidrs` | 0 to 256 networks. Empty if omitted | Networks that the list never refuses (see "Addresses That Must Not Be Refused" below). Written as for `trusted_proxies` (a single address is written with `/32` or `/128`), and `/0` is rejected |
+| `reputation` | `true` or `false`. If omitted, IP reputation is not used | Whether requests are checked against the list. The `reputation` of a host policy replaces it for the hosts of that policy, `false` included (see "Host Policies (`host_policies`)" above) |
+
+- `reputation_store` is written in the configuration file whether or not `managed` is used. `reputation` is written in the configuration file without `managed`, and in the version with `managed` (a configuration file that has `managed` cannot have `reputation`, `false` included). A version cannot have `reputation_store`.
+- At the top level, an omitted `reputation` is `false`. A host policy that omits `reputation` inherits the global value, and `false` in a host policy turns IP reputation off for its hosts. A version that writes the top-level `false` and a version that omits it are different versions (they have different names).
+- If `reputation` is `true` globally or in any host policy, `reputation_store` is required, or the configuration is rejected (`reputation is enabled while reputation_store is left out`). `false` alone needs no store. With `reputation_store` alone, the store is checked at start, the list is read, and the metrics are exposed, but nothing is refused.
+- `reputation_store` cannot change while running. If the configuration file at a reload has another `reputation_store` (`exempt_cidrs` included), the whole reload is refused (`reputation_store cannot change while running`), also when the reload is an apply from the admin screens. Restart the proxy to change it. `reputation` changes at a reload. The list changes by `reputation import`, without a reload.
+- `reputation_store.dir` is checked in the same way as the other directories: it must not be the same as, inside, or around another working directory (see "Relations Between Values" above).
+
+Example:
+
+```json
+"reputation_store": {
+  "dir": "/var/lib/tukuyomi-core/reputation",
+  "exempt_cidrs": ["198.51.100.40/32"]
+},
+"reputation": true,
+"host_policies": [
+  {"name": "no-reputation", "hosts": ["off.example.com"], "reputation": false}
+]
+```
+
+In this example, requests are checked against the list for every host except `off.example.com`, and clients at `198.51.100.40` are never refused by the list. (`198.51.100.40` is an address of a documentation range, which IP reputation never refuses anyway, so the example shows the form only.)
+
+#### The List
+
+- The file is ASCII text: the bytes 0x20 to 0x7e, and the tab. The line ends are LF or CRLF, and the last line can lack one. A list with any other byte (NUL, another control character, a byte of 0x80 or more including a UTF-8 byte order mark, a CR that is not part of CRLF) is refused as a whole, with the line number.
+- One line is one entry: a single IP address (IPv4 or IPv6), or a network written as `address/length`. A network is written as for `trusted_proxies`: the length is decimal digits with no sign and no leading zero (`/08` is refused), and the bits of the address below the length are 0 (`10.0.0.1/24` is refused).
+- `#` or `;` starts a comment that runs to the end of the line, also after an entry. A blank line and a line of only a comment are ignored. The white space at both ends of the rest is dropped.
+- These are refused: a host name, a range such as `a-b`, a port, a URL, an entry that has white space inside it, and an IPv4-mapped IPv6 address (`::ffff:192.0.2.1`; write it as IPv4). A request whose client address comes in the mapped form is checked as IPv4.
+- A line that starts with `!` and has an address or a network right after it is an allow line. It is counted in `allowed` and then ignored: it does not remove the entries that it overlaps, and the limit on the width of a network and the special-purpose ranges are not applied to it. A malformed allow entry (`! 1.2.3.4`) causes the entire list to be rejected.
+- Entries that are the same, inside another, or that overlap or touch are merged into one range.
+- A list that has no blocked network left (it is empty, has only comments, only allow lines, or only special-purpose ranges below) is refused.
+
+Example of the form (the addresses are from the ranges that are reserved for documentation, which the proxy never refuses, so this list cannot be imported as it is; write the addresses of your list):
+
+```text
+# a comment line
+; another kind of comment
+198.51.100.0/24 ; comment
+203.0.113.7
+2001:db8:1::/48
+!198.51.100.64/26
+```
+
+| Limit | Value | Refusal (the line number is added where it is about a line) |
+|---|---|---|
+| File size | 8 MiB (8388608 bytes) | `reputation import: the list is not a regular file or is over 8 MiB: "<path>"`. A copy in the store that is over 8 MiB is refused at start with `a file of the reputation store cannot be read` |
+| Lines (blank and comment lines included) | 200000 | `the reputation list has more than 200000 lines` |
+| Length of a line | 256 bytes, not counting the line end | `a reputation list line is over 256 bytes` |
+| Entries (allow lines and set-aside entries included) | 100000 | `the reputation list has more than 100000 entries` |
+| Shortest network of a block entry | IPv4 `/8`, IPv6 `/16` (a network that is wider is refused, unless all of it is in the special-purpose ranges below) | `a reputation list network is too wide` |
+| Addresses held after merging | IPv4 2^26 (67108864), IPv6 2^112 | `the reputation list covers too many addresses` |
+| A line that is not an entry, or a byte that is not text | | `a reputation list entry is malformed` |
+| No blocked network left | | `the reputation list has no blocked address` |
+
+The other refusals are written as `reputation import: <reason>` by the command, and as `start: reputation store refused: <reason>` at start (`config check: reputation store refused: <reason>` in `config check`).
+
+- Special-purpose ranges: addresses that cannot be reached from the Internet are never refused, whatever the list says. An entry that lies wholly in these ranges is set aside (counted as `special`), and an entry that overlaps them only in part is kept. When a client is found in the list, the proxy lets it through if its address is in one of these ranges. The ranges are fixed and cannot be changed in the configuration.
+  - IPv4: `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.0.0.0/24`, `192.0.2.0/24`, `192.88.99.0/24`, `192.168.0.0/16`, `198.18.0.0/15`, `198.51.100.0/24`, `203.0.113.0/24`, and `224.0.0.0/3`
+  - IPv6: `::/127`, `64:ff9b:1::/48`, `100::/63`, `2001::/23`, `2001:db8::/32`, `3fff::/20`, `5f00::/16`, `fc00::/7`, `fe80::/10`, `fec0::/10`, and `ff00::/8`
+  - For example, a list that has `203.0.112.0/23` keeps it (half of it is outside the ranges), and refuses `203.0.112.5` but not `203.0.113.5`.
+
+#### Which Requests Are Refused
+
+- A request is refused if the address of its client (see "Client Address" above) is in the list, and that address is not in `exempt_cidrs` and not in a special-purpose range, and IP reputation is on for the request's host. The check comes after the access control and before the rate limit (see "Order of Request Checks" above). Nothing is refused while no list is chosen yet or the proxy could not take any list up.
+- The check works for HTTP/1.1, HTTP/2, and HTTP/3, for each request. It does not look again at a request that is in progress, a stream that is open, or a WebSocket that has started.
+- It also works on routes that bypass inspection, in a generation in detect-only mode, while the inspector process is stopped, and on the listener that redirects to https (before it redirects or answers 404).
+- It does not work for the answer to an ACME challenge, for the host of the admin route (`admin.route`), or for the monitoring listener. A request that a header section check has already refused is not checked.
+- Which hosts: a host policy decides by the `Host` of the request, as for the other settings (see "Host Policies (`host_policies`)" above). A policy that omits `reputation` uses the global value. A request whose `Host` cannot be parsed is checked once, if IP reputation is on globally or in any host policy, after it has passed every `access` that may apply.
+- The response is 403 with an empty body (`block_response` is not used), without `Retry-After`, and without the WAF detection headers even if `expose_waf_debug_headers` is on. It has `X-Request-ID` as usual. On an HTTP/1.1 connection, when a request with a body is refused, the connection is closed after the response.
+- To find these requests in the log, look for `class` `rejected`, `status` 403, and `reason` `denied by reputation`. `client` is the address that was checked. They are not counted as blocks by a rule, they are not counted by the rate limit, and they are counted in `tukuyomi_policy_refusals_total{policy="reputation"}`.
+
+#### Addresses That Must Not Be Refused
+
+- A client whose address is in `exempt_cidrs` is let through without looking at the list. The other checks (the access control, the rate limit, the route, and the inspection) still apply to it.
+- Write in `exempt_cidrs`:
+  - Your own fixed addresses (offices, monitoring, health checks, and partners) that may be on a public list.
+  - The addresses of a CDN or a load balancer in front of the proxy, if the proxy takes their address as the client.
+  - The addresses of the administrators, if they reach the admin screens through a regular route (without `managed`). The admin route of `managed` is not checked.
+- If you forget, and the address of a CDN or a load balancer is on the list while the proxy takes it as the client address (the device does not add `X-Forwarded-For`, or its network is not in `trusted_proxies`; see "Client Address" above), every user who comes through that device is refused with 403. Make the proxy see the real client addresses (write the network of the device in `trusted_proxies` and have it add `X-Forwarded-For`, or use `proxy_protocol`), and also write the addresses of the device in `exempt_cidrs`. Before you turn IP reputation on, look at `client` in the log for each path to the proxy: if many users have the same `client`, refusing that address refuses all of them.
+- To add networks to `exempt_cidrs` later, change the file, run `config check`, and restart the proxy. A reload is refused as a whole while `reputation_store` differs from the running one, and until the restart the proxy goes on with the old exemptions. So restart the proxy before you import a new list that has the addresses of those networks.
+- Nothing is an exception on its own: `access.allow_cidrs`, `trusted_proxies`, the trusted networks of `proxy_protocol`, `admin.route.access`, and the `exempt_cidrs` of `rate_limit` do not exempt an address from the list. The import does not remove the entries that overlap `exempt_cidrs`, either.
+- An address in a special-purpose range (loopback and private addresses, for example) is never refused by IP reputation, whatever the list says (see "The List" above). The other checks still apply to the client.
+
+#### When the List Is Old or Broken
+
+- Old: the age of the list is counted from the time of the last `reputation import` (the update time of `current` in the store; importing the same file again starts it from now). When it reaches `max_age_ms`, the proxy writes `start: reputation list is old` at start and `reputation: list is old` while running, and `tukuyomi_reputation_stale` is 1. The proxy goes on refusing: an old list does not turn IP reputation off. To renew it, import the list again.
+- No list yet: the proxy starts and refuses no one (`start: reputation list is not chosen yet`, `tukuyomi_reputation_loaded` is 0), even if `reputation` is `true`. `config check` accepts this too.
+- At start and in `config check`, the proxy reads the chosen list in full. If the store or the chosen list is broken (a list file that is gone or damaged included), the proxy does not start and `config check` fails with exit 1 (`start: reputation store refused: <reason>`, or `config check: reputation store refused: <reason>`). The proxy never picks another file by itself. The same happens if the store has a list but no record of the chosen one (`the reputation store has a list and no record of the one that was chosen`), which can be left by the very first import if it was stopped partway. Import the list again to fix it.
+- `systemctl reload` runs `config check` before it sends SIGHUP (see "systemd" in the [build and deployment guide](../build/binary-deployment.md)). While the store or the chosen list is broken, `config check` fails, so no SIGHUP is sent, until you fix the store. `managed activate`, a direct SIGHUP, and an apply from the admin screens or the admin API do not check the store or read the list again.
+- While running, the proxy looks at the directory and `current` every second. If the SHA-256 in `current` is the same as that of the list in use, it does not read the list file again. So if the file of the list in use is deleted or damaged while `current` stays the same, the proxy goes on refusing with the list that it has: `tukuyomi_reputation_loaded` stays 1 and no failure is counted. You find out at the next start or `config check`. If `current` names another list, the proxy reads it and switches to it.
+- If the proxy cannot take up a new selection (the directory or a file in the store is no longer as it must be (see "The Reputation Store" below), `current` is broken or gone, or the chosen list is missing or broken), it goes on with the list that it has, or refuses no one if it has none. A failure that is found at two looks in a row, for the same target and reason, is written as a `reputation: <reason>` line and counted once in `tukuyomi_reputation_reload_errors_total`. The same failure is not written or counted again for 30 seconds. A list that failed to load is read again after 30 seconds if its SHA-256 is the same, and a list with another SHA-256 is read at the next look. A failure that is gone at the next look (for example, while an import is running) is not counted.
+- After a failure that was written, when the store is as it was again, the proxy writes `reputation: the store is read again`. When it puts a new list in use, it writes `reputation: list <SHA-256>` (importing the same file again writes nothing).
+- To fix a broken copy, import the original file again (the output says `repaired, the stored copy was broken`). If the import refuses because a file in the store has the wrong owner or permission, or a name that is not its own, or the directory has more than 32 entries, fix that first, by hand: the command does not delete or change such a file.
+- If the clock of the host is set back to before the time of the import, the age is not shown and the check does not change.
+
+#### When Many Clients Are Refused
+
+In this order, the quickest first:
+
+1. Turn IP reputation off: set `reputation` to `false` globally and in every host policy that has `true`, and reload (with `managed`, in the version: save and apply it, or `managed import` and `managed activate`, and reload). Turning it off only globally leaves it on in the host policies that have `true`.
+2. If `systemctl reload` stops at `config check` because of the store, apply from the admin screens, or send SIGHUP to the proxy directly (see "SIGHUP (Configuration Reload)" above). Neither checks the store.
+3. If the cause is a wrong list, import the previous list again from your copy of its file. Rolling back a managed version does not bring the previous list back: a version that has IP reputation on uses the list that is in use now.
+4. If the cause is an address that must be let through, write it in `exempt_cidrs`. This needs a restart (see "Addresses That Must Not Be Refused" above). Until then, the proxy goes on with the old exemptions.
+
+Deleting the list file or the store does not stop a running proxy from refusing, because it keeps the list in memory.
+
+#### The Reputation Store
+
+- The directory is created by the operator. The proxy and the command do not create it. If `reputation_store` names a directory that does not exist, start and `config check` refuse (`the reputation store cannot be read`).
+- Use a directory owned by the OS user of the service, with permissions exactly 0700. A symbolic link is refused. The files in it must be regular files owned by the same user, with permissions 0600 and no other hard link. `reputation import` checks every item in the directory before it writes. At start and in `config check`, the proxy checks the directory and the chosen list (and, while no list is chosen, every item). While running, it looks at the directory and `current` every second.
+- Use it only for the store. A name that is not the store's own makes the proxy refuse to start when no list has been imported yet, and makes `reputation import` refuse. The store has `lock`, `current` (the record of the chosen list), `<64 hexadecimal digits>.list` (the list, named after its SHA-256), and the temporary `list.new` and `current.new`.
+- It keeps one list (two for a moment during an import), so it uses at most about 16 MiB. The list that was chosen before is not kept.
+- Do not put it on a network file system: if a read stops, the proxy stops looking at the store.
+- The proxy only reads the store. `reputation import` is the only thing that writes in it, so run it as the OS user of the service where the directory can be written.
+- Backup: see "Backup Before an Update" below. The store holds only the list that is chosen, and the original file is yours, so keep it. Do not run `reputation import` during a backup or a restore. If the directory is empty, the proxy starts without a list. If you lost the directory, make it again (owned by the OS user of the service, permissions 0700) and import the list again. If it was restored from a backup, keep the owner and permissions (see above), and note that the age of the list is counted from the update time of `current`.
+
+#### What It Does Not Do
+
+- It does not fetch lists, and does not update them by itself.
+- One list is shared by all hosts. There are no lists or exceptions for each host, and no other status code or body for the refusal.
+- The admin screens only choose whether to use IP reputation (see "Host policy screen" in the [admin reference](admin-reference.md)). They do not show the list. Use the log and `/metrics` to see the state.
 
 ### Country Database (`geo`)
 
@@ -2343,7 +2535,7 @@ Example (the `sha256` value is an example; write the value that `sha256sum` prin
   - With a database that has only IPv4 addresses (`ip_version` 4 in the metadata), all IPv6 clients become `UNKNOWN`.
 - Watch out for `UNKNOWN`. If you do not write `UNKNOWN` in `allow_countries`, clients with private addresses (such as monitoring on the same network) and IPv6 clients with an IPv4-only database are all refused. If you write `UNKNOWN` in `deny_countries`, they are refused.
 - Loading:
-  - The commands that read the whole configuration read and check the `geo` file. They are the proxy start, `config check`, a reload by SIGHUP or by `reload` on the control socket, `acme renew`, `managed import`, and `managed activate`. For all of them, the OS user of the service must be able to read the file. The commands that read only the configuration file (the `rules` commands, `managed list` and `managed remove`, the `admin` commands and the admin process, and the records shipper) check only the form of the `geo` values and do not read the file.
+  - The commands that read the whole configuration read and check the `geo` file. They are the proxy start, `config check`, a reload by SIGHUP or by `reload` on the control socket, `acme renew`, `managed import`, and `managed activate`. For all of them, the OS user of the service must be able to read the file. The commands that read only the configuration file (the `rules` commands, `managed list` and `managed remove`, `reputation import`, the `admin` commands and the admin process, and the records shipper) check only the form of the `geo` values and do not read the file.
   - The proxy checks the following.
     - It is a regular file, not a symbolic link, and at most 256 MiB. It is read in full.
     - The SHA-256 matches `sha256`.
@@ -2356,7 +2548,7 @@ Example (the `sha256` value is an example; write the value that `sha256sum` prin
 
 ## Logs
 
-Logs are written to standard error, one JSON object per line (to the journal under systemd). If the configuration has `records`, the same lines are also written to files (except some of the first lines at start; see "Log Files (`records`)" below). If `records.ship` is also present, another process (the records shipper) sends the lines in the files to PostgreSQL or MySQL (see "Records Shipper" below). For each route, you can choose whether to let requests through or refuse them when logs cannot be kept (see "How Logs Are Kept (`keep` and the `records` of a Route)" below). The short-lived commands (`config check`, `rules`, `managed`, `acme`, `admin bootstrap`, `admin reset`) still write plain text lines for people to read.
+Logs are written to standard error, one JSON object per line (to the journal under systemd). If the configuration has `records`, the same lines are also written to files (except some of the first lines at start; see "Log Files (`records`)" below). If `records.ship` is also present, another process (the records shipper) sends the lines in the files to PostgreSQL or MySQL (see "Records Shipper" below). For each route, you can choose whether to let requests through or refuse them when logs cannot be kept (see "How Logs Are Kept (`keep` and the `records` of a Route)" below). The short-lived commands (`config check`, `rules`, `managed`, `reputation import`, `acme`, `admin bootstrap`, `admin reset`) still write plain text lines for people to read.
 
 Every log line starts with the following two fields. A field without a value is left out (it is not written as `null`).
 
@@ -2385,7 +2577,7 @@ One line is written for each request whose response was written to the client. T
 | `cut` | The names of the fields that were cut at their limit (example: `["path"]`) |
 | `class` | See the table below |
 | `status` | The status code of the response (0 if nothing was returned) |
-| `reason` | A fixed English phrase (examples: `malformed request head`, `body over the limit`, `inspection queue full`, `upstream connection failed`, `denied by access`, `too many requests`) |
+| `reason` | A fixed English phrase (examples: `malformed request head`, `body over the limit`, `inspection queue full`, `upstream connection failed`, `denied by access`, `denied by reputation`, `too many requests`) |
 | `ms` | The time taken (milliseconds) |
 | `upstream`, `server` | The upstream name and the address of the last server that the proxy tried to connect to (`server` is not present if it tried none) |
 | `mode`, `engine`, `generation` | The mode of the rule generation that made the decision (`block` or `detect`), its engine (`coraza` or `modsecurity`), and the first 16 digits of the generation's fingerprint. Not present for a request that was not inspected (including a request that a bypass route let through) |
@@ -2404,7 +2596,7 @@ One line is written for each request whose response was written to the client. T
 |---|---|
 | `forwarded` | The response of the upstream was returned |
 | `blocked` | A rule blocked the request |
-| `rejected` | The header section or the body was refused. This also includes the 403 and 429 of the global `access` and `rate_limit` and of the host policies, the 403, 404, and 421 that a route refused, the 421, 404, and 403 that the admin route refused, and the 404 of a redirect listener |
+| `rejected` | The header section or the body was refused. This also includes the 403 and 429 of the global `access`, `reputation`, and `rate_limit` and of the host policies, the 403, 404, and 421 that a route refused, the 421, 404, and 403 that the admin route refused, and the 404 of a redirect listener |
 | `redirected` | The request was redirected to https |
 | `answered` | The proxy responded to an ACME challenge |
 | `failed` | The proxy could not respond for a reason on its own side (busy, unable to inspect, an upstream failure) |
@@ -2435,8 +2627,9 @@ The `line` messages are as follows.
 
 | Message | Case |
 |---|---|
-| `start: ...` | The startup steps (`start: managed version <version>`; for each engine that starts, `start: rules generation <fingerprint>`, `start: rules engine <name>`, `start: rules mode block` (or `detect`), and `start: rules routes <count>` (the default engine first); for each upstream that points to an engine whose chosen generation is detect-only, `start: upstream <name>: engine <engine>, mode detect`; `start: rules store refused: <reason>`, `start: rules generation refused: <reason>`, `start: tls certificate not issued yet (<place>)`, `start: the kernel is ready`, `start: listening`, `start: record file refused: <reason>`, `start: control socket refused: <reason>`, and so on) |
+| `start: ...` | The startup steps (`start: managed version <version>`; for each engine that starts, `start: rules generation <fingerprint>`, `start: rules engine <name>`, `start: rules mode block` (or `detect`), and `start: rules routes <count>` (the default engine first); for each upstream that points to an engine whose chosen generation is detect-only, `start: upstream <name>: engine <engine>, mode detect`; `start: rules store refused: <reason>`, `start: rules generation refused: <reason>`, `start: tls certificate not issued yet (<place>)`, `start: the kernel is ready`, `start: listening`, `start: record file refused: <reason>`, `start: control socket refused: <reason>`, `start: reputation list <SHA-256>`, `start: reputation list is not chosen yet`, `start: reputation list is old`, `start: reputation store refused: <reason>`, and so on) |
 | `reload: ...` | Receipt of SIGHUP, SIGUSR1, SIGUSR2, and a `reload` request on the control socket (`reload: SIGHUP`, `reload: control reload <version>`, and so on). The stages and the result of a configuration reload (`reload: configuration replaced <sha256>`, `reload: configuration replaced <sha256> managed <version>` in a configuration with `managed`, `reload: configuration refused: <reason>`, `reload: tls certificate not issued yet (<place>)`, `reload: rate limit table started anew`, `reload: rate limit table of host policy <name> started anew`, `reload: upstream <name>: failure counts started anew, servers <number>` for each upstream that has servers that were in the old configuration and count from 0 at the reload, `reload: upstream <name>: drain and weight overrides dropped, servers <number>` for each upstream that had servers with a drain or a weight override that are not in the new configuration, `reload: upstream <name>: health state started anew, servers <number>` for each upstream that the new configuration has too and that had servers found unhealthy by its health check that do not stay so at the reload, `reload: upstream <name>: engine <engine>, mode detect` for each upstream that points to an engine whose chosen generation is detect-only, and so on; see "SIGHUP (Configuration Reload)" above). A switch (SIGUSR1 and the control socket; for each engine, `reload: starting generation <fingerprint>`, `reload: rules engine <name>`, `reload: rules mode block` (or `detect`), and `reload: rules routes <count>` when it starts, `reload: generation <fingerprint> is ready, switched` when it is ready, `reload: generation <fingerprint> retired, engine <engine>, clean true` (or `false`) when the previous generation was stopped, `reload: generation <fingerprint> is already running` for a generation that is already running, `reload: generation <fingerprint> failed to start: <reason>` when it failed to start, `reload: a switch is in progress, ignored` when a switch is in progress, and `reload: rules store refused: <reason>` when it was refused), and the result of a certificate replacement |
+| `reputation: ...` | The list of IP reputation while the proxy runs: `reputation: list <SHA-256>` when a new list is in use, `reputation: list is old` and `reputation: list is not old`, `reputation: <reason>` when the store or the chosen list cannot be taken up, and `reputation: the store is read again` after that (see "When the List Is Old or Broken" under "IP Reputation" above). `<SHA-256>` here is that of the list, not of the configuration file |
 | `control: switch ...`, `control: reload ...`, `control: drain ...`, `control: weight ...`, `control: clear ...` | The responses to the switch, reload, drain, weight, and clear requests on the control socket (`control: reload <version>: <result> (<reason>)`, `control: drain upstream <name> server <index> <address>: on (<result>[ <reason>])` and so on; see "Control Socket" above) |
 | `driver: inspector incarnation changed, engine <engine>, inc <count>, restarts <count>` | The inspector process restarted |
 | `driver: stop, engine <engine>, records <count>, held <count>, waiting <count>` | One line for each running engine, written when a stop begins (see "Stopping" above) |
@@ -2510,7 +2703,7 @@ For each route, you can choose what to do when logs cannot be kept and which log
 |---|---|---|
 | `best_effort` | Discards the log and counts it, and lets the request through (see "When Logs Cannot Be Written" above) | All |
 | `required` | Refuses new requests on that route with 503 | All |
-| `security` | The same as `best_effort` | Only requests that a rule decided (blocks, and requests that a rule would have blocked in detect-only mode), requests that could not be inspected (including a 503 for a request that could not be passed to the inspector process), requests refused by the global `access` and `rate_limit` and by host policies, and requests cut after being accepted and before the response (below). Requests that were allowed as usual are not logged, even if they matched a rule that does not block and their responses have the WAF detection headers |
+| `security` | The same as `best_effort` | Only requests that a rule decided (blocks, and requests that a rule would have blocked in detect-only mode), requests that could not be inspected (including a 503 for a request that could not be passed to the inspector process), requests refused by the global `access`, `reputation`, and `rate_limit` and by host policies, and requests cut after being accepted and before the response (below). Requests that were allowed as usual are not logged, even if they matched a rule that does not block and their responses have the WAF detection headers |
 
 A route with `required` accepts a request only when all three of the following hold.
 
@@ -2529,7 +2722,7 @@ A route with `required` accepts a request only when all three of the following h
 
 The following requests are decided before the route is chosen, or responded to without reading the body. They are logged on a best-effort basis, regardless of the route's `records` and of `records.keep`. None of them sends anything to the upstream.
 
-- The 403 and 429 of the global `access` and `rate_limit` and of the host policies
+- The 403 and 429 of the global `access`, `reputation`, and `rate_limit` and of the host policies
 - The 421 for a request on a TLS connection whose certificate does not cover the `Host`
 - The 404 for a request that matches no route when there is no default upstream
 - Requests refused by the header section checks, redirects to https, and responses to ACME challenges
@@ -2553,7 +2746,7 @@ tukuyomi-records-ship <config>
 ```
 
 - `<config>` is the same configuration file as the proxy's, written as an absolute path. It is read with the same checks as the proxy, and `records.ship` is required. If it is missing, the records shipper writes a `records-ship: configuration refused: there is no records.ship object` line and exits.
-- It reads only the configuration file, not the versions in the managed store or the country database. It rejects a configuration file with unknown setting keys, so before you write a new setting key (`managed`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `kernel.default_engine`, the `engine` of an upstream, `http3`, and so on) in the configuration, replace the records shipper with the same build as the proxy (see "Records Shipper Unit" in the [build and deployment guide](../build/binary-deployment.md)).
+- It reads only the configuration file, not the versions in the managed store or the country database. It rejects a configuration file with unknown setting keys, so before you write a new setting key (`managed`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `reputation_store`, `reputation`, `kernel.default_engine`, the `engine` of an upstream, `http3`, and so on) in the configuration, replace the records shipper with the same build as the proxy (see "Records Shipper Unit" in the [build and deployment guide](../build/binary-deployment.md)).
 - Run it as the same OS user as the proxy. It does not run as root (it does not start if any of its four user IDs is 0). Because it writes `ship.state` in the log directory, it also checks that the directory belongs to this OS user, is not a symbolic link, and has no permissions for the group and other users.
 - The file system of the log directory must return the creation time of files (the btime of `statx`). The records shipper identifies log files by their inode and creation time together (a file system reuses the inode number of a deleted file right away). With a file system that does not return it, the records shipper does not start, and the proxy treats the delay as "unknown" and refuses `required` requests.
 - At start, it handles the configuration, the log directory, the connection string file (below), signal handling, and `READY=1` (if there is `NOTIFY_SOCKET`), in this order. It connects to the DB in its first round of work. If the DB cannot be reached, the records shipper waits and retries, just as when the DB stops while it is running.
@@ -2675,20 +2868,24 @@ When you write `status` in the configuration, the proxy responds to the followin
 - The proxy is ready when the inspector processes of all the engines that have started are running, all the listeners are bound, and a stop has not begun. During a generation switch, the old generation responds, so the proxy stays ready.
 - `HEAD` returns the same status code without a body. Other methods get 405, other request targets (including those with a query) get 404, and a request that is not HTTP/1.1 and a header section that does not fit in 4 KiB get 400.
 - It serves one request on each connection and closes the connection after responding. At most 8 connections are served at the same time, counted separately from the `max_conns` for forwarding. A connection beyond that is closed immediately after it is accepted. It waits at most 2 seconds for the header section and at most 2 seconds to write the response.
-- Monitoring requests are neither inspected nor forwarded, and are not recorded in the logs. The global `access` and `rate_limit` and the host policies do not apply to them either.
+- Monitoring requests are neither inspected nor forwarded, and are not recorded in the logs. The global `access`, `rate_limit`, and `reputation` and the host policies do not apply to them either.
 - The monitoring listener is bound before the inspector processes and is closed after step 3 of the stop. Until then, `/healthz` returns 200.
 
 ### Metrics (`/metrics`)
 
-The metric values are kept in the proxy's memory and start again from 0 after a restart. Label values are only fixed words, names from the configuration, or the place of a server in its upstream, in decimal digits (values that come from requests are not used as labels).
+The metric values are kept in the proxy's memory. The counters start again from 0 after a restart, and the gauges show the state at the time. Label values are only fixed words, names from the configuration, or the place of a server in its upstream, in decimal digits (values that come from requests are not used as labels).
 
 | Name | Type | Labels | Content |
 |---|---|---|---|
 | `tukuyomi_requests_total` | `counter` | `class` | The number of requests. Requests whose logs are not written are also counted (`class` has the same 7 values as in the log) |
 | `tukuyomi_waf_rule_hits_total` | `counter` | `decision` (`block`, `detect`) | `block` is the requests that a rule blocked. `detect` is the requests that a rule would have blocked in detect-only mode and whose upstream response the proxy returned. Neither is the number of responses that have the WAF detection headers |
 | `tukuyomi_uninspectable_total` | `counter` | `reason` | Requests that could not be inspected (`invalid`, `queue_full`, `unavailable`, `wait_deadline`, `verdict_deadline`, `inspector_lost`, `protocol`, `inspector_error`, `not_created`, `cancelled`) |
-| `tukuyomi_policy_refusals_total` | `counter` | `policy` (`access`, `rate_limit`) | Requests refused by the access control and the rate limit (the 403 of the access control and the 429 of the rate limit, for the global settings and the host policies). A 403 from the `access` of a route or from `admin.route.access` is not counted |
+| `tukuyomi_policy_refusals_total` | `counter` | `policy` (`access`, `reputation`, `rate_limit`) | Requests refused by the access control, IP reputation, and the rate limit (the 403 of the access control, the 403 of IP reputation, and the 429 of the rate limit, for the global settings and the host policies). A 403 from the `access` of a route or from `admin.route.access` is not counted |
 | `tukuyomi_proxy_protocol_refusals_total` | `counter` | `reason` (`untrusted`, `invalid`, `timeout`, `closed`) | Connections of a listener with `proxy_protocol` that were closed before they had a request: the peer is not in `trusted_cidrs`, the header is not accepted, it was not whole in time, and the connection closed before it was whole (see "PROXY Protocol (`proxy_protocol`)" above). It is not divided by listener |
+| `tukuyomi_reputation_loaded` | `gauge` | | 1 if the proxy has a list of IP reputation in use, 0 if not (no list chosen yet, or no list could be taken up). It is 1 also when IP reputation is off for every host. Exposed only when the configuration has `reputation_store` |
+| `tukuyomi_reputation_age_seconds` | `gauge` | | The whole seconds from the time that the list in use was last imported (the update time of `current`) to now, also right after a restart. It has no value while there is no list in use, and while the clock is before that time. Exposed only when the configuration has `reputation_store` |
+| `tukuyomi_reputation_stale` | `gauge` | | 1 if the list in use is as old as `max_age_ms` or older, 0 if not. It does not stop the refusals. No value in the same cases as the age. Exposed only when the configuration has `reputation_store` |
+| `tukuyomi_reputation_reload_errors_total` | `counter` | | The number of times that the proxy, while running, could not take up the list that is chosen (see "When the List Is Old or Broken" under "IP Reputation" above). Exposed only when the configuration has `reputation_store` |
 | `tukuyomi_rate_limit_keys` | `gauge` | | The number of clients that the rate limit is counting now. The total over the global table and all the tables of host policies (the part of `keys` that is in use). 0 if there is no rate limit |
 | `tukuyomi_rate_limit_evicted_total` | `counter` | | The number of clients that were removed from a table to make room although their count was still left. The total over all tables, and it does not decrease even when a configuration reload replaces the tables. 0 if there is no rate limit |
 | `tukuyomi_connections_accepted_total` | `counter` | | Accepted connections (QUIC connections included) |
@@ -2797,13 +2994,14 @@ Before an update, back up the following:
 - The rules store (`rules.store.dir`)
 - The managed store (`managed.dir`, when you use the managed configuration)
 - The admin store (`admin.store.dir`, when you use the admin process)
+- The reputation store (`reputation_store.dir`, when you use IP reputation). It holds only the list that is chosen, so if you lose it, you can import the list again
 
-While you take the backup, keep the admin process, the proxy, the records shipper, and the certificate renewal timer stopped. Keep the owners and permissions as they are (the rules store and the other stores are checked for them). The backup also holds the admin store's password hashes and API tokens, the managed store's private keys, and so on, so put it in a directory that only root can read. The following commands back up the example directories and units from the [build and deployment guide](../build/binary-deployment.md). Leave out of the command any directory that you do not use.
+While you take the backup, keep the admin process, the proxy, the records shipper, and the certificate renewal timer stopped. Keep the owners and permissions as they are (the rules store and the other stores are checked for them). Do not run `reputation import` during the backup, and wait for a running one to end. The backup also holds the admin store's password hashes and API tokens, the managed store's private keys, and so on, so put it in a directory that only root can read. The following commands back up the example directories and units from the [build and deployment guide](../build/binary-deployment.md). Leave out of the command any directory that you do not use.
 
 ```bash
 sudo systemctl stop tukuyomi-core-admin.service tukuyomi-core.service tukuyomi-core-records-ship.service tukuyomi-core-acme.timer
 sudo install -d -m 0700 /var/backups/tukuyomi-core
-sudo tar -C / -cpf /var/backups/tukuyomi-core/before-update.tar etc/tukuyomi-core/config.json var/lib/tukuyomi-core/store var/lib/tukuyomi-core/managed var/lib/tukuyomi-core/admin
+sudo tar -C / -cpf /var/backups/tukuyomi-core/before-update.tar etc/tukuyomi-core/config.json var/lib/tukuyomi-core/store var/lib/tukuyomi-core/managed var/lib/tukuyomi-core/admin var/lib/tukuyomi-core/reputation
 ```
 
 The log directory (`records.dir`), the certificates and keys, and the work directory (`kernel.tmp_root`) are not backed up.
@@ -2838,6 +3036,7 @@ The log directory (`records.dir`), the certificates and keys, and the work direc
   - The same happens when you import again a generation whose `tx.allowed_request_content_type` in `crs-setup.conf` does not include `application/xml` (the XML request of the trial has this type) and the CRS blocks that request.
   - A generation that you go on using without importing it again is not tried again. The trial runs only at an import.
 - Use the same build for the proxy and the inspector process (`tukuyomi-inspector`). With the new proxy and the inspector process of 0.3.0, the XML request of the trial cannot be inspected, unless a rule blocks it first. Then `rules import` of a Coraza generation fails, even for a rule set that does not use XML (`rules import: the trial failed: POST / with an XML body: could not be inspected`, followed by the reason in parentheses), and `--accept-block` does not accept a failure to inspect. If a rule blocks the request first, passing the trial does not show that the builds match, and an XML body sent to the running proxy can get 503. With the old proxy and a new inspector process, the proxy still refuses XML with 415, but what the new inspector process does not accept in a rule (the rule ID, the variable name, a `setvar` without a value, and `%{JSON}` above) still applies.
+- IP reputation (`reputation_store` and `reputation`) is new and optional. If you do not use it, you need not change anything. Do not write these setting keys until the proxy, the admin process, and the records shipper are all replaced: an earlier build rejects them (`configuration has an unknown key`). To use it, see "IP Reputation" under "Access Control and Rate Limits" above. To go back to the earlier version after you have written them, see "Going Back to the Previous Version" below.
 
 ### Going Back to the Previous Version
 
@@ -2849,17 +3048,22 @@ Restore the backup taken before the update, and start the executables of the pre
 4. Put back the executables of the previous version, and check that the previous version's `config check` writes `accepted`.
 5. Start the admin process, the proxy, and the records shipper in this order, and start the certificate renewal timer.
 
-For the backup in the example in "Backup Before an Update" above, steps 2 and 3 are as follows.
+For the backup in the example in "Backup Before an Update" above, steps 2 and 3 are as follows. Leave out the lines for the directories that you did not back up, and do not run `reputation import` meanwhile.
 
 ```bash
 sudo mv /etc/tukuyomi-core/config.json /etc/tukuyomi-core/config.json.after-update
 sudo mv /var/lib/tukuyomi-core/store /var/lib/tukuyomi-core/store.after-update
 sudo mv /var/lib/tukuyomi-core/managed /var/lib/tukuyomi-core/managed.after-update
 sudo mv /var/lib/tukuyomi-core/admin /var/lib/tukuyomi-core/admin.after-update
+sudo mv /var/lib/tukuyomi-core/reputation /var/lib/tukuyomi-core/reputation.after-update
 sudo tar -C / -xpf /var/backups/tukuyomi-core/before-update.tar
 ```
 
-- What you changed after the update is lost: the generations you imported or chose, the managed configuration versions and applies, the users, API tokens, and sessions you made, and the audit log lines in the admin store. The audit log lines were also written to standard error (the journal).
+- What you changed after the update is lost: the generations you imported or chose, the list of IP reputation that you imported, the managed configuration versions and applies, the users, API tokens, and sessions you made, and the audit log lines in the admin store. The audit log lines were also written to standard error (the journal).
 - The log directory is not restored. Logs written after the update remain.
-- An earlier build rejects the setting keys `expose_waf_debug_headers`, `block_response`, and `upstream_error_response`, whatever their values. The backup taken before the update does not have them, so restoring the backup as above is enough. To go back with the settings that you changed after the update, first delete these setting keys from the configuration file and from the document that you import as a version, in the top level and in every host policy. Delete a host policy that is left with neither `access` nor `rate_limit`, because an earlier build rejects it, and check how this changes the policies that apply to its hosts. Then import the document with `managed import` and select the new version with `managed activate`. A saved version does not change, and the admin screens keep a top-level `expose_waf_debug_headers` of `false` that the version already has, so the admin screens cannot do this. Finally, check the files with the `config check` of the earlier build.
+- An earlier build rejects the setting keys `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `reputation_store`, and `reputation`, whatever their values (`false` and `{}` too). The backup taken before the update does not have the keys that you did not use then, so restoring it needs none of the following. To go back and keep the settings that you changed after the update, remove all these keys, and do the following instead of steps 2 and 3.
+  1. With `managed`, use the executables of the new version to make a version that the earlier build can read. Delete the keys from the document, in the top level and in every host policy. Delete a host policy that is left with only `name` and `hosts`, and check how this changes the policies that apply to its hosts. Then `managed import` the document and `managed activate` the new version (or `managed activate` an existing version that has none of these keys). A saved version does not change, and the admin screens keep a top-level `false` that the version already has (`expose_waf_debug_headers`, `reputation`), so the admin screens cannot do this.
+  2. Delete these keys from the configuration file: `reputation_store`, and the others if you wrote them there (without `managed`, clean the host policies in the same way).
+  3. Put back the executables of the previous version, and check that the previous version's `config check` writes `accepted`.
+  An earlier build does not read the reputation store, so you can leave the directory as it is. A list is not part of a version: going back does not bring back an earlier list, with or without the backup.
 - The ACME site certificates in `acme/` in the managed store go back to those at the time of the backup. The next `acme renew` renews them depending on how much validity they have left (see "ACME" above).

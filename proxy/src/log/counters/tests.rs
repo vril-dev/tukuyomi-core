@@ -67,6 +67,7 @@ fn the_sums_and_the_counts_that_the_control_socket_gives_are_read_from_the_famil
     counters.add_policy_refusal(Policy::Access);
     counters.add_policy_refusal(Policy::RateLimit);
     counters.add_policy_refusal(Policy::RateLimit);
+    counters.add_policy_refusal(Policy::Reputation);
     counters.add_config_reload(ReloadResult::Replaced);
     counters.add_config_reload(ReloadResult::Refused);
     counters.add_config_reload(ReloadResult::Refused);
@@ -75,7 +76,8 @@ fn the_sums_and_the_counts_that_the_control_socket_gives_are_read_from_the_famil
     assert_eq!(counters.requests.get("not a class"), 0);
     // Only the requests that a rule blocked, not those it let through.
     assert_eq!(counters.blocked(), 1);
-    assert_eq!(counters.policy_refusals.total(), 3);
+    assert_eq!(counters.policy_refusals.total(), 4);
+    assert_eq!(counters.policy_refusals.get("reputation"), 1);
     assert_eq!(counters.config_reloaded(ReloadResult::Replaced), 1);
     assert_eq!(counters.config_reloaded(ReloadResult::Refused), 2);
     assert!(counters.uptime() < Duration::from_secs(60));

@@ -28,15 +28,16 @@ In `listen`, write a loopback IP (`127.0.0.0/8` or `::1`) and a port. The respon
 
 During a generation switch, the old generation keeps answering, so the proxy stays ready. To check readiness from a load balancer, use `/readyz`.
 
-- Monitoring requests are neither inspected nor forwarded, and are not recorded in the logs. The global `access` and `rate_limit` and the host policies do not apply to them either.
+- Monitoring requests are neither inspected nor forwarded, and are not recorded in the logs. The global `access`, `rate_limit`, and `reputation` and the host policies do not apply to them either.
 - The monitoring listener is bound before the inspector processes and is closed partway through a stop. Until it is closed, `/healthz` returns 200.
 - For the detailed rules, such as the number of connections that are answered at the same time, see "Monitoring" in Appendix A (Operator Reference).
 
 ### Metrics
 
-The `/metrics` values are held in the proxy's memory, so they start again from 0 after a restart. Label values are only fixed words or names from the configuration; values that come from requests are not used as labels. The metrics fall into the following groups by what they watch.
+The `/metrics` counters are held in the proxy's memory, so they start again from 0 after a restart. The age of the IP reputation list is counted from the time of the import, so it continues across a restart. Label values are only fixed words or names from the configuration; values that come from requests are not used as labels. The metrics fall into the following groups by what they watch.
 
-- **Request results**: `tukuyomi_requests_total` (the `class` label has the same 7 values as `class` in the request log), `tukuyomi_waf_rule_hits_total` (`decision` is `block` or `detect`; the counts do not match the number of responses that got the WAF detection headers), `tukuyomi_uninspectable_total` (requests that could not be inspected), `tukuyomi_policy_refusals_total` (requests refused by the access control and the rate limit)
+- **Request results**: `tukuyomi_requests_total` (the `class` label has the same 7 values as `class` in the request log), `tukuyomi_waf_rule_hits_total` (`decision` is `block` or `detect`; the counts do not match the number of responses that got the WAF detection headers), `tukuyomi_uninspectable_total` (requests that could not be inspected), `tukuyomi_policy_refusals_total` (requests refused by the access control, the rate limit, and IP reputation; the `policy` label is `access`, `rate_limit`, or `reputation`)
+- **IP reputation**: `tukuyomi_reputation_loaded` (1 if a list is in use, otherwise 0), `tukuyomi_reputation_age_seconds` (seconds since the list was imported), `tukuyomi_reputation_stale` (1 if the age is `max_age_ms` or more), and `tukuyomi_reputation_reload_errors_total` (how many times the list could not be read again while running). They appear only when `reputation_store` is written, and the age and stale values are not shown while no list is loaded (see section 6.12)
 - **Inspector processes and rule generations**: `tukuyomi_inspector_up` (1 if the inspection kernels of all started engines are ready, 0 otherwise), `tukuyomi_inspector_restarts_total`, `tukuyomi_inspector_engine_up` and `tukuyomi_inspector_engine_restarts_total` for each engine, and `tukuyomi_rules_generation_info`, which shows the generation that is receiving requests
 - **Results of operations (the `result` label)**: `tukuyomi_rules_switches_total` (generation switches by SIGUSR1 and by the control socket), `tukuyomi_certificate_reloads_total` (SIGUSR2), `tukuyomi_config_reloads_total` (SIGHUP and `reload` on the control socket)
 - **Logs**: `tukuyomi_records_dropped_total`, `tukuyomi_record_write_errors_total`, `tukuyomi_record_file_errors_total`, `tukuyomi_records_refused_total`, `tukuyomi_records_healthy`, `tukuyomi_records_admitting`, `tukuyomi_records_unshipped_bytes` (see Chapter 7)
@@ -90,7 +91,7 @@ A configuration reload can change the following.
 - The setting keys of `proxy` (except the setting keys that cannot change, listed below), and the listeners (adding, removing, reordering, TLS and certificates, `http2`, `http3`, `redirect`, `proxy_protocol`)
 - `forward` (the upstreams and the routes; with `managed`, the sites, upstreams, routes, and default upstream of the version). The `engine` of an upstream can change if the new engine is running.
 - The `ca_file` of an upstream, the certificates and keys of the listeners, and the ACME challenges
-- The global `access`, `rate_limit`, `expose_waf_debug_headers`, `block_response`, and `upstream_error_response`, `host_policies`, and `geo`
+- The global `access`, `rate_limit`, `reputation`, `expose_waf_debug_headers`, `block_response`, and `upstream_error_response`, `host_policies`, and `geo`
 - The certificate and `access` of the admin route
 - `records.keep`
 
@@ -98,7 +99,7 @@ The setting keys that cannot change while running are as follows. If any of them
 
 - `proxy.max_conns`, `max_buffered_bytes`, `drive_slice_ms`, `ready_wait_ms`, `stop_inspect_ms`, `stop_wait_ms`
 - `records` (everything except `keep`, and whether it is present), `status`, `admin`, `admin.route.host`
-- `rules.store`, `managed` (whether it is present, and `dir`), `kernel` (everything, including `default_engine`)
+- `rules.store`, `managed` (whether it is present, and `dir`), `reputation_store` (whether it is present, and everything in it), `kernel` (everything, including `default_engine`)
 
 ### Connections and Listeners
 
@@ -124,6 +125,7 @@ A listener with `http3` also has a UDP socket. The proxy binds the new UDP addre
 - The key that signs the cookies of sticky sessions is made when the proxy starts and does not change on a reload, so the cookies that clients hold keep working for the same server (at the same address in the upstream of the same name), as long as its `cookie` stays the same. Restarting the proxy makes a new key, and the cookies that clients hold then stop working (see section 9.7).
 - The number of requests in progress for each upstream server, which the `least_conn` method uses, is carried over for the same server (at the same address in the upstream of the same name) whatever its other settings are. A request that started before the reload lowers the number after the reload when it ends. For the details, see `upstreams` under "`forward`" in Appendix A (Operator Reference).
 - The proxy creates the failure total of each upstream (`tukuyomi_upstream_failures_total`), the idle connections to the upstreams, and the TLS sessions of the listeners anew. It does this even when the file content and the version are the same as before, and it closes the idle connections.
+- The proxy keeps using the loaded IP reputation list and keeps watching its store across configuration reloads. The list changes only when you run `reputation import` (see section 6.12).
 - A reload leaves the rule generations alone: the running generation stays as it is, and the rules store is not read (SIGUSR1 is what switches generations). A reload does not start inspector processes either, so if an upstream in the new configuration uses an engine that is not running, the reload is refused (`reload: configuration refused: the engine of an upstream is not ready (upstream <name>)`). Start that engine with SIGUSR1 first (see Chapter 4).
 
 ### What Is Not Reloaded
@@ -164,6 +166,7 @@ Until 1.0, only updates from the previous release are supported. To move up two 
 
 Before an update, check the following.
 
+- IP reputation (see section 6.12) needs nothing from you if you do not use it. If you use it, replace the executables first, and then write `reputation_store` and `reputation`. An earlier build rejects both as unknown setting keys.
 - A Coraza generation now inspects XML bodies that the proxy used to refuse with 415, and forwards the request to the upstream if it passes inspection. To refuse XML from the first start of the new proxy, prepare a generation in block mode with the `Content-Type` rule in section 4.10. Import it and choose it with `rules activate` before you start the new proxy (importing alone does not change the chosen generation). If you import it in 0.3.0, the trial has no XML request and `--accept-block` is not needed. If you import it in 0.4.0, see "Accepting a Block in the Trial" in section 4.2.
 - Check that the operator rules loaded by each Coraza generation use neither ID 4000004 nor the reserved variable name `reserved_xml_error` (the name is rejected even inside `msg`). From 0.4.0, a `setvar` without a value (`setvar:tx.name` or `setvar:!tx.name`) and the macro `%{JSON}` are also rejected. Give the `setvar` a value (`setvar:tx.name=1` or `setvar:!tx.name=1`), and remove `%{JSON}`. If necessary, correct the rules, import the generation again, and choose it before updating. Using the chosen generation as it is does not run the trial, and `config check` does not show whether the new inspector process can build it.
 - Use the same build for the proxy and the inspector process. With the new proxy and the inspector process of 0.3.0, the XML request in the trial cannot be inspected unless a rule blocks it first, and the import fails (`--accept-block` does not accept a failure to inspect a request). If a rule blocks the request first, passing the trial does not establish that the builds match.
@@ -183,6 +186,8 @@ sudo tar -C / -cpf /var/backups/tukuyomi-core/before-update.tar etc/tukuyomi-cor
 ```
 
 The log directory (`records.dir`), the certificates and keys, and the work directory (`kernel.tmp_root`) are not included in the backup.
+
+If you use IP reputation and also back up its store (`reputation_store.dir`), suspend `reputation import` during the backup and add `var/lib/tukuyomi-core/reputation` to the end of the `tar` command. Before you extract the backup, move the current store aside with `sudo mv /var/lib/tukuyomi-core/reputation /var/lib/tukuyomi-core/reputation.after-update`. Restoring the store also brings back the list that was in use at the time of the backup, and the lists that you imported after it are gone. If you do not use IP reputation, do not add it.
 
 ### Updating from 0.1.0
 
@@ -230,7 +235,7 @@ If you wrote `expose_waf_debug_headers`, `block_response`, or `upstream_error_re
 
 A managed version cannot be changed. Select an existing version that does not have these setting keys, or import a document without them with `managed import` and select that version. If the original version has an explicit `false` for the global `expose_waf_debug_headers`, turning the headers off in the admin screens leaves the `false` in place. Finally, run `config check` with the previous version.
 
-For other notes, see "Going Back to the Previous Version" in Appendix A (Operator Reference).
+For how to go back after you wrote `reputation_store` and `reputation`, and for other notes, see "Going Back to the Previous Version" in Appendix A (Operator Reference).
 
 ## 9.5 Taking an Upstream Server Out of Service
 

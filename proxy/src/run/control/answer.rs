@@ -76,7 +76,7 @@ pub(in crate::run) struct Figures {
     pub(in crate::run) requests: u64,
     /// The requests that a rule blocked.
     pub(in crate::run) blocked: u64,
-    /// The requests that the access list or the rate limit turned away.
+    /// The requests that the access list, the list of the reputation store or the rate limit turned away.
     pub(in crate::run) policy_refused: u64,
     /// The failures of the servers of every upstream group of the configuration in force.
     pub(in crate::run) upstream_failures: u64,

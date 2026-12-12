@@ -2469,7 +2469,7 @@ fn expose_waf_debug_headers_is_a_boolean_of_the_file_and_of_a_host_policy_and_ne
     }
     refuse(
         &[one(serde_json::json!({"name": "a", "hosts": ["a.test"]}))],
-        "a host policy has none of access, rate_limit, expose_waf_debug_headers, block_response and upstream_error_response",
+        "a host policy has none of access, rate_limit, expose_waf_debug_headers, block_response, upstream_error_response and reputation",
     );
     // Not `null`, which would read as a key that is left out, and no other type.
     for value in [Value::Null, "true".into(), 1.into(), serde_json::json!({})] {
@@ -3102,6 +3102,200 @@ fn the_rules_store_the_records_the_admin_store_and_the_control_socket_are_in_pla
         apart,
     );
     pass(&[records("dir", "/var/lib/tukuyomi/rules2")]);
+}
+
+/// The `reputation_store` object with `dir`, and the other keys of `more`.
+fn reputation_store(dir: &str, more: Value) -> Edit {
+    let mut object = serde_json::json!({ "dir": dir });
+    if let Value::Object(more) = more {
+        object.as_object_mut().unwrap().extend(more);
+    }
+    ("", "reputation_store", object)
+}
+
+#[test]
+fn the_reputation_store_is_a_clean_dir_an_age_and_a_few_networks_that_the_list_lets_through() {
+    // Left out, there is none; with the dir alone it is a day and no network.
+    assert!(parse(BASE.as_bytes()).unwrap().reputation_store.is_none());
+    let loaded = parse(&doc(&[reputation_store(
+        "/var/lib/tukuyomi-reputation",
+        serde_json::json!({}),
+    )]))
+    .unwrap();
+    let store = loaded.reputation_store.unwrap();
+    assert_eq!(store.dir, Path::new("/var/lib/tukuyomi-reputation"));
+    assert_eq!(store.max_age, Duration::from_millis(86_400_000));
+    assert!(store.exempt_cidrs.is_empty());
+    // The dir is written as the dir of the rules store is, in at most 3840 bytes.
+    let dir = "reputation_store dir is not an absolute clean path of at most 3840 bytes";
+    let long = |n: usize| format!("/{}", "a".repeat(n - 1));
+    let with = |dir: &str| reputation_store(dir, serde_json::json!({}));
+    pass(&[with(&long(3840))]);
+    refuse(&[with(&long(3841))], dir);
+    for bad in [
+        "",
+        "/",
+        "reputation",
+        "/var/../r",
+        "/var/r/",
+        "/var//r",
+        "/var/./r",
+    ] {
+        refuse(&[with(bad)], dir);
+    }
+    // The age is 60 seconds to 30 days, a whole number of milliseconds.
+    let age = "reputation_store max_age_ms is not 60000 to 2592000000";
+    let aged = |value: Value| reputation_store("/r", serde_json::json!({ "max_age_ms": value }));
+    for ok in [60_000u64, 86_400_000, 2_592_000_000] {
+        pass(&[aged(ok.into())]);
+    }
+    for bad in [0u64, 59_999, 2_592_000_001, u64::MAX] {
+        refuse(&[aged(bad.into())], age);
+    }
+    let wrong = "configuration has a value of the wrong type";
+    for bad in [Value::Null, (-1).into(), 1.5.into(), "60000".into()] {
+        refuse(&[aged(bad)], wrong);
+    }
+    // At most 256 networks, counted before the same ones are taken for one, none of them `/0`, each in the form of
+    // `trusted_proxies` (an address alone is not one).
+    let nets =
+        |list: Vec<String>| reputation_store("/r", serde_json::json!({ "exempt_cidrs": list }));
+    pass(&[nets((0..256).map(|i| format!("10.0.{i}.0/24")).collect())]);
+    refuse(
+        &[nets(vec!["10.0.0.0/24".to_owned(); 257])],
+        "reputation_store exempt_cidrs has more than 256 entries",
+    );
+    let bad_net = "reputation_store exempt_cidrs has an entry that is not a network";
+    for bad in [
+        "10.0.0.1",
+        "10.0.0.1/24",
+        "10.0.0.0/33",
+        "::ffff:10.0.0.0/104",
+        "x",
+        "10.0.0.0/08",
+    ] {
+        refuse(&[nets(vec![bad.to_owned()])], bad_net);
+    }
+    let all = "reputation_store exempt_cidrs has a /0 network";
+    refuse(&[nets(vec!["0.0.0.0/0".to_owned()])], all);
+    refuse(
+        &[nets(vec!["10.0.0.0/8".to_owned(), "::/0".to_owned()])],
+        all,
+    );
+    pass(&[nets(vec![
+        "198.51.100.40/32".to_owned(),
+        "2001:db8::1/128".to_owned(),
+    ])]);
+    // The object has the dir, nothing else is a key, and it is no `null`.
+    refuse(
+        &[("", "reputation_store", serde_json::json!({}))],
+        "configuration has a missing key",
+    );
+    refuse(
+        &[reputation_store("/r", serde_json::json!({"feed": "x"}))],
+        "configuration has an unknown key",
+    );
+    refuse(&[("", "reputation_store", Value::Null)], wrong);
+    refuse(&[("", "reputation_store", serde_json::json!([]))], wrong);
+}
+
+#[test]
+fn reputation_is_a_boolean_of_the_file_and_of_a_host_policy_that_needs_the_store_and_is_never_null()
+{
+    let store = reputation_store("/var/lib/tukuyomi-reputation", serde_json::json!({}));
+    let top = |value: Value| ("", "reputation", value);
+    let one = |policy: Value| host_policies(Value::Array(vec![policy]));
+    let host = |value: Value| {
+        one(serde_json::json!({"name": "a", "hosts": ["a.test"], "reputation": value}))
+    };
+    // Left out it is off, for the file, and a policy goes on with the one of the file.
+    let loaded = parse(&doc(&[one(
+        serde_json::json!({"name": "a", "hosts": ["a.test"], "access": {}}),
+    )]))
+    .unwrap();
+    assert!(!loaded.policy.reputation);
+    assert_eq!(loaded.policy.host_policies[0].reputation, None);
+    // Written, `true` and `false` are values, and a policy that has the key alone is accepted: `false` is written.
+    for value in [true, false] {
+        let loaded = parse(&doc(&[
+            store.clone(),
+            top(Value::Bool(value)),
+            host(Value::Bool(!value)),
+        ]))
+        .unwrap();
+        assert_eq!(loaded.policy.reputation, value);
+        assert_eq!(loaded.policy.host_policies[0].reputation, Some(!value));
+    }
+    // Not `null`, which would read as a key that is left out, and no other type.
+    for value in [Value::Null, "true".into(), 1.into(), serde_json::json!({})] {
+        let wrong = "configuration has a value of the wrong type";
+        refuse(&[store.clone(), top(value.clone())], wrong);
+        refuse(&[store.clone(), host(value)], wrong);
+    }
+    // It needs the store where it is `true`: in the file, or in a policy, the file's being the first looked at;
+    // `false` and a store that nobody uses are no refusal.
+    let needs = "reputation is enabled while reputation_store is left out";
+    refuse(&[top(Value::Bool(true))], needs);
+    refuse(&[host(Value::Bool(true))], needs);
+    refuse(&[top(Value::Bool(true)), host(Value::Bool(false))], needs);
+    pass(&[top(Value::Bool(false)), host(Value::Bool(false))]);
+    pass(std::slice::from_ref(&store));
+    pass(&[store, top(Value::Bool(true)), host(Value::Bool(true))]);
+}
+
+#[test]
+fn the_reputation_store_is_in_a_place_apart_from_every_other_with_or_without_managed() {
+    let apart = "the reputation_store dir overlaps another working directory";
+    let with = |dir: &str| reputation_store(dir, serde_json::json!({}));
+    pass(&[with("/var/lib/tukuyomi-reputation")]);
+    // The rules store dir is `/var/lib/tukuyomi/rules` and the kernel's is `/var/lib/tukuyomi/tmp`: the same, inside,
+    // around; a name that only starts with theirs is no place inside it.
+    for dir in [
+        "/var/lib/tukuyomi/rules",
+        "/var/lib/tukuyomi/rules/reputation",
+        "/var/lib/tukuyomi",
+        "/var/lib/tukuyomi/tmp",
+        "/var/lib/tukuyomi/tmp/reputation",
+    ] {
+        refuse(&[with(dir)], apart);
+    }
+    pass(&[with("/var/lib/tukuyomi/rules2")]);
+    pass(&[with("/var/lib/tukuyomi/tmp2")]);
+    // The records, the admin store and the directory of the control socket.
+    let records = records("dir", "/var/lib/tukuyomi/records");
+    for dir in [
+        "/var/lib/tukuyomi/records",
+        "/var/lib/tukuyomi/records/x",
+        "/var/lib/tukuyomi/admin",
+        "/var/lib/tukuyomi/admin/x",
+        "/run/tukuyomi",
+    ] {
+        refuse(
+            &[records.clone(), admin("mfa", "optional"), with(dir)],
+            apart,
+        );
+    }
+    // The directory of the challenges of the CA.
+    let mut object = acme_object();
+    object["challenge_dir"] = "/var/lib/tukuyomi-challenges".into();
+    let [listeners, acme] = with_acme(object);
+    refuse(
+        &[
+            listeners.clone(),
+            acme.clone(),
+            with("/var/lib/tukuyomi-challenges"),
+        ],
+        apart,
+    );
+    refuse(
+        &[
+            listeners.clone(),
+            acme.clone(),
+            with("/var/lib/tukuyomi-challenges/r"),
+        ],
+        apart,
+    );
+    pass(&[listeners, acme, with("/var/lib/tukuyomi-challenges2")]);
 }
 
 /// The `engines` object of the `kernel` object, with the inspector of ModSecurity at `inspector`.

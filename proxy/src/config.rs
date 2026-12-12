@@ -1,7 +1,7 @@
 //! The configuration file: one JSON object `{"proxy": {..}, "forward": {..}, "kernel": {..}, "rules": {"store":
 //! {..}}, "acme": {..}, "status": {..}, "records": {..}, "access": {..}, "rate_limit": {..}, "host_policies": [..],
 //! "expose_waf_debug_headers": true, "block_response": {..}, "upstream_error_response": {..}, "geo": {..},
-//! "admin": {..}, "managed": {..}}`; every value is chosen by the
+//! "admin": {..}, "managed": {..}, "reputation_store": {..}, "reputation": true}`; every value is chosen by the
 //! operator and checked here.
 //!
 //! The file is read whole (at most 256 KiB, UTF-8) and deserialized into plain structs; the result keeps the
@@ -15,9 +15,9 @@
 //! certificate of a listener may leave out its `acme`; the file may leave out `acme`, which it must have when a
 //! certificate has one, see `acme`, and `status`, which has the one key `listen`, see `listeners::status`, and
 //! `records`, `access`, `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`,
-//! `upstream_error_response`, `geo` and `admin`, see their files
-//! (`access`, `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`
-//! and `geo` are in `policy`); an unknown or
+//! `upstream_error_response`, `reputation`, `reputation_store`, `geo` and `admin`, see their files
+//! (`access`, `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`,
+//! `reputation`, `reputation_store` and `geo` are in `policy`); an unknown or
 //! repeated key is refused, and so is a value of the wrong type, an array in place of an object and `null` for a key
 //! that may be left out included (such a key is either left out or has a value). A refusal is one fixed sentence per
 //! kind of fault and never carries a key or a value from the file. Then the values are checked in a fixed order and the
@@ -26,19 +26,20 @@
 //! `tukuyomi_kernel::Config` with that type's own check (before `forward`, for the engine of a group is checked against
 //! them), the `forward` values (see `forward`; the names of the servers are not looked up here, `forward::resolve` does
 //! that when the proxy starts), the `records` object (and that the `records` of the routes suit it), the `access`,
-//! `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response` and `geo`
-//! objects (see `policy`) and that `geo` is there
-//! if a list of countries is, the `admin` object against the listeners and the status listener, the `acme` object with
+//! `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`,
+//! `reputation` and `geo` objects (see `policy`), that `geo` is there
+//! if a list of countries is and that `reputation_store` is there if `reputation` is `true` anywhere, the `admin`
+//! object against the listeners and the status listener, the `acme` object with
 //! the certificates that have `acme` (that of `admin.route` included), the directories, the control socket and the
 //! files of `acme` against each other (see `places`), and last the relations between the `proxy` and `kernel` objects.
 //!
 //! `managed` may be left out. When it is there it is `{"dir"}`, the directory of the managed store (see `managed`),
 //! an absolute clean path of at most 3840 bytes, and the file does not write how the proxy routes: `forward` has
 //! `resolve_timeout_ms` only, the `tls` of a listener has no `certificates`, and the file has no `access`, no
-//! `rate_limit`, no `host_policies`, no `expose_waf_debug_headers`, no `block_response` and no
-//! `upstream_error_response`. The upstream groups, the routes, the default
+//! `rate_limit`, no `host_policies`, no `expose_waf_debug_headers`, no `block_response`, no
+//! `upstream_error_response` and no `reputation`. The upstream groups, the routes, the default
 //! group, the `access`, the `rate_limit`, the host policies, the `expose_waf_debug_headers`, the `block_response`, the
-//! `upstream_error_response` and the sites with
+//! `upstream_error_response`, the `reputation` and the sites with
 //! their certificates come from a version of the store, which is checked after the values of this file and against
 //! them, by the same rules and with the same sentences (see `managed::version`). Its `admin`, if it has one, writes
 //! the way to the admin process (`admin.route`, see `admin`). A file without `managed` is read as it always was.
@@ -123,10 +124,11 @@ pub(crate) use listeners::{MAX_LISTENERS, RawCertificateAcme, certificate_acme, 
 pub use places::ManagedConfig;
 pub use policy::{
     ContentType, GeoConfig, HostPolicyConfig, HostRateLimit, HostResponse, ID_PLACE, MAX_BODY,
-    MAX_ID, PolicyConfig, RateLimitConfig, ResponseConfig,
+    MAX_ID, PolicyConfig, RateLimitConfig, ReputationStore, ResponseConfig,
 };
 pub(crate) use policy::{
-    RawHostPolicy, RawRateLimit, RawResponse, countries_at, read_countries, routed, uses_countries,
+    RawHostPolicy, RawRateLimit, RawResponse, countries_at, read_countries, reputation_at, routed,
+    uses_countries,
 };
 pub use records::{Driver, Keep, Records, RouteKeep, Ship};
 pub(crate) use records::{MAX_RECORD_FILES, consistent};
@@ -225,8 +227,9 @@ pub struct Loaded {
     pub records: Option<Records>,
     /// What turns a request away before its route is looked for, and whether the responses carry `X-WAF-Hit` and
     /// `X-WAF-RuleIDs`, and the bodies of the responses of a rule and of a failure of the upstream: the `access`,
-    /// `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response` and `geo`
-    /// objects. For a file with `managed` the first six are the version's and `geo` is the main file's.
+    /// `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`,
+    /// `reputation` and `geo` objects. For a file with `managed` the first seven are the version's and `geo` is the
+    /// main file's.
     pub policy: PolicyConfig,
     /// There if the file has the `admin` object.
     pub admin: Option<AdminConfig>,
@@ -236,6 +239,8 @@ pub struct Loaded {
     pub managed: Option<ManagedConfig>,
     /// The version that was read, there if and only if `managed` is.
     pub version: Option<Version>,
+    /// There if the file has the `reputation_store` object.
+    pub reputation_store: Option<ReputationStore>,
     /// The SHA-256 of the bytes of the main file that were read: what the running proxy shows of the file it follows.
     pub sha256: [u8; 32],
 }
@@ -252,6 +257,7 @@ pub struct MainFile {
     pub admin: Option<AdminConfig>,
     pub admin_route: Option<AdminRoute>,
     pub managed: Option<ManagedConfig>,
+    pub reputation_store: Option<ReputationStore>,
     pub sha256: [u8; 32],
 }
 
@@ -259,7 +265,7 @@ pub struct MainFile {
 pub(crate) struct Built {
     pub(crate) main: MainFile,
     /// The `access`, the `rate_limit`, the `host_policies`, the `expose_waf_debug_headers`, the `block_response`, the
-    /// `upstream_error_response` and the `geo` of the file; with `managed`, its `geo` only.
+    /// `upstream_error_response`, the `reputation` and the `geo` of the file; with `managed`, its `geo` only.
     pub(crate) policy: PolicyConfig,
     pub(crate) routing: Routing,
 }
@@ -312,6 +318,10 @@ struct RawFile {
     admin: Option<Object<admin::RawAdmin>>,
     #[serde(default, deserialize_with = "present")]
     managed: Option<Object<places::RawManaged>>,
+    #[serde(default, deserialize_with = "present")]
+    reputation_store: Option<Object<policy::RawReputationStore>>,
+    #[serde(default, deserialize_with = "present")]
+    reputation: Option<bool>,
 }
 
 #[derive(Deserialize)]

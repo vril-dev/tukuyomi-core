@@ -4,6 +4,8 @@ use serde_json::{Value, json};
 use super::*;
 use crate::config;
 use crate::log::counters::Counters;
+use crate::policy::reputation::Reputation;
+use crate::policy::reputation::tests::reputation_of;
 use crate::policy::{Refusal, check};
 
 const NONE: Country = Country::Unknown;
@@ -25,6 +27,7 @@ fn scopes(policy: Value, earlier: Option<&Scopes>) -> Scopes {
         read(&policy["expose_waf_debug_headers"]),
         read(&policy["block_response"]),
         read(&policy["upstream_error_response"]),
+        read(&policy["reputation"]),
         None,
         None,
     )
@@ -40,6 +43,7 @@ fn ask(scopes: &Scopes, host: &str, client: &str, country: Country) -> Result<()
         &Counters::start(),
         client,
         country,
+        None,
     )
 }
 
@@ -113,6 +117,7 @@ fn a_request_whose_host_cannot_be_read_has_to_pass_every_access_and_is_counted_i
         &counters,
         denied_there.parse().unwrap(),
         NONE,
+        None,
     );
     assert_eq!(none, Err(Refusal::Access));
 
@@ -377,4 +382,120 @@ fn the_longest_wildcard_policy_that_has_no_body_goes_on_with_the_configurations_
     let block = |host| bodies(&scopes, Some(host)).0;
     assert_eq!(block("x.a.example.test"), Some("top".to_owned()));
     assert_eq!(block("x.example.test"), Some("wide".to_owned()));
+}
+
+/// The `reputation` of the scope of a request with this `Host`.
+fn listed(scopes: &Scopes, host: Option<&str>) -> bool {
+    scopes.scope(host.map(str::as_bytes)).reputation()
+}
+
+#[test]
+fn reputation_is_the_value_of_the_host_policy_that_has_it_and_else_of_the_configuration() {
+    // The configuration with `top`, and a policy `a.test` with `own`, which leaves the key out if it is none, and a
+    // policy `b.test` that has no key of it.
+    let cases = [
+        (None, None, false),
+        (None, Some(false), false),
+        (None, Some(true), true),
+        (Some(false), Some(true), true),
+        (Some(true), None, true),
+        (Some(true), Some(false), false),
+        (Some(true), Some(true), true),
+    ];
+    for (top, own, effective) in cases {
+        let mut policy = json!({"host_policies": [
+            {"name": "a", "hosts": ["a.test"], "access": {}},
+            {"name": "b", "hosts": ["b.test"], "access": {}},
+        ]});
+        if let Some(top) = top {
+            policy["reputation"] = json!(top);
+        }
+        if let Some(own) = own {
+            policy["host_policies"][0]["reputation"] = json!(own);
+        }
+        let scopes = scopes(policy, None);
+        assert_eq!(
+            listed(&scopes, Some("a.test")),
+            effective,
+            "{top:?} {own:?}"
+        );
+        // A policy that leaves it out, and a host that no policy names, have the configuration's.
+        let top = top.unwrap_or(false);
+        assert_eq!(listed(&scopes, Some("b.test")), top);
+        assert_eq!(listed(&scopes, Some("other.test")), top);
+        assert_eq!(listed(&scopes, Some("[::1]:8443")), top);
+        // A `Host` that cannot be read is asked by every policy, so it is on if any is.
+        assert_eq!(listed(&scopes, None), top || own == Some(true));
+        assert_eq!(
+            listed(&scopes, Some("a.test:0443")),
+            top || own == Some(true)
+        );
+    }
+}
+
+#[test]
+fn a_policy_that_leaves_reputation_out_goes_on_with_the_configurations_and_not_with_a_wildcards() {
+    let scopes = scopes(
+        json!({"host_policies": [
+            {"name": "wide", "hosts": ["*.example.test"], "reputation": true},
+            {"name": "narrow", "hosts": ["*.a.example.test"], "access": {}},
+        ]}),
+        None,
+    );
+    assert!(listed(&scopes, Some("x.example.test")));
+    assert!(!listed(&scopes, Some("x.a.example.test")));
+}
+
+#[test]
+fn the_list_is_asked_after_the_access_and_before_the_rate_limit_and_each_refusal_is_counted_once() {
+    let list = reputation_of(
+        "20.0.0.0/8\n21.0.0.0/8\n",
+        &["20.9.0.0/16"],
+        std::time::Duration::from_secs(60),
+        std::time::SystemTime::now(),
+    );
+    let scopes = scopes(
+        json!({
+            "reputation": true,
+            "access": {"deny_cidrs": ["21.0.0.0/8"]},
+            "rate_limit": {"rate": 1, "burst": 0, "keys": 1024},
+        }),
+        None,
+    );
+    let counters = Counters::start();
+    let ask = |client: &str, list: Option<&Reputation>| {
+        check(
+            scopes.scope(Some(b"a.test")),
+            &counters,
+            client.parse().unwrap(),
+            NONE,
+            list,
+        )
+    };
+    // The access comes first: a client that both turn away is the access's, and is not the list's.
+    assert_eq!(ask("21.1.1.1", Some(&list)), Err(Refusal::Access));
+    assert_eq!(counters.policy_refusals.samples()[2], ("reputation", 0));
+    // The list's, and no table of the rate limit holds the client.
+    assert_eq!(ask("20.1.1.1", Some(&list)), Err(Refusal::Reputation));
+    assert_eq!(scopes.keys(), 0);
+    // With no list in use, an exception or a client that is not in it, the rate limit counts the client.
+    assert_eq!(ask("20.1.1.1", None), Ok(()));
+    assert_eq!(scopes.keys(), 1);
+    assert_eq!(ask("20.9.0.1", Some(&list)), Ok(()));
+    assert_eq!(ask("20.9.0.1", Some(&list)), Err(Refusal::RateLimit(1)));
+    assert_eq!(ask("22.1.1.1", Some(&list)), Ok(()));
+    assert_eq!(scopes.keys(), 3);
+    assert_eq!(
+        counters.policy_refusals.samples(),
+        [("access", 1), ("rate_limit", 1), ("reputation", 1)]
+    );
+    // The refusal is a 403 without a body, and has none of the seconds that the rate limit tells.
+    assert_eq!(
+        (
+            Refusal::Reputation.status(),
+            Refusal::Reputation.reason(),
+            Refusal::Reputation.retry_after()
+        ),
+        (403, "denied by reputation", None)
+    );
 }

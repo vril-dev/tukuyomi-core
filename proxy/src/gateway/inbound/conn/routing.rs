@@ -14,7 +14,9 @@ use crate::policy::{self, Refusal, Responses};
 
 impl Conn {
     /// The route the request takes. Before any route is looked for, a client that the `access` for its `Host`
-    /// turns away is answered with 403, and one that is over the rate limit with 429 and the seconds to wait, also
+    /// turns away is answered with 403, so is one that the list of the reputation store turns away (when `reputation`
+    /// is on for its `Host`, and the client is not in `reputation_store.exempt_cidrs`), and one that is over the rate
+    /// limit with 429 and the seconds to wait, also
     /// when the request would take a route that skips the inspection (a client that is in `exempt_cidrs` of the
     /// limit is not counted). A request that no route holds for, and that has no default group, is answered
     /// with 404 here, and one from a client that the access lists turn away with 403, before the body is read. If
@@ -34,8 +36,14 @@ impl Conn {
         }
         let scope = ctx.setup.scope(self.head.host());
         let responses = scope.responses();
-        policy::check(scope, &ctx.shared.counters, client, self.country)
-            .map_err(|refusal| self.turned_away_by(refusal))?;
+        policy::check(
+            scope,
+            &ctx.shared.counters,
+            client,
+            self.country,
+            ctx.shared.reputation.as_deref(),
+        )
+        .map_err(|refusal| self.turned_away_by(refusal))?;
         let (host, target) = (self.head.host(), self.head.target());
         if let Scheme::Https(hosts) = &self.scheme
             && !hosts.covers_host(host)

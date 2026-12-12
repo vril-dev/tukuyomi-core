@@ -1,5 +1,6 @@
-//! The scope of a request: the `access` and the rate limit that the policy asks of it (see `check`), and whether its
-//! response may carry `X-WAF-Hit` and `X-WAF-RuleIDs` and what its response has for a body when a rule blocked it or
+//! The scope of a request: the `access`, the reputation and the rate limit that the policy asks of it (see `check`),
+//! and whether its response may carry `X-WAF-Hit` and `X-WAF-RuleIDs` and what its response has for a body when a
+//! rule blocked it or
 //! the upstream failed (`Responses`), chosen by its `Host` from the host policies of the configuration (see
 //! `config::policy`).
 //!
@@ -8,6 +9,8 @@
 //! in the table of the configuration (when the policy leaves it out) or nowhere (`{}`). Any other request is asked by
 //! the `access` and the `rate_limit` of the configuration. The same goes for `expose_waf_debug_headers`: the policy's
 //! if it has one, else the one of the configuration, and so do the two bodies (a policy may turn one off with `{}`).
+//! So does `reputation`: whether the list of the reputation store turns the client away (see `reputation`), the
+//! policy's if it has one, `false` included, else the one of the configuration.
 //! Only one policy is chosen for a request, so a key that it leaves
 //! out is the one of the configuration, never that of another policy whose hosts the request matches as well. The
 //! policy is looked up as a route is, in the table of the hosts that the check of the configuration made
@@ -20,7 +23,8 @@
 //! behind a host that has a policy of its own. So it is taken as a request for any host, as the access lists of the
 //! routes take it (see `route::Table::could_hold`): it has to pass the `access` of the configuration and the `access`
 //! of every host policy that has one, and it is counted in the table of the configuration and in the table of every
-//! host policy that has one, up to the first table that turns it away, at most 65 tables for one request. Its response
+//! host policy that has one, up to the first table that turns it away, at most 65 tables for one request; the list of
+//! the reputation store is asked of it if the configuration or some host policy has `reputation` on. Its response
 //! never carries the two fields and has neither of the two bodies of `block_response` and `upstream_error_response`: no
 //! policy can be said to be the one of its `Host`. A request
 //! whose `Host` can be read but is a host that no policy names (an IPv6 literal among them, for the host of a policy
@@ -52,7 +56,7 @@ enum Limit {
 }
 
 /// A host policy, made: its name, its `access` if it has one, its rate limit, its `expose_waf_debug_headers` if it has
-/// one, and its two bodies.
+/// one, its two bodies, and its `reputation` if it has one.
 struct Host {
     name: String,
     access: Option<Access>,
@@ -60,6 +64,7 @@ struct Host {
     expose_waf_debug_headers: Option<bool>,
     block_response: HostResponse,
     upstream_error_response: HostResponse,
+    reputation: Option<bool>,
 }
 
 /// The policy of one configuration, made: the `access` and the rate limit of the configuration, the host policies, and
@@ -70,6 +75,9 @@ pub struct Scopes {
     expose_waf_debug_headers: bool,
     block_response: Option<ResponseConfig>,
     upstream_error_response: Option<ResponseConfig>,
+    reputation: bool,
+    /// The configuration or some host policy has `reputation` on.
+    reputation_somewhere: bool,
     hosts: Vec<Host>,
     by_host: Table<usize>,
     /// The clients that the tables of the policies before this one dropped to make room, in the tables that no table
@@ -84,6 +92,7 @@ pub enum Scope<'a> {
         access: &'a Access,
         rate_limit: Option<&'a RateLimit>,
         responses: Responses<'a>,
+        reputation: bool,
     },
     /// Every `access` and every table, for a request whose `Host` cannot be read.
     Every(&'a Scopes),
@@ -128,7 +137,7 @@ impl Scopes {
                 earlier.and_then(|earlier| earlier.rate_limit.as_ref()),
             )
         });
-        let hosts = config
+        let hosts: Vec<Host> = config
             .host_policies
             .into_iter()
             .map(|policy| {
@@ -147,15 +156,20 @@ impl Scopes {
                     expose_waf_debug_headers: policy.expose_waf_debug_headers,
                     block_response: policy.block_response,
                     upstream_error_response: policy.upstream_error_response,
+                    reputation: policy.reputation,
                 }
             })
             .collect();
+        let reputation_somewhere =
+            config.reputation || hosts.iter().any(|host| host.reputation == Some(true));
         let mut scopes = Scopes {
             access: config.access,
             rate_limit,
             expose_waf_debug_headers: config.expose_waf_debug_headers,
             block_response: config.block_response,
             upstream_error_response: config.upstream_error_response,
+            reputation: config.reputation,
+            reputation_somewhere,
             hosts,
             by_host: config.by_host,
             evicted_before: 0,
@@ -199,6 +213,7 @@ impl Scopes {
                     block_response: self.block_response.as_ref(),
                     upstream_error_response: self.upstream_error_response.as_ref(),
                 },
+                reputation: self.reputation,
             };
         };
         Scope::One {
@@ -218,6 +233,7 @@ impl Scopes {
                     &self.upstream_error_response,
                 ),
             },
+            reputation: policy.reputation.unwrap_or(self.reputation),
         }
     }
 
@@ -282,6 +298,8 @@ impl Scopes {
             expose_waf_debug_headers: false,
             block_response: None,
             upstream_error_response: None,
+            reputation: false,
+            reputation_somewhere: false,
             hosts: Vec::new(),
             by_host: Table::default(),
             evicted_before: 0,
@@ -302,6 +320,15 @@ impl<'a> Scope<'a> {
                         .filter_map(|host| host.access.as_ref())
                         .all(|access| access.permits(client, country))
             }
+        }
+    }
+
+    /// Whether the list of the reputation store turns the client away: the `reputation` of the policy of the
+    /// request, and for a request that every policy asks, that of the configuration or of some host policy.
+    pub fn reputation(&self) -> bool {
+        match self {
+            Scope::One { reputation, .. } => *reputation,
+            Scope::Every(scopes) => scopes.reputation_somewhere,
         }
     }
 

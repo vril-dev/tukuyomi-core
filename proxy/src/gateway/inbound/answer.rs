@@ -153,8 +153,8 @@ impl Reply {
         Reply::rejected(refusal.status(), refusal.reason())
     }
 
-    /// A policy turned the request away: the `access` or the rate limit for the `Host`, or the access list of
-    /// the route (see `policy`). No other answer is a rejection with 403 or 429.
+    /// A policy turned the request away: the `access`, the list of the reputation store or the rate limit for the
+    /// `Host`, or the access list of the route (see `policy`). No other answer is a rejection with 403 or 429.
     pub(super) fn policy_refused(&self) -> bool {
         self.class == Class::Rejected && matches!(self.status, 403 | 429)
     }
@@ -472,7 +472,7 @@ pub(super) fn not_redirected(id: &str) -> Vec<u8> {
 /// to wait in `Retry-After`.
 pub(super) fn turned_away(refusal: Refusal, id: &str) -> Vec<u8> {
     let status = match refusal {
-        Refusal::Access => "403 Forbidden",
+        Refusal::Access | Refusal::Reputation => "403 Forbidden",
         Refusal::RateLimit(_) => "429 Too Many Requests",
     };
     let wait = refusal

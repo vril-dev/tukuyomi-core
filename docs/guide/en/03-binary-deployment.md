@@ -77,6 +77,7 @@ The following table shows example directories and files. The paths and the OS us
 | `/var/lib/tukuyomi-core/store` | `rules.store.dir` | The OS user of the service. Permissions 0700 |
 | `/var/lib/tukuyomi-core/tmp` | `kernel.tmp_root` | The OS user of the service. Permissions 0700. Do not set setgid |
 | `/var/lib/tukuyomi-core/managed` | `managed.dir` (when you use the managed configuration) | The OS user of the service. Permissions 0700 |
+| `/var/lib/tukuyomi-core/reputation` | `reputation_store.dir` (when you use IP reputation) | The OS user of the service. Permissions 0700. Only for the reputation list store |
 | `/var/lib/tukuyomi-core/tls/` | `cert_file` and `key_file` | The OS user of the service (`acme renew` writes them) |
 | `/var/lib/tukuyomi-core/acme/account.key` | `acme.account_key_file` | `acme renew` creates it on the first run (0600) |
 | `/var/lib/tukuyomi-core/challenges` | `acme.challenge_dir` | The OS user of the service. A directory dedicated to challenges |
@@ -91,8 +92,9 @@ The following table shows example directories and files. The paths and the OS us
   - `generations/`, `staging/`, `using/`, and so on inside the rules store: the commands and the proxy
   - The log files and the control socket: the proxy
   - What is inside the admin store: the admin process
-- Use separate directories for the rules store, the log directory, the admin store, the directory for the control socket, the managed store, and `challenge_dir`. A configuration that makes any two of them the same directory, or places one inside another, is rejected. Overlap is judged by comparing the paths as written, so do not use symbolic links.
-- Each of the rules store, the work directory, the log directory, the admin store, the directory for the control socket, and the managed store is checked: it must not be a symbolic link, must be owned by the OS user of the process, and must have no permissions for the group and other users. The checks are made at different times for each directory, and what happens when a condition is not met also differs (some refuse the proxy start, some keep the inspector process from starting, and so on). For details, see "OS User and Directories" in Build and Deployment.
+  - What is inside the reputation list store: the `reputation import` command
+- Use separate directories for the rules store, the log directory, the admin store, the directory for the control socket, the managed store, the reputation list store, and `challenge_dir`. A configuration that makes any two of them the same directory, or places one inside another, is rejected. Overlap is judged by comparing the paths as written, so do not use symbolic links.
+- Each of the rules store, the work directory, the log directory, the admin store, the directory for the control socket, the managed store, and the reputation list store is checked: it must not be a symbolic link, must be owned by the OS user of the process, and must have no permissions for the group and other users. The checks are made at different times for each directory, and what happens when a condition is not met also differs (some refuse the proxy start, some keep the inspector process from starting, and so on). For details, see "OS User and Directories" in Build and Deployment.
 - The parent directories of these directories are not checked. It is the operator's responsibility to keep other OS users from creating or replacing names inside them.
 - If setgid is set on the work directory, the directories created inside it inherit that attribute and fail the permission check, so the inspector process cannot start.
 - Write `kernel.inspector` in the configuration even on a host that uses ModSecurity generations only. Write `kernel.engines` only when you use ModSecurity generations (see "`kernel`" in Appendix A (Operator Reference)).
@@ -151,7 +153,7 @@ WantedBy=multi-user.target
 - Logs go to the journal. If the configuration has `records`, the same logs are also written to files. The retention period and size are set in the journald configuration (`SystemMaxUse`, `MaxRetentionSec`, and so on in `/etc/systemd/journald.conf`). The logs contain client addresses and paths, so keep the number of OS users in the groups that can read the journal (`adm` and `systemd-journal` on Ubuntu) to a minimum. For the log format, see Chapter 7.
 - Listening on ports 80 and 443 (and on UDP port 443, with `http3`) requires `CAP_NET_BIND_SERVICE`. The ambient capability is inherited by the inspector processes too, but an inspector process discards all capabilities at start.
 - Make `LimitNOFILE` larger than the sum of the accepted connections (`max_conns`) and the connections to upstreams, because each connection uses a file descriptor.
-- Place the log directory, the directory for the control socket, the admin store, and the managed store inside `ReadWritePaths` (under `/var/lib/tukuyomi-core` in the example above). If you place them elsewhere, add them to `ReadWritePaths`.
+- Place the log directory, the directory for the control socket, the admin store, the managed store, and the reputation list store inside `ReadWritePaths` (under `/var/lib/tukuyomi-core` in the example above). If you place them elsewhere, add them to `ReadWritePaths`.
 - When the start is refused because of a configuration error or the like, `Restart=on-failure` restarts the proxy every `RestartSec`.
 
 ### Admin Process Unit
@@ -229,7 +231,7 @@ WantedBy=multi-user.target
 - If the DB refuses the login, the records shipper ends with exit 1. `Restart=on-failure` then restarts it every `RestartSec`, and this repeats until you fix the connection string.
 - If the DB server's certificate was issued by your own certificate authority, pass a file that contains that certificate authority's certificate with `Environment=SSL_CERT_FILE=<path>`.
 - The records shipper reads the configuration file and the connection string file only once, at start (it does not reload on SIGHUP). After you change them, restart with `systemctl restart`. Do not set `ExecReload`.
-- The records shipper reads the same configuration file as the proxy, and rejects a configuration file that contains an unknown setting key. Before you write a new setting key (`managed`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `kernel.default_engine`, the upstream `engine`, and so on) in the configuration, replace the records shipper executable with the same build as the proxy.
+- The records shipper reads the same configuration file as the proxy, and rejects a configuration file that contains an unknown setting key. Before you write a new setting key (`managed`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `reputation_store`, `reputation`, `kernel.default_engine`, the upstream `engine`, and so on) in the configuration, replace the records shipper executable with the same build as the proxy.
 - The records shipper starts even if the proxy is not running, and ships the logs that are in the files.
 - For the table permissions, the format of the connection string, and how shipping works, see Chapter 7.
 
@@ -303,6 +305,7 @@ sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy config check /etc/tukuyom
 - If there is no problem, `accepted` is written to standard output and the command ends with exit 0.
 - If you run it before choosing a generation for the default engine, it is refused with `rules store refused: no generation is chosen` (exit 1). It is refused with the same message when an upstream engine has no chosen generation. An error in the configuration file itself gives exit 2.
 - It also checks the upstream server names and the TLS certificate and key files. A rejection there also ends with exit 1. You can tell which check refused by the beginning of the line (`upstream refused`, `tls refused`).
+- If `reputation_store` is written, it also reads the reputation list store and the list. It creates no directory or file in the store. If the list in use is broken, it refuses with exit 1 (see section 6.12).
 - `config check` does not start an inspector process, so it does not check the work directory, the inspector executable, Landlock, or seccomp. Problems with these show up at start.
 - The `ExecReload` of the unit also uses this `config check`.
 
@@ -395,7 +398,7 @@ The proxy is not subject to this restriction. The proxy reads the configuration,
 
 ## 3.9 Placing the Proxy Behind a Load Balancer
 
-When the proxy sits behind a TCP load balancer (such as an AWS Network Load Balancer), the address that a connection comes from is not necessarily the client's. If the load balancer writes a PROXY protocol header at the start of each connection it makes, the proxy can take the client address from that header. To use this, write `proxy_protocol` in the listener that the load balancer sends its connections to. The address in the header then becomes the client address, which is used for `access`, `rate_limit`, the logs, and the `X-Forwarded-For` that the upstream gets.
+When the proxy sits behind a TCP load balancer (such as an AWS Network Load Balancer), the address that a connection comes from is not necessarily the client's. If the load balancer writes a PROXY protocol header at the start of each connection it makes, the proxy can take the client address from that header. To use this, write `proxy_protocol` in the listener that the load balancer sends its connections to. The source address in the header becomes the peer, and the client address decided from it (see section 6.3) is used for `access`, `rate_limit`, IP reputation, the logs, and the `X-Forwarded-For` that the upstream gets.
 
 `trusted_cidrs` lists the networks that the load balancer's connections come from (1 to 256 networks, written as for `trusted_proxies`). The following example is a TLS listener (write `tls` as for any TLS listener).
 
@@ -432,3 +435,4 @@ To close the chapter, here are the points to watch when you deploy and run the p
 - **On a Linux without Landlock or seccomp filters, neither the inspector process nor the proxy starts**: check the conditions in section 3.2 before you deploy.
 - **HTTP/3 connections**: with `http3`, a restart or a stop of the proxy ends the QUIC connections, because the UDP sockets are not handed over to a new process.
 - **Behind a load balancer**: write only the networks of the load balancers in `trusted_cidrs`, and with an AWS Network Load Balancer, turn client IP preservation off. After you deploy, check that the health check of the load balancer passes (see section 3.9).
+- **When you use IP reputation**: also write the networks of the load balancers and CDNs in `reputation_store.exempt_cidrs` too (see section 6.12).
