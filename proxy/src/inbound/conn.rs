@@ -191,8 +191,6 @@ pub(super) struct Handled {
 struct Answered {
     response: Response<OriginBody>,
     passed: Passed,
-    /// The `expose_waf_debug_headers` that held for the `Host` of the request (see `route`).
-    expose_waf_debug_headers: bool,
     tunnel: Option<Tunnel>,
     stream: Option<Stream>,
 }
@@ -247,13 +245,21 @@ impl Conn {
         if let Some(handled) = self.challenge() {
             return handled;
         }
+        // The route and what holds for the `Host` of the request are found here, and kept for the answer to a request
+        // that does not come to the response of the upstream as well.
+        let (expose_waf_debug_headers, result) = match self.route() {
+            Ok((route, expose_waf_debug_headers)) => (
+                expose_waf_debug_headers,
+                self.exchange(route, parts, body).await,
+            ),
+            Err(stop) => (false, Err(stop)),
+        };
         // Whether the response may carry `X-WAF-Hit` and `X-WAF-RuleIDs`: it is the response of the upstream alone.
         let mut exposes = false;
-        let (reply, response, tunnel, stream) = match self.exchange(parts, body).await {
+        let (reply, response, tunnel, stream) = match result {
             Ok(Answered {
                 response,
                 passed,
-                expose_waf_debug_headers,
                 tunnel,
                 stream,
             }) => {
@@ -315,9 +321,13 @@ impl Conn {
         })
     }
 
-    /// Everything up to the response of the upstream, and how the request was let through.
-    async fn exchange(&self, parts: Parts, body: ClientBody) -> Result<Answered, Stop> {
-        let (route, expose_waf_debug_headers) = self.route()?;
+    /// Everything up to the response of the upstream, and how the request was let through, on `route`.
+    async fn exchange(
+        &self,
+        route: Route<'_>,
+        parts: Parts,
+        body: ClientBody,
+    ) -> Result<Answered, Stop> {
         let cfg = &self.ctx.setup.cfg;
         // The engine is the one of the group that the request goes to, taken once: the routes that skip the
         // inspection and the ticket are those of this engine, and of no other.
@@ -453,7 +463,6 @@ impl Conn {
         Ok(Answered {
             response,
             passed,
-            expose_waf_debug_headers,
             tunnel,
             stream,
         })
