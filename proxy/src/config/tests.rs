@@ -2469,7 +2469,7 @@ fn expose_waf_debug_headers_is_a_boolean_of_the_file_and_of_a_host_policy_and_ne
     }
     refuse(
         &[one(serde_json::json!({"name": "a", "hosts": ["a.test"]}))],
-        "a host policy has none of access, rate_limit and expose_waf_debug_headers",
+        "a host policy has none of access, rate_limit, expose_waf_debug_headers, block_response and upstream_error_response",
     );
     // Not `null`, which would read as a key that is left out, and no other type.
     for value in [Value::Null, "true".into(), 1.into(), serde_json::json!({})] {
@@ -2480,6 +2480,78 @@ fn expose_waf_debug_headers_is_a_boolean_of_the_file_and_of_a_host_policy_and_ne
                 serde_json::json!({"name": "a", "hosts": ["a.test"], "expose_waf_debug_headers": value}),
             )],
             wrong,
+        );
+    }
+}
+
+#[test]
+fn block_response_and_upstream_error_response_are_objects_of_the_file_and_of_a_host_policy_and_never_null()
+ {
+    let one = |policy: Value| host_policies(Value::Array(vec![policy]));
+    let body = |text: &str| serde_json::json!({"content_type": "text/plain", "body": text});
+    for key in ["block_response", "upstream_error_response"] {
+        let top = |value: Value| ("", key, value);
+        let pick = |loaded: &Loaded| match key {
+            "block_response" => loaded.policy.block_response.clone(),
+            _ => loaded.policy.upstream_error_response.clone(),
+        };
+        let host = |loaded: &Loaded| match key {
+            "block_response" => loaded.policy.host_policies[0].block_response.clone(),
+            _ => loaded.policy.host_policies[0]
+                .upstream_error_response
+                .clone(),
+        };
+        // Left out, there is none, and a policy goes on with the one of the file.
+        let loaded = parse(&doc(&[one(
+            serde_json::json!({"name": "a", "hosts": ["a.test"], "access": {}}),
+        )]))
+        .unwrap();
+        assert_eq!(pick(&loaded), None);
+        assert_eq!(host(&loaded), HostResponse::Inherited);
+        // Written, the file's has a type and a body, and a policy's replaces it, or is `{}` and turns it off; a policy
+        // that has the key alone is accepted.
+        let loaded = parse(&doc(&[
+            top(body("top")),
+            one(serde_json::json!({"name": "a", "hosts": ["a.test"], key: body("own")})),
+        ]))
+        .unwrap();
+        assert_eq!(pick(&loaded).unwrap().body, "top");
+        assert!(matches!(host(&loaded), HostResponse::Own(own) if own.body == "own"));
+        let loaded = parse(&doc(&[one(
+            serde_json::json!({"name": "a", "hosts": ["a.test"], key: {}}),
+        )]))
+        .unwrap();
+        assert_eq!(host(&loaded), HostResponse::Off);
+        // The object of the file has both keys, and a policy's has both or neither.
+        let missing = "configuration has a missing key";
+        refuse(&[top(serde_json::json!({}))], missing);
+        refuse(&[top(serde_json::json!({"body": "x"}))], missing);
+        refuse(
+            &[one(
+                serde_json::json!({"name": "a", "hosts": ["a.test"], key: {"body": "x"}}),
+            )],
+            if key == "block_response" {
+                "a host policy block_response is neither empty nor content_type and body"
+            } else {
+                "a host policy upstream_error_response is neither empty nor content_type and body"
+            },
+        );
+        // Not `null`, which would read as a key that is left out, and no other type or key.
+        let wrong = "configuration has a value of the wrong type";
+        for value in [Value::Null, "x".into(), 1.into(), serde_json::json!([])] {
+            refuse(&[top(value.clone())], wrong);
+            refuse(
+                &[one(
+                    serde_json::json!({"name": "a", "hosts": ["a.test"], key: value}),
+                )],
+                wrong,
+            );
+        }
+        refuse(
+            &[top(
+                serde_json::json!({"content_type": "text/plain", "body": "x", "more": 1}),
+            )],
+            "configuration has an unknown key",
         );
     }
 }

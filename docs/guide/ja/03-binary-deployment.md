@@ -326,7 +326,7 @@ WantedBy=multi-user.target
 - 設定ファイルと接続文字列のファイルは起動時に 1 回だけ読み、SIGHUP でリロードしません。
   変更したら、`systemctl restart` で再起動します。`ExecReload` は置きません。
 - ログ送信プロセスはプロキシと同じ設定ファイルを読み、未知の設定キーを含む設定ファイルを受け付けません。
-  設定に新しい設定キー（`managed`、`host_policies`、`expose_waf_debug_headers`、`kernel.default_engine`、アップストリームの `engine` など）を書く前に、ログ送信プロセスの実行ファイルをプロキシと同じビルドのものに入れ替えてください。
+  設定に新しい設定キー（`managed`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`kernel.default_engine`、アップストリームの `engine` など）を書く前に、ログ送信プロセスの実行ファイルをプロキシと同じビルドのものに入れ替えてください。
 - プロキシが動作していなくても、ログ送信プロセスは起動し、ファイルにあるログを送ります。
 - テーブルの権限、接続文字列の形式、送信の仕組みは、第7章を参照してください。
 

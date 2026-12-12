@@ -671,6 +671,117 @@ fn a_blocked_request_has_the_rules_that_matched_it_in_its_record() {
     proxy.finish(2);
 }
 
+/// The answer has the body `block_response` or `upstream_error_response` gives, with the number of its request in it:
+/// the fields that go with it, a length that is the body's, and no field of the rules. Returns the number.
+fn assert_body_answer(
+    answer: &Reply,
+    status: u16,
+    content_type: &str,
+    body: impl Fn(&str) -> String,
+) -> String {
+    let message = answer.message();
+    assert_eq!(message.status(), status, "answer: {:?}", answer.text());
+    let id = message.values("x-request-id");
+    assert_eq!(id.len(), 1, "answer: {:?}", answer.text());
+    let text = body(id[0]);
+    assert_eq!(message.body, text.as_bytes(), "answer: {:?}", answer.text());
+    assert_eq!(message.values("content-length"), [text.len().to_string()]);
+    assert_eq!(message.values("content-type"), [content_type]);
+    assert_eq!(message.values("x-content-type-options"), ["nosniff"]);
+    assert_eq!(message.values("cache-control"), ["no-store"]);
+    assert_no_waf_fields(&message);
+    id[0].to_string()
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
+fn a_blocked_request_and_a_failure_of_the_upstream_have_the_bodies_of_the_configuration() {
+    let mut proxy = Proxy::spawn_with("rules_bodies", Knobs::quick(), |root| {
+        import_detail_rules(root, false);
+        add_object(root, "expose_waf_debug_headers", json!(true));
+        add_object(
+            root,
+            "block_response",
+            json!({"content_type": "text/html", "body": "<p>No. ::REQUEST_ID::</p>"}),
+        );
+        add_object(
+            root,
+            "upstream_error_response",
+            json!({"content_type": "application/json", "body": "{\"id\":\"::REQUEST_ID::\"}"}),
+        );
+    });
+    proxy
+        .records
+        .wait_lines("the proxy to listen", 1, |l| l == "start: listening");
+    proxy.wait_inspector(None);
+    // A request that a rule blocked: the body, the fields that keep it a page, and the number that the record has.
+    // The number that the client wrote is not used.
+    let blocked = exchange(
+        proxy.port,
+        b"GET /detail-probe HTTP/1.1\r\nHost: example.test\r\nX-Request-ID: from-the-client\r\n\r\n",
+    );
+    let id = assert_body_answer(&blocked, 403, "text/html; charset=utf-8", |id| {
+        format!("<p>No. {id}</p>")
+    });
+    assert_ne!(id, "from-the-client");
+    let message = blocked.message();
+    assert!(
+        message.values("content-security-policy")[0]
+            .starts_with("default-src 'none'; style-src 'unsafe-inline'; ")
+    );
+    let record = proxy
+        .records
+        .conn("the blocked record", |l| blocked_by(l, 9304));
+    assert_eq!(record["id"], id, "{record}");
+    assert_eq!(record["sent"], format!("<p>No. {id}</p>").len(), "{record}");
+    // A `HEAD` has the same fields and the length of the body, and no body; its record says that nothing was sent.
+    let head = exchange(
+        proxy.port,
+        b"HEAD /detail-probe HTTP/1.1\r\nHost: example.test\r\n\r\n",
+    )
+    .message();
+    assert_eq!(head.status(), 403);
+    assert!(head.body.is_empty());
+    let id = head.values("x-request-id")[0];
+    assert_eq!(
+        head.values("content-length"),
+        [format!("<p>No. {id}</p>").len().to_string()]
+    );
+    let record = proxy.records.conn("the record of the HEAD", |l| {
+        blocked_by(l, 9304) && l["id"] == id
+    });
+    assert_eq!(record["sent"], 0, "{record}");
+    // An answer of the upstream that is an error is the upstream's own, body and all, whatever the configuration says.
+    proxy.upstream.answer_with_text(502);
+    let own = exchange(proxy.port, &get("/ok"));
+    let own_message = own.message();
+    assert_eq!(own_message.status(), 502, "answer: {:?}", own.text());
+    assert_eq!(own_message.body, UPSTREAM_ERROR_TEXT.as_bytes());
+    assert!(own_message.values("content-type").is_empty());
+    let own_id = own_message.values("x-request-id")[0];
+    let record = proxy
+        .records
+        .conn("the record of the answer of the upstream", |l| {
+            is_answer(l, "forwarded", 502, "forwarded") && l["id"] == own_id
+        });
+    assert_eq!(record["sent"], UPSTREAM_ERROR_TEXT.len(), "{record}");
+    // An upstream that is not there is the proxy's 502, with the body for it, and its record has the number.
+    proxy.upstream.stop();
+    let down = exchange(proxy.port, &get("/ok"));
+    let id = assert_body_answer(&down, 502, "application/json", |id| {
+        format!("{{\"id\":\"{id}\"}}")
+    });
+    let record = proxy.records.conn("the record of the failure", |l| {
+        l["type"] == "request" && l["status"] == 502 && l["class"] == "failed" && l["id"] == id
+    });
+    assert_eq!(
+        record["sent"],
+        format!("{{\"id\":\"{id}\"}}").len(),
+        "{record}"
+    );
+    proxy.finish(1);
+}
+
 #[test]
 #[ignore = "needs a built inspector"]
 fn a_request_that_is_let_through_by_a_detecting_generation_has_the_rules_that_matched_it_in_its_record()

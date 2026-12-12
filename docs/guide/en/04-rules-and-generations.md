@@ -155,7 +155,7 @@ A detect-only generation and a generation in block mode use the same rule files 
 
 - Even a detect-only generation blocks on the rules 4000001 to 4000003 that the inspector process adds.
 - A Coraza detect-only generation adds marker rules (IDs 4000010 and 4000011) before and after the rules. If an operator rule removes or skips them, the request is treated as one that could not be inspected and gets 503. It is never silently blocked or passed through. A ModSecurity generation does not add marker rules.
-- An upstream whose engine has a detect-only chosen generation does not block requests, even those that match a rule. At start, reload, and `config check`, the proxy writes an `upstream <name>: engine <engine>, mode detect` line for each such upstream (the line starts with `start:`, `reload:`, or `config check:`). This line shows which upstreams do not block.
+- An upstream whose engine has a detect-only chosen generation does not block a request that matches a rule of the operator. The rules that the inspector process adds (4000001 to 4000003) block even in a detect-only generation. At start, reload, and `config check`, the proxy writes an `upstream <name>: engine <engine>, mode detect` line for each such upstream (the line starts with `start:`, `reload:`, or `config check:`). This line shows which upstreams do not block.
 
 ### Adding Rule Exclusions
 

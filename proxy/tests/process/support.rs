@@ -34,6 +34,8 @@ pub(crate) const UPSTREAM_BODY: &str = "hello-from-upstream";
 pub(crate) const UPSTREAM_ALT_SVC: &str = "h2=\":8443\"; ma=3600";
 /// The lines of `X-WAF-Hit` and `X-WAF-RuleIDs` that the upstream gives, in both cases and more than once, with values
 /// that no rule of a test gives (see `Upstream::answer_with_waf_fields`).
+/// The body of the answer of `answer_with_text`.
+pub(crate) const UPSTREAM_ERROR_TEXT: &str = "the upstream says no";
 const UPSTREAM_WAF_FIELDS: &str = "X-WAF-Hit: 0\r\nx-waf-hit: yes\r\nX-Waf-RuleIDs: 999\r\nx-waf-ruleids: 1,2,3\r\nX-WAF-RuleIDs: 7\r\n";
 /// The longest head the proxy reads from the upstream, interim answers included (`upstream_head_wire`).
 pub(crate) const UPSTREAM_HEAD_WIRE: usize = 64 * 1024;
@@ -571,6 +573,8 @@ pub(crate) struct Seen {
     requests: Mutex<Vec<Vec<u8>>>,
     /// The status of the empty answer that every request gets; 0: the ordinary answer.
     status: AtomicU16,
+    /// The answer of `status` has the body `UPSTREAM_ERROR_TEXT`, and not an empty one.
+    error_text: AtomicBool,
     /// The length of the body of the answer that every request gets, which is `x` all through; 0: the ordinary answer.
     big: AtomicUsize,
     /// The answer to the handshake of a WebSocket has an accept that is not that of its key.
@@ -627,6 +631,12 @@ impl Upstream {
 
     /// Answers every request from now on with an empty answer of this status; 0: the ordinary answer again.
     pub(crate) fn answer_with(&self, status: u16) {
+        self.seen.status.store(status, Ordering::SeqCst);
+    }
+
+    /// Answers every request from now on with an answer of this status whose body is `UPSTREAM_ERROR_TEXT`.
+    pub(crate) fn answer_with_text(&self, status: u16) {
+        self.seen.error_text.store(true, Ordering::SeqCst);
         self.seen.status.store(status, Ordering::SeqCst);
     }
 
@@ -809,8 +819,15 @@ fn serve_upstream(mut sock: TcpStream, seen: &Seen, keeps: bool) {
         }
         let status = seen.status.load(Ordering::SeqCst);
         if status != 0 {
-            let reply =
-                format!("HTTP/1.1 {status} Test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            let text = if seen.error_text.load(Ordering::SeqCst) {
+                UPSTREAM_ERROR_TEXT
+            } else {
+                ""
+            };
+            let reply = format!(
+                "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                text.len()
+            );
             let _ = sock.write_all(reply.as_bytes());
             return;
         }

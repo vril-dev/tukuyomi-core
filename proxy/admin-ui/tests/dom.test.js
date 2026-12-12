@@ -86,7 +86,18 @@ class Element extends Node {
     this.tag = tag;
     this.attributes = {};
     this.listeners = {};
-    this.value = '';
+    this.#value = '';
+  }
+
+  #value;
+
+  // A box of text holds its lines as a browser does: a carriage return with or without a line feed is a line feed.
+  get value() {
+    return this.#value;
+  }
+
+  set value(next) {
+    this.#value = this.tag === 'textarea' ? String(next).replace(/\r\n?/g, '\n') : next;
   }
 
   // These two are properties that the page reads and sets, and attributes that a button or an element is made with.
@@ -655,7 +666,7 @@ function differingApi(asked = []) {
       if (path === '/api/managed') return { managed: true, current: FP, serving: OTHER, reachable: true, reloading: false, rollback_to: null, job: null };
       if (path === '/api/managed/versions') return { reachable: true, versions: [{ name: FP, made: 1, current: true, serving: false }, { name: OTHER, made: 1, current: false, serving: true }] };
       if (path === '/api/status') return { proxy: { config: 'c'.repeat(64) } };
-      if (path === `/api/managed/versions/${OTHER}`) return { name: OTHER, made: 1, current: false, serving: true, version: { sites: [], upstreams: {}, routes: [], default_upstream: 'a', secret: 'the secret' } };
+      if (path === `/api/managed/versions/${OTHER}`) return { name: OTHER, made: 1, current: false, serving: true, version: { sites: [], upstreams: {}, routes: [], default_upstream: 'a', secret: 'the secret', block_response: { content_type: 'text/plain', body: 'Blocked' } } };
       return { sha256: 'c'.repeat(64), forward: {} };
     },
   };
@@ -714,6 +725,12 @@ test('once the content of a version is closed, nothing that the screen keeps rea
   await wait();
   const pre = root.querySelector('pre');
   assert.equal(pre.textContent.includes('the secret'), true);
+  // A version that has one of the two response bodies tells each as it is.
+  const valueOf = (label) => {
+    const name = root.querySelectorAll('dt').find((item) => item.textContent === label);
+    return name.parent.children[name.parent.children.indexOf(name) + 1].textContent;
+  };
+  assert.deepEqual([valueOf('Global block response'), valueOf('Global upstream error response')], ['Set', 'Not set']);
   let panel = pre;
   while (panel.tag !== 'section') panel = panel.parent;
   const foot = panel.querySelector('[class="tc-panel__foot"]');
@@ -1279,9 +1296,9 @@ test('the screen of the policy turns on the WAF detection headers for all and ch
   choose('WAF detection headers', 'inherit');
   assert.equal(root.textContent.includes(reach), false);
   assert.equal((await confirmation()).includes(reach), false);
-  // A refusal of a policy that inherits all three is told at the policy, whose panel opens again, and is taken away with what is chosen.
+  // A refusal of a policy that inherits all five is told at the policy, whose panel opens again, and is taken away with what is chosen.
   choose('Access control', 'inherit');
-  refusal = { at: 'host_policies[0]', sentence: 'a host policy has none of access, rate_limit and expose_waf_debug_headers' };
+  refusal = { at: 'host_policies[0]', sentence: 'a host policy has none of access, rate_limit, expose_waf_debug_headers, block_response and upstream_error_response' };
   pressed('Close');
   pressed('Check');
   await wait();
@@ -1337,6 +1354,186 @@ test('a confirmation and the content of a version tell the WAF detection headers
   assert.equal(row(countsOf([]), on).now, '—');
   assert.equal(row(null, on).now, '—');
   assert.equal(row(on, countsOf(null)).after, '—');
+});
+
+test('a confirmation tells each response body as set, not set or not read, and tells the two apart', () => {
+  setLanguage('en');
+  const version = (more) => ({ sites: [], upstreams: {}, routes: [], default_upstream: '', ...more });
+  const body = { content_type: 'text/plain', body: 'Blocked' };
+  const row = (before, after, label) => diffRows(FP, OTHER, countsOf(before), countsOf(after)).find((one) => String(one.label) === label);
+  const [block, upstream] = ['Global block response', 'Global upstream error response'];
+  const left = version({});
+  const onlyBlock = version({ block_response: body });
+  const onlyUpstream = version({ upstream_error_response: body });
+  // A version that has only one of them, taken both ways: the row of the other does not move.
+  for (const [from, to, moved, still] of [[left, onlyBlock, block, upstream], [onlyBlock, left, block, upstream], [left, onlyUpstream, upstream, block], [onlyUpstream, left, upstream, block]]) {
+    const [was, now] = [row(from, to, moved).now, row(from, to, moved).after].map(String);
+    assert.deepEqual([was, now, row(from, to, moved).changed], from === left ? ['Not set', 'Set', true] : ['Set', 'Not set', true]);
+    assert.equal(row(from, to, still).changed, false);
+  }
+  assert.deepEqual([block, upstream].map((label) => String(row(onlyBlock, onlyBlock, label).after)), ['Set', 'Not set']);
+  // A value that is not a type and a body is not told as set or not set, and a version that was not read is no state.
+  const unread = version({ block_response: null, upstream_error_response: {} });
+  assert.deepEqual([block, upstream].map((label) => String(row(left, unread, label).after)), ['—', '—']);
+  assert.equal(row(left, version({ block_response: { content_type: 'text/xml', body: 'x' } }), block).after, '—');
+  assert.equal(row(left, [], block).after, '—');
+  assert.deepEqual([countsOf(onlyBlock).blockResponse, countsOf(onlyBlock).upstreamErrorResponse, countsOf(unread).blockResponse], ['set', 'unset', null]);
+});
+
+test('the screen of the policy edits the response bodies as text: the bytes are counted as it is typed, markup is not made of it, what a change does not reach is told in the screen and in the confirmation, and a refusal is told at the place that the API names', async () => {
+  const policy = { name: 'shop', hosts: ['shop.example'], access: { deny_cidrs: ['192.0.2.0/24'] } };
+  // The body of the upstream error response has the three kinds of line break, spaces and a letter of four bytes.
+  const kept = 'a\r\nb\rc\n 😀 ';
+  const version = { sites: [], upstreams: groupOfOne, routes: [], default_upstream: '', host_policies: [policy], upstream_error_response: { content_type: 'text/plain', body: kept } };
+  let refusal = null;
+  const { root, screen, sent, pressed } = await editScreen('policy', version, () => refusal, { answer: () => (refusal === null ? { version: OTHER, detect: [] } : null) });
+  const labelled = (label) => root.querySelectorAll('label').filter((item) => item.textContent.startsWith(label));
+  const controlOf = (item) => root.querySelector(`[id="${item.getAttribute('for')}"]`);
+  // The section of the global body and the group of the open host policy that a heading names: the two have fields of the same names.
+  const named = (title) => [...root.querySelectorAll('section'), ...root.querySelectorAll('[role="group"]')].filter((node) => node.getAttribute('aria-labelledby') !== null && root.querySelector(`[id="${node.getAttribute('aria-labelledby')}"]`)?.textContent === title);
+  const fieldIn = (node, label) => controlOf(node.querySelectorAll('label').find((item) => item.textContent.startsWith(label)));
+  const switchOf = (label) => labelled(label)[0].querySelector('input');
+  const use = switchOf('Return a body when a rule blocks a request');
+  const hiddenFrom = (node) => {
+    for (let at = node; at !== null && at !== undefined; at = at.parent) if (at.hidden) return true;
+    return false;
+  };
+  const choose = (control, value) => {
+    control.value = value;
+    control.dispatch('change');
+  };
+  const typed = (control, value) => {
+    control.value = value;
+    control.dispatch('input');
+  };
+  const hintOf = (control) => root.querySelector(`[id="${control.getAttribute('aria-describedby')}"]`).textContent;
+  const confirmation = async () => {
+    pressed('Save and apply');
+    await wait();
+    await wait();
+    const dialog = root.querySelector('dialog');
+    const said = dialog.textContent;
+    press(dialog.querySelectorAll('button').find((item) => item.textContent === 'Cancel'));
+    await wait();
+    return said;
+  };
+  // A body that was only read is as it was, though its box holds it as a browser does.
+  const upstreamBody = fieldIn(named('Upstream error response')[0], 'Body');
+  assert.equal(upstreamBody.value, 'a\nb\nc\n 😀 ');
+  assert.equal(heldDraft().build().version.upstream_error_response.body, kept);
+  assert.equal(heldDraft().changed, false);
+  // Not used at first: its fields are hidden, nothing is written, and the draft holds no change.
+  const body = fieldIn(named('Block response')[0], 'Body');
+  assert.equal(use.checked, false);
+  assert.equal(hiddenFrom(body), true);
+  assert.equal(Object.hasOwn(heldDraft().build().version, 'block_response'), false);
+  assert.equal(heldDraft().changed, false);
+  use.checked = true;
+  use.dispatch('change');
+  assert.equal(hiddenFrom(body), false);
+  // What is typed goes to the draft as it is, and the bytes that it has are counted, with the longest ID of a request in the place of the mark.
+  const markup = '<img src=x onerror=alert(1)> ::REQUEST_ID::';
+  typed(body, markup);
+  assert.deepEqual([heldDraft().block.body, heldDraft().build().version.block_response], [markup, { content_type: 'text/plain', body: markup }]);
+  assert.equal(hintOf(body).includes('43 bytes (62 of 4096 bytes with the longest request ID)'), true);
+  typed(body, 'あいう');
+  assert.equal(hintOf(body).includes('9 of 4096 bytes'), true);
+  // A letter that UTF-8 cannot write is told in the place of the bytes.
+  typed(body, 'a\ud800b');
+  assert.equal(hintOf(body).includes('The body has a character that cannot be written in UTF-8.'), true);
+  assert.equal(hintOf(body).includes('bytes'), false);
+  // What is said of the body follows its type; it is made into text and into nothing else.
+  const type = fieldIn(named('Block response')[0], 'Content type');
+  assert.deepEqual(type.querySelectorAll('option').map((one) => [one.getAttribute('value'), one.textContent]), [['text/html', 'HTML (text/html)'], ['text/plain', 'Plain text (text/plain)'], ['application/json', 'JSON (application/json)']]);
+  choose(type, 'text/html');
+  typed(body, markup);
+  assert.equal(hintOf(body).includes('In HTML, scripts do not run and nothing is loaded from outside.'), true);
+  assert.equal(root.querySelectorAll('img').length, 0);
+  assert.equal(root.textContent.includes('onerror'), false);
+  choose(type, 'application/json');
+  assert.equal(hintOf(body).includes('In HTML, scripts'), false);
+  assert.equal(hintOf(body).includes('Write valid JSON.'), true);
+  // A body that is not JSON is told at its field when the draft is checked, and the telling goes when the type is one for which the body is right.
+  pressed('Check');
+  await wait();
+  assert.equal(body.getAttribute('aria-invalid'), 'true');
+  choose(type, 'text/plain');
+  assert.equal(body.getAttribute('aria-invalid'), null);
+  assert.equal(hintOf(body).includes('bytes'), true);
+  choose(type, 'text/html');
+  assert.equal(heldDraft().build().version.block_response.content_type, 'text/html');
+  // A host policy uses its own body, which the global change does not reach: the screen and the confirmation both say so.
+  const reach = 'Per-host settings that do not inherit the global block response: 1 (shop)';
+  assert.equal(root.textContent.includes(reach), false);
+  pressed('Edit');
+  const [, group] = named('Block response');
+  const mode = fieldIn(group, 'Block response');
+  assert.deepEqual(mode.querySelectorAll('option').map((one) => [one.getAttribute('value'), one.textContent]), [['inherit', 'Inherit'], ['own', 'Settings for this host'], ['off', 'Not used']]);
+  assert.equal(mode.value, 'inherit');
+  choose(mode, 'own');
+  const shopBody = fieldIn(group, 'Body');
+  // The Accept header is said with the global body.
+  assert.equal(named('Block response')[0].textContent.includes('The body does not change with the Accept header.'), true);
+  assert.equal(hiddenFrom(shopBody), false);
+  assert.equal(root.textContent.includes(reach), true);
+  // A body of its own that has nothing is told at the part when the draft is checked, with the panel open and the focus on the body; it is taken away with the typing.
+  pressed('Check');
+  await wait();
+  assert.equal(sent.length, 0);
+  assert.equal(document.activeElement, shopBody);
+  assert.equal(shopBody.getAttribute('aria-invalid'), 'true');
+  assert.equal(root.textContent.includes('Fill in this field.'), true);
+  // The same for a host policy: a body that is not JSON is told, and the telling goes with the type.
+  const shopType = fieldIn(group, 'Content type');
+  typed(shopBody, 'hello');
+  choose(shopType, 'application/json');
+  pressed('Check');
+  await wait();
+  assert.equal(shopBody.getAttribute('aria-invalid'), 'true');
+  choose(shopType, 'text/plain');
+  assert.equal(shopBody.getAttribute('aria-invalid'), null);
+  typed(shopBody, '{"error":"blocked"}');
+  choose(shopType, 'application/json');
+  assert.equal(shopBody.getAttribute('aria-invalid'), null);
+  assert.deepEqual(heldDraft().build().version.host_policies[0].block_response, { content_type: 'application/json', body: '{"error":"blocked"}' });
+  // The confirmation lists the change and the host policies that it does not reach; the body itself is not in it.
+  refusal = null;
+  const asked = await confirmation();
+  assert.equal(sent[0], '/api/managed/check');
+  assert.equal(asked.includes('Add Global block response'), true);
+  assert.equal(asked.includes(reach), true);
+  assert.equal(asked.includes('{"error"'), false);
+  choose(mode, 'inherit');
+  assert.equal(root.textContent.includes(reach), false);
+  assert.equal((await confirmation()).includes(reach), false);
+  // A refusal of the API about the body at the top, about its type and about the policy as a whole is told at each place, with the focus.
+  refusal = { at: 'block_response.body', sentence: 'block_response body has more than one ::REQUEST_ID::' };
+  pressed('Close');
+  pressed('Check');
+  await wait();
+  await wait();
+  assert.equal(document.activeElement, body);
+  assert.equal(errorText(body), refusal.sentence);
+  const upstream = switchOf('Return a body when the upstream fails');
+  upstream.checked = true;
+  upstream.dispatch('change');
+  typed(upstreamBody, 'The service is not available.');
+  refusal = { at: 'upstream_error_response.content_type', sentence: 'upstream_error_response content_type is not text/html, text/plain or application/json' };
+  pressed('Check');
+  await wait();
+  await wait();
+  assert.equal(document.activeElement, fieldIn(named('Upstream error response')[0], 'Content type'));
+  refusal = { at: 'block_response', sentence: 'configuration has a value of the wrong type' };
+  pressed('Check');
+  await wait();
+  await wait();
+  assert.equal(document.activeElement.textContent, refusal.sentence);
+  screen.stop();
+  forgetDraft();
+
+  function errorText(control) {
+    return root.querySelector(`[id="${control.getAttribute('aria-describedby')}"]`).textContent;
+  }
 });
 
 test('the screen of the upstream groups chooses the engine of a group, says what is known of the engine before a saving, and tells a refusal at the choice', async () => {

@@ -1,7 +1,7 @@
 //! What a request is answered with: its reply and class, the answer table, the empty response (with a `Retry-After`
 //! when the client is to wait), the response that holds
-//! the file of a challenge of the CA, the answers that are written to the socket as bytes, and what the record of the
-//! request is made of.
+//! the file of a challenge of the CA, the response that has the body that the configuration gives (see `body`), the
+//! answers that are written to the socket as bytes, and what the record of the request is made of.
 
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
@@ -172,6 +172,9 @@ impl Reply {
 /// Why the exchange ends without a response to forward.
 pub(super) enum Stop {
     Reply(Reply),
+    /// The same, for a failure of the exchange with the upstream that is the upstream's (see `conn::fault`): its
+    /// answer may have the body of `upstream_error_response`.
+    Upstream(Reply),
     /// The same, and the answer says in `Retry-After` how many seconds the client has to wait.
     Retry(Reply, u32),
     /// Close the connection without an answer; the text is for the record.
@@ -215,8 +218,8 @@ impl std::fmt::Display for Abort {
 
 impl std::error::Error for Abort {}
 
-/// The response body: empty for our own answers, the upstream's for a forwarded request, and the bytes of the file
-/// that answers the challenge of the CA.
+/// The response body: empty for our own answers, the upstream's for a forwarded request, the bytes of the file that
+/// answers the challenge of the CA, and the body that the configuration gives (see `with_body`).
 pub(super) enum Out {
     Empty,
     /// One piece of data, which is gone once it is taken.
@@ -545,6 +548,10 @@ pub(super) fn close_after<B>(response: &mut Response<B>) {
         .headers_mut()
         .insert(CONNECTION, HeaderValue::from_static("close"));
 }
+
+mod body;
+
+pub(super) use self::body::with_body;
 
 #[cfg(test)]
 mod tests;

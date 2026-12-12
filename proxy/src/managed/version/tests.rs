@@ -3,7 +3,7 @@ use std::fs;
 use serde_json::json;
 
 use super::*;
-use crate::config::{Built, HostRateLimit, Routing};
+use crate::config::{Built, HostRateLimit, HostResponse, Routing};
 use crate::forward::client_ip::Access;
 use crate::managed::store::tests::Fixture;
 use crate::managed::{Choice, LoadError};
@@ -540,7 +540,7 @@ fn the_host_policies_are_bounded_and_a_refusal_is_about_the_policy_the_host_or_t
     assert_eq!(
         one(json!({"name": "a", "hosts": ["a.test"]})),
         (
-            "a host policy has none of access, rate_limit and expose_waf_debug_headers",
+            "a host policy has none of access, rate_limit, expose_waf_debug_headers, block_response and upstream_error_response",
             at("host_policies[0]")
         )
     );
@@ -629,6 +629,122 @@ fn expose_waf_debug_headers_is_a_key_of_a_version_and_of_a_host_policy_and_a_wro
             place(with(Some(value), Some(policy))),
             (wrong, at("host_policies[0]"))
         );
+    }
+}
+
+#[test]
+fn the_two_bodies_are_keys_of_a_version_and_of_a_host_policy_and_a_refusal_is_about_its_place() {
+    let fixture = Fixture::new();
+    let built = with_admin(&fixture);
+    let base = fixture.plain_version(b"chain", b"key");
+    let object =
+        |content_type: &str, body: &str| json!({"content_type": content_type, "body": body});
+    for key in ["block_response", "upstream_error_response"] {
+        let with = |top: Option<Value>, policies: Option<Value>| {
+            let mut version = base.clone();
+            if let Some(top) = top {
+                version[key] = top;
+            }
+            if let Some(policies) = policies {
+                version["host_policies"] = policies;
+            }
+            version
+        };
+        let policy_with = |value: Value| json!([{"name": "a", "hosts": ["a.test"], key: value}]);
+        let said = |sentence: &str| format!("{key} {sentence}");
+        // Left out there is none; written, the version has one, and so has a policy that has the key alone, or `{}`.
+        let top = |policy: &PolicyConfig| match key {
+            "block_response" => policy.block_response.clone(),
+            _ => policy.upstream_error_response.clone(),
+        };
+        let host = |policy: &PolicyConfig| match key {
+            "block_response" => policy.host_policies[0].block_response.clone(),
+            _ => policy.host_policies[0].upstream_error_response.clone(),
+        };
+        assert_eq!(top(&accepted(&built, &with(None, None))), None);
+        let policy = accepted(
+            &built,
+            &with(
+                Some(object("text/html", "<p>::REQUEST_ID::</p>")),
+                Some(policy_with(json!({}))),
+            ),
+        );
+        assert!(top(&policy).is_some_and(|response| response.id_at == Some(3)));
+        assert_eq!(host(&policy), HostResponse::Off);
+        // A refusal of the content is about the key in the object, in the version and in a policy.
+        let content = |top: Value| objection(&built, &with(Some(top), None));
+        let inner = |value: Value| objection(&built, &with(None, Some(policy_with(value))));
+        let (type_, size, twice, longest, json_) = (
+            said("content_type is not text/html, text/plain or application/json"),
+            said("body is empty or over 4096 bytes"),
+            said("body has more than one ::REQUEST_ID::"),
+            said("body with the longest request id is over 4096 bytes"),
+            said(
+                "body is not valid JSON with unique keys and ::REQUEST_ID:: only in string values",
+            ),
+        );
+        let long = format!("::REQUEST_ID::{}", "x".repeat(4078 - 14));
+        let cases = [
+            (object("text/css", "x"), type_, "content_type"),
+            (object("text/plain", ""), size, "body"),
+            (
+                object("text/plain", "::REQUEST_ID::::REQUEST_ID::"),
+                twice,
+                "body",
+            ),
+            (object("text/plain", &long), longest, "body"),
+            (
+                object("application/json", "{\"a\":1,\"a\":2}"),
+                json_,
+                "body",
+            ),
+        ];
+        for (value, sentence, inside) in cases {
+            assert_eq!(
+                content(value.clone()),
+                (sentence.as_str(), at(&format!("{key}.{inside}")))
+            );
+            assert_eq!(
+                inner(value),
+                (
+                    sentence.as_str(),
+                    at(&format!("host_policies[0].{key}.{inside}"))
+                )
+            );
+        }
+        let neither = format!("a host policy {key} is neither empty nor content_type and body");
+        assert_eq!(
+            inner(json!({"body": "x"})),
+            (neither.as_str(), at(&format!("host_policies[0].{key}")))
+        );
+        // A value of the wrong type or with a key missing is about the key at the top and about the policy in a policy.
+        let place = |version: Value| unread(&json!({ "version": version }).to_string());
+        for (value, why) in [
+            (json!(null), "configuration has a value of the wrong type"),
+            (json!("x"), "configuration has a value of the wrong type"),
+            (json!({}), "configuration has a missing key"),
+            (
+                json!({"content_type": "text/plain"}),
+                "configuration has a missing key",
+            ),
+        ] {
+            assert_eq!(place(with(Some(value.clone()), None)), (why, at(key)));
+        }
+        assert_eq!(
+            place(with(None, Some(policy_with(json!(5))))),
+            (
+                "configuration has a value of the wrong type",
+                at("host_policies[0]")
+            )
+        );
+        // A key that an object has twice is read as written, which a value read as JSON would not keep: the refusal is
+        // about no place.
+        let text = serde_json::to_string(&base).unwrap();
+        let version = &text[..text.len() - 1];
+        let twice = format!(
+            r#"{{"version":{version},"{key}":{{"content_type":"text/plain","body":"x","body":"y"}}}}}}"#
+        );
+        assert_eq!(unread(&twice), ("configuration has a repeated key", None));
     }
 }
 

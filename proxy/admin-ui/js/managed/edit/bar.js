@@ -29,15 +29,19 @@ const AREAS = {
   access: () => w('edit.area.access'),
   rate_limit: () => w('edit.area.rate_limit'),
   waf_headers: () => w('edit.area.waf_headers'),
+  block_response: () => w('edit.area.block_response'),
+  upstream_error_response: () => w('edit.area.upstream_error_response'),
   host_policy: () => w('edit.area.host_policy'),
   site: () => w('edit.area.site'),
   route: () => w('edit.area.route'),
 };
-// What a change of the global access control, rate limit or WAF detection headers says of the host policies that it does not reach.
+// What a change of the global access control, rate limit, WAF detection headers or response bodies says of the host policies that it does not reach.
 const UNREACHED = {
   access: (n, names) => w('edit.reach.access', { n, names }),
   rate_limit: (n, names) => w('edit.reach.rate_limit', { n, names }),
   expose_waf_debug_headers: (n, names) => w('edit.reach.waf_headers', { n, names }),
+  block_response: (n, names) => w('edit.reach.block_response', { n, names }),
+  upstream_error_response: (n, names) => w('edit.reach.upstream_error_response', { n, names }),
 };
 const ACTIONS = {
   add: () => w('edit.change.add'),
@@ -110,7 +114,7 @@ function namesNotice(make, names) {
 }
 
 /**
- * The notice that a change of the global `kind` (`access`, `rate_limit` or `expose_waf_debug_headers`) does not reach the host policies `names`
+ * The notice that a change of the global `kind` (`access`, `rate_limit`, `expose_waf_debug_headers`, `block_response` or `upstream_error_response`) does not reach the host policies `names`
  * (see `notReached`), with the first names and how many more there are; null when there are none.
  */
 export function unreachedNotice(kind, names) {
@@ -444,6 +448,8 @@ export class EditScreen extends Screen {
         unreachedNotice('access', notReached(draft.baseVersion, checked.version, 'access')),
         unreachedNotice('rate_limit', notReached(draft.baseVersion, checked.version, 'rate_limit')),
         unreachedNotice('expose_waf_debug_headers', notReached(draft.baseVersion, checked.version, 'expose_waf_debug_headers')),
+        unreachedNotice('block_response', notReached(draft.baseVersion, checked.version, 'block_response')),
+        unreachedNotice('upstream_error_response', notReached(draft.baseVersion, checked.version, 'upstream_error_response')),
         detectNotice(checked.detect),
         draft.choseChain() ? notice('info', w('edit.confirm.expiry')) : null,
         el('p', { class: 'tc-muted tc-small' }, w('managed.confirm.groups_reset')),

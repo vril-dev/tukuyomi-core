@@ -1,5 +1,5 @@
 // What a saving changes, for the confirmation: the groups, the engines of the groups, the default group, the access
-// list, the rate limit, the WAF detection headers, the host policies, the sites and the routes that are added, taken away or changed. A line names
+// list, the rate limit, the WAF detection headers, the two response bodies, the host policies, the sites and the routes that are added, taken away or changed. A line names
 // a group, a host policy or a site, or the host and the path (or regular expression) of a route, and none of its values,
 // for a rewrite can hold a secret. Nothing runs when the module is loaded.
 
@@ -58,7 +58,7 @@ const effective = (version, kind) => (kind === 'expose_waf_debug_headers' ? vers
 
 /**
  * The names of the host policies of `after` that a change of the global `kind` (`access`, `rate_limit` or
- * `expose_waf_debug_headers`) from `before` to `after` does not reach, for each holds a `kind` of its own (`{}` and
+ * `expose_waf_debug_headers`, `block_response` or `upstream_error_response`) from `before` to `after` does not reach, for each holds a `kind` of its own (`{}` and
  * `false` too); none when the global one is the same in both, which for the WAF detection headers is whether they are
  * on. `changes` says that the global one of `after` changes whatever it holds: it is not in its form.
  */
@@ -94,7 +94,7 @@ function engineChanges(before, after, name, out) {
 
 /**
  * The lines of what changes from the version `before` to the version `after`: `{ area, action, label }` with `area`
- * one of `upstream`, `engine`, `engine_key`, `default`, `access`, `rate_limit`, `waf_headers`, `host_policy`, `site` and `route`, and
+ * one of `upstream`, `engine`, `engine_key`, `default`, `access`, `rate_limit`, `waf_headers`, `block_response`, `upstream_error_response`, `host_policy`, `site` and `route`, and
  * `action` one of `add`, `remove` and `change`. Groups, host policies and sites are matched by their names and routes
  * by their hosts and paths or regular expressions (a path and a regular expression of the same text are two routes),
  * so a renamed one is one taken away and one added. The engine of a group is not part of the line of the group; `name`
@@ -109,6 +109,8 @@ export function changesBetween(before, after, name = null) {
   single('access', before.access, after.access, out);
   single('rate_limit', before.rate_limit, after.rate_limit, out);
   single('waf_headers', before.expose_waf_debug_headers, after.expose_waf_debug_headers, out);
+  single('block_response', before.block_response, after.block_response, out);
+  single('upstream_error_response', before.upstream_error_response, after.upstream_error_response, out);
   const policies = (version) => new Map(hostPoliciesOf(version).map((policy) => [String(policy.name), policy]));
   changed('host_policy', policies(before), policies(after), (key) => key, out);
   const sites = (version) => new Map(version.sites.map((site) => [String(site.name), site]));

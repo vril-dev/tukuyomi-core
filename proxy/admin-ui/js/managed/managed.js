@@ -17,7 +17,7 @@ import { screens as siteScreens } from './edit/screens/sites.js';
 import { screens as upstreamScreens } from './edit/screens/upstreams.js';
 import { screens as historyScreens } from './history.js';
 import { isJob } from './job.js';
-import { Screen, certificateBadge, certificateExpiry, certificateText, countsOf, defaultGroupView, diffRows, engineLines, expiryCell, mountScreen, proxyOf, servingView, unusedNotice, wafHeadersView } from './screen.js';
+import { Screen, certificateBadge, certificateExpiry, certificateText, countsOf, defaultGroupView, diffRows, engineLines, expiryCell, mountScreen, proxyOf, responseView, servingView, unusedNotice, wafHeadersView } from './screen.js';
 
 // The tone and the short words of what `proxyOf` says.
 const PROXY = {
@@ -234,6 +234,8 @@ class VersionsScreen extends Screen {
         row(w('managed.diff.access'), present(counts.access)),
         row(w('managed.diff.rate_limit'), present(counts.rateLimit)),
         row(w('managed.diff.waf_headers'), wafHeadersView(counts.wafHeaders)),
+        row(w('managed.diff.block_response'), responseView(counts.blockResponse)),
+        row(w('managed.diff.upstream_error_response'), responseView(counts.upstreamErrorResponse)),
         row(w('managed.diff.host_policies'), number(counts.hostPolicies)),
       ),
       this.detailCertificates,

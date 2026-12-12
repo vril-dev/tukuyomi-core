@@ -229,7 +229,7 @@ WantedBy=multi-user.target
 - If the DB refuses the login, the records shipper ends with exit 1. `Restart=on-failure` then restarts it every `RestartSec`, and this repeats until you fix the connection string.
 - If the DB server's certificate was issued by your own certificate authority, pass a file that contains that certificate authority's certificate with `Environment=SSL_CERT_FILE=<path>`.
 - The records shipper reads the configuration file and the connection string file only once, at start (it does not reload on SIGHUP). After you change them, restart with `systemctl restart`. Do not set `ExecReload`.
-- The records shipper reads the same configuration file as the proxy, and rejects a configuration file that contains an unknown setting key. Before you write a new setting key (`managed`, `host_policies`, `expose_waf_debug_headers`, `kernel.default_engine`, the upstream `engine`, and so on) in the configuration, replace the records shipper executable with the same build as the proxy.
+- The records shipper reads the same configuration file as the proxy, and rejects a configuration file that contains an unknown setting key. Before you write a new setting key (`managed`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `kernel.default_engine`, the upstream `engine`, and so on) in the configuration, replace the records shipper executable with the same build as the proxy.
 - The records shipper starts even if the proxy is not running, and ships the logs that are in the files.
 - For the table permissions, the format of the connection string, and how shipping works, see Chapter 7.
 

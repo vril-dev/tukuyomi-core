@@ -28,6 +28,8 @@ pub(super) fn build(file: RawFile, sha256: [u8; 32]) -> Result<Built, ConfigErro
         rate_limit: rl,
         host_policies: hp,
         expose_waf_debug_headers: ex,
+        block_response: br,
+        upstream_error_response: ue,
         geo: ge,
         admin: ad,
         managed: m,
@@ -188,7 +190,15 @@ pub(super) fn build(file: RawFile, sha256: [u8; 32]) -> Result<Built, ConfigErro
         managed.is_none() || ex.is_none(),
         "the configuration has expose_waf_debug_headers while it has managed",
     )?;
-    let policy = policy::check(ac, rl, hp, ex, ge)?;
+    ensure(
+        managed.is_none() || br.is_none(),
+        "the configuration has block_response while it has managed",
+    )?;
+    ensure(
+        managed.is_none() || ue.is_none(),
+        "the configuration has upstream_error_response while it has managed",
+    )?;
+    let policy = policy::check(ac, rl, hp, ex, br, ue, ge)?;
     if let Some(forward) = &forward {
         ensure(
             policy.geo.is_some() || !uses_countries(&policy, forward),

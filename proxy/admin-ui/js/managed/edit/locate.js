@@ -15,11 +15,12 @@ const SERVERS = /^upstreams\.([A-Za-z0-9_-]{1,64})\.servers$/;
 export const ENGINE_FIELD = /^upstreams\.([A-Za-z0-9_-]{1,64})\.engine$/;
 const GROUP = /^upstreams\.([A-Za-z0-9_-]{1,64})$/;
 const RATE_FIELD = /^rate_limit\.(rate|burst|keys|exempt_cidrs)$/;
+const RESPONSE_FIELD = /^(block_response|upstream_error_response)\.(content_type|body)$/;
 const FILE = /^files\[([0-9]{1,3})\]$/;
 const SITE = /^sites\[([0-9]{1,4})\](?:\.(name|hosts|certificate|certificate\.chain|certificate\.key|certificate\.acme))?$/;
 const SITE_HOST = /^sites\[([0-9]{1,4})\]\.hosts\[([0-9]{1,4})\]$/;
 const ROUTE = /^routes\[([0-9]{1,4})\](?:\.(host|path|path_regex|priority|upstream|max_body|records|access|stream|rewrite\.host|rewrite\.path|rewrite\.query|rewrite\.request_headers|rewrite\.response_headers))?$/;
-const HOST_POLICY = /^host_policies\[([0-9]{1,4})\](?:\.(name|hosts|access|rate_limit|rate_limit\.rate|rate_limit\.burst|rate_limit\.keys|rate_limit\.exempt_cidrs|expose_waf_debug_headers))?$/;
+const HOST_POLICY = /^host_policies\[([0-9]{1,4})\](?:\.(name|hosts|access|rate_limit|rate_limit\.rate|rate_limit\.burst|rate_limit\.keys|rate_limit\.exempt_cidrs|expose_waf_debug_headers|block_response|block_response\.content_type|block_response\.body|upstream_error_response|upstream_error_response\.content_type|upstream_error_response\.body))?$/;
 const HOST_POLICY_HOST = /^host_policies\[([0-9]{1,4})\]\.hosts\[([0-9]{1,4})\]$/;
 
 // The places that are a key alone. A `Map`, so that a name from outside cannot find what every object has.
@@ -29,6 +30,8 @@ const FIXED = new Map([
   ['access', { screen: 'policy', panel: null, cid: 'access', field: 'notice' }],
   ['rate_limit', { screen: 'policy', panel: null, cid: 'rate', field: 'notice' }],
   ['expose_waf_debug_headers', { screen: 'policy', panel: null, cid: 'expose', field: 'notice' }],
+  ['block_response', { screen: 'policy', panel: null, cid: 'block', field: 'notice' }],
+  ['upstream_error_response', { screen: 'policy', panel: null, cid: 'upstream_error', field: 'notice' }],
   ['sites', { screen: 'sites', panel: null, cid: 'sites', field: 'notice' }],
   ['routes', { screen: 'routes', panel: null, cid: 'routes', field: 'notice' }],
   ['host_policies', { screen: 'policy', panel: null, cid: 'host_policies', field: 'notice' }],
@@ -92,7 +95,13 @@ function placeOfRoute(cid, key) {
   return { screen: 'routes', panel: cid, cid, field: ROUTE_FIELDS.get(key) };
 }
 
-// What a key under a host policy stands for: the field of the policy (the choice of the WAF detection headers is one), or of one of its two parts (null: the policy),
+// What a key of a response body stands for at the top: the number of the body, which the screen gives its fields.
+const RESPONSE_CIDS = new Map([
+  ['block_response', 'block'],
+  ['upstream_error_response', 'upstream_error'],
+]);
+
+// What a key under a host policy stands for: the field of the policy (the choice of the WAF detection headers is one), or of one of its four parts (null: the policy),
 // which have numbers of their own, made from the number of the policy. A part as a whole is told above its fields.
 const HOST_POLICY_FIELDS = new Map([
   ['name', { part: null, field: 'name' }],
@@ -104,6 +113,12 @@ const HOST_POLICY_FIELDS = new Map([
   ['rate_limit.keys', { part: 'rate', field: 'keys' }],
   ['rate_limit.exempt_cidrs', { part: 'rate', field: 'exempt_cidrs' }],
   ['expose_waf_debug_headers', { part: null, field: 'expose' }],
+  ['block_response', { part: 'block', field: 'notice' }],
+  ['block_response.content_type', { part: 'block', field: 'content_type' }],
+  ['block_response.body', { part: 'block', field: 'body' }],
+  ['upstream_error_response', { part: 'upstream_error', field: 'notice' }],
+  ['upstream_error_response.content_type', { part: 'upstream_error', field: 'content_type' }],
+  ['upstream_error_response.body', { part: 'upstream_error', field: 'body' }],
 ]);
 
 function placeOfHostPolicy(cid, key) {
@@ -122,6 +137,8 @@ export function locate(at, map) {
   if (FIXED.has(at)) return FIXED.get(at);
   let match = RATE_FIELD.exec(at);
   if (match !== null) return { screen: 'policy', panel: null, cid: 'rate', field: match[1] };
+  match = RESPONSE_FIELD.exec(at);
+  if (match !== null) return { screen: 'policy', panel: null, cid: RESPONSE_CIDS.get(match[1]), field: match[2] };
   match = FILE.exec(at);
   if (match !== null) return map.files[Number(match[1])] ?? null;
   match = SITE_HOST.exec(at);

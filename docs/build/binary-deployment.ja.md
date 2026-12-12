@@ -19,7 +19,7 @@
 | `tukuyomi-inspector-modsecurity`（Rust と C++、`inspector-modsecurity/`） | ModSecurity v3（libmodsecurity 3.0.17）でリクエストを検査します。必要になるのは、ModSecurity の世代（`rules import --engine modsecurity`）を使う場合と、デフォルトのエンジンかアップストリームのエンジンに `modsecurity` を指定する場合だけです。使わないホストでは省略できます。プロキシが子プロセスとして起動し、引き継いだ Unix ドメインソケットのペアで通信します。待ち受けるポートは持ちません。設定の `kernel.engines.modsecurity.inspector` に指定します |
 | `tukuyomi-records-ship`（Rust、`records-ship/`） | ログ送信プロセスで、プロキシのログファイルの行を PostgreSQL か MySQL のテーブルへ送ります。ログを DB へ送る場合だけ必要で、送らないホストでは省略できます。プロキシとは別のユニットで動き、同じ設定ファイルを読みます。待ち受けるポートは持ちません |
 | 管理プロセス | 同じ実行ファイルの `tukuyomi-proxy admin <config>` です。プロキシとは別のユニットで動かします。ループバックアドレスで待ち受け、管理 API と管理画面（実行ファイルに組み込み済み）を提供します。ルールの世代を操作し、制御ソケットを通じてプロキシに切り替えを依頼します |
-| 設定ファイル | 1 つの JSON ファイルです。省略できると決まっている設定キー（`acme`、`records`、`access`、`rate_limit`、`expose_waf_debug_headers`、`geo`、`admin` など）以外には、デフォルト値がないので、すべて書きます。プロキシと管理プロセスが同じファイルを読みます |
+| 設定ファイル | 1 つの JSON ファイルです。省略できると決まっている設定キー（`acme`、`records`、`access`、`rate_limit`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`geo`、`admin` など）以外には、デフォルト値がないので、すべて書きます。プロキシと管理プロセスが同じファイルを読みます |
 | ルールストア | ルールの世代を置くディレクトリです（設定の `rules.store.dir`）。`rules import` が世代を作り、`rules activate` が使う世代をエンジン（Coraza か ModSecurity）ごとに選択します。管理プロセスも同じ操作をします |
 | 検査プロセスの作業ディレクトリ | 起動ごとの一時ディレクトリを作る親ディレクトリです（設定の `kernel.tmp_root`） |
 | 証明書と鍵 | TLS のリスナーで使います。`acme renew` で発行・更新するか、運用者が置きます |
@@ -630,7 +630,7 @@ WantedBy=multi-user.target
   ログ送信プロセスにとって、SIGHUP は停止のシグナルです。
   変更したら、`systemctl restart` で再起動します。`ExecReload` は置きません。
 - ログ送信プロセスはプロキシと同じ設定ファイルを読み、未知の設定キーを含む設定ファイルは受け付けません。
-  設定に新しい設定キー（`managed`、`host_policies`、`expose_waf_debug_headers`、`kernel.default_engine`、アップストリームの `engine`・`balance`・`health`・`sticky`、リスナーの `proxy_protocol` など）を書く前に、ログ送信プロセスの実行ファイルをプロキシと同じビルドのものに入れ替えてください。
+  設定に新しい設定キー（`managed`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`kernel.default_engine`、アップストリームの `engine`・`balance`・`health`・`sticky`、リスナーの `proxy_protocol` など）を書く前に、ログ送信プロセスの実行ファイルをプロキシと同じビルドのものに入れ替えてください。
   前のビルドのままだと、ログ送信プロセスは次の起動で設定を受け付けず、起動しません（[運用リファレンス](../operations/operator-reference.ja.md) の「ログ送信プロセスの起動」）。
 - プロキシが動作していなくても、ログ送信プロセスは起動し、ファイルにあるログを送ります。
   プロキシは `required` のルートへのリクエストを拒否して、ログ送信プロセスが動作していないこと（`ship.state` が 90 秒より古いこと）を示します。

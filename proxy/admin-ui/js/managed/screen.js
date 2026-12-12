@@ -7,6 +7,7 @@ import { ApiError } from '../api.js';
 import { badge, button, el, mount, notice, result } from '../dom.js';
 import { lazy, t, w } from '../i18n.js';
 import { ENGINE_IDS, canChange, confirmChange, defaultEngine, diffView, engineName, engineStates, fingerprintView, hashOf, isFingerprint, kv, pageHead, panel, perform, restoreFocus, row, runningNotice, setBusy, shortOf, timeCell, working } from '../parts.js';
+import { readableResponse } from './edit/items.js';
 import { ENGINE_FIELD } from './edit/locate.js';
 import { Watch, isJob, jobPanel, watchLimit } from './job.js';
 
@@ -55,6 +56,9 @@ export function countsOf(version, defaultName = null) {
     defaultUpstream: typeof object.default_upstream === 'string' ? object.default_upstream : null,
     access: has(object.access),
     rateLimit: has(object.rate_limit),
+    // The same for the two response bodies: a value that is not a type and a body is not told as set.
+    blockResponse: readable ? responseStateOf(object.block_response) : null,
+    upstreamErrorResponse: readable ? responseStateOf(object.upstream_error_response) : null,
     // The WAF detection headers are off when the key is left out and when it is `false`, and a version tells them apart; `has` would count a `false` as set.
     wafHeaders: readable ? wafHeadersOf(object.expose_waf_debug_headers) : null,
   };
@@ -65,6 +69,18 @@ function wafHeadersOf(value) {
   if (value === undefined) return 'default';
   if (value === true) return 'on';
   return value === false ? 'off' : null;
+}
+
+/** The state of a response body of a version: `set` (a type and a body), `unset` (left out) or null for what is none of these. */
+function responseStateOf(value) {
+  if (value === undefined) return 'unset';
+  return readableResponse(value) ? 'set' : null;
+}
+
+/** How a confirmation and the content of a version tell a response body in the state `state` (see `countsOf`): null is what could not be read. */
+export function responseView(state) {
+  if (state === null) return '—';
+  return state === 'set' ? w('managed.diff.set') : w('managed.diff.unset');
 }
 
 const WAF_HEADERS = {
@@ -125,6 +141,8 @@ export function diffRows(from, to, before, after, { gone = false, detecting = []
     counted(w('managed.diff.access'), 'access', present),
     counted(w('managed.diff.rate_limit'), 'rateLimit', present),
     counted(w('managed.diff.waf_headers'), 'wafHeaders', (counts, key) => (counts === null ? '—' : wafHeadersView(counts[key]))),
+    counted(w('managed.diff.block_response'), 'blockResponse', (counts, key) => (counts === null ? '—' : responseView(counts[key]))),
+    counted(w('managed.diff.upstream_error_response'), 'upstreamErrorResponse', (counts, key) => (counts === null ? '—' : responseView(counts[key]))),
     counted(w('managed.diff.host_policies'), 'hostPolicies', number),
   ];
 }

@@ -68,7 +68,7 @@ test('the sentences that the API gives for the engines have their words in both 
 
 test('the sentences that the API gives for the host policies, and for what the main file may not hold while it has managed, have their words in both languages, spelled as the API gives them', () => {
   const sentences = [
-    'a host policy has none of access, rate_limit and expose_waf_debug_headers',
+    'a host policy has none of access, rate_limit, expose_waf_debug_headers, block_response and upstream_error_response',
     'the configuration has access or rate_limit while it has managed',
     'the configuration has host_policies while it has managed',
     'the configuration has expose_waf_debug_headers while it has managed',
@@ -77,6 +77,29 @@ test('the sentences that the API gives for the host policies, and for what the m
     setLanguage('ja');
     assert.notEqual(sentence(text), text, text);
     assert.equal(Object.hasOwn(dictionaries.en, text), true, text);
+  }
+  setLanguage('en');
+});
+
+test('the sentences that the API gives for the two response bodies have their words in both languages, spelled as the API gives them', () => {
+  const sentences = [];
+  for (const key of ['block_response', 'upstream_error_response']) {
+    sentences.push(
+      `the configuration has ${key} while it has managed`,
+      `a host policy ${key} is neither empty nor content_type and body`,
+      `${key} content_type is not text/html, text/plain or application/json`,
+      `${key} body is empty or over 4096 bytes`,
+      `${key} body has more than one ::REQUEST_ID::`,
+      `${key} body with the longest request id is over 4096 bytes`,
+      `${key} body is not valid JSON with unique keys and ::REQUEST_ID:: only in string values`,
+    );
+  }
+  for (const text of sentences) {
+    setLanguage('ja');
+    assert.notEqual(sentence(text), text, text);
+    assert.equal(Object.hasOwn(dictionaries.en, text), true, text);
+    setLanguage('en');
+    assert.notEqual(sentence(text), text, text);
   }
   setLanguage('en');
 });

@@ -420,7 +420,7 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
     アップストリームのサーバーの名前は、リロードのたびに名前解決をやり直します。
     アップストリームの `engine` は、変更後のエンジンが稼働していれば変更できます。
   - アップストリームの `ca_file`、リスナーの証明書と鍵、ACME のチャレンジ
-  - 全体の `access`・`rate_limit`、`host_policies`、`expose_waf_debug_headers`、`geo`（国のデータベースを読み込みます）
+  - 全体の `access`・`rate_limit`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`geo`（国のデータベースを読み込みます）
   - 管理画面のルートの証明書と `access`
   - `records.keep`
 - 動作中に変更できない設定キーは、`proxy.max_conns`、`max_buffered_bytes`、`drive_slice_ms`、`ready_wait_ms`、`stop_inspect_ms`、`stop_wait_ms`、`records`（`keep` を除くすべてと、有無）、`status`、`admin`、`admin.route.host`、`rules.store`、`managed`（有無と `dir`）、`kernel`（`default_engine` を含むすべて）です。
@@ -608,13 +608,13 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 
 ### 全体の構成
 
-最上位の設定キーをすべて示します。`managed` のある設定ファイルには、`access`・`rate_limit`・`host_policies`・`expose_waf_debug_headers` は書けません（下の説明）。
+最上位の設定キーをすべて示します。`managed` のある設定ファイルには、`access`・`rate_limit`・`host_policies`・`expose_waf_debug_headers`・`block_response`・`upstream_error_response` は書けません（下の説明）。
 
 ```text
-{"proxy": {..}, "forward": {..}, "kernel": {..}, "rules": {"store": {..}}, "acme": {..}, "status": {..}, "records": {..}, "access": {..}, "rate_limit": {..}, "host_policies": [..], "expose_waf_debug_headers": true, "geo": {..}, "admin": {..}, "managed": {..}}
+{"proxy": {..}, "forward": {..}, "kernel": {..}, "rules": {"store": {..}}, "acme": {..}, "status": {..}, "records": {..}, "access": {..}, "rate_limit": {..}, "host_policies": [..], "expose_waf_debug_headers": true, "block_response": {..}, "upstream_error_response": {..}, "geo": {..}, "admin": {..}, "managed": {..}}
 ```
 
-- `acme`、`status`、`records`、`access`、`rate_limit`、`host_policies`、`expose_waf_debug_headers`、`geo`、`admin`、`managed` は省略できます（下のそれぞれの節）。
+- `acme`、`status`、`records`、`access`、`rate_limit`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`geo`、`admin`、`managed` は省略できます（下のそれぞれの節）。
 
 - 設定ファイルは UTF-8 の JSON で、1 つのオブジェクトです。大きさは 256 KiB までです。
 - 省略できると書いていない設定キーに、デフォルト値はありません。必ず書いてください。
@@ -636,7 +636,7 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 - `geo` は、国の指定（全体の `access`、`host_policies` の `access`、ルートの `access` の `deny_countries`・`allow_countries`）が 1 つでもあるときは、必ず書きます。
   `managed` のある設定では、バージョンの国の指定にも必要です。
 - `managed` のある設定ファイルでは、`forward` は `resolve_timeout_ms` だけになります。
-  TLS のリスナーの `certificates`、全体の `access`・`rate_limit`、`host_policies`、`expose_waf_debug_headers` も書けません。書くと受け付けません（`expose_waf_debug_headers` は `false` でも受け付けません）。
+  TLS のリスナーの `certificates`、全体の `access`・`rate_limit`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response` も書けません。書くと受け付けません（`expose_waf_debug_headers` は `false` でも受け付けません）。
   これらはバージョンに書きます。
   `admin` があれば、`admin.route` が必要です（下の「managed 設定」）。
 
@@ -1626,7 +1626,7 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
   `X-Forwarded-Host` は、その前にクライアントが送った `Host` から作ります。
 - 書き換えはルートを選んで検査した後に 1 回だけ行います。
   WAF のルールと除外、検査除外のルート、`access` は、公開側（書き換えの前）のパスと `Host` で書きます。
-  ホストごとの設定も、`expose_waf_debug_headers` を含めて、書き換えの前の `Host` で選びます。
+  ホストごとの設定も、その中の設定を含めて、書き換えの前の `Host` で選びます。
   2 つの公開側のプレフィックスが同じ内部のパスに書き換えられるときも、片方の公開側のパスに向けたルールは、もう片方には効きません。
 - フォームのボディの引数は、`query` の書き換えの対象ではありません。
 - 書き換えられないリクエスト（新しいリクエストターゲットが長すぎるなど）はアップストリームへ送らず、サーバーの失敗にもしません。
@@ -1874,7 +1874,7 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
 | `access` | ルートの `access` と同じ形。`allow_cidrs` は必ず書き、空にできません | 管理画面のルートに適用されるアクセス制御 |
 
 - 全体の設定（全体の `access`・`rate_limit`）も、ホストごとの設定も、管理画面のルートには適用されません。
-  管理画面のルートの応答には、WAF 検出ヘッダーも付けません。
+  管理画面のルートの応答には、WAF 検出ヘッダーも、`block_response` と `upstream_error_response` の本文も付けません。
   管理画面のルートに適用されるネットワークの制限は、`access` だけです（下の「リクエストの検証の順序」）。
   WAF の検査は、デフォルトのエンジンで受けます（下の「検査エンジンの選択」）。
 - TLS のリスナーは、管理画面のルートの証明書も、バージョンのサイトの証明書と一緒に SNI で選びます。
@@ -1886,7 +1886,7 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
 - 証明書と `access` は、設定のリロードで変更できます。
   `host` は動作中に変更できません。変更するときは、プロキシと管理プロセスを再起動してください。
 - `managed` の無い設定では、`admin.listen` を指すアップストリームとルートで、管理画面へ転送します（[管理リファレンス](admin-reference.ja.md) の「外部からの利用」）。
-  そのルートには、全体の設定とホストごとの設定が適用されます（`expose_waf_debug_headers` も同じです）。
+  そのルートには、全体の設定とホストごとの設定が適用されます（`expose_waf_debug_headers`、`block_response`、`upstream_error_response` も同じです）。
   検査するエンジンは、そのアップストリームのエンジンです。`engine` を省略したときは、デフォルトのエンジンで検査します。
 
 #### 制御ソケット
@@ -2208,12 +2208,14 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
 - `rules import --detect-only` で作った世代は、運用者のルールがブロックするはずだったリクエストも通します。
   このリクエストをアップストリームへ転送して応答を返すと、リクエストのログは、`class` が `forwarded`、`reason` が `detected by a rule` になり、`rule` にそのルールの ID が入ります。
   ブロックしないルール（`pass,log` など）に一致しただけのリクエストは、通常どおり許可したものとして、`reason` が `forwarded` で、`rule` はありません。
-- `expose_waf_debug_headers` が有効なときは、このリクエストへの応答にも、知らせるルールの ID があれば WAF 検出ヘッダーが付きます。
+- `expose_waf_debug_headers` が有効なときは、このリクエストへのアップストリームの応答にも、知らせるルールの ID があれば WAF 検出ヘッダーが付きます。
   ブロックするはずだったルールの ID は最後です（下の「WAF 検出ヘッダー」）。
 - ブロックする世代と同じルールのファイルを使い、違うのはブロックするかどうかだけです。
   最初はこの形で動かすことをおすすめします。
   誤検知を確認し、除外を追加してから、ブロックする世代をインポートし直します。
 - 検知のみの世代でも、下の「検査プロセスが追加する設定とルール」のルールはブロックします。
+  このブロックの応答には、`block_response` の本文が付くことがあります。
+  運用者のルールがブロックするはずだったリクエストは通すので、`block_response` は使いません（アップストリームの障害の 502 には、`upstream_error_response` の本文が付くことがあります）。
 - Coraza の検知のみの世代では、ルールの前と後に目印のルール（ID 4000010、4000011）を追加します。
   運用者のルールでこれを削除したりスキップしたりすると、そのリクエストは検査できないものとして 503 になります。
   知らせずにブロックしたり、そのまま通したりすることはありません。
@@ -2363,7 +2365,7 @@ Coraza の世代と違い、ModSecurity の世代では次のリクエストが�
   使うのはそのエンジンの検査カーネルだけで、別のエンジンへは回しません。
   その検査カーネルが使えないときは、503 で応答します。
 - エンジンによって、同じリクエストでも検知の結果が違うことがあります（「ModSecurity の世代」を参照してください）。
-- あるエンジンで選択中の世代が検知のみのモードなら、そのエンジンを使うアップストリームでは、ルールに一致したリクエストもブロックしません。
+- あるエンジンで選択中の世代が検知のみのモードなら、そのエンジンを使うアップストリームでは、運用者のルールがブロックするはずだったリクエストもブロックしません。
   起動、リロード、`config check` のときに、そのアップストリームごとに `upstream <name>: engine <engine>, mode detect` の行を出します。行は `start:`・`reload:`・`config check:` で始まります。
 
 管理画面のルート:
@@ -2596,7 +2598,7 @@ kill -HUP <proxy-pid>
 ## managed 設定
 
 managed 設定は、設定の一部を設定ファイルの外にある managed ストアに、バージョンとして保存する仕組みです。
-対象は、サイト（ホストと証明書）、アップストリーム、ルート、デフォルトのアップストリーム、全体のアクセス制御とレート制限、ホストごとの設定、WAF 検出ヘッダーの設定（`expose_waf_debug_headers`）です。
+対象は、サイト（ホストと証明書）、アップストリーム、ルート、デフォルトのアップストリーム、全体のアクセス制御とレート制限、ホストごとの設定、WAF 検出ヘッダーの設定（`expose_waf_debug_headers`）、ブロック時とアップストリーム障害時の応答本文（`block_response`、`upstream_error_response`）です。
 これらを管理画面と管理 API から編集して、動作中のプロキシに反映できます（[管理リファレンス](admin-reference.ja.md) の「managed 設定の操作」）。
 
 使い始めるには、設定ファイルに `managed` を書きます。
@@ -2619,7 +2621,7 @@ managed 設定でできることは、次のとおりです。
 その代わりに、次のことが必要になります。
 
 - **設定ファイルに書けなくなる設定キーがある**: `forward` に書けるのは `resolve_timeout_ms` だけになります。
-  TLS のリスナーの `certificates`、全体の `access`・`rate_limit`、`host_policies`、`expose_waf_debug_headers` も書けません。書くと、設定を受け付けません。
+  TLS のリスナーの `certificates`、全体の `access`・`rate_limit`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response` も書けません。書くと、設定を受け付けません。
   これらはバージョンに書きます。
 - **設定に `admin` があれば、管理画面のルートが必須**: 管理画面のルート（`admin.route`。上の「`admin`」）はプロキシが作ります。
   このルートには、全体の設定もホストごとの設定も適用されません。
@@ -2628,7 +2630,7 @@ managed 設定でできることは、次のとおりです。
   設定のリロードで変更しようとしても、拒否されます。
   変更するときは、プロキシと管理プロセスを再起動します。
 - **デフォルトのエンジンの世代に、検査除外のルートが必要**: 管理画面のルートへのリクエストも、デフォルトのエンジンで WAF の検査を受けます。
-  管理画面からの検証と保存のリクエストは証明書と秘密鍵を含むことがあるため、ブロックする世代ではブロックされるおそれがあります。
+  管理画面からの検証と保存のリクエストは、証明書と秘密鍵や、応答本文の HTML を含むことがあるため、ブロックする世代ではブロックされるおそれがあります。
   デフォルトのエンジンの世代には、この 2 つのパスを検査除外のルートにした世代を使います（[管理リファレンス](admin-reference.ja.md) の「managed 設定を使う場合の管理画面のルート」）。
   デフォルトのエンジンを変更するときは、新しいデフォルトのエンジンの世代にも、同じルートを入れます（上の「検査エンジンの選択」）。
 - **ACME のサイトの証明書を置く場所**: ACME で発行するサイトの証明書チェーンと秘密鍵は、設定ファイルに書いたパスではなく、managed ストアの `acme/` に置きます（下の「ACME のサイト」）。
@@ -2676,10 +2678,10 @@ managed ストアの中身は次のとおりです。
 バージョンは次の形の JSON です。
 
 ```text
-{"sites": [..], "upstreams": {..}, "routes": [..], "default_upstream": "..", "access"?: {..}, "rate_limit"?: {..}, "host_policies"?: [..], "expose_waf_debug_headers"?: true}
+{"sites": [..], "upstreams": {..}, "routes": [..], "default_upstream": "..", "access"?: {..}, "rate_limit"?: {..}, "host_policies"?: [..], "expose_waf_debug_headers"?: true, "block_response"?: {..}, "upstream_error_response"?: {..}}
 ```
 
-- `upstreams`、`routes`、`default_upstream`、`access`、`rate_limit`、`host_policies`、`expose_waf_debug_headers` の形と決まりは、`managed` の無い設定ファイルと同じです（上の「`forward`」と、下の「アクセス制御とレート制限」）。受け付けないときの文も同じです。
+- `upstreams`、`routes`、`default_upstream`、`access`、`rate_limit`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response` の形と決まりは、`managed` の無い設定ファイルと同じです（上の「`forward`」と、下の「アクセス制御とレート制限」）。受け付けないときの文も同じです。
   違うのは次の 2 点です。
   アップストリームの `tls` は `{"ca", "server_name"?}` と書き、`ca` には managed ストアの `files/` にあるファイルの SHA-256 を書きます。
   ホストごとの設定の `hosts` には、管理画面のルートのホスト（`admin.route.host`）を書けません。そのホストを含む `*.` のホストはかまいません。
@@ -2778,7 +2780,7 @@ ACME のサイトについては、下の「ACME のサイト」を参照して�
    - `proxy` は `listeners` 以外の設定キーを省略して示しています。
      TLS のリスナーには `certificates` を書きません。`http2` と `http3` は書けます。
    - `forward` には、`resolve_timeout_ms` だけを書きます。
-     全体の `access`・`rate_limit`、`host_policies`、`expose_waf_debug_headers` は、バージョンに書きます。
+     全体の `access`・`rate_limit`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response` は、バージョンに書きます。
    - `admin.route.access` の `allow_cidrs` には、管理画面を使う人のネットワークを書きます。
 4. バージョンの文書を書きます（例: `/etc/tukuyomi-core/managed-import.json`）。
    サービスの OS ユーザーが読めるように置きます。
@@ -2857,7 +2859,7 @@ ACME のサイトについては、下の「ACME のサイト」を参照して�
 | ほかのアップストリーム | バージョンの `upstreams` |
 | `forward.routes` のうち、管理画面のホストのルート | 外し、その `access` を `admin.route.access` にコピーします（`allow_cidrs` が必要です） |
 | ほかのルートと `default_upstream` | バージョンの `routes`・`default_upstream` |
-| 全体の `access`・`rate_limit`、`host_policies`、`expose_waf_debug_headers` | バージョンの同じ設定キー。`host_policies` の `hosts` から管理画面のホストを外し、ホストが残らない項目は削除します（そのホストを含む `*.` のホストは残せます） |
+| 全体の `access`・`rate_limit`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response` | バージョンの同じ設定キー。`host_policies` の `hosts` から管理画面のホストを外し、ホストが残らない項目は削除します（そのホストを含む `*.` のホストは残せます） |
 | `forward.resolve_timeout_ms`、`acme`、`admin` のほかの設定キー（`origin` を含む） | 設定ファイルにそのまま残します |
 
 - `admin.route.host` は、現在の管理画面のホスト（`admin.origin` のホスト）にします。
@@ -3120,20 +3122,20 @@ ACME のチャレンジのディレクトリ、managed ストア、証明書の�
 
 | ステータスコード | 場合 |
 |---|---|
-| ルールのステータスコード | ルールがブロックした場合（200〜599 の外なら 500） |
+| ルールのステータスコード | ルールがブロックした場合（200〜599 の外なら 500）。400〜599 のものには、`block_response` の本文が付くことがあります |
 | 400、408、413、414、415、417、431 | ヘッダー部かボディが拒否された場合。または、WebSocket のための拡張 CONNECT を、WebSocket を通さないルートが受けた場合（`websocket not allowed for the route`） |
 | 403 | 全体の `access`、ホストごとの設定の `access`、ルートの `access`、管理画面のルートの `admin.route.access`（`denied by route access`）に拒否された場合 |
 | 404 | 一致するルートもデフォルトのアップストリームも無い場合、リダイレクトしない `Host` の場合、管理画面のルートのホストをリダイレクトのリスナーではない平文のリスナーで受けた場合（`admin host over plain http`） |
 | 421 | `Host` が TLS の証明書に入っていない場合、管理画面のルートのホストをその証明書ではない接続で受けた場合（`admin host on another certificate`） |
 | 429 | 全体の `rate_limit` かホストごとの設定の `rate_limit` に拒否された場合。応答は `Retry-After` を持ちます |
 | 501 | `:protocol` が `websocket` でない拡張 CONNECT の場合（`protocol not supported`） |
-| 502 | アップストリームに接続できない場合、アップストリームの応答が不正な場合、アップストリームがタイムアウトした場合、アップストリームのどのサーバーも使えない場合 |
+| 502 | アップストリームに接続できない場合、アップストリームの応答が不正な場合、アップストリームがタイムアウトした場合、アップストリームのどのサーバーも使えない場合。原因がアップストリームのときは、`upstream_error_response` の本文が付くことがあります |
 | 503 | 検査できない場合（検査プロセスが使えない、検査のスロットの待ちが満杯になった・タイムアウトした）、予算が尽きた場合、リクエストがタイムアウトした場合、プロキシ自身がアップストリームへの接続を作れない場合 |
 | 500 | プロキシの内部で不整合が起きた場合（ログに `internal fault` の行も出ます） |
 
 プロキシが自分で作る応答は、ボディが空で `Content-Length: 0` を持ちます。
-このうち 204・304 は `Content-Length` を持ちません。429 は `Retry-After` も持ちます。
-ACME のチャレンジの 200 は、チャレンジのファイルをボディに持ちます。
+このうち 204・304 は `Content-Length` を持ちません。`rate_limit` の 429 は `Retry-After` も持ちます。
+例外は、チャレンジのファイルをボディに持つ ACME のチャレンジの 200 と、`block_response` か `upstream_error_response` の本文を持つ応答です（下の「ブロック時とアップストリーム障害時の応答本文」）。
 
 プロキシが返す応答は、すべて `X-Request-ID` にリクエスト ID を 1 つ持ちます。
 アップストリームの応答、ブロック、ヘッダー部の拒否、リダイレクトも同じです。
@@ -3211,6 +3213,86 @@ X-WAF-RuleIDs: 942100,949110
   - プロキシの前にある CDN などのキャッシュが応答を保存すると、ほかのクライアントにも ID が見えます。
     設定を無効にした後や、304 で確かめ直した後でも、保存された応答には ID が残ることがあります。
 
+### ブロック時とアップストリーム障害時の応答本文
+
+ルールがブロックしたリクエストへの応答と、アップストリームの障害でプロキシが返す 502 は、既定ではボディが空です。
+`block_response` と `upstream_error_response` を設定すると、この 2 つの応答に本文を付けられます。
+たとえば、何が起きたかを利用者に伝えるページです。
+どちらも省略でき、既定では無効です。
+
+| 設定キー | 本文を付ける応答 |
+|---|---|
+| `block_response` | ルールがブロックしたリクエストへの応答（ステータスコードが 400〜599 のもの） |
+| `upstream_error_response` | 原因がアップストリームのときに、プロキシが返す 502 |
+
+```json
+"block_response": {
+  "content_type": "text/html",
+  "body": "<!doctype html><title>Blocked</title><p>This request was blocked. Request ID: ::REQUEST_ID::</p>"
+},
+"upstream_error_response": {
+  "content_type": "text/plain",
+  "body": "The service is temporarily unavailable. Request ID: ::REQUEST_ID::"
+}
+```
+
+- **形**: `{"content_type", "body"}` です。本文を設定するときは、2 つの設定キーを両方書きます。
+  - `content_type` は `text/html`、`text/plain`、`application/json` のどれかで、この綴りのまま書きます（`; charset=` などは付けられません）。
+    応答の `Content-Type` は、`text/html; charset=utf-8`、`text/plain; charset=utf-8`、`application/json` になります。
+  - `body` は 1〜4096 バイトの UTF-8 の文字列です。`application/json` でも、JSON を文字列として書きます。空の文字列は受け付けません。
+    書いたとおりに送り、空白や改行も変えません。
+  - `application/json` の本文は、全体が 1 つの JSON の値で、同じオブジェクトに同じ鍵を重ねて書けません。
+    入れ子が深すぎる JSON や、極端に大きい数を含む JSON も受け付けません。
+    `text/html` と `text/plain` では、本文の構文は調べません。長さと `::REQUEST_ID::` の制限は、どの型にも適用します。
+  - 設定ファイルの上限（256 KiB）とバージョンの上限（1 MiB）は変わりません。多くのホストに長い本文を書くと、この上限に当たります。
+- **`::REQUEST_ID::`**: 本文に 1 回まで書けます。
+  応答するときに、リクエスト ID に置き換えます。応答の `X-Request-ID` とリクエストのログの `id` と同じ値で、33 バイトまでです。
+  置き換えた後も 4096 バイト以内にするため、`::REQUEST_ID::` を書く本文は 4077 バイトまでです。
+  2 回書くと受け付けません。ほかの `::名前::` に意味はありません。
+  JSON の本文では、文字列の値の中にだけ書け、鍵の中には書けません。
+- **書く場所**: `managed` の無い設定では、設定ファイルの最上位に書きます。
+  `managed` のある設定では、バージョンの最上位に書きます（`managed` のある設定ファイルに書くと受け付けません）。
+  ホストごとの設定の項目にも書けます。省略すると全体の本文を使い、`{}` は本文なしです（下の「ホストごとの設定（`host_policies`）」）。
+  設定のリロードで変わります。リロードの前に始まった接続で受けたリクエストには、前の本文が付きます。
+- **`block_response` が付く場合**:
+  - ルールがリクエストをブロックし、ステータスコードが 400〜599 のときです。
+    ステータスコードはルールが決めたとおりで、本文で変わりません。
+    検査プロセスが追加するルールのブロック（たとえば、リクエストのボディを解析できないとき）も同じです。
+  - 検知のみの世代では、運用者のルールがブロックするはずだったリクエストを通すので、`block_response` は使いません。
+    検査プロセスのルールは、検知のみの世代でもブロックし、その応答には本文が付きます。
+  - リダイレクト（3xx）や 2xx のステータスコードでブロックするルールには、本文が付きません。
+  - WebSocket の開始のリクエストをブロックしたときも付きます。
+- **`upstream_error_response` が付く場合**: 応答のヘッダー部を受け取り終える前に、アップストリームが原因でプロキシが 502 を返すときです。
+  - 使えるサーバーが無い、接続できない、リクエストをサーバーへ送れない。
+  - 応答のヘッダー部がそろう前に接続が切れる、ヘッダー部を待つ時間（`upstream_header_ms`）が尽きる、ヘッダー部が正しくないか上限を超える。
+  - WebSocket の開始への応答が、プロキシの検証を通らない（`Sec-WebSocket-Accept` をプロキシが照合するのは、拡張 CONNECT のときだけです）。
+  - プロキシが再試行したときは、最終的な結果で決めます。検査除外のルートでも付きます。
+  - 応答のボディを転送している途中の失敗では、新しい 502 は返さないので、本文は付きません。
+  - ステータスコードは 502 のままです。ほかのステータスコードには、この本文は付きません。
+- **どちらの本文も付かない応答**: `access` の 403、`rate_limit` の 429、ルートが無いときの 404、証明書が `Host` を含まないときの 421、ヘッダー部とボディの検証による拒否（400、413、415、431 など）、検査できないときの 503、混雑・ログの空き不足・リクエスト全体の時間切れの 503、プロキシの内部の失敗による 500・502・503、ACME のチャレンジへの応答、https へのリダイレクト、管理画面のルート（`admin.route`）の応答、読めない `Host` のリクエストへの応答です。
+  アップストリームが自分で返した 403・502・503 などの応答は、そのボディのまま転送し、差し替えません。
+- **`Accept`**: 見ません。API のホストには、ホストごとの設定で JSON の本文を書いてください。
+- **HEAD と HTTP のバージョン**: HEAD のリクエストには、ヘッダーだけを送り、ボディは送りません。`Content-Length` には、送るはずだったボディの長さが入ります。
+  HTTP/1.1、HTTP/2、HTTP/3 のどれでも同じです。
+  アップストリームの応答のボディを転送している途中で、読み取りに失敗したときは、HTTP/1.1 では接続を切り、HTTP/2 と HTTP/3 ではそのストリームを終わらせます。
+  クライアントへの送信が止まって期限が切れたときは、どの HTTP でも接続を切ります。
+- **応答のヘッダー**: `Content-Type`、`Content-Length`、`X-Content-Type-Options: nosniff`、`Cache-Control: no-store`、`Pragma: no-cache` を付けます。
+  `X-Request-ID` はこれまでどおり付き、WAF 検出ヘッダーは付きません。ルートの `response_headers` で、この応答は変わりません。
+  - HTML の本文には、`Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` も付きます。
+    `<style>` 要素、`style` 属性、`data:` の画像は使えます。スクリプト、外部のスタイルシート・画像・フォント、フォームの送信、ほかのページへの埋め込みは動きません。リンクは動きます。
+    この値は変えられません。
+- **ログ**: リクエストのログの種類、ステータスコード、`reason` は、本文が無いときと同じです。
+  `sent` には本文のバイト数が入ります（HEAD は 0）。本文はログに残りません。
+  リクエストが記録されていれば、応答の `X-Request-ID` と同じ値の `id` で、その行を探せます。`records` が無い構成では、行は標準エラーだけにあります。リクエストを残さないルートでは、行がありません（下の「ログの残し方（`keep` とルートの `records`）」）。
+- **使うときの注意**:
+  - 本文は、守っているサイトの名前で表示され、誰でも見られます。秘密、社内の連絡先、障害の詳しい理由は書かないでください。
+    設定を変えられる人は、そのサイトの名前で出る文と、リンク先を決められます。
+  - リクエスト ID を、外部の URL（リンクの引数など）に入れないでください。
+  - API を使う側は、応答の `Content-Type` を見て本文を読みます。ステータスコードだけで本文の形を決めないでください。
+  - 応答には `Cache-Control: no-store` を付けますが、前段の CDN などが、エラーの応答をキャッシュしたり、自分のページに置き換えたりすることがあります。使っているものの扱いを確かめてください。
+  - 本文の有無、中身、長さから、ルールのブロック、アクセス制御の拒否、アップストリームの障害を見分けられることがあります（HEAD でも `Content-Length` の違いで分かります）。見分けられたくないときは、設定しないでください。
+  - ブロックした小さいリクエストにも、最大 4 KiB（4096 バイト）の本文を返すので、プロキシが送る量が増えます。
+
 ## アクセス制御とレート制限
 
 設定ファイルの最上位にある `access`、`rate_limit`、`host_policies`、`geo` は、ルートを探す前にリクエストを拒否するポリシーを決めます。
@@ -3222,8 +3304,8 @@ X-WAF-RuleIDs: 942100,949110
 起動のときと設定のリロードのときに、値を読みます（上の「SIGHUP（設定のリロード）」）。
 管理画面のルート（`admin.route`）には、どのポリシーも適用されません。
 
-`expose_waf_debug_headers` も同じ場所（最上位とホストごとの設定）に書きますが、リクエストを拒否するものではありません。
-応答に WAF 検出ヘッダーを付けるかどうかを決めます（上の「WAF 検出ヘッダー」）。
+`expose_waf_debug_headers`、`block_response`、`upstream_error_response` も同じ場所（最上位とホストごとの設定）に書きますが、リクエストを拒否するものではありません。
+応答に WAF 検出ヘッダーや本文を付けるかどうかを決めます（上の「WAF 検出ヘッダー」と「ブロック時とアップストリーム障害時の応答本文」）。
 
 ### リクエストの検証の順序
 
@@ -3373,10 +3455,10 @@ ACME のチャレンジと管理画面のルートには効きません。
 ### ホストごとの設定（`host_policies`）
 
 ```text
-[{"name", "hosts", "access"?, "rate_limit"?, "expose_waf_debug_headers"?}, ..]
+[{"name", "hosts", "access"?, "rate_limit"?, "expose_waf_debug_headers"?, "block_response"?, "upstream_error_response"?}, ..]
 ```
 
-ホストごとに、全体のアクセス制御、レート制限、`expose_waf_debug_headers` の代わりに適用する設定です。省略できます。
+ホストごとに、全体のアクセス制御、レート制限、`expose_waf_debug_headers`、`block_response`、`upstream_error_response` の代わりに適用する設定です。省略できます。
 `managed` の無い設定ファイルでは、最上位に書きます。
 `managed` のある設定では、バージョンに書きます。設定ファイルに書くと受け付けません。
 
@@ -3387,13 +3469,15 @@ ACME のチャレンジと管理画面のルートには効きません。
 | `access` | 全体の `access` と同じ形 | このホストのアクセス制御 |
 | `rate_limit` | `{}`、または `rate`・`burst`・`keys` を全部書いた全体の `rate_limit` と同じ形 | このホストのレート制限 |
 | `expose_waf_debug_headers` | `true` か `false` | このホストへの応答に WAF 検出ヘッダーを付けるかどうか（上の「WAF 検出ヘッダー」） |
+| `block_response` | `{}`、または全体の `block_response` と同じ形 | このホストへのリクエストをルールがブロックしたときの応答（ステータスコードが 400〜599 のもの）の本文（上の「ブロック時とアップストリーム障害時の応答本文」） |
+| `upstream_error_response` | `{}`、または全体の `upstream_error_response` と同じ形 | このホストで、原因がアップストリームの 502 のときの応答の本文 |
 
 - 項目は 64 個まで、すべての項目のホストは合わせて 1024 個までです。
   同じホストは別の項目であっても 2 度書けません。
   管理画面のルートのホスト（`admin.route.host`）と同じホストも書けません。
   管理画面のルートが先に一致するため、`*.` のホストがそのホストを含むのはかまいません。
-- 項目には、`access`、`rate_limit`、`expose_waf_debug_headers` のどれか 1 つ以上が必要です。どれも無い項目は、受け付けません。
-  `expose_waf_debug_headers` が `false` の項目は、書いてあるものとして数えます。
+- 項目には、`access`、`rate_limit`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response` のどれか 1 つ以上が必要です。どれも無い項目は、受け付けません。
+  `expose_waf_debug_headers` の `false` と、本文の `{}` は、書いてあるものとして数えます。
 - **一致の方法**: リクエストの `Host` で、ルートと同じ方法で項目を選びます。
   大文字と小文字は区別せず、末尾の `.` を 1 つ落とし、ポートは見ません。
   名前のホストは `*.` のホストより先に一致し、長い `*.` のホストは短いものより先に一致します。
@@ -3415,6 +3499,11 @@ ACME のチャレンジと管理画面のルートには効きません。
   省略すると全体の値を引き継ぎます（管理画面の語は「引き継ぐ」）。
   `true` はこのホストへの応答の WAF 検出ヘッダーを有効に（「有効」）、`false` は無効に（「無効」）します。
   `{}` は書けません。
+- `block_response` と `upstream_error_response` も、書き方は 3 つです。
+  省略すると全体の本文を使います（管理画面の語は「引き継ぐ」）。
+  `{}` は、このホストには本文を付けません（「使わない」）。
+  `content_type` と `body` を両方書くと、全体の代わりに、この本文を使います（「このホストの設定」）。
+  `null` と、2 つの設定キーの片方だけのオブジェクトは、受け付けません。
 - アクセス制御を「このホストの設定」か「使わない」にしたホストには、全体の `access` による拒否が効きません。急いで追加した `deny_cidrs` も効きません。
   全体の設定を変更するときは、全体の設定を引き継がないホストごとの設定も見直してください。
 - ホストごとの設定は、リクエストの `Host` で選びます。リクエストがどのアップストリームへ行くかは関係しません。
@@ -3427,7 +3516,7 @@ ACME のチャレンジと管理画面のルートには効きません。
   たとえば、ヘッダー部の検証には通っても、ポートが `0` で始まる `www.example.com:0443` などです。
   アクセス制御では、全体の `access` と、自分の `access` を持つすべての項目の `access` の全部に通らなければ拒否します。
   レート制限では、全体のテーブルと、自分のテーブルを持つすべての項目のテーブルで順に数え、最初に拒否したテーブルで止めます。
-  このリクエストへの応答には、WAF 検出ヘッダーを付けません。
+  このリクエストへの応答には、WAF 検出ヘッダーも、`block_response` と `upstream_error_response` の本文も付けません。
 - リダイレクトのリスナーも、同じ方法で、適用される設定を決めます。
   ホストごとの設定は、管理画面のルートには適用されません。
 - 国の指定を書くには、`geo` が必要です。
@@ -3448,7 +3537,7 @@ ACME のチャレンジと管理画面のルートには効きません。
   ビルドを前に戻すときは注意してください。
   ログ送信プロセスも設定ファイルを読みます。
   設定ファイルに `host_policies` を書く前に、ログ送信プロセスをプロキシと同じビルドにしてください（下の「ログ送信プロセスの起動」）。
-- 前のビルドは、`expose_waf_debug_headers` も未知の設定キーとして、`false` でも受け付けません。
+- 前のビルドは、`expose_waf_debug_headers`、`block_response`、`upstream_error_response` も未知の設定キーとして、値にかかわらず受け付けません。
   設定ファイルに書く前に、ログ送信プロセスをプロキシと同じビルドにしてください。
   前のビルドへ戻すときは、下の「前のバージョンへの切り戻し」を参照してください。
 
@@ -3459,7 +3548,8 @@ ACME のチャレンジと管理画面のルートには効きません。
   {"name": "app", "hosts": ["app.example.com"], "access": {"allow_cidrs": ["203.0.113.0/24"]}},
   {"name": "api", "hosts": ["api.example.com", "*.api.example.com"], "rate_limit": {"rate": 20, "burst": 40, "keys": 65536}},
   {"name": "status", "hosts": ["status.example.com"], "access": {}, "rate_limit": {}},
-  {"name": "check", "hosts": ["check.example.com"], "expose_waf_debug_headers": true}
+  {"name": "check", "hosts": ["check.example.com"], "expose_waf_debug_headers": true},
+  {"name": "gateway", "hosts": ["gateway.example.com"], "block_response": {"content_type": "application/json", "body": "{\"error\": \"blocked\", \"request_id\": \"::REQUEST_ID::\"}"}, "upstream_error_response": {}}
 ]
 ```
 
@@ -3472,6 +3562,8 @@ ACME のチャレンジと管理画面のルートには効きません。
 - `status.example.com` には、アクセス制御もレート制限も適用されません。
 - `check.example.com` では、WAF 検出ヘッダーが有効です。
   全体の `access` とレート制限が適用されます。
+- `gateway.example.com` では、ルールが 400〜599 のステータスコードでブロックしたときに、JSON の本文を返します（HEAD にはボディを送りません）。
+  アップストリームの障害のときは、全体の本文があっても、本文を付けません。
 
 ### 国のデータベース（`geo`）
 
@@ -3819,7 +3911,7 @@ tukuyomi-records-ship <config>
   無ければ、`records-ship: configuration refused: there is no records.ship object` の行を出して終わります。
 - 読むのは設定ファイルだけで、managed ストアのバージョンと国のデータベースは読みません。
 - 未知の設定キーのある設定ファイルは受け付けません。
-  設定に新しい設定キー（`managed`、`host_policies`、`expose_waf_debug_headers`、`kernel.default_engine`、アップストリームの `engine`、`http3` など）を書く前に、ログ送信プロセスをプロキシと同じビルドに入れ替えてください（[ビルドと配置](../build/binary-deployment.ja.md) の「ログ送信プロセスのユニット」）。
+  設定に新しい設定キー（`managed`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`kernel.default_engine`、アップストリームの `engine`、`http3` など）を書く前に、ログ送信プロセスをプロキシと同じビルドに入れ替えてください（[ビルドと配置](../build/binary-deployment.ja.md) の「ログ送信プロセスのユニット」）。
 - プロキシと同じ OS ユーザーで動かします。
   root では動きません。ユーザー ID の 4 つのどれかが 0 なら、起動しません。
   ログのディレクトリについても、この OS ユーザーのディレクトリであること、シンボリックリンクではないこと、グループとその他のユーザーに権限が無いことを検証します。
@@ -4227,13 +4319,13 @@ sudo tar -C / -xpf /var/backups/tukuyomi-core/before-update.tar
   インポートや選択をした世代、managed 設定のバージョンと反映、作成したユーザー、API トークン、セッション、管理データの保存先にある監査ログの行が、これに当たります。
   監査ログの行は標準エラー（ジャーナル）にも出ています。
 - ログのディレクトリは戻さないので、更新の後のログは残ります。
-- 前のビルドは、`expose_waf_debug_headers` を `false` でも受け付けません。
-  更新前のバックアップにはこの設定キーが無いので、上のとおりバックアップを戻せば足ります。
-  更新の後に変更した設定のまま戻すときは、先に、設定ファイル、選択中のバージョン、すべてのホストごとの設定から、この設定キーを消します。
-  保存したバージョンは変わらないので、この設定キーの無い文書を `managed import` で取り込み、できたバージョンを `managed activate` で選択します。
-  管理画面は、バージョンの最上位にすでにある `false` を残すので、これでは消せません。
-  この設定キーだけを持つホストごとの設定は、項目ごと消します。前のビルドは、`access` も `rate_limit` も無い項目を受け付けないためです。
+- 前のビルドは、`expose_waf_debug_headers`、`block_response`、`upstream_error_response` を、値にかかわらず受け付けません。
+  更新前のバックアップにはこれらの設定キーが無いので、上のとおりバックアップを戻せば足ります。
+  更新の後に変更した設定のまま戻すときは、先に、設定ファイルと、バージョンとして取り込む文書から、これらの設定キーを消します。最上位と、すべてのホストごとの設定が対象です。
+  `access` も `rate_limit` も残らないホストごとの設定は、項目ごと消します。前のビルドは、そのような項目を受け付けないためです。
   消すと、そのホストに適用される設定が変わるので、その確認もしてください。
-  そのあと、前のビルドの `config check` でファイルを確かめます。
+  そのあと、文書を `managed import` で取り込み、できたバージョンを `managed activate` で選択します。
+  保存したバージョンは変わらず、管理画面は、バージョンの最上位にすでにある `expose_waf_debug_headers` の `false` を残すので、管理画面ではできません。
+  最後に、前のビルドの `config check` でファイルを確かめます。
 - managed ストアの `acme/` にある ACME のサイトの証明書は、バックアップを取ったときのものに戻ります。
   次の `acme renew` で、有効期間の残りに応じて更新されます（上の「ACME」）。

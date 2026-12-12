@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::HostResponse;
 use crate::forward::tls::Authorities;
 use crate::managed::SiteCertificate;
 use crate::managed::store::tests::Fixture;
@@ -56,6 +57,23 @@ fn a_main_file_with_managed_writes_none_of_what_a_version_holds() {
         }),
         "the configuration has host_policies while it has managed"
     );
+    // The bodies too, in the order of the keys.
+    let body = json!({"content_type": "text/plain", "body": "x"});
+    assert_eq!(
+        main_refusal(&fixture, |m| m["block_response"] = body.clone()),
+        "the configuration has block_response while it has managed"
+    );
+    assert_eq!(
+        main_refusal(&fixture, |m| m["upstream_error_response"] = body.clone()),
+        "the configuration has upstream_error_response while it has managed"
+    );
+    assert_eq!(
+        main_refusal(&fixture, |m| {
+            m["block_response"] = body.clone();
+            m["upstream_error_response"] = body.clone();
+        }),
+        "the configuration has block_response while it has managed"
+    );
     assert_eq!(
         main_refusal(&fixture, |m| {
             m["proxy"]["listeners"] = json!([{"address": "127.0.0.1:8443", "tls": {
@@ -82,8 +100,30 @@ fn the_whole_reading_takes_the_routing_from_the_current_version() {
     );
     let mut version = fixture.plain_version(b"chain", b"key");
     version["access"] = json!({"deny_cidrs": ["192.0.2.0/24"]});
+    // The two bodies, of the version and of a host policy, are read from the store as they were saved.
+    version["block_response"] =
+        json!({"content_type": "text/html", "body": "<p>::REQUEST_ID::</p>"});
+    version["upstream_error_response"] = json!({"content_type": "text/plain", "body": "down"});
+    version["host_policies"] = json!([{"name": "a", "hosts": ["a.test"], "block_response": {}}]);
     let name = fixture.current(&version);
     let loaded = load(&main, &Choice::Current).unwrap();
+    let block = loaded.policy.block_response.as_ref().unwrap();
+    assert_eq!(
+        (block.body.as_ref(), block.id_at),
+        (&b"<p>::REQUEST_ID::</p>"[..], Some(3))
+    );
+    assert_eq!(
+        loaded.policy.upstream_error_response.as_ref().unwrap().body,
+        "down"
+    );
+    assert_eq!(
+        loaded.policy.host_policies[0].block_response,
+        HostResponse::Off
+    );
+    assert_eq!(
+        loaded.policy.host_policies[0].upstream_error_response,
+        HostResponse::Inherited
+    );
     assert_eq!(loaded.forward.resolve_timeout.as_millis(), 1234);
     assert_eq!(loaded.forward.groups[0].name, "app");
     assert_eq!(loaded.forward.default, Some(0));

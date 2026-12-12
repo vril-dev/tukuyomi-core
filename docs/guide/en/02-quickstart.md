@@ -277,7 +277,7 @@ The second is an SQL injection request. The query is `id=1' OR '1'='1`, URL-enco
 curl -i -H 'Host: example.com' 'http://127.0.0.1:8000/item?id=1%27%20OR%20%271%27%3D%271'
 ```
 
-For this one, the proxy returns 403 with an empty body. The request is not forwarded, so it does not appear in the upstream's access log either.
+For this one, the proxy returns 403. The configuration in this chapter does not set `block_response`, so the body is empty (to add a body, see section 6.8). The request is not forwarded, so it does not appear in the upstream's access log either.
 
 Check the results in the log file, which only `tukuyomi` and root can read.
 

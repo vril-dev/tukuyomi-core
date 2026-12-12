@@ -14,14 +14,17 @@ fn read<T: DeserializeOwned>(value: &Value) -> Option<T> {
         .then(|| serde_json::from_value(value.clone()).expect("the form of the object"))
 }
 
-/// The policy of a configuration with the `access`, the `rate_limit`, the `host_policies` and the
-/// `expose_waf_debug_headers` of `policy`, checked as those of a version are, whose tables follow those of `earlier`.
+/// The policy of a configuration with the `access`, the `rate_limit`, the `host_policies`, the
+/// `expose_waf_debug_headers`, the `block_response` and the `upstream_error_response` of `policy`, checked as those of
+/// a version are, whose tables follow those of `earlier`.
 fn scopes(policy: Value, earlier: Option<&Scopes>) -> Scopes {
     let config = config::routed(
         read(&policy["access"]),
         read(&policy["rate_limit"]),
         read(&policy["host_policies"]),
         read(&policy["expose_waf_debug_headers"]),
+        read(&policy["block_response"]),
+        read(&policy["upstream_error_response"]),
         None,
         None,
     )
@@ -240,7 +243,8 @@ fn the_table_of_a_host_policy_goes_on_by_its_name_and_its_numbers_when_the_confi
 fn exposes(scopes: &Scopes, host: Option<&str>) -> bool {
     scopes
         .scope(host.map(str::as_bytes))
-        .exposes_waf_debug_headers()
+        .responses()
+        .expose_waf_debug_headers
 }
 
 #[test]
@@ -301,4 +305,76 @@ fn a_request_whose_host_cannot_be_read_never_gets_the_waf_headers() {
     for host in [None, Some("a.test:0443"), Some("a_test"), Some("a.test..")] {
         assert!(!exposes(&scopes, host), "{host:?}");
     }
+}
+
+/// The bodies that hold for a request with the `Host` `host` (none: it has no `Host`): the text of the `block_response`
+/// and of the `upstream_error_response`, if there is one.
+fn bodies(scopes: &Scopes, host: Option<&str>) -> (Option<String>, Option<String>) {
+    let responses = scopes.scope(host.map(str::as_bytes)).responses();
+    let text = |response: Option<&ResponseConfig>| {
+        response.map(|response| String::from_utf8(response.body.to_vec()).unwrap())
+    };
+    (
+        text(responses.block_response),
+        text(responses.upstream_error_response),
+    )
+}
+
+#[test]
+fn the_bodies_are_those_of_the_policy_of_the_host_or_else_those_of_the_configuration_and_a_policy_may_turn_one_off()
+ {
+    let scopes = scopes(
+        json!({
+            "block_response": {"content_type": "text/plain", "body": "top block"},
+            "upstream_error_response": {"content_type": "text/plain", "body": "top upstream"},
+            "host_policies": [
+                {"name": "own", "hosts": ["own.test"],
+                 "block_response": {"content_type": "text/html", "body": "<p>own</p>"}},
+                {"name": "off", "hosts": ["off.test"], "block_response": {}, "upstream_error_response": {}},
+                {"name": "silent", "hosts": ["silent.test"], "access": {}},
+            ],
+        }),
+        None,
+    );
+    let said = |host| bodies(&scopes, host);
+    let top = (
+        Some("top block".to_owned()),
+        Some("top upstream".to_owned()),
+    );
+    // The policy that has one key replaces that body and leaves the other to the configuration; `{}` is no body; a
+    // `Host` that no policy names is the configuration's.
+    assert_eq!(
+        said(Some("own.test")),
+        (
+            Some("<p>own</p>".to_owned()),
+            Some("top upstream".to_owned())
+        )
+    );
+    assert_eq!(said(Some("off.test")), (None, None));
+    assert_eq!(said(Some("silent.test")), top);
+    assert_eq!(said(Some("other.test")), top);
+    assert_eq!(said(Some("[::1]:8443")), top);
+    // A request whose `Host` cannot be read gets none.
+    for host in [None, Some("a.test:0443")] {
+        assert_eq!(said(host), (None, None), "{host:?}");
+    }
+}
+
+#[test]
+fn the_longest_wildcard_policy_that_has_no_body_goes_on_with_the_configurations_not_with_a_shorter_ones()
+ {
+    let scopes = scopes(
+        json!({
+            "block_response": {"content_type": "text/plain", "body": "top"},
+            "host_policies": [
+                {"name": "wide", "hosts": ["*.example.test"],
+                 "block_response": {"content_type": "text/plain", "body": "wide"}},
+                {"name": "narrow", "hosts": ["*.a.example.test"], "access": {}},
+            ],
+        }),
+        None,
+    );
+    let block = |host| bodies(&scopes, Some(host)).0;
+    assert_eq!(block("x.a.example.test"), Some("top".to_owned()));
+    assert_eq!(block("x.example.test"), Some("wide".to_owned()));
 }

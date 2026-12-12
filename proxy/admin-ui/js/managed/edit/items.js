@@ -1,6 +1,6 @@
 // The items of a draft of the managed configuration and how each goes to and from a version: the groups of upstreams with
 // their servers, their health check and their sticky sessions, the access control, the rate limit, the WAF detection
-// headers, the sites and the host policies. An item holds the text that was typed and a number of its own (`cid`) that never leaves the page; what is
+// headers, the two response bodies, the sites and the host policies. An item holds the text that was typed and a number of its own (`cid`) that never leaves the page; what is
 // built from it starts from the object that it was read from, so a key that no form holds stays as it was. Nothing runs
 // when the module is loaded.
 
@@ -32,6 +32,29 @@ const RATE_NUMBERS = [
   ['burst', U32, 9],
   ['keys', WIDE, 15],
 ];
+/** The types of a response body, in the order of their choice, as the API takes them. */
+export const RESPONSE_TYPES = ['text/html', 'text/plain', 'application/json'];
+/** The mark of the ID of the request in a body, as the API takes it, and the most bytes that a body has once the longest ID of a request (33 bytes) is written in the place of the mark. */
+export const REQUEST_ID_MARK = '::REQUEST_ID::';
+export const RESPONSE_MAX = 4096;
+const LONGEST_ID = 33;
+// What is wrong with a body, in the words of the sentences that the API gives for the same: a body that has nothing, or is over its size, and so on.
+const RESPONSE_FAULTS = {
+  block_response: {
+    type: () => w('block_response content_type is not text/html, text/plain or application/json'),
+    size: () => w('block_response body is empty or over 4096 bytes'),
+    twice: () => w('block_response body has more than one ::REQUEST_ID::'),
+    longest: () => w('block_response body with the longest request id is over 4096 bytes'),
+    json: () => w('block_response body is not valid JSON with unique keys and ::REQUEST_ID:: only in string values'),
+  },
+  upstream_error_response: {
+    type: () => w('upstream_error_response content_type is not text/html, text/plain or application/json'),
+    size: () => w('upstream_error_response body is empty or over 4096 bytes'),
+    twice: () => w('upstream_error_response body has more than one ::REQUEST_ID::'),
+    longest: () => w('upstream_error_response body with the longest request id is over 4096 bytes'),
+    json: () => w('upstream_error_response body is not valid JSON with unique keys and ::REQUEST_ID:: only in string values'),
+  },
+};
 const networkLine = (line) => w('edit.fault.network', { line });
 const countryLine = (line) => w('edit.fault.country', { line });
 const ACCESS_LISTS = [
@@ -389,6 +412,73 @@ export function builtExpose(expose) {
   return expose.raw === false ? false : undefined;
 }
 
+// ---- the response bodies ----
+
+/**
+ * The item of a response body (`key`: `block_response` or `upstream_error_response`) that a version holds as `raw` (or
+ * does not hold). Its body is kept as it was written and is never trimmed, so that one that was not edited is built
+ * again byte for byte; its type is plain text until it says otherwise.
+ */
+export function responseOf(raw, cid, key) {
+  return { cid, key, on: raw !== undefined, content_type: raw?.content_type ?? 'text/plain', body: raw?.body ?? '', raw: raw ?? {} };
+}
+
+/** Whether the response body `raw` of a version (or undefined) has the form that its item is made from: one of the three types and a body that is text; a host policy may also hold `{}`, which is not to use it. */
+export function readableResponse(raw, host = false) {
+  if (raw === undefined) return true;
+  if (!plain(raw)) return false;
+  if (host && Object.keys(raw).length === 0) return true;
+  return RESPONSE_TYPES.includes(raw.content_type) && typeof raw.body === 'string';
+}
+
+/** The size of the body `text` as the API counts it: its `bytes` in UTF-8, how many `marks` of the ID of a request it has (2 for more than one), and the bytes `total` that it has with the longest ID written in the place of its one mark. */
+export function responseSize(text) {
+  const bytes = new TextEncoder().encode(text).length;
+  const first = text.indexOf(REQUEST_ID_MARK);
+  const marks = first === -1 ? 0 : 1 + Number(first !== text.lastIndexOf(REQUEST_ID_MARK));
+  return { bytes, marks, total: marks === 1 ? bytes - REQUEST_ID_MARK.length + LONGEST_ID : bytes };
+}
+
+/** Whether `text` is JSON that has no mark of the ID of a request in a key (a key written twice in an object is for the API to tell). */
+function jsonWithoutMarkInKey(text) {
+  let inKey = false;
+  try {
+    JSON.parse(text, (key, value) => {
+      if (key.includes(REQUEST_ID_MARK)) inKey = true;
+      return value;
+    });
+  } catch {
+    return false;
+  }
+  return !inKey;
+}
+
+/** The words of what is wrong with the body `text` of the response body `key` of the type `type`, as the API checks it, or null. */
+export function responseFault(key, type, text) {
+  if (text === '') return emptyField();
+  if (!text.isWellFormed()) return w('edit.response.not_utf8');
+  const { bytes, marks, total } = responseSize(text);
+  const words = RESPONSE_FAULTS[key];
+  if (bytes > RESPONSE_MAX) return words.size();
+  if (marks > 1) return words.twice();
+  if (total > RESPONSE_MAX) return words.longest();
+  return type === 'application/json' && !jsonWithoutMarkInKey(text) ? words.json() : null;
+}
+
+/** The response body of the policy screen and the panel `panel` (null: none), or undefined when it is turned off. */
+export function builtResponse(item, panel, faults) {
+  if (!item.on) return undefined;
+  return responseValue(item, panel, faults);
+}
+
+/** The type and the body of `item` written over the object that it was read from; a type that is none of the three, and a body that the API would refuse, are told at their fields. */
+function responseValue(item, panel, faults) {
+  if (!RESPONSE_TYPES.includes(item.content_type)) faults.push(fault('policy', panel, item.cid, 'content_type', RESPONSE_FAULTS[item.key].type()));
+  const words = responseFault(item.key, item.content_type, item.body);
+  if (words !== null) faults.push(fault('policy', panel, item.cid, 'body', words));
+  return { ...item.raw, content_type: item.content_type, body: item.body };
+}
+
 // ---- the sites ----
 
 /** What a site holds as text, to tell whether it has changed since the draft was made: of its certificate, only what its kind uses. */
@@ -476,18 +566,25 @@ function exposeMode(raw) {
   return raw === false ? 'off' : 'inherit';
 }
 
-/** A part of a host policy: the item of an access control or a rate limit, with the state `mode` in the place of its switch (`on`). */
+/** The state of a response body of a host policy, from what the version holds: `inherit`, `off` (`{}`) or `own`. */
+function responseMode(raw) {
+  if (raw === undefined) return 'inherit';
+  return Object.keys(raw).length === 0 ? 'off' : 'own';
+}
+
+/** A part of a host policy: the item of an access control, a rate limit or a response body, with the state `mode` in the place of its switch (`on`). */
 const hostPart = ({ on, ...fields }, mode) => ({ ...fields, mode });
 
 /** What a host policy holds as text, to tell whether it has changed since the draft was made: of each part, only what its state uses. */
 export function hostPolicyText(policy) {
-  const { access, rate } = policy;
+  const { access, rate, block, upstreamError } = policy;
   const lists = access.mode === 'own' ? ACCESS_LISTS.map(([key]) => access[key]) : null;
   const numbers = rate.mode === 'own' ? [rate.rate, rate.burst, rate.keys, rate.exempt_cidrs] : null;
-  return JSON.stringify([policy.name, policy.hosts, access.mode, lists, rate.mode, numbers, policy.expose]);
+  const body = (part) => (part.mode === 'own' ? [part.content_type, part.body] : null);
+  return JSON.stringify([policy.name, policy.hosts, access.mode, lists, rate.mode, numbers, policy.expose, block.mode, body(block), upstreamError.mode, body(upstreamError)]);
 }
 
-/** The item of a host policy of a version. Its two parts have numbers of their own, made from its number, so that a refusal of a part as a whole goes when the part is written to. */
+/** The item of a host policy of a version. Its four parts have numbers of their own, made from its number, so that a refusal of a part as a whole goes when the part is written to. */
 export function hostPolicyOf(raw) {
   const cid = nextCid();
   const policy = {
@@ -498,13 +595,15 @@ export function hostPolicyOf(raw) {
     access: hostPart(accessOf(raw.access, `${cid}.access`), accessMode(raw.access)),
     rate: hostPart(rateOf(raw.rate_limit, `${cid}.rate`), rateMode(raw.rate_limit)),
     expose: exposeMode(raw.expose_waf_debug_headers),
+    block: hostPart(responseOf(raw.block_response, `${cid}.block`, 'block_response'), responseMode(raw.block_response)),
+    upstreamError: hostPart(responseOf(raw.upstream_error_response, `${cid}.upstream_error`, 'upstream_error_response'), responseMode(raw.upstream_error_response)),
     raw,
   };
   policy.origin = hostPolicyText(policy);
   return policy;
 }
 
-/** A new host policy, which inherits its two parts and the WAF detection headers until it says otherwise. */
+/** A new host policy, which inherits its two parts, the WAF detection headers and the two response bodies until it says otherwise. */
 export function newHostPolicy() {
   const cid = nextCid();
   return {
@@ -515,6 +614,8 @@ export function newHostPolicy() {
     access: hostPart(accessOf(undefined, `${cid}.access`), 'inherit'),
     rate: hostPart(rateOf(undefined, `${cid}.rate`), 'inherit'),
     expose: 'inherit',
+    block: hostPart(responseOf(undefined, `${cid}.block`, 'block_response'), 'inherit'),
+    upstreamError: hostPart(responseOf(undefined, `${cid}.upstream_error`, 'upstream_error_response'), 'inherit'),
     raw: {},
   };
 }
@@ -522,7 +623,7 @@ export function newHostPolicy() {
 /** Whether the host policy `raw` of a version has the form that its item is made from. */
 export function readableHostPolicy(raw) {
   const part = (key) => !Object.hasOwn(raw, key) || plain(raw[key]);
-  return plain(raw) && typeof raw.name === 'string' && texts(raw.hosts) && part('access') && part('rate_limit') && readableFlag(raw, 'expose_waf_debug_headers');
+  return plain(raw) && typeof raw.name === 'string' && texts(raw.hosts) && part('access') && part('rate_limit') && readableFlag(raw, 'expose_waf_debug_headers') && readableResponse(raw.block_response, true) && readableResponse(raw.upstream_error_response, true);
 }
 
 /**
@@ -553,6 +654,14 @@ function builtHostExpose(policy) {
   return policy.expose === 'off' ? false : undefined;
 }
 
+/** The response body `part` (`block` or `upstreamError`) of a host policy, or undefined when it is inherited: `{}` when it is off, and its type and body written over what was read when it is its own. */
+function builtHostResponse(policy, part, faults) {
+  const item = policy[part];
+  if (item.mode === 'inherit') return undefined;
+  if (item.mode === 'off') return {};
+  return responseValue(item, policy.cid, faults);
+}
+
 /** The host policy as the version holds it. A part that is inherited is not written. */
 export function builtHostPolicy(policy, faults) {
   const report = (key) => (words) => faults.push(fault('policy', policy.cid, policy.cid, key, words));
@@ -565,6 +674,8 @@ export function builtHostPolicy(policy, faults) {
     ['access', builtHostAccess(policy, faults)],
     ['rate_limit', builtHostRate(policy, faults)],
     ['expose_waf_debug_headers', builtHostExpose(policy)],
+    ['block_response', builtHostResponse(policy, 'block', faults)],
+    ['upstream_error_response', builtHostResponse(policy, 'upstreamError', faults)],
   ]) {
     if (value === undefined) delete built[key];
     else built[key] = value;

@@ -90,7 +90,7 @@ A configuration reload can change the following.
 - The setting keys of `proxy` (except the setting keys that cannot change, listed below), and the listeners (adding, removing, reordering, TLS and certificates, `http2`, `http3`, `redirect`, `proxy_protocol`)
 - `forward` (the upstreams and the routes; with `managed`, the sites, upstreams, routes, and default upstream of the version). The `engine` of an upstream can change if the new engine is running.
 - The `ca_file` of an upstream, the certificates and keys of the listeners, and the ACME challenges
-- The global `access`, `rate_limit`, and `expose_waf_debug_headers`, `host_policies`, and `geo`
+- The global `access`, `rate_limit`, `expose_waf_debug_headers`, `block_response`, and `upstream_error_response`, `host_policies`, and `geo`
 - The certificate and `access` of the admin route
 - `records.keep`
 
@@ -102,7 +102,7 @@ The setting keys that cannot change while running are as follows. If any of them
 
 ### Connections and Listeners
 
-Connections accepted after the switch use the new configuration. Open connections keep using the configuration they were accepted with, and are closed without their requests being refused. The same goes for the WAF detection headers (see section 6.7): even after you turn them off, a request received on a connection that was already open still gets the previous setting.
+Connections accepted after the switch use the new configuration. Open connections keep using the configuration they were accepted with, and are closed without their requests being refused. The same goes for the WAF detection headers (see section 6.7) and the response bodies (see section 6.8): even after you change them, a request received on a connection that was already open still gets the previous setting.
 
 - HTTP/1.1: a connection waiting for its next request after a response is closed at once. A connection in the middle of a response gets `Connection: close` on that response and is then closed.
 - HTTP/2: the proxy sends `GOAWAY` and closes the connection after the open streams end.
@@ -218,9 +218,9 @@ The following changes made after the update are lost.
 
 The log directory is not restored, so the logs written after the update remain.
 
-If you wrote `expose_waf_debug_headers` after the update, restoring the backup also returns the configuration to what it was before you wrote it. If you go back to the previous version while keeping the updated configuration, remove `expose_waf_debug_headers`, including explicit `false` values, from the configuration file, from the managed version that you select, and from the host policies, because the previous version does not know it. Remove the whole of an entry that has only this setting key. Then check which entry is chosen and which access control and rate limit apply.
+If you wrote `expose_waf_debug_headers`, `block_response`, or `upstream_error_response` after the update, restoring the backup also returns the configuration to what it was before you wrote them. If you go back to the previous version while keeping the updated configuration, remove these setting keys, including explicit `false` values and `{}`, from the configuration file, from the managed version that you select, and from the host policies, because the previous version does not know them. Remove the whole of an entry that has only these setting keys. Then check which entry is chosen and which access control and rate limit apply.
 
-A managed version cannot be changed. Select an existing version that does not have the setting key, or import a document without it with `managed import` and select that version. If the global value of the original version is an explicit `false`, turning the headers off in the admin screens leaves the `false` in place. Finally, run `config check` with the previous version.
+A managed version cannot be changed. Select an existing version that does not have these setting keys, or import a document without them with `managed import` and select that version. If the original version has an explicit `false` for the global `expose_waf_debug_headers`, turning the headers off in the admin screens leaves the `false` in place. Finally, run `config check` with the previous version.
 
 For other notes, see "Going Back to the Previous Version" in Appendix A (Operator Reference).
 

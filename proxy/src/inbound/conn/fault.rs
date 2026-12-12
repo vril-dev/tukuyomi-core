@@ -11,9 +11,15 @@ pub(super) const PEER_CLOSED: &str = "peer closed during the body";
 /// What the failure of the exchange with the upstream means for the client. `fate` is there if the body of the request
 /// was passed on while the client sent it: part of it may have gone to the upstream already, so a failure that comes
 /// after the request was sent says so, unless all of the body had been handed on by then: the failure is then the
-/// one of a request whose body was held.
-pub(super) fn upstream_stop(error: OriginError, fate: Option<&Fate>) -> Stop {
-    Stop::Reply(match error {
+/// one of a request whose body was held. `tried` is whether a server was tried at all. A failure is the upstream's
+/// (`Stop::Upstream`, whose answer may have the body of `upstream_error_response`) when there is no server to use
+/// (`Unavailable`), when the connection to a server failed (`Connect`), when what a server answered was no response
+/// (`Head`, `Invalid`), and when a request that was made could not be sent to a server that was tried (`Send`). It is
+/// not when the request could not be made (`Send` with no server tried), when the request time ended (`Late`), when
+/// the proxy could not make a connection of its own (`Local`) and when the body of the client failed (`Body`): those
+/// are answered as before.
+pub(super) fn upstream_stop(error: OriginError, fate: Option<&Fate>, tried: bool) -> Stop {
+    let reply = match error {
         OriginError::Unavailable => Reply::failed(502, "upstream unavailable"),
         OriginError::Connect => Reply::failed(502, "upstream connection failed"),
         OriginError::Send | OriginError::Head if fate.is_some_and(|fate| !fate.handed()) => {
@@ -30,7 +36,20 @@ pub(super) fn upstream_stop(error: OriginError, fate: Option<&Fate>) -> Stop {
             Some(cause) => return cause_stop(cause),
             None => Reply::failed(502, "upstream send failed"),
         },
-    })
+    };
+    let theirs = match error {
+        OriginError::Unavailable
+        | OriginError::Connect
+        | OriginError::Head
+        | OriginError::Invalid => true,
+        OriginError::Send => tried,
+        OriginError::Late | OriginError::Local | OriginError::Body => false,
+    };
+    if theirs {
+        Stop::Upstream(reply)
+    } else {
+        Stop::Reply(reply)
+    }
 }
 
 /// The answer to a client whose body failed while it was passed on to the upstream. A chunked body that passes the
@@ -46,3 +65,6 @@ fn cause_stop(cause: Cause) -> Stop {
         Cause::Malformed => Reply::rejected(400, "malformed body").into(),
     }
 }
+
+#[cfg(test)]
+mod tests;

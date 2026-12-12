@@ -265,7 +265,7 @@ Earlier versions stop when they receive SIGHUP. When upgrading from such a versi
   - The `proxy` setting keys (except those that cannot change, below), and the listeners (adding, removing, reordering, TLS and certificates, `http2`, `http3`, `redirect`, `proxy_protocol`)
   - `forward` (the upstreams and the routes). The names of the upstream servers are resolved again at every reload. An upstream's `engine` can change if the new engine is running. With `managed`, this means the version's sites, upstreams, routes, and default upstream
   - An upstream's `ca_file`, the listeners' certificates and keys, and the ACME challenges
-  - The global `access` and `rate_limit`, `host_policies`, `expose_waf_debug_headers`, and `geo` (the country database is loaded)
+  - The global `access` and `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, and `geo` (the country database is loaded)
   - The admin route's certificate and `access`
   - `records.keep`
 - Setting keys that cannot change while running: `proxy.max_conns`, `max_buffered_bytes`, `drive_slice_ms`, `ready_wait_ms`, `stop_inspect_ms`, `stop_wait_ms`, `records` (everything except `keep`, and whether it is present), `status`, `admin`, `admin.route.host`, `rules.store`, `managed` (whether it is present, and `dir`), and `kernel` (everything, including `default_engine`). A configuration in which any of them differs from start is refused as a whole (`reload: configuration refused: <key> cannot change while running`). To change them, restart.
@@ -362,13 +362,13 @@ At the end, a `stop: kernel ..., engine <engine>, bye ..., exit_confirmed ..., d
 
 ### Overall Structure
 
-This lists every top-level setting key. A configuration file that has `managed` cannot have `access`, `rate_limit`, `host_policies`, or `expose_waf_debug_headers` (see below).
+This lists every top-level setting key. A configuration file that has `managed` cannot have `access`, `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, or `upstream_error_response` (see below).
 
 ```text
-{"proxy": {..}, "forward": {..}, "kernel": {..}, "rules": {"store": {..}}, "acme": {..}, "status": {..}, "records": {..}, "access": {..}, "rate_limit": {..}, "host_policies": [..], "expose_waf_debug_headers": true, "geo": {..}, "admin": {..}, "managed": {..}}
+{"proxy": {..}, "forward": {..}, "kernel": {..}, "rules": {"store": {..}}, "acme": {..}, "status": {..}, "records": {..}, "access": {..}, "rate_limit": {..}, "host_policies": [..], "expose_waf_debug_headers": true, "block_response": {..}, "upstream_error_response": {..}, "geo": {..}, "admin": {..}, "managed": {..}}
 ```
 
-- `acme`, `status`, `records`, `access`, `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `geo`, `admin`, and `managed` can be omitted (see the sections below).
+- `acme`, `status`, `records`, `access`, `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `geo`, `admin`, and `managed` can be omitted (see the sections below).
 
 - The file is one JSON object in UTF-8, up to 256 KiB.
 - A setting key that is not described as optional has no default value, so write it. What happens when an optional setting key is omitted is described with that setting key.
@@ -382,7 +382,7 @@ This lists every top-level setting key. A configuration file that has `managed` 
 - For the setting keys that give a number of bytes, 1 KiB is 1024 and 1 MiB is 1048576.
 - Without `managed`, write `acme` only when a certificate has `acme`, and in that case it is required. With `managed`, `acme` is required if the admin route's certificate has `acme`, and can be written even if it does not, because the ACME sites are in the version (see "ACME Sites" below).
 - Write `geo` whenever there is any country list (`deny_countries` or `allow_countries` in the global `access`, the `access` of `host_policies`, or the `access` of a route). With `managed`, it is also needed for the country lists in the version.
-- With `managed`, `forward` has only `resolve_timeout_ms`, and the TLS listeners' `certificates`, the global `access` and `rate_limit`, `host_policies`, and `expose_waf_debug_headers` cannot be written (they are rejected if written, and so is `expose_waf_debug_headers` with the value `false`). These go in the version. If `admin` is present, `admin.route` is needed (see "Managed Configuration" below).
+- With `managed`, `forward` has only `resolve_timeout_ms`, and the TLS listeners' `certificates`, the global `access` and `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, and `upstream_error_response` cannot be written (they are rejected if written, and so is `expose_waf_debug_headers` with the value `false`). These go in the version. If `admin` is present, `admin.route` is needed (see "Managed Configuration" below).
 
 ### Example
 
@@ -1024,7 +1024,7 @@ Notes on using `access`:
 - In response headers, hop-by-hop headers, `Set-Cookie`, `X-Request-ID`, and headers that carry the length, type and range of the body (`Content-Length`, `Content-Type`, `Content-Encoding`, `Content-Range`) cannot be written. Responses that the proxy generates itself are not rewritten.
 - Writing `X-WAF-Hit` or `X-WAF-RuleIDs` in the response headers has no effect (see "WAF Detection Headers" below).
 - Rewriting goes in this order: the request headers, `Host`, and the request target (the path, then the query). `X-Forwarded-Host` is built before that, from the `Host` that the client sent.
-- Rewriting is done only once, after a route is chosen and the request is inspected. So write the WAF rules and exclusions, the bypass routes, and `access` against the public-side path and `Host` (before rewriting). The host policies, `expose_waf_debug_headers` included, are also chosen by the `Host` before rewriting. Even when two public-side prefixes are rewritten to the same internal path, a rule aimed at one public-side path does not apply to the other.
+- Rewriting is done only once, after a route is chosen and the request is inspected. So write the WAF rules and exclusions, the bypass routes, and `access` against the public-side path and `Host` (before rewriting). The host policies, and so the settings in them, are also chosen by the `Host` before rewriting. Even when two public-side prefixes are rewritten to the same internal path, a rule aimed at one public-side path does not apply to the other.
 - `query` does not rewrite the parameters in a form body.
 - A request that cannot be rewritten (the new request target is too long, for example) is not sent to the upstream, and is not counted as a server failure either.
 
@@ -1181,11 +1181,11 @@ With `managed`, `route` is the route through which the proxy forwards requests t
 | `certificate` | `{"cert_file", "key_file", "acme"?}` | The admin route's certificate. It is checked and loaded in the same way as a listener certificate whose `hosts` is only `host`. With `acme`, `acme renew` issues it, and the files do not have to exist at start (in that case the configuration file needs `acme`) |
 | `access` | The same form as a route's `access`. `allow_cidrs` must be written and cannot be empty | The access control that applies to the admin route |
 
-- The global settings (the global `access` and `rate_limit`) and the host policies do not apply to the admin route, and its responses do not have the WAF detection headers. The only network restriction that applies to the admin route is `access` (see "Order of Request Checks" below). The default engine does the WAF inspection (see "Choosing the Inspection Engine" below).
+- The global settings (the global `access` and `rate_limit`) and the host policies do not apply to the admin route, and its responses do not have the WAF detection headers or the bodies of `block_response` and `upstream_error_response`. The only network restriction that applies to the admin route is `access` (see "Order of Request Checks" below). The default engine does the WAF inspection (see "Choosing the Inspection Engine" below).
 - A TLS listener chooses the admin route's certificate by SNI, along with the certificates of the version's sites. A request for the admin host is not forwarded: it gets 421 if it arrives on a connection that uses another certificate, and 404 if it arrives on a plaintext listener that is not a redirect listener. A redirect listener redirects it to https.
 - The name in `host` cannot be written in the `hosts` of a version's site, a route's `host`, or a host policy's `hosts` (being covered by a `*.` wildcard is fine; the admin route matches first).
 - The certificate and `access` can be changed by a configuration reload. `host` cannot change while running, so to change it, restart the proxy and the admin process.
-- Without `managed`, an upstream and a route that point to `admin.listen` forward to the admin screens (see "Access from Outside" in the [admin reference](admin-reference.md)). The global settings and the host policies, `expose_waf_debug_headers` included, apply to that route. Requests are inspected by the upstream's engine (the default engine if `engine` is omitted).
+- Without `managed`, an upstream and a route that point to `admin.listen` forward to the admin screens (see "Access from Outside" in the [admin reference](admin-reference.md)). The global settings and the host policies, `expose_waf_debug_headers`, `block_response`, and `upstream_error_response` included, apply to that route. Requests are inspected by the upstream's engine (the default engine if `engine` is omitted).
 
 #### Control Socket
 
@@ -1411,9 +1411,9 @@ Besides the range of each value, start and `config check` check the following re
 ### Detect-Only Mode
 
 - A generation created with `rules import --detect-only` also lets through the requests that an operator's rule would have blocked. When the proxy forwards such a request and returns the upstream's response, the request log has `class` `forwarded`, `reason` `detected by a rule`, and the ID of that rule in `rule`. A request that matched only rules that do not block (for example, `pass,log`) is allowed as usual: its `reason` is `forwarded`, and it has no `rule`.
-- When `expose_waf_debug_headers` is enabled, the response to such a request has the WAF detection headers if there is a rule ID to report, and the ID of the rule that would have blocked the request comes last (see "WAF Detection Headers" below).
+- When `expose_waf_debug_headers` is enabled, the upstream's response to such a request has the WAF detection headers if there is a rule ID to report, and the ID of the rule that would have blocked the request comes last (see "WAF Detection Headers" below).
 - It uses the same rule files as a generation in block mode; the only difference is whether it blocks. We recommend running in this form first, checking for false positives, adding exclusions, and then importing the generation in block mode again.
-- Even a detect-only generation blocks on the rules in "Settings and Rules Added by the Inspector" below.
+- Even a detect-only generation blocks on the rules in "Settings and Rules Added by the Inspector" below. The response to such a block can have the body of `block_response`. A request that an operator's rule would have blocked is let through, so `block_response` does not apply to it (a 502 for an upstream failure can still have the body of `upstream_error_response`).
 - A Coraza detect-only generation adds marker rules (IDs 4000010 and 4000011) before and after the rules. If an operator's rule removes or skips them, the request cannot be inspected and gets 503. It is never silently blocked or passed through. A ModSecurity generation does not add marker rules.
 
 ### Settings and Rules Added by the Inspector
@@ -1498,7 +1498,7 @@ Each upstream can have its own engine for inspecting requests. The engines are `
 - Choose it with the upstream's `engine`. Requests to an upstream that omits it are inspected by the default engine (`kernel.default_engine`; `coraza` if not set). The default engine is also used when `rules import` is run without `--engine`. For the form and the values that are rejected, see "`forward`" and "`kernel`" above.
 - A request is inspected by the engine of the upstream it goes to. Only the inspection kernel of that engine is used, and the request is never sent to another engine. If that inspection kernel is unavailable, the proxy responds with 503.
 - Depending on the engine, the same request can give a different detection result (see "ModSecurity Generations").
-- An upstream that uses an engine whose chosen generation is in detect-only mode does not block even a request that matches a rule. At start, reload, and `config check`, the proxy writes an `upstream <name>: engine <engine>, mode detect` line for each such upstream (it starts with `start:`, `reload:`, or `config check:`).
+- An upstream that uses an engine whose chosen generation is in detect-only mode does not block a request that an operator's rule would have blocked. At start, reload, and `config check`, the proxy writes an `upstream <name>: engine <engine>, mode detect` line for each such upstream (it starts with `start:`, `reload:`, or `config check:`).
 
 Admin route:
 
@@ -1650,7 +1650,7 @@ The file for `rules import --routes <file>` is a JSON array of the following for
 
 ## Managed Configuration
 
-The managed configuration is a mechanism that stores sites (hosts and certificates), upstreams, routes, the default upstream, the global access control and rate limits, host policies, and the `expose_waf_debug_headers` setting as versions in the managed store, outside the configuration file. Write `managed` in the configuration file to use it. You can edit it from the admin screens and the admin API and apply it to the running proxy (see "Managed Configuration Operations" in the [admin reference](admin-reference.md)). For the commands, see "`managed`" above. A configuration file without `managed` is read as before.
+The managed configuration is a mechanism that stores sites (hosts and certificates), upstreams, routes, the default upstream, the global access control and rate limits, host policies, `expose_waf_debug_headers`, `block_response`, and `upstream_error_response` as versions in the managed store, outside the configuration file. Write `managed` in the configuration file to use it. You can edit it from the admin screens and the admin API and apply it to the running proxy (see "Managed Configuration Operations" in the [admin reference](admin-reference.md)). For the commands, see "`managed`" above. A configuration file without `managed` is read as before.
 
 ### Whether to Use the Managed Configuration
 
@@ -1662,10 +1662,10 @@ What you can do:
 
 What you need instead:
 
-- Some setting keys can no longer be written in the configuration file. `forward` can have only `resolve_timeout_ms`, and the `certificates` of a TLS listener, the global `access` and `rate_limit`, `host_policies`, and `expose_waf_debug_headers` cannot be written either (the configuration is rejected if you write them). Write these in a version.
+- Some setting keys can no longer be written in the configuration file. `forward` can have only `resolve_timeout_ms`, and the `certificates` of a TLS listener, the global `access` and `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, and `upstream_error_response` cannot be written either (the configuration is rejected if you write them). Write these in a version.
 - If the configuration has `admin`, the admin route (`admin.route`) is required (see "`admin`" above). The proxy creates the admin route, and neither the global settings nor the host policies apply to it. The only network restriction that applies to the admin route is `allow_cidrs` of `admin.route.access`.
 - `managed` (whether it is present) and `managed.dir` are setting keys that cannot change while running, so when you add or remove `managed`, restart the proxy and the admin process (a configuration reload is refused).
-- Requests to the admin route are also inspected by the WAF, with the default engine. Check and save requests from the admin screens can contain a certificate and a private key, so a generation in block mode can block them. For the default engine, use a generation that has those two paths as bypass routes (see "Admin Route with the Managed Configuration" in the [admin reference](admin-reference.md)). When you change the default engine, put the same routes into the new default engine's generation as well (see "Choosing the Inspection Engine" above).
+- Requests to the admin route are also inspected by the WAF, with the default engine. Check and save requests from the admin screens can contain a certificate and a private key, and the HTML of a response body, so a generation in block mode can block them. For the default engine, use a generation that has those two paths as bypass routes (see "Admin Route with the Managed Configuration" in the [admin reference](admin-reference.md)). When you change the default engine, put the same routes into the new default engine's generation as well (see "Choosing the Inspection Engine" above).
 - For a site whose certificate is issued by ACME, the certificate chain and private key are kept in `acme/` in the managed store, not at a path in the configuration file (see "ACME Sites" below).
 - If you use the records shipper, replace it with the same build as the proxy first, and then write `managed` in the configuration file. The records shipper also reads the configuration file, and an earlier build that does not know `managed` does not start, because it rejects a configuration file with unknown setting keys (see "Starting the Records Shipper" below). `kernel.default_engine` and the `engine` of an upstream are also unknown setting keys to an earlier build. Replace it with the same build before you write them (see "Version Updates" below).
 
@@ -1696,10 +1696,10 @@ Contents of the managed store:
 A version is JSON in the following form.
 
 ```text
-{"sites": [..], "upstreams": {..}, "routes": [..], "default_upstream": "..", "access"?: {..}, "rate_limit"?: {..}, "host_policies"?: [..], "expose_waf_debug_headers"?: true}
+{"sites": [..], "upstreams": {..}, "routes": [..], "default_upstream": "..", "access"?: {..}, "rate_limit"?: {..}, "host_policies"?: [..], "expose_waf_debug_headers"?: true, "block_response"?: {..}, "upstream_error_response"?: {..}}
 ```
 
-- `upstreams`, `routes`, `default_upstream`, `access`, `rate_limit`, `host_policies`, and `expose_waf_debug_headers` are written in the same form and with the same rules as `forward` in a configuration file without `managed` (see "`forward`" above) and as in "Access Control and Rate Limits" below, and they are rejected with the same messages. There are two differences. The `tls` of an upstream is `{"ca", "server_name"?}`, and `ca` is the SHA-256 of a file in `files/` of the managed store. The `hosts` of a host policy cannot contain the host of the admin route (`admin.route.host`), but a `*.` host that covers it can. The `engine` of an upstream can be written in the same form as in `forward`.
+- `upstreams`, `routes`, `default_upstream`, `access`, `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, and `upstream_error_response` are written in the same form and with the same rules as `forward` in a configuration file without `managed` (see "`forward`" above) and as in "Access Control and Rate Limits" below, and they are rejected with the same messages. There are two differences. The `tls` of an upstream is `{"ca", "server_name"?}`, and `ca` is the SHA-256 of a file in `files/` of the managed store. The `hosts` of a host policy cannot contain the host of the admin route (`admin.route.host`), but a `*.` host that covers it can. The `engine` of an upstream can be written in the same form as in `forward`.
 - `sites` is the list of sites, 0 to 64 of them. A site is written as `{"name", "hosts", "certificate"}`.
   - `name` follows the same rule as the name of an upstream (1 to 64 characters of letters and digits, `-`, and `_`), and the same name cannot be used for two sites.
   - `hosts` has 1 to 64 entries and is written like the `hosts` of a listener's certificate (a name, or `*.` and a name). The same host cannot be written in two sites.
@@ -1762,7 +1762,7 @@ The example has a redirect listener, a TLS listener, one site with a certificate
    ```
 
    - `proxy` shows only `listeners`; its other setting keys are left out here. Do not write `certificates` in a TLS listener (`http2` and `http3` can be written).
-   - Write only `resolve_timeout_ms` in `forward`. Write the global `access` and `rate_limit`, `host_policies`, and `expose_waf_debug_headers` in the version.
+   - Write only `resolve_timeout_ms` in `forward`. Write the global `access` and `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, and `upstream_error_response` in the version.
    - In the `allow_cidrs` of `admin.route.access`, write the networks that the people who use the admin screens connect from.
 4. Write the version document (for example, `/etc/tukuyomi-core/managed-import.json`). Place it where the OS user of the service can read it.
 
@@ -1828,7 +1828,7 @@ The settings move as follows.
 | Other upstreams | `upstreams` of the version |
 | The route for the host of the admin screens, among `forward.routes` | Remove it and copy its `access` to `admin.route.access` (`allow_cidrs` is required) |
 | Other routes and `default_upstream` | `routes` and `default_upstream` of the version |
-| Global `access` and `rate_limit`, `host_policies`, and `expose_waf_debug_headers` | The same setting keys of the version. Remove the host of the admin screens from the `hosts` of `host_policies`, and remove an entry that is left without a host (a `*.` host that covers it can stay) |
+| Global `access` and `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, and `upstream_error_response` | The same setting keys of the version. Remove the host of the admin screens from the `hosts` of `host_policies`, and remove an entry that is left without a host (a `*.` host that covers it can stay) |
 | `forward.resolve_timeout_ms`, `acme`, and the other setting keys of `admin` (including `origin`) | Leave them as they are in the configuration file |
 
 - Set `admin.route.host` to the current host of the admin screens (the host of `admin.origin`).
@@ -1990,18 +1990,18 @@ The proxy removes the per-connection headers (`Connection` and the headers it na
 
 | Status code | Case |
 |---|---|
-| The status code of the rule | A rule blocked the request (500 if the code is outside 200 to 599) |
+| The status code of the rule | A rule blocked the request (500 if the code is outside 200 to 599). A status code of 400 to 599 can have the body of `block_response` |
 | 400, 408, 413, 414, 415, 417, 431 | The header section or the body was refused; or an extended CONNECT for a WebSocket went to a route that does not let one through (`websocket not allowed for the route`) |
 | 403 | Refused by the global `access`, the `access` of a host policy, the `access` of a route, or the `admin.route.access` of the admin route (`denied by route access`) |
 | 404 | No route matches and there is no default upstream; a `Host` that is not redirected; or the host of the admin route received on a plain listener that is not a redirect listener (`admin host over plain http`) |
 | 421 | The `Host` is not in the TLS certificate; or the host of the admin route was received on a connection that does not use its certificate (`admin host on another certificate`) |
 | 429 | Refused by the global `rate_limit` or the `rate_limit` of a host policy. The response has `Retry-After` |
 | 501 | An extended CONNECT whose `:protocol` is not `websocket` (`protocol not supported`) |
-| 502 | The proxy cannot connect to the upstream, the upstream's response is invalid, the upstream timed out, or no server of the upstream is usable |
+| 502 | The proxy cannot connect to the upstream, the upstream's response is invalid, the upstream timed out, or no server of the upstream is usable. When the upstream is the cause, the response can have the body of `upstream_error_response` |
 | 503 | The request cannot be inspected (the inspector process is unavailable, or the wait for an inspection slot is full or timed out), the budget ran out, the request timed out, or the proxy itself cannot make a connection to the upstream |
 | 500 | An inconsistency occurred inside the proxy (a line `internal fault` also appears in the log) |
 
-A response that the proxy creates itself has an empty body and `Content-Length: 0` (204 and 304 have no `Content-Length`, and 429 also has `Retry-After`). The 200 for an ACME challenge has that file as its body.
+A response that the proxy creates itself has an empty body and `Content-Length: 0` (204 and 304 have no `Content-Length`, and the 429 of `rate_limit` also has `Retry-After`). The exceptions are the 200 for an ACME challenge, which has that file as its body, and the responses that have the body of `block_response` or `upstream_error_response` (see "Response Bodies for Blocked Requests and Upstream Errors" below).
 
 Every response that the proxy returns (including upstream responses, blocks, refusals of the header section, and redirects) has exactly one `X-Request-ID` header that carries the request ID. If the upstream response has a header with the same name, the proxy replaces it. The request ID is the same as the `id` in the log of that request, so if someone whose request was refused tells you the ID, you can find the request in the log.
 
@@ -2053,11 +2053,64 @@ X-WAF-RuleIDs: 942100,949110
   - The IDs are visible to the client, and show an attacker which rules a request hit. Keep it disabled normally, and enable it only for the hosts you are checking, while you check. There is no way to limit it by the client's IP address.
   - If a CDN or another cache in front of the proxy stores the response, other clients can see the IDs too. A stored response can keep its IDs after you disable the setting, and after it is checked again with a 304.
 
+### Response Bodies for Blocked Requests and Upstream Errors
+
+By default, the response to a request that a rule blocked and the 502 that the proxy returns when the upstream fails have an empty body. `block_response` and `upstream_error_response` give them a body, for example a page that tells the user what happened. Both are optional and disabled by default.
+
+| Setting key | Gives a body to |
+|---|---|
+| `block_response` | The response to a request that a rule blocked, when its status code is 400 to 599 |
+| `upstream_error_response` | The 502 that the proxy returns when the upstream is the cause |
+
+```json
+"block_response": {
+  "content_type": "text/html",
+  "body": "<!doctype html><title>Blocked</title><p>This request was blocked. Request ID: ::REQUEST_ID::</p>"
+},
+"upstream_error_response": {
+  "content_type": "text/plain",
+  "body": "The service is temporarily unavailable. Request ID: ::REQUEST_ID::"
+}
+```
+
+- Form: `{"content_type", "body"}`. To set a body, write both setting keys.
+  - `content_type` is `text/html`, `text/plain`, or `application/json`, written exactly like this (a parameter such as `; charset=` is rejected). The response has `Content-Type: text/html; charset=utf-8`, `text/plain; charset=utf-8`, or `application/json`.
+  - `body` is a string of 1 to 4096 bytes of UTF-8, also for `application/json`. An empty string is rejected. The proxy sends it as written, without changing spaces or line breaks.
+  - An `application/json` body must be one JSON value, and no object in it can have the same key twice. A JSON that is nested too deeply or has an extremely large number is rejected. The proxy does not check the syntax of HTML or plain text. The length and `::REQUEST_ID::` limits apply to all three types.
+  - The limits of the configuration file (256 KiB) and of a version (1 MiB) are as before, so long bodies for many hosts can reach them.
+- `::REQUEST_ID::`: write it at most once in a body. In each response, the proxy replaces it with the request ID of that request (the same as the `X-Request-ID` of the response and the `id` of the request log, at most 33 bytes). The body must be within 4096 bytes after the replacement, so a body that has `::REQUEST_ID::` is at most 4077 bytes. A body that has it twice is rejected. No other `::name::` means anything. In a JSON body, `::REQUEST_ID::` can be written only inside a string value, not in a key.
+- Where to write them: without `managed`, at the top level of the configuration file. With `managed`, at the top level of the version (a configuration file that has `managed` rejects them). A host policy can have them too: leaving one out means the global body, and `{}` means no body (see "Host Policies (`host_policies`)" below). A configuration reload changes them, and a request on a connection that started before the reload gets the body from before the reload.
+- When `block_response` is used:
+  - A rule blocked the request, and the status code is 400 to 599. The status code is the one that the rule decided, and the body does not change it. This includes the rules that the inspector process adds (for example, when the body of the request cannot be parsed).
+  - In a detect-only generation, a request that an operator's rule would have blocked is let through, so `block_response` does not apply to it. The rules of the inspector process still block, and their responses have the body.
+  - A rule that blocks with a redirect (3xx) or with a 2xx status code gets no body.
+  - A WebSocket handshake that a rule blocked gets the body too.
+- When `upstream_error_response` is used: the proxy returns 502 because of the upstream before it has received the whole response header section.
+  - There is no usable server, the connection fails, or the request cannot be sent to the server.
+  - The connection closes before the response header section is complete, the wait for it (`upstream_header_ms`) runs out, or the header section is invalid or over the limit.
+  - The response to a WebSocket handshake fails the proxy's checks (the proxy checks `Sec-WebSocket-Accept` only for an extended CONNECT).
+  - If the proxy retries, the final outcome decides. A bypass route gets the body too.
+  - A failure while the proxy forwards the response body does not give a new 502, so it gets no body.
+  - The status code stays 502, and no other status code gets this body.
+- Neither body is added to the following responses: the 403 of `access` and the 429 of `rate_limit`, the 404 for a request with no route, the 421 for a host that the certificate does not cover, the refusals by the checks of the header section and the body (400, 413, 415, 431, and so on), the 503 when the request cannot be inspected, the 503 because of congestion, a lack of room for records, or the end of the request time, a 500, 502, or 503 for a failure inside the proxy, the answer to an ACME challenge, a redirect to https, the responses of the admin route (`admin.route`), and the response to a request whose `Host` cannot be parsed. A response that the upstream itself returned (a 403, 502, or 503, for example) keeps its own body.
+- The proxy does not look at `Accept`. For a host that serves an API, write a JSON body in a host policy.
+- HEAD and the protocols: for a HEAD request, the proxy sends the header fields without the body, and `Content-Length` is the size of the body that it would have sent. HTTP/1.1, HTTP/2, and HTTP/3 work the same way. If reading the upstream response body fails while the proxy forwards it, the proxy closes the HTTP/1.1 connection, and ends the HTTP/2 or HTTP/3 stream. If sending to the client stalls until the time runs out, the proxy closes the connection on all three.
+- The response has `Content-Type`, `Content-Length`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, and `Pragma: no-cache`. It has `X-Request-ID` as before and does not have the WAF detection headers. The `response_headers` of a route do not change it.
+  - An HTML body also has `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`. A `<style>` element, a `style` attribute, and a `data:` image work. A script, an external style sheet, image, or font, a form submission, and embedding in another page do not. A link works. You cannot change this value.
+- Log: the class, the status code, and the `reason` of the request log are the same as without a body. `sent` is the number of body bytes (0 for a HEAD request), and the body is not written to the log. If the request was logged, you can find its line by the `id` that equals the `X-Request-ID` of the response. Without `records`, the line is only on standard error. A route that does not keep the request has no line (see "How Logs Are Kept (`keep` and the `records` of a Route)" below).
+- Take care of the following when you use them:
+  - A body is shown under the name of the site that the proxy protects, and anyone can see it. Do not write a secret, an internal contact, or the details of a failure. A person who can change the configuration decides what the site shows and where its links lead.
+  - Do not put the request ID in an external URL (for example, a link parameter).
+  - A client of an API reads the body by the `Content-Type` of the response. Do not decide its form by the status code alone.
+  - The response has `Cache-Control: no-store`, but a CDN or another intermediary can still cache an error response or replace it with a page of its own. Check how yours handles them.
+  - Whether a response has a body, its contents, and its length can tell a block by a rule, a refusal by access control, and an upstream failure apart (`Content-Length` shows a difference for a HEAD request too). If you do not want that, do not set them.
+  - A small request that a rule blocked also gets a body of up to 4 KiB (4096 bytes), so the amount that the proxy sends grows.
+
 ## Access Control and Rate Limits
 
 The top-level `access`, `rate_limit`, `host_policies`, and `geo` of the configuration file define the policies that refuse requests before a route is looked up. `access` and `rate_limit` are the global settings (the global access control and the global rate limit), and `host_policies` holds the host policies, which apply to each host instead of the global settings. All of them are optional, and a policy that is omitted is not applied. In a configuration with `managed`, `access`, `rate_limit`, and `host_policies` are written in the version, not in the configuration file (see "Managed Store and Versions" above). The values are read at start and at a configuration reload (see "SIGHUP (Configuration Reload)" above). No policy applies to the admin route (`admin.route`).
 
-`expose_waf_debug_headers` is written in the same places (the top level and the host policies), but it does not refuse requests: it decides whether a response has the WAF detection headers (see "WAF Detection Headers" above).
+`expose_waf_debug_headers`, `block_response`, and `upstream_error_response` are written in the same places (the top level and the host policies), but they do not refuse requests: they decide whether a response has the WAF detection headers or a body (see "WAF Detection Headers" above and "Response Bodies for Blocked Requests and Upstream Errors" above).
 
 ### Order of Request Checks
 
@@ -2164,10 +2217,10 @@ This is the global rate limit. If a host policy has its own `rate_limit`, reques
 ### Host Policies (`host_policies`)
 
 ```text
-[{"name", "hosts", "access"?, "rate_limit"?, "expose_waf_debug_headers"?}, ..]
+[{"name", "hosts", "access"?, "rate_limit"?, "expose_waf_debug_headers"?, "block_response"?, "upstream_error_response"?}, ..]
 ```
 
-These are per-host settings that apply instead of the global access control, rate limit, and `expose_waf_debug_headers`. They are optional. In a configuration file without `managed`, write them at the top level. In a configuration with `managed`, write them in the version (they are rejected if written in the configuration file).
+These are per-host settings that apply instead of the global access control, rate limit, `expose_waf_debug_headers`, `block_response`, and `upstream_error_response`. They are optional. In a configuration file without `managed`, write them at the top level. In a configuration with `managed`, write them in the version (they are rejected if written in the configuration file).
 
 | Setting key | Range | Meaning |
 |---|---|---|
@@ -2176,9 +2229,11 @@ These are per-host settings that apply instead of the global access control, rat
 | `access` | The same form as the global `access` | The access control for these hosts |
 | `rate_limit` | `{}`, or the same form as the global `rate_limit` with all of `rate`, `burst`, and `keys` written | The rate limit for these hosts |
 | `expose_waf_debug_headers` | `true` or `false` | Whether the responses for these hosts have the WAF detection headers (see "WAF Detection Headers" above) |
+| `block_response` | `{}`, or the same form as the global `block_response` | The body of the response to a request for these hosts that a rule blocked, with a status code of 400 to 599 (see "Response Bodies for Blocked Requests and Upstream Errors" above) |
+| `upstream_error_response` | `{}`, or the same form as the global `upstream_error_response` | The body of the 502 for these hosts when the upstream is the cause |
 
 - There are at most 64 entries, and at most 1024 hosts in all entries together. The same host cannot be written twice (not even in different entries). The host of the admin route (`admin.route.host`) cannot be written (a `*.` host may contain it; the admin route matches first).
-- An entry must have at least one of `access`, `rate_limit`, and `expose_waf_debug_headers`, or it is rejected. An `expose_waf_debug_headers` of `false` counts as written.
+- An entry must have at least one of `access`, `rate_limit`, `expose_waf_debug_headers`, `block_response`, and `upstream_error_response`, or it is rejected. An `expose_waf_debug_headers` of `false` and a body of `{}` count as written.
 - How matching works: the proxy chooses an entry by the `Host` of the request, in the same way as for routes. Case is ignored, one trailing `.` is dropped, and the port is ignored. A named host matches before a `*.` host, and a longer `*.` host before a shorter one. The global settings apply to a request that matches no entry.
   - Only one entry applies to a request. A setting key that the chosen entry omits takes the global value, not the value of another entry that the `Host` also matches.
   - For example, `*.example.com` has `access`, and you add an entry for `app.example.com` that has only `expose_waf_debug_headers`. The `access` of `*.example.com` no longer applies to `app.example.com`, and the global `access` applies instead. If you need it, write `access` in the new entry too.
@@ -2192,10 +2247,11 @@ These are per-host settings that apply instead of the global access control, rat
 | `{}` | Not used | Nobody is refused | Not counted |
 
 - `expose_waf_debug_headers` also has three ways to write it. Omit it to inherit the global value (admin screens: Inherit), write `true` to enable the WAF detection headers for these hosts (Enabled), or write `false` to disable them (Disabled). `{}` is rejected.
+- `block_response` and `upstream_error_response` have three ways to write them too. Omit one to use the global body (admin screens: Inherit). Write `{}` to give these hosts no body (Not used). Write both `content_type` and `body` to use this body for these hosts instead of the global one (Settings for this host). `null`, and an object that has only one of the two keys, are rejected.
 - With "Settings for this host" and "Not used" for the access control, refusals by the global `access` (including a `deny_cidrs` added in a hurry) do not apply to that host. When you change the global settings, also review the host policies that do not inherit them.
 - A host policy is chosen by the `Host` of the request, whatever upstream the request goes to. A request whose `Host` is in no entry (an IP address, or a name that no entry covers) gets only the global settings, also when it reaches the same upstream as a covered host through the default upstream, a route without `host`, or a `*.` route. If you write a route for each host and leave the default upstream empty, this cannot happen.
   - A `Host` that is an IPv6 address (such as `[2001:db8::1]`) matches no entry. Write an internationalized domain name in Punycode form (a name that starts with `xn--`).
-- A request whose `Host` cannot be parsed (it passes the header section checks, but, for example, the port of `www.example.com:0443` starts with `0`) is treated as if it could be for any host. It is refused unless it passes both the global `access` and the `access` of every entry that has its own `access`. For the rate limit, it is counted in the global table and then in the tables of all the entries that have their own table, in order, and counting stops at the first table that refuses it. Its response never has the WAF detection headers.
+- A request whose `Host` cannot be parsed (it passes the header section checks, but, for example, the port of `www.example.com:0443` starts with `0`) is treated as if it could be for any host. It is refused unless it passes both the global `access` and the `access` of every entry that has its own `access`. For the rate limit, it is counted in the global table and then in the tables of all the entries that have their own table, in order, and counting stops at the first table that refuses it. Its response never has the WAF detection headers, and never has the body of `block_response` or `upstream_error_response`.
 - The redirect listener also chooses the applicable settings in the same way. Host policies do not apply to the admin route.
 - A country list requires `geo`.
 - Rate limit tables:
@@ -2205,7 +2261,7 @@ These are per-host settings that apply instead of the global access control, rat
   - `tukuyomi_rate_limit_keys` and `tukuyomi_rate_limit_evicted_total` in `/metrics` are totals over all tables. Hosts that inherit are counted in the global table, so they are not counted twice.
 - Requests that a host policy refuses have the same `reason` in the log (`denied by access`, `too many requests`) and the same labels in `/metrics` as those refused by the global settings. You can tell which host they were for from the `host` in the log.
 - An earlier build that does not know the setting key `host_policies` rejects a configuration file or a version that contains it, as having an unknown setting key. Be careful when you go back to an earlier build. The records shipper also reads the configuration file, so before you write `host_policies` in the configuration file, replace the records shipper with the same build as the proxy (see "Starting the Records Shipper" below).
-- An earlier build also rejects `expose_waf_debug_headers` as an unknown setting key, even with `false`. Replace the records shipper with the same build as the proxy before you write it in the configuration file. To go back to an earlier build, see "Going Back to the Previous Version" below.
+- An earlier build also rejects `expose_waf_debug_headers`, `block_response`, and `upstream_error_response` as unknown setting keys, whatever their values. Replace the records shipper with the same build as the proxy before you write them in the configuration file. To go back to an earlier build, see "Going Back to the Previous Version" below.
 
 Example:
 
@@ -2214,11 +2270,12 @@ Example:
   {"name": "app", "hosts": ["app.example.com"], "access": {"allow_cidrs": ["203.0.113.0/24"]}},
   {"name": "api", "hosts": ["api.example.com", "*.api.example.com"], "rate_limit": {"rate": 20, "burst": 40, "keys": 65536}},
   {"name": "status", "hosts": ["status.example.com"], "access": {}, "rate_limit": {}},
-  {"name": "check", "hosts": ["check.example.com"], "expose_waf_debug_headers": true}
+  {"name": "check", "hosts": ["check.example.com"], "expose_waf_debug_headers": true},
+  {"name": "gateway", "hosts": ["gateway.example.com"], "block_response": {"content_type": "application/json", "body": "{\"error\": \"blocked\", \"request_id\": \"::REQUEST_ID::\"}"}, "upstream_error_response": {}}
 ]
 ```
 
-In this example, only clients in `203.0.113.0/24` can use `app.example.com` (the global `access` does not apply), and its rate limit is counted in the global table. The global `access` applies to `api.example.com` and `*.api.example.com`, and their rate limit is counted in this entry's table. Neither access control nor a rate limit applies to `status.example.com`. WAF detection headers are enabled for `check.example.com`, and the global `access` and rate limit apply to it.
+In this example, only clients in `203.0.113.0/24` can use `app.example.com` (the global `access` does not apply), and its rate limit is counted in the global table. The global `access` applies to `api.example.com` and `*.api.example.com`, and their rate limit is counted in this entry's table. Neither access control nor a rate limit applies to `status.example.com`. WAF detection headers are enabled for `check.example.com`, and the global `access` and rate limit apply to it. For `gateway.example.com`, a block by a rule with a status code from 400 to 599 gets a JSON body (a HEAD response carries no body), and an upstream failure gets no body, whatever the global bodies are.
 
 ### Country Database (`geo`)
 
@@ -2460,7 +2517,7 @@ tukuyomi-records-ship <config>
 ```
 
 - `<config>` is the same configuration file as the proxy's, written as an absolute path. It is read with the same checks as the proxy, and `records.ship` is required. If it is missing, the records shipper writes a `records-ship: configuration refused: there is no records.ship object` line and exits.
-- It reads only the configuration file, not the versions in the managed store or the country database. It rejects a configuration file with unknown setting keys, so before you write a new setting key (`managed`, `host_policies`, `expose_waf_debug_headers`, `kernel.default_engine`, the `engine` of an upstream, `http3`, and so on) in the configuration, replace the records shipper with the same build as the proxy (see "Records Shipper Unit" in the [build and deployment guide](../build/binary-deployment.md)).
+- It reads only the configuration file, not the versions in the managed store or the country database. It rejects a configuration file with unknown setting keys, so before you write a new setting key (`managed`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `kernel.default_engine`, the `engine` of an upstream, `http3`, and so on) in the configuration, replace the records shipper with the same build as the proxy (see "Records Shipper Unit" in the [build and deployment guide](../build/binary-deployment.md)).
 - Run it as the same OS user as the proxy. It does not run as root (it does not start if any of its four user IDs is 0). Because it writes `ship.state` in the log directory, it also checks that the directory belongs to this OS user, is not a symbolic link, and has no permissions for the group and other users.
 - The file system of the log directory must return the creation time of files (the btime of `statx`). The records shipper identifies log files by their inode and creation time together (a file system reuses the inode number of a deleted file right away). With a file system that does not return it, the records shipper does not start, and the proxy treats the delay as "unknown" and refuses `required` requests.
 - At start, it handles the configuration, the log directory, the connection string file (below), signal handling, and `READY=1` (if there is `NOTIFY_SOCKET`), in this order. It connects to the DB in its first round of work. If the DB cannot be reached, the records shipper waits and retries, just as when the DB stops while it is running.
@@ -2750,5 +2807,5 @@ sudo tar -C / -xpf /var/backups/tukuyomi-core/before-update.tar
 
 - What you changed after the update is lost: the generations you imported or chose, the managed configuration versions and applies, the users, API tokens, and sessions you made, and the audit log lines in the admin store. The audit log lines were also written to standard error (the journal).
 - The log directory is not restored. Logs written after the update remain.
-- An earlier build rejects the setting key `expose_waf_debug_headers`, even with `false`. The backup taken before the update does not have it, so restoring the backup as above is enough. To go back with the settings that you changed after the update, first delete the setting key from the configuration file, from the selected version, and from every host policy. A saved version does not change, so import a document without the key with `managed import` and select the new version with `managed activate`. The admin screens keep a top-level `false` that the version already has, so they cannot remove it. Delete a host policy that has only this setting key altogether, because an earlier build rejects a host policy that has neither `access` nor `rate_limit`. Deleting it changes which policy applies to its hosts, so check that too. Then check the files with the `config check` of the earlier build.
+- An earlier build rejects the setting keys `expose_waf_debug_headers`, `block_response`, and `upstream_error_response`, whatever their values. The backup taken before the update does not have them, so restoring the backup as above is enough. To go back with the settings that you changed after the update, first delete these setting keys from the configuration file and from the document that you import as a version, in the top level and in every host policy. Delete a host policy that is left with neither `access` nor `rate_limit`, because an earlier build rejects it, and check how this changes the policies that apply to its hosts. Then import the document with `managed import` and select the new version with `managed activate`. A saved version does not change, and the admin screens keep a top-level `expose_waf_debug_headers` of `false` that the version already has, so the admin screens cannot do this. Finally, check the files with the `config check` of the earlier build.
 - The ACME site certificates in `acme/` in the managed store go back to those at the time of the backup. The next `acme renew` renews them depending on how much validity they have left (see "ACME" above).

@@ -32,13 +32,15 @@ This example is the line for a `GET` request (path `/q`) from `192.0.2.10`. A Co
 
 Start with these fields.
 
-- `id`: the request ID, the same value as the `X-Request-ID` of the response and the `X-Request-ID` sent to the upstream. Use it to match a request with its log.
+- `id`: the request ID, the same value as the `X-Request-ID` of the response and the `X-Request-ID` sent to the upstream. Use it to match a request with its log. If the body of the response to a blocked request or an upstream error has `::REQUEST_ID::` (see section 6.8), you can find the log from the ID that a user tells you.
 - `proto`: the protocol of the request, which is `h1` (HTTP/1.1 and HTTP/1.0), `h2` (HTTP/2), or `h3` (HTTP/3).
 - `client`, `method`, `host`, `path`: the client address, the method, the `Host`, and the part of the request target before the `?`, in that order.
 - `class`, `status`, `reason`: the result of the request.
-- `rule`, `rules`, `severity`, `score`: the ID of the rule that blocked the request (in detect-only mode, the ID of the rule that would have blocked the request), the IDs of the other rules that matched, the severity, and the CRS anomaly score, in that order.
+- `rule`, `rules`, `severity`, `score`: the ID of the rule that blocked the request (for a request let through in detect-only mode, the ID of the rule that would have blocked it; if a rule of the inspector process blocked the request, the ID of that rule), the IDs of the other rules that matched, the severity, and the CRS anomaly score, in that order.
 - `mode`, `engine`, `generation`: the mode of the generation that made the decision (`block` or `detect`), that generation's engine, and the first 16 digits of its fingerprint, in that order. A request that was not inspected (including one that a bypass route let through) has none of these three fields.
-- `ms`, `sent`: the time taken in milliseconds, and the number of response body bytes sent to the client.
+- `ms`, `sent`: the time taken in milliseconds, and the number of response body bytes passed on for transmission. For HEAD it is 0 regardless of `Content-Length`.
+
+When you look up a request ID, note the following. Without `records`, log search in the admin screens and the admin API is unavailable; look for the request ID in standard error, or in the journal under systemd. A request that the route did not log cannot be found (see section 7.4). For example, on a route whose `records` is `security`, a request that was let through as usual and then got a 502 because of the upstream is not logged. `sent` does not confirm that the client received all the bytes. For a complete response with a configured body, it is the length after the request ID is substituted.
 
 `class` is one of the following seven values.
 
@@ -200,7 +202,7 @@ When you write `records`, you can search the logs on the Access log screen in th
 - You can search by time (`from`, `to`), `type`, `class`, `status`, `rule`, `id` (the request ID), `client`, `generation`, and `engine` (the engine that inspected the request).
 - Lines are returned as the JSON that was written, so text that came from a request (such as `path`) is shown in its `%XX` form. If you select "Also show the URL-decoded text" under "All fields" on the screen, the decoded text is shown as well.
 - One response returns up to 500 lines and reads up to 256 MiB. If either limit is reached while logs remain, the response includes the position to continue from (`next`). On the screen, "Next" on the last page loads the older logs that follow.
-- When a failure response has no `error` message (a 403 for a request that a proxy in front blocked with a rule, a 502 when the proxy could not connect to the admin process, and so on), the screen shows the request ID from the response's `X-Request-ID` after the failure message. Search the Access log screen with that ID to find the rule that blocked the request and other details. The ID is shown only when it has the form that the proxy and the admin process assign.
+- When a failure response has no `error` message (for example, a 403 that a rule gave on `admin.route`, or a 502 because the proxy could not connect to the admin process), the screen shows the request ID from the response's `X-Request-ID` after the failure message. Search the Access log screen with that ID to find the rule that blocked the request and other details. The ID is shown only when it has the form that the proxy and the admin process assign. On a regular route, if a JSON body that you configured has an `error` string that is not empty, the screen does not append the request ID.
 - The audit log does not go into the proxy's log files, so a search with `type=audit` does not find it. Read it on the Audit log screen (or with `GET /api/audit`).
 - If the configuration has no `records`, this API returns 404 (`records are not configured`). If the log directory fails the owner and permission check, it returns 503.
 - Searching the logs in the DB from the admin API or the admin screens is not implemented.
@@ -228,7 +230,7 @@ tukuyomi-records-ship <config>
 ```
 
 - For `<config>`, give the absolute path of the proxy's configuration file. It must have `records.ship`; if it does not, the records shipper writes a `records-ship: configuration refused: there is no records.ship object` line and exits.
-- It reads only the configuration file, not the versions in the managed store or the country database. It rejects a configuration file with unknown setting keys, so before you add a new setting key (`managed`, `host_policies`, `expose_waf_debug_headers`, `kernel.default_engine`, the `engine` of an upstream, and so on) to the configuration, replace the records shipper with the same build as the proxy.
+- It reads only the configuration file, not the versions in the managed store or the country database. It rejects a configuration file with unknown setting keys, so before you add a new setting key (`managed`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `kernel.default_engine`, the `engine` of an upstream, and so on) to the configuration, replace the records shipper with the same build as the proxy.
 - Run it as the same OS user as the proxy. It will not run as root.
 - The file system that holds the log directory must report file creation times (the btime of `statx`). The records shipper has been tested on ext4 only. On a file system that does not report them, the records shipper does not start, and the proxy, unable to tell how far behind the records shipper is, refuses `required` requests.
 - The exit codes are 0 (stopped by SIGTERM, SIGINT, or SIGHUP), 1 (the connection string cannot be read, the DB refused the login, and so on), and 2 (an argument error, or the configuration was rejected).

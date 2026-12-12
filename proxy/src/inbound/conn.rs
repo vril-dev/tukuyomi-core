@@ -54,7 +54,11 @@
 //! Every answer that `answer` makes, and the fixed answer that `head` holds for a refused head, has an empty
 //! body and `Content-Length: 0` (not for 204 and 304); the answer to the challenge of the CA has the file for its body,
 //! or is the 404 of `answer`. Whether the connection goes on after the response is not
-//! decided here (see `session`); this only tells whether the body of the request was read to its end. A request
+//! decided here (see `session`); this only tells whether the body of the request was read to its end. The answer
+//! to a request that a rule blocked with an error status has the body of `block_response`, and the answer to one that
+//! failed at the upstream, in a way that is the upstream's (see `fault`), has the body of `upstream_error_response`, if
+//! the policy for the `Host` of the request has one (see `policy::Responses` and `answer::with_body`); no other answer
+//! has a body. A request
 //! whose peer went away is closed without an answer, and a response that fails after its head was sent is cut off
 //! without its terminator.
 //!
@@ -77,18 +81,20 @@ use tokio::time::Instant;
 use self::body::Taken;
 use self::fault::{PEER_CLOSED, upstream_stop};
 use self::represent::{Represented, represent};
-use crate::config::Stream;
+use crate::config::{ResponseConfig, Stream};
 use crate::forward::client_ip::{self, Cidr, Country};
 use crate::forward::group::Route;
 use crate::forward::origin::{self, Forward, OriginBody, Websocket};
 use crate::forward::tunnel::{self, Record, Tunnel};
 use crate::inbound::answer::{
-    Abort, Keeping, Noted, Out, Passed, Reply, Sizes, Stop, Via, answer, answer_after, text,
+    Abort, Class, Keeping, Noted, Out, Passed, Reply, Sizes, Stop, Via, answer, answer_after, text,
+    with_body,
 };
 use crate::inbound::challenge::Proof;
 use crate::inbound::head::{Head, Reject};
 use crate::inbound::transport::tls::Hosts;
 use crate::inspect::driver::{BodyHold, Judge, Msg};
+use crate::policy::Responses;
 
 mod body;
 mod client_body;
@@ -247,12 +253,9 @@ impl Conn {
         }
         // The route and what holds for the `Host` of the request are found here, and kept for the answer to a request
         // that does not come to the response of the upstream as well.
-        let (expose_waf_debug_headers, result) = match self.route() {
-            Ok((route, expose_waf_debug_headers)) => (
-                expose_waf_debug_headers,
-                self.exchange(route, parts, body).await,
-            ),
-            Err(stop) => (false, Err(stop)),
+        let (responses, result) = match self.route() {
+            Ok((route, responses)) => (responses, self.exchange(route, parts, body).await),
+            Err(stop) => (Responses::default(), Err(stop)),
         };
         // Whether the response may carry `X-WAF-Hit` and `X-WAF-RuleIDs`: it is the response of the upstream alone.
         let mut exposes = false;
@@ -265,10 +268,22 @@ impl Conn {
             }) => {
                 let reply = Reply::forwarded(response.status().as_u16(), passed);
                 let response = Ok(response.map(|body| Out::Origin(Box::pin(body))));
-                exposes = expose_waf_debug_headers;
+                exposes = responses.expose_waf_debug_headers;
                 (reply, response, tunnel, stream)
             }
-            Err(Stop::Reply(reply)) => (reply, Ok(answer(reply.status)), None, None),
+            Err(Stop::Reply(reply)) => {
+                // A rule that blocked the request, with an error status, has the body of `block_response`.
+                let body = (reply.class == Class::Blocked && (400..=599).contains(&reply.status))
+                    .then_some(responses.block_response)
+                    .flatten();
+                (reply, Ok(self.answered(reply.status, body)), None, None)
+            }
+            Err(Stop::Upstream(reply)) => (
+                reply,
+                Ok(self.answered(reply.status, responses.upstream_error_response)),
+                None,
+                None,
+            ),
             Err(Stop::Retry(reply, seconds)) => {
                 (reply, Ok(answer_after(reply.status, seconds)), None, None)
             }
@@ -295,6 +310,15 @@ impl Conn {
             tunnel,
             stream,
         }
+    }
+
+    /// The answer with `status`: with the body `config` gives if there is one, empty otherwise.
+    fn answered(&self, status: u16, config: Option<&ResponseConfig>) -> Response<Out> {
+        config
+            .and_then(|config| {
+                with_body(config, status, &self.request, self.head.method() == b"HEAD")
+            })
+            .unwrap_or_else(|| answer(status))
     }
 
     /// The answer to the challenge of the CA if the request is one and the listener is a plain one: nothing of it is
@@ -443,7 +467,10 @@ impl Conn {
             group: route.group.name().clone(),
             server: sent.server,
         });
-        let mut response = sent.result.map_err(|e| upstream_stop(e, fate.as_deref()))?;
+        let tried = sent.server.is_some();
+        let mut response = sent
+            .result
+            .map_err(|e| upstream_stop(e, fate.as_deref(), tried))?;
         let tunnel = match (response.body_mut().take_switch(), websocket, hold) {
             (Some(switch), Some(stream), Some(hold)) => {
                 Some(Tunnel::new(switch, *stream, hold, self.record()))

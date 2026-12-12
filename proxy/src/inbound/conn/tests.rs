@@ -1395,6 +1395,11 @@ impl Rig {
     ) -> Rig {
         self.amended(|setup| setup.scopes = Scopes::of(access, rate_limit))
     }
+
+    /// The same rig, with the policy of `config` in force.
+    pub(in crate::inbound) fn with_scopes(self, config: PolicyConfig) -> Rig {
+        self.amended(|setup| setup.scopes = Scopes::new(config, None))
+    }
 }
 
 fn nets(list: &[&str]) -> Vec<Cidr> {
@@ -1836,5 +1841,189 @@ fn the_inspection_permits_are_those_of_the_engine_and_the_other_engine_is_not_he
         assert_eq!(status_of(&rig, "second.test", "/a").await, 403);
         drop(held);
         assert_eq!(rig.finish_ctx().await.len(), 2);
+    });
+}
+
+// ---- the bodies of the response of a rule and of a failure of the upstream ----
+
+use crate::config::{ContentType, ResponseConfig};
+
+fn body_of(content_type: ContentType, text: &str) -> ResponseConfig {
+    ResponseConfig {
+        content_type,
+        body: Bytes::copy_from_slice(text.as_bytes()),
+        id_at: text.find("::REQUEST_ID::"),
+    }
+}
+
+/// The policy with a body for the response of a rule and one for the failure of the upstream, and the `access` that
+/// turns the loopback address away if `deny` is true.
+fn with_bodies(deny: bool) -> PolicyConfig {
+    PolicyConfig {
+        access: Access::new(
+            if deny {
+                nets(&["127.0.0.0/8"])
+            } else {
+                Vec::new()
+            },
+            Vec::new(),
+        ),
+        block_response: Some(body_of(ContentType::Html, "<p>No. ::REQUEST_ID::</p>")),
+        upstream_error_response: Some(body_of(ContentType::Plain, "Down. ::REQUEST_ID::")),
+        ..PolicyConfig::default()
+    }
+}
+
+/// One request on a connection of `rig` and what came back.
+async fn answered_by(rig: &Rig, request: &[u8]) -> Parsed {
+    let (client, task) = rig.connect().await;
+    put(&client, request).await;
+    let response = parse_response(&read_all(&client).await);
+    task.await.unwrap();
+    response
+}
+
+#[test]
+fn a_request_that_a_rule_blocked_has_the_body_and_one_that_the_policy_turned_away_has_none() {
+    run(async {
+        let get = b"GET /a HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n";
+        let head = b"HEAD /a HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n";
+        let block = |status| {
+            Outcome::Verdict(Verdict::Block {
+                phase: 2,
+                rule_id: 9202,
+                status,
+            })
+        };
+        // An error status of a rule, 403, 429 and 502 alike, has the body with the number of the request in it.
+        for status in [403, 429, 502] {
+            let rig = Rig::new(config(), Mode::Answer(block(status)))
+                .await
+                .with_scopes(with_bodies(false));
+            let response = answered_by(&rig, get).await;
+            assert_eq!(response.status, status);
+            let id = response.all("x-request-id")[0].to_owned();
+            let text = format!("<p>No. {id}</p>");
+            assert_eq!(response.body, text.as_bytes());
+            assert_eq!(response.all("content-length"), [text.len().to_string()]);
+            assert_eq!(response.all("content-type"), ["text/html; charset=utf-8"]);
+            assert_eq!(response.all("x-content-type-options"), ["nosniff"]);
+            assert_eq!(response.all("cache-control"), ["no-store"]);
+            assert_eq!(response.all("connection"), ["close"]);
+            assert!(response.all("retry-after").is_empty());
+            assert!(response.all("x-waf-hit").is_empty());
+            rig.finish(tokio::spawn(async {})).await;
+        }
+        // A `HEAD` has the fields and the length, and no body.
+        let rig = Rig::new(config(), Mode::Answer(block(403)))
+            .await
+            .with_scopes(with_bodies(false));
+        let response = answered_by(&rig, head).await;
+        let id = response.all("x-request-id")[0].to_owned();
+        assert_eq!(response.status, 403);
+        assert!(response.body.is_empty());
+        assert_eq!(
+            response.all("content-length"),
+            [format!("<p>No. {id}</p>").len().to_string()]
+        );
+        assert_eq!(response.all("content-type"), ["text/html; charset=utf-8"]);
+        rig.finish(tokio::spawn(async {})).await;
+        // A rule that blocks with a status that is no error is the empty answer, as it was: 204 and 304 have no length,
+        // the others have 0.
+        for (status, length) in [
+            (200, Some("0")),
+            (204, None),
+            (205, Some("0")),
+            (302, Some("0")),
+            (304, None),
+        ] {
+            let rig = Rig::new(config(), Mode::Answer(block(status)))
+                .await
+                .with_scopes(with_bodies(false));
+            let response = answered_by(&rig, get).await;
+            assert_eq!(response.status, status);
+            assert!(response.body.is_empty() && response.all("content-type").is_empty());
+            assert_eq!(
+                response.all("content-length"),
+                length.as_slice(),
+                "{status}"
+            );
+            rig.finish(tokio::spawn(async {})).await;
+        }
+        // The `access` of the configuration is not a rule: the same 403 is empty.
+        let rig = Rig::new(config(), Mode::Answer(block(403)))
+            .await
+            .with_scopes(with_bodies(true));
+        let response = answered_by(&rig, get).await;
+        assert_eq!(response.status, 403);
+        assert!(response.body.is_empty() && response.all("content-type").is_empty());
+        assert_eq!(response.all("content-length"), ["0"]);
+        assert!(rig.finish(tokio::spawn(async {})).await.is_empty());
+        // The rate limit is not a rule either: its 429 is empty and has its `Retry-After`, while the 403 of the rule
+        // that comes first has the body.
+        let limit = RateLimitConfig {
+            rate: 1,
+            burst: 0,
+            keys: 1024,
+            exempt: Vec::new(),
+        };
+        let rig = Rig::new(config(), Mode::Answer(block(403)))
+            .await
+            .with_scopes(PolicyConfig {
+                rate_limit: Some(limit),
+                ..with_bodies(false)
+            });
+        assert_eq!(answered_by(&rig, get).await.status, 403);
+        let response = answered_by(&rig, get).await;
+        assert_eq!(response.status, 429);
+        assert!(response.body.is_empty() && response.all("content-type").is_empty());
+        assert_eq!(response.all("retry-after"), ["1"]);
+        assert_eq!(response.all("content-length"), ["0"]);
+        rig.finish(tokio::spawn(async {})).await;
+    });
+}
+
+#[test]
+fn a_failure_that_is_the_upstreams_has_its_body_and_no_other_answer_of_the_proxy_has() {
+    run(async {
+        let allow = Mode::Answer(Outcome::Verdict(Verdict::Allow));
+        let get = b"GET /a HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n";
+        // Nothing listens at the address of the server: the connection fails, which is the upstream's.
+        let rig = Rig::new(config(), allow)
+            .await
+            .with_scopes(with_bodies(false));
+        let response = answered_by(&rig, get).await;
+        assert_eq!(response.status, 502);
+        let id = response.all("x-request-id")[0].to_owned();
+        assert_eq!(response.body, format!("Down. {id}").as_bytes());
+        assert_eq!(response.all("content-type"), ["text/plain; charset=utf-8"]);
+        // The same failure of a `HEAD`.
+        let head = b"HEAD /a HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n";
+        let response = answered_by(&rig, head).await;
+        let id = response.all("x-request-id")[0].to_owned();
+        assert_eq!(response.status, 502);
+        assert!(response.body.is_empty());
+        assert_eq!(
+            response.all("content-length"),
+            [format!("Down. {id}").len().to_string()]
+        );
+        rig.finish(tokio::spawn(async {})).await;
+        // A request that no route holds for is the proxy's 404, and an inspection that is gone is the proxy's 503:
+        // neither has a body.
+        let rig = Rig::with(config(), allow, &routed_to_h_test())
+            .await
+            .with_scopes(with_bodies(false));
+        let other = b"GET /a HTTP/1.1\r\nHost: other.test\r\nConnection: close\r\n\r\n";
+        let response = answered_by(&rig, other).await;
+        assert_eq!(response.status, 404);
+        assert!(response.body.is_empty() && response.all("content-type").is_empty());
+        rig.finish(tokio::spawn(async {})).await;
+        let rig = Rig::new(config(), Mode::Gone)
+            .await
+            .with_scopes(with_bodies(false));
+        let response = answered_by(&rig, get).await;
+        assert_eq!(response.status, 503);
+        assert!(response.body.is_empty() && response.all("content-type").is_empty());
+        rig.finish(tokio::spawn(async {})).await;
     });
 }
