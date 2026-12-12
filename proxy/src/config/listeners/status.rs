@@ -14,8 +14,8 @@ use std::net::SocketAddr;
 
 use serde::Deserialize;
 
-use super::listeners::clash;
-use super::{ConfigError, ListenerConfig, Object, address, ensure};
+use super::{ListenerConfig, clash};
+use crate::config::{ConfigError, Object, address, ensure};
 
 /// The `status` object, checked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,12 +25,12 @@ pub struct StatusConfig {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct RawStatus {
+pub(in crate::config) struct RawStatus {
     listen: String,
 }
 
 /// Checks the object against the listeners.
-pub(super) fn check(
+pub(in crate::config) fn check(
     raw: Option<Object<RawStatus>>,
     listeners: &[ListenerConfig],
 ) -> Result<Option<StatusConfig>, ConfigError> {
