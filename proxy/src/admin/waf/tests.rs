@@ -1678,10 +1678,14 @@ fn the_table_gives_each_route_its_role_and_a_generation_in_a_path_is_a_star() {
         assert!(route.path.starts_with("/api/"));
     }
     assert_eq!(ROUTES.len(), 10);
-    // The server gives an answer the longer of an import with a trial that runs out all its times (5 s here) and two
+    // The server gives an answer the longer of an import with a trial that runs out all its times (6 s here) and two
     // waits for a switch (16 s), and a margin.
-    let rig = rig(false);
+    let mut rig = rig(false);
     assert_eq!(rig.waf.longest(), Duration::from_secs(1 + 1 + 14 + 7));
+    // With longer waits for a request, the trial of four requests is the longer: ready, four verdicts, the stop, and
+    // the margin.
+    rig.waf.waits.inspect = Duration::from_secs(10);
+    assert_eq!(rig.waf.longest(), Duration::from_secs(1 + 4 * 10 + 1 + 7));
 }
 
 #[test]

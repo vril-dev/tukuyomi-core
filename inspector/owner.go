@@ -144,8 +144,12 @@ type owner struct {
 	state    txState
 	lastMsg  uint32
 	declared uint64
-	cut      bool   // the body goes on past the declared bytes: its parse failures are no reason to block
-	wantProc string // request body processor that the first Content-Type selects (urlencoded and multipart: Coraza; JSON: begin); empty: none
+	// cut: the body goes on past the declared bytes, so its parse failures are no reason to block (a body of XML is
+	// read as far as it goes, and a failure in what it holds is: rule 4000004).
+	cut bool
+	// wantProc: the request body processor that the first Content-Type selects (urlencoded and multipart: Coraza;
+	// JSON and XML: begin); empty: none.
+	wantProc string
 	recv     uint64
 	rDecl    uint64
 	rRecv    uint64
@@ -246,13 +250,16 @@ func (o *owner) begin(b txBegin, msg uint32) {
 		// transaction.go:404-416 of the pinned Coraza version: only the first
 		// Content-Type selects the processor, from its lower-cased, trimmed
 		// value by prefix. Coraza picks urlencoded and multipart that way and
-		// never picks JSON; the same prefix rule gives JSON here for
-		// application/json. A second rule gives JSON for application/<name>+json:
-		// the part before the first ";", trimmed, starts with application/ and
-		// ends with +json. The processor is set below. The urlencoded check
-		// comes first, as in Coraza, so a name that starts with
-		// x-www-form-urlencoded is a form here and never JSON; Rust refuses
-		// such a type.
+		// never picks JSON or XML; the same prefix rule gives JSON here for
+		// application/json and XML for application/xml and text/xml. A second
+		// rule gives JSON for application/<name>+json and XML for
+		// application/<name>+xml: the part before the first ";", trimmed, starts
+		// with application/ and ends with +json or +xml. The processor is set
+		// below. The urlencoded check comes first, as in Coraza, so a name that
+		// starts with x-www-form-urlencoded is a form here and never JSON or XML,
+		// and JSON comes before XML, so a type that Rust accepts as JSON is JSON
+		// here (application/xml+json, which ends with +json) and one that starts
+		// with application/json is too; Rust refuses the others that both fit.
 		if !hasType && strings.EqualFold(h.name, "content-type") {
 			hasType = true
 			v := strings.TrimSpace(strings.ToLower(h.value))
@@ -266,6 +273,9 @@ func (o *owner) begin(b txBegin, msg uint32) {
 				o.wantProc = "JSON"
 			} else if strings.HasPrefix(essence, "application/") && strings.HasSuffix(essence, "+json") {
 				o.wantProc = "JSON"
+			} else if strings.HasPrefix(v, "application/xml") || strings.HasPrefix(v, "text/xml") ||
+				strings.HasPrefix(essence, "application/") && strings.HasSuffix(essence, "+xml") {
+				o.wantProc = "XML"
 			}
 		}
 	}
@@ -278,12 +288,12 @@ func (o *owner) begin(b txBegin, msg uint32) {
 		o.fail(msg, codeIncomplete, "request inspection incomplete")
 		return
 	}
-	// The JSON processor is set here, after the rules of phase 1 (a ctl of
-	// the operator can no longer take it back: Coraza refuses
+	// The JSON or XML processor is set here, after the rules of phase 1 (a ctl
+	// of the operator can no longer take it back: Coraza refuses
 	// ctl:requestBodyProcessor after the headers phase, ctl.go:253-255) and
 	// before the body is read (transaction.go:1142). The assertions are those
 	// of requestComplete, and the processor of the pinned Coraza has Set.
-	if it == nil && o.declared > 0 && o.wantProc == "JSON" {
+	if it == nil && o.declared > 0 && (o.wantProc == "JSON" || o.wantProc == "XML") {
 		ts, ok := o.tx.(plugintypes.TransactionState)
 		if !ok {
 			o.fail(msg, codeIncomplete, "request inspection incomplete")
@@ -294,11 +304,12 @@ func (o *owner) begin(b txBegin, msg uint32) {
 			o.fail(msg, codeIncomplete, "request inspection incomplete")
 			return
 		}
-		p.Set("JSON")
+		p.Set(o.wantProc)
 	}
 	// The variable that rule 4000001 reads is put here as well, after the rules
-	// of phase 1 and before the body is read.
-	if it == nil && o.cut && !markCut(o.tx) {
+	// of phase 1 and before the body is read. For a body of XML it is also taken
+	// away when the body was not cut: the processor reads it.
+	if it == nil && (o.cut || o.declared > 0 && o.wantProc == "XML") && !markCut(o.tx, o.cut) {
 		o.fail(msg, codeIncomplete, "request inspection incomplete")
 		return
 	}

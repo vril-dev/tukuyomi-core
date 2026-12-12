@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -258,6 +259,7 @@ type fakeTx struct {
 	flags       map[variables.RuleVariable]string // raw value of a flag; absent is empty, except REQBODY_PROCESSOR (URLENCODED); Set of the processor writes here
 	plainProc   bool                              // REQBODY_PROCESSOR is a value without Set, as a type of Coraza that changed would be
 	procSets    []string                          // the values given to Set of REQBODY_PROCESSOR
+	tx          *fakeMap                          // the TX collection, made when it is first asked for
 	serverNames []string
 
 	owner  uint64 // goroutine that made the fake, else of the first call
@@ -425,8 +427,30 @@ func (f *fakeTx) sets() []string {
 	return append([]string(nil), f.procSets...)
 }
 
+// fakeMap is the TX collection of a fakeTx: keys to values, as the one of
+// Coraza has them (the keys of the real one are in lower case).
+type fakeMap struct{ m map[string][]string }
+
+func (*fakeMap) FindAll() []types.MatchData                 { return nil }
+func (*fakeMap) Name() string                               { return "" }
+func (f *fakeMap) Get(key string) []string                  { return f.m[key] }
+func (*fakeMap) FindRegex(*regexp.Regexp) []types.MatchData { return nil }
+func (*fakeMap) FindString(string) []types.MatchData        { return nil }
+func (f *fakeMap) Add(key, value string)                    { f.m[key] = append(f.m[key], value) }
+func (f *fakeMap) Set(key string, values []string)          { f.m[key] = values }
+func (f *fakeMap) SetIndex(key string, _ int, value string) { f.m[key] = []string{value} }
+func (f *fakeMap) Remove(key string)                        { delete(f.m, key) }
+
 func (f *fakeTx) Collection(v variables.RuleVariable) collection.Collection {
 	defer f.enter("flags")()
+	if v == variables.TX {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.tx == nil {
+			f.tx = &fakeMap{m: map[string][]string{}}
+		}
+		return f.tx
+	}
 	if v == variables.ReqbodyProcessor {
 		if f.plainProc {
 			return fakeFlag{f.procValue()}

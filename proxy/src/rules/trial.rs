@@ -1,10 +1,11 @@
-//! The trial of a staged bundle: one inspector is started on it and three fixed requests are inspected.
+//! The trial of a staged bundle: one inspector is started on it and three or four fixed requests are inspected.
 //!
 //! The trial shows that the bundle starts and that requests of a normal shape are inspected and let through. It does
-//! not show that the rules are right. The three requests have a `Host` (a name, not an address), a `User-Agent` and an
-//! `Accept`, and the two with a body a `Content-Type` and a `Content-Length`, so that the default rules of the CRS
-//! (paranoia level 1) give them no score: `GET /`, `POST /` with the urlencoded body `a=b`, and `POST /` with the JSON
-//! body `{"a":"b"}`. The trial passes when the inspector is ready within `ready_wait` and each request gets `Allow`
+//! not show that the rules are right. The requests have a `Host` (a name, not an address), a `User-Agent` and an
+//! `Accept`, and those with a body a `Content-Type` and a `Content-Length`, so that the default rules of the CRS
+//! (paranoia level 1) give them no score: `GET /`, `POST /` with the urlencoded body `a=b`, `POST /` with the JSON
+//! body `{"a":"b"}`, and, for the Coraza engine only, which is the one that reads XML, `POST /` with the XML body
+//! `<a>b</a>`. The trial passes when the inspector is ready within `ready_wait` and each request gets `Allow`
 //! within `inspect_wait`. A `Block` fails it too, unless the operator accepts blocks; then the rule is reported and
 //! the trial goes on. A `Detected` (a rule matched while the rules only detect) is not a failure when the bundle only
 //! detects: it is reported and the trial goes on. From a bundle that blocks, a `Detected` cannot be what its rules
@@ -19,7 +20,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use tukuyomi_kernel::{
-    Config, Failure, Phase, Reason, Refused, ReqId, Request, Shutdown, Status, Supervisor, Verdict,
+    Config, Engine, Failure, Phase, Reason, Refused, ReqId, Request, Shutdown, Status, Supervisor,
+    Verdict,
 };
 
 use crate::rules::bundle::Mode;
@@ -93,23 +95,34 @@ struct Probe {
     method: &'static [u8],
     /// The content type and the body, if there is a body.
     body: Option<(&'static [u8], &'static [u8])>,
+    /// Only the Coraza engine reads the body (XML): the trial of another engine does not make this request.
+    coraza_only: bool,
 }
 
-const PROBES: [Probe; 3] = [
+const PROBES: [Probe; 4] = [
     Probe {
         name: "GET /",
         method: b"GET",
         body: None,
+        coraza_only: false,
     },
     Probe {
         name: "POST / with a urlencoded body",
         method: b"POST",
         body: Some((b"application/x-www-form-urlencoded", b"a=b")),
+        coraza_only: false,
     },
     Probe {
         name: "POST / with a JSON body",
         method: b"POST",
         body: Some((b"application/json", br#"{"a":"b"}"#)),
+        coraza_only: false,
+    },
+    Probe {
+        name: "POST / with an XML body",
+        method: b"POST",
+        body: Some((b"application/xml", b"<a>b</a>")),
+        coraza_only: true,
     },
 ];
 
@@ -177,10 +190,15 @@ impl Finish {
     }
 }
 
-/// Runs the trial on the kernel, whatever happens ends with `shutdown`. The kernel is checked at every step for
-/// `interrupt`, which a signal handler sets.
-pub fn run(kernel: &mut impl TrialKernel, limits: &Limits, interrupt: &AtomicBool) -> Finish {
-    let result = judge(kernel, limits, interrupt);
+/// Runs the trial on the kernel of the engine, whatever happens ends with `shutdown`. The kernel is checked at every
+/// step for `interrupt`, which a signal handler sets.
+pub fn run(
+    kernel: &mut impl TrialKernel,
+    limits: &Limits,
+    engine: Engine,
+    interrupt: &AtomicBool,
+) -> Finish {
+    let result = judge(kernel, limits, engine, interrupt);
     let now = Instant::now();
     let done = kernel.shutdown(now.checked_add(limits.stop_inspect).unwrap_or(now));
     let result = match result {
@@ -202,18 +220,23 @@ pub fn run_supervised(
     interrupt: &AtomicBool,
 ) -> Result<Finish, &'static str> {
     kernel.restarts = 0;
+    let engine = kernel.engine;
     let mut supervisor = Supervisor::new(kernel).map_err(|e| e.0)?;
-    Ok(run(&mut supervisor, limits, interrupt))
+    Ok(run(&mut supervisor, limits, engine, interrupt))
 }
 
 fn judge(
     kernel: &mut impl TrialKernel,
     limits: &Limits,
+    engine: Engine,
     interrupt: &AtomicBool,
 ) -> Result<Vec<Accepted>, Failed> {
     ready(kernel, limits, interrupt)?;
     let mut accepted = Vec::new();
-    for probe in &PROBES {
+    for probe in PROBES
+        .iter()
+        .filter(|probe| !probe.coraza_only || engine == Engine::Coraza)
+    {
         match inspect(kernel, limits, interrupt, probe)? {
             Verdict::Allow => {}
             Verdict::Detected { rule_id, status } if limits.mode == Mode::Detect => {

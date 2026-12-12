@@ -66,6 +66,93 @@ fn a_json_body_rule_blocks_a_body_with_a_content_length_and_a_clean_one_is_forwa
 
 #[test]
 #[ignore = "needs a built inspector"]
+fn an_xml_body_rule_blocks_a_body_and_a_clean_one_is_forwarded_byte_for_byte_and_a_dtd_is_a_parse_failure()
+ {
+    let proxy = Proxy::start("xml_length", Knobs::quick());
+    let blocked = exchange(proxy.port, &post_typed("/api", XML, BLOCKED_XML.as_bytes()));
+    assert_empty_answer(&blocked, 403);
+    proxy
+        .records
+        .conn("the blocked record", |l| blocked_by(l, 9206));
+    assert_eq!(proxy.upstream.connections(), 0);
+
+    let clean = CLEAN_XML.as_bytes();
+    let passed = exchange(proxy.port, &post_typed("/api", XML, clean));
+    assert_eq!(passed.status(), 200, "answer: {:?}", passed.text());
+    assert_forwarded_json(&proxy, 0, "POST /api HTTP/1.1", XML, clean);
+    proxy.records.conn("the forwarded record", |l| {
+        is_answer(l, "forwarded", 200, "forwarded")
+    });
+
+    // A DOCTYPE after the declaration is a parse failure, with the value that stands behind it: 4000001, and not the
+    // rule on the value. The record is the one of that request: each of the requests below has a path of its own.
+    let dtd = "<?xml version=\"1.0\"?><!DOCTYPE order [<!ENTITY e \"x\">]><order><probe>block</probe></order>";
+    let reply = exchange(proxy.port, &post_typed("/dtd", XML, dtd.as_bytes()));
+    assert_empty_answer(&reply, 403);
+    proxy.records.conn("the record of the DOCTYPE", |l| {
+        l["path"] == "/dtd" && blocked_by(l, 4000001)
+    });
+    // The other types of XML are read as well, and a charset that is not UTF-8 is a parse failure.
+    let soap = post_typed("/api", "application/soap+xml; charset=UTF-8", clean);
+    assert_eq!(exchange(proxy.port, &soap).status(), 200);
+    let other = post_typed("/charset", "application/xml; charset=shift_jis", clean);
+    assert_empty_answer(&exchange(proxy.port, &other), 403);
+    proxy.records.conn("the record of the charset", |l| {
+        l["path"] == "/charset" && blocked_by(l, 4000001)
+    });
+    // A gzip body is read decoded: the rule blocks what is in it.
+    let coded = post_coded("/gzip", XML, "gzip", &gzip(BLOCKED_XML.as_bytes()));
+    assert_empty_answer(&exchange(proxy.port, &coded), 403);
+    proxy.records.conn("the record of the gzip body", |l| {
+        l["path"] == "/gzip" && blocked_by(l, 9206)
+    });
+    proxy.finish(2);
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
+fn an_xml_body_that_is_cut_is_forwarded_whole_and_is_blocked_only_for_a_failure_in_its_first_bytes()
+{
+    let proxy = Proxy::start("long_xml", Knobs::long_bodies());
+    // The first 16 KiB end inside a text, and the whole body is XML: it is forwarded whole.
+    let long = padded_xml("<order><item>ok</item><note>", 2 << 20);
+    let reply = exchange(proxy.port, &post_typed("/api", XML, &long));
+    assert_eq!(reply.status(), 200, "answer: {:?}", reply.text());
+    assert_forwarded_json(&proxy, 0, "POST /api HTTP/1.1", XML, &long);
+    let line = proxy.records.conn("the cut record", |l| {
+        is_answer(l, "forwarded", 200, "forwarded") && l["inspected"] == 16384
+    });
+    assert_eq!(line["body"], long.len(), "{line}");
+
+    // A mistake in the first bytes is a failure that the cut did not cause: 4000004.
+    let broken = padded_xml("<order><item>ok</x><note>", 2 << 20);
+    let reply = exchange(proxy.port, &post_typed("/api", XML, &broken));
+    assert_empty_answer(&reply, 403);
+    proxy
+        .records
+        .conn("the broken record", |l| blocked_by(l, 4000004));
+
+    // A body that is short enough to be inspected whole, and does not end, is blocked as any parse failure is.
+    let mut short = padded_xml("<order><item>ok</item><note>", 4096);
+    short.truncate(4000);
+    let reply = exchange(proxy.port, &post_typed("/api", XML, &short));
+    assert_empty_answer(&reply, 403);
+    proxy
+        .records
+        .conn("the record of the short body", |l| blocked_by(l, 4000001));
+
+    // An attack in the first bytes of a cut body is blocked.
+    let attack = padded_xml("<order><probe>block</probe><note>", 150_000);
+    let reply = exchange(proxy.port, &post_typed("/api", XML, &attack));
+    assert_empty_answer(&reply, 403);
+    proxy
+        .records
+        .conn("the blocked record", |l| blocked_by(l, 9206));
+    proxy.finish(1);
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
 fn a_gzip_urlencoded_body_is_inspected_decoded_and_a_clean_one_is_forwarded_decoded() {
     let proxy = Proxy::start("gzip_form", Knobs::quick());
     // The rule can only match the argument in the decoded body.
@@ -138,6 +225,16 @@ fn padded_json(probe: &str, total: usize) -> Vec<u8> {
     let mut body = format!("{{\"probe\": \"{probe}\", \"pad\": \"").into_bytes();
     body.resize(total - 2, b'a');
     body.extend_from_slice(b"\"}");
+    body
+}
+
+/// An XML body of exactly `total` bytes: `start`, which ends inside an element, a long text, and the end tags of
+/// `<order><note>`, so that the first bytes end inside the text.
+fn padded_xml(start: &str, total: usize) -> Vec<u8> {
+    let tail = b"</note></order>";
+    let mut body = start.as_bytes().to_vec();
+    body.resize(total - tail.len(), b'a');
+    body.extend_from_slice(tail);
     body
 }
 

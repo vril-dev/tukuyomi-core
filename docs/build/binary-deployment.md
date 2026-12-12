@@ -250,9 +250,9 @@ If you write `managed` in the configuration file (that is, you use the managed c
    sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy rules import /etc/tukuyomi-core/config.json --crs /var/lib/tukuyomi-core/crs-4.23.0 --detect-only
    ```
 
-   - The import starts one inspector process and inspects three fixed requests (the trial). Only if the trial passes is a generation created, and `<fingerprint> created` is written to standard output. If a generation with the same content already exists, `already exists` is written.
+   - The import starts one inspector process for the trial. It inspects three fixed requests for a ModSecurity generation and four for a Coraza generation. Only if the trial passes is a generation created, and `<fingerprint> created` is written to standard output. If a generation with the same content already exists, `already exists` is written.
    - With `--detect-only`, the generation is in detect-only mode: requests that an operator's rule would have blocked are also let through and recorded in the log. We recommend running in this mode first, checking for false positives, and then switching to a generation in block mode.
-   - With a generation in block mode, if even one of the trial requests is blocked, the trial fails and no generation is created. If that happens, for example because you made the settings in `crs-setup.conf` stricter, read the log and fix the settings, or add `--accept-block`.
+   - With a generation in block mode, if even one of the trial requests is blocked, the trial fails and no generation is created. If that happens, for example because you made the settings in `crs-setup.conf` stricter, read the log and fix the settings. If the block is intended, add `--accept-block` after you check which rule blocked which request: it accepts the blocks of all the trial requests.
    - To make a ModSecurity generation, add `--engine modsecurity`. `kernel.engines` in the configuration must specify its inspector process. The trial runs with that engine's inspector process.
 4. Choose the generation.
 

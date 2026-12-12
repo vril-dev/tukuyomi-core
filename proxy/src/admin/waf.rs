@@ -369,13 +369,14 @@ impl Waf {
         Waf::new(config, store, audit, trial)
     }
 
-    /// The longest a request of these routes may take: an import with a trial that runs out all its times, or a
+    /// The longest a request of these routes may take: an import with a trial that runs out all its times (the
+    /// trial of the Coraza engine has four requests, that of the other engine three: the longer is taken), or a
     /// switch that is waited for twice, and a margin. The server gives the answer this time.
     pub fn longest(&self) -> Duration {
         let w = &self.waits;
         let import = w
             .ready
-            .saturating_add(w.inspect.saturating_mul(3))
+            .saturating_add(w.inspect.saturating_mul(4))
             .saturating_add(w.stop);
         let switch = w
             .ready

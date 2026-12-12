@@ -1788,6 +1788,73 @@ fn a_request_is_inspected_by_the_engine_of_its_group_and_by_no_other() {
     });
 }
 
+/// The status of the answer to a POST of `body` of the type `ctype` to `/a` with the host `host`, on its own
+/// connection.
+async fn post_status(rig: &Rig, host: &str, ctype: &str, body: &str) -> u16 {
+    let (client, task) = rig.connect().await;
+    put(
+        &client,
+        format!(
+            "POST /a HTTP/1.1\r\nHost: {host}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .as_bytes(),
+    )
+    .await;
+    let status = parse_response(&read_all(&client).await).status;
+    drop(client);
+    timeout(Duration::from_secs(30), task)
+        .await
+        .unwrap()
+        .unwrap();
+    status
+}
+
+#[test]
+fn a_body_of_xml_is_inspected_for_the_engine_of_coraza_and_is_415_for_that_of_modsecurity() {
+    run(async {
+        // Every ticket is allowed, and nothing listens at the upstream (502). A type that Coraza reads goes to the
+        // inspection of the group of Coraza; for the group of ModSecurity it is refused before any ticket is made.
+        let rig = Rig::with(config(), Mode::Answer(ALLOW), &two_engines()).await;
+        let xml = [
+            "application/xml",
+            "text/xml; charset=UTF-8",
+            "application/soap+xml",
+        ];
+        for ctype in xml {
+            assert_eq!(post_status(&rig, "h.test", ctype, "<a>1</a>").await, 502);
+            assert_eq!(
+                post_status(&rig, "second.test", ctype, "<a>1</a>").await,
+                415
+            );
+        }
+        // What both engines read is as it was: JSON, even when the name says XML as well.
+        for ctype in ["application/json", "application/xml+json"] {
+            assert_eq!(post_status(&rig, "second.test", ctype, "{}").await, 502);
+        }
+        // A type that the name of XML only resembles is not read by either.
+        for ctype in [
+            "application/xml-dtd",
+            "application/json+xml",
+            "image/svg+xml",
+        ] {
+            assert_eq!(post_status(&rig, "h.test", ctype, "<a/>").await, 415);
+        }
+        let seen = rig.finish_ctx().await;
+        let engines: Vec<_> = seen.iter().map(|seen| seen.engine).collect();
+        assert_eq!(
+            engines,
+            [
+                Engine::Coraza,
+                Engine::Coraza,
+                Engine::Coraza,
+                Engine::ModSecurity,
+                Engine::ModSecurity
+            ]
+        );
+    });
+}
+
 #[test]
 fn the_routes_that_skip_the_inspection_are_those_of_the_engine_of_the_group() {
     run(async {

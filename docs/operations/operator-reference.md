@@ -107,7 +107,7 @@ Each of these is a short-lived command that runs as a process separate from the 
 | `--rules-before <file>` | An operator rule file that is loaded before the rules of the CRS, right after `crs/crs-setup.conf` (see "Rules Read Before the CRS" below). It can be given any number of times, and the files are loaded in the order given. Requires `--crs` |
 | `--routes <file>` | The bypass route file (see "Bypass Routes" below). With `--base`, it replaces the routes of the base, and a file that holds `[]` leaves the generation with none |
 | `--engine <name>` | The name of the generation's inspection engine: `coraza` or `modsecurity` (lowercase). If omitted, the engine of `kernel.default_engine` in the configuration (`coraza` if `kernel.default_engine` is not set). With `--base` it can be written as well, and if it is omitted the generation keeps the engine of the base. Any other name, and `modsecurity` when `kernel.engines` in the configuration has no inspector process, is rejected without storing anything (exit 2) |
-| `--accept-block` | Does not fail the trial even if a trial request is blocked (the matched rules are printed) |
+| `--accept-block` | Does not fail the trial even if trial requests are blocked. It accepts the blocks of all the trial requests, so check every `rules import: accepted a block:` line, which names the request and the rule. A failure to inspect a request is not accepted |
 | `--detect-only` | Makes a detect-only generation (see "Detect-Only Mode" below). With `--base`, the mode of the base is kept unless this or `--block` is given |
 | `--block` | Makes a generation in block mode, which is what `import` makes without `--detect-only`. Use it with `--base` to change a detect-only generation into one that blocks. It cannot be given together with `--detect-only` |
 | `--base <fingerprint>` | Makes the generation from the generation with this fingerprint instead of from files (see "Making a Generation from Another Generation" below) |
@@ -122,10 +122,11 @@ Each of these is a short-lived command that runs as a process separate from the 
   - An input file that is a symbolic link is rejected, and so is a `--crs` directory that is a symbolic link.
 - One file can be up to 2 MiB, and a whole rule set can have up to 128 files and 8 MiB. Up to 1024 directory entries are read. The manifest can be up to 64 KiB, and the file list and the bypass routes share that size.
 - The only files that rules can read (with `@pmFromFile` and the like) are files inside the rule set. In a rule, write them as paths inside the rule set (`rules/<name>` and so on).
-- The trial starts one inspector process and inspects three fixed requests (`GET /`, `POST /` with the form body `a=b`, and `POST /` with the JSON body `{"a":"b"}`).
+- The trial starts one inspector process. It inspects `GET /`, `POST /` with the form body `a=b`, and `POST /` with the JSON body `{"a":"b"}`, and, for a Coraza generation only, `POST /` with the XML body `<a>b</a>`.
   - If the inspector process becomes ready within `ready_wait`, every request is allowed within `inspect_wait`, and the inspector process exits normally, the trial passes.
   - For a generation in block mode, the trial fails if even one trial request is blocked (unless `--accept-block` is given). For a detect-only generation, a match with a rule does not fail the trial.
-  - The trial shows only that the rule set starts and lets ordinary requests through. It does not show that the rules are correct.
+  - Every import runs the trial, also an import from a base generation (`--base`). In a Coraza generation in block mode, a rule of your own that refuses XML, or CRS settings that do not allow `application/xml`, also block the XML request of the trial (see "Updating from 0.3.0" below).
+  - The trial shows that the inspector process starts with the rule set and can inspect the fixed requests. It does not show that the rules are correct.
 - If SIGINT (Ctrl-C) or SIGTERM arrives during the trial, the command stops the trial, cleans up the inspector process and the work directory, and exits without making a generation. After the trial, these two signals do not stop the command.
 - `import` starts an inspector process, so it also runs the checks before start (see "Checks Before Start" in the [build and deployment guide](../build/binary-deployment.md)).
 
@@ -1418,16 +1419,16 @@ Besides the range of each value, start and `config check` check the following re
 
 ### Settings and Rules Added by the Inspector
 
-The inspector process adds the following after the operator's rules. Operator rules cannot change them.
+In a Coraza generation, the inspector process adds the following after the operator's rules. Operator rules cannot change them (for a ModSecurity generation, see "ModSecurity Generations" below).
 
 - The inspection engine is On, it reads the body, and it refuses a body that exceeds the body limit. JSON nesting is limited to 64 levels.
-- The inspector process uses rule IDs 4000001 to 4000003 in all generations (in order, they block on a body parse failure, on reaching the limit on the number of arguments, and on a URI parse failure). 4000010 and 4000011 are used in detect-only generations. If an operator's rule uses the same ID, the rule set of that generation cannot be built. In a generation in block mode, a rule set that uses 4000010 or 4000011 can be built, but it can no longer be imported again as a detect-only generation, so do not use them.
-- A rule that contains any of the following is rejected. The check looks only at the character sequence, ignores case, and also matches words inside `msg`.
+- The inspector process uses rule IDs 4000001 to 4000004 (in order, they block on a body parse failure, on reaching the limit on the number of arguments, on a URI parse failure, and on a parse failure of an XML body that was cut: see "Inspection of XML Bodies" below). It also uses 4000010 and 4000011 in a detect-only generation. If an operator's rule uses one of these IDs, the rule set of that generation cannot be built. In a generation in block mode, a rule set that uses 4000010 or 4000011 can be built, but it can no longer be imported again as a detect-only generation, so do not use them there either.
+- A rule that contains any of the following is rejected. The first two items are checked by the name of the directive. The others are checked on the text with white space and quotation marks removed, ignoring case, so they also match words inside `msg`.
   - `Include`, `SecIgnoreRuleCompilationErrors` (even if the argument is `Off`)
   - Directives whose names start with `SecAuditLog`, `SecDebugLog`, or `SecUpload`
   - `ctl:ruleEngine`, `ctl:requestBodyAccess`, `ctl:requestBodyLimit`
   - `@inspectFile`, `@rbl`, `setenv:`
-  - The variable name `reserved_body_cut`
+  - The variable names `reserved_body_cut` and `reserved_xml_error`
 - If an operator's rule changes body processing (for example with `ctl:requestBodyProcessor`) or removes one of the rules above at run time, so that the proxy cannot verify that inspection has finished, the request gets 503. For other requests that a ModSecurity generation treats as uninspectable, see "ModSecurity Generations".
 
 ### Operator Responsibilities
@@ -1436,13 +1437,13 @@ The inspector process adds the following after the operator's rules. Operator ru
 - However, in a Coraza generation, if a `SecMarker` comes before `SecRuleRemoveByMsg`, Coraza terminates abnormally and the rule set cannot be built (exit 11). CRS uses many `SecMarker`s, so `SecRuleRemoveByMsg` cannot be used together with CRS.
 - The import and the inspector process detect only `SecMarker` mistakes (a `skipAfter` to a `SecMarker` that does not exist or comes earlier, a mistyped name).
 - Parsing can fail when a body is cut in the middle. So if an operator adds the rules that look at `REQBODY_ERROR` and `MULTIPART_STRICT_ERROR` (200002, 200003) from Coraza's recommended configuration, those rules also block a body that was cut to its first part.
-  - Rule 4000001 of the inspector process does not block on a parse failure of a cut body.
+  - Rule 4000001 of the inspector process does not block on a parse failure of a cut body. A parse failure in a cut XML body is blocked by rule 4000004.
   - CRS 4.23.0 has no rule of this kind.
-- By default, the CRS blocks `application/<name>+json` bodies. To accept them, add the types to the accepted types in `crs-setup.conf` before the import.
+- By default, the CRS blocks `application/<name>+json` bodies. In CRS 4.23.0, it also allows `application/soap+xml` but blocks other `application/<name>+xml` types, such as `application/atom+xml` (rule 920420). To accept a type that the proxy supports, add it to `tx.allowed_request_content_type` (rule 900220) in `crs-setup.conf` before the import. This setting cannot change which types the proxy refuses with 415.
 
 ### ModSecurity Generations
 
-A generation created with `rules import --engine modsecurity` inspects requests with libmodsecurity (ModSecurity v3.0.17). The inspector process is a separate executable (`tukuyomi-inspector-modsecurity`), set in `kernel.engines.modsecurity.inspector` in the configuration (see the [build and deployment guide](../build/binary-deployment.md)). The import procedure, the trial, `--detect-only`, bypass routes, and the CRS import are the same as for Coraza generations. When the engine is chosen per upstream, the same request can give a different result depending on the engine. The differences are summarized in the second half of this section (for how to choose an engine, see "Choosing the Inspection Engine" below).
+A generation created with `rules import --engine modsecurity` inspects requests with libmodsecurity (ModSecurity v3.0.17). The inspector process is a separate executable (`tukuyomi-inspector-modsecurity`), set in `kernel.engines.modsecurity.inspector` in the configuration (see the [build and deployment guide](../build/binary-deployment.md)). The import procedure, `--detect-only`, bypass routes, and the CRS import are the same as for Coraza generations. The trial inspects three requests and omits the XML `POST /`. When the engine is chosen per upstream, the same request can give a different result depending on the engine. The differences are summarized in the second half of this section (for how to choose an engine, see "Choosing the Inspection Engine" below).
 
 Settings and rules added by the inspector process (operator rules cannot change them):
 
@@ -1473,7 +1474,7 @@ Intentionally removing blocking rules with `ctl:ruleRemoveById`, `SecRuleRemoveB
 
 The differences from Coraza generations are as follows. The same rules and requests can give different results.
 
-1. In a detect-only generation, after an operator's rule has decided that a request is to be blocked, ModSecurity skips only the rules that remain in that phase. As a result, `rules` (the matched rules) and `score` in the log can be shorter and smaller than in a Coraza generation. As a result, `X-WAF-RuleIDs` can list fewer IDs than it does with a Coraza generation.
+1. In a detect-only generation, after an operator's rule has decided that a request is to be blocked, ModSecurity skips only the rules that remain in that phase. As a result, `rules` (the matched rules) and `score` in the log can be shorter and smaller than in a Coraza generation. `X-WAF-RuleIDs` can list fewer IDs than it does with a Coraza generation for the same reason.
 2. When parsing of a body cut at the inspected length fails, ModSecurity does not pass the part of the body after the point where parsing stopped to the rules. When parsing does not start because of a `Content-Type` parameter (for example, when `Boundary=` is written in capitals), ModSecurity passes no body at all. For a body that was not cut, a parse failure is blocked by 4000001.
 3. A JSON body nested 62 to 64 levels deep is not blocked by ModSecurity, but is blocked by Coraza. From 65 levels, both block (the specified limit is 64 levels).
 4. For a request-blocking rule with `multiMatch`, and for a request-blocking `SecAction` without `msg`, ModSecurity treats every request that they blocked as uninspectable. It gets 503, and the proxy does not let it through.
@@ -1482,6 +1483,7 @@ The differences from Coraza generations are as follows. The same rules and reque
 7. The values of a JSON body go only into `ARGS`, not into `ARGS_POST` (CRS reads `ARGS`).
 8. `REQUEST_URI` is the URL with `%XX` decoded (the form before decoding is `REQUEST_URI_RAW`). So a rule that looks at `REQUEST_URI` can match an attack encoded with `%XX` in the path in a ModSecurity generation, even if it does not match in a Coraza generation.
 9. A multipart body without a closing boundary is blocked by 4000001 in ModSecurity as a body parse failure (except a cut body). Coraza lets it through.
+10. A non-empty body of an XML type is inspected in a Coraza generation. A route to a ModSecurity generation refuses it with 415 (see "Inspection of XML Bodies" below).
 
 The following requests are treated as uninspectable in a ModSecurity generation and get 503. In a Coraza generation, they are not.
 
@@ -1974,13 +1976,46 @@ Other violations get 400. A response that refuses a request has no body.
 
 The body type is checked after the header section checks, once the route has been chosen (check 10 in "Order of Request Checks" below). The rules differ depending on whether the route is inspected.
 
-- On an inspected route, a non-empty body has exactly one `Content-Type`, which is one of the following (the part before `;` is compared ignoring case). Otherwise the response is 415.
+- On an inspected route, a non-empty body has exactly one `Content-Type`, which is one of the following (the part before the first `;`, with the white space around it removed, is compared ignoring ASCII case). Otherwise the response is 415.
   - `application/x-www-form-urlencoded`
   - `multipart/form-data`
   - `application/json`
-  - `application/<name>+json` (the name is 1 to 122 bytes of letters and digits, `.`, and `-`)
+  - `application/<name>+json`
+  - `application/xml`, `text/xml`, and `application/<name>+xml`, only on a route to a Coraza generation (see "Inspection of XML Bodies" below)
+- The `<name>` of `application/<name>+json` and `application/<name>+xml` is 1 to 122 bytes. It starts with an ASCII letter or digit, and the other characters are ASCII letters, digits, `.`, or `-`. A name that starts with `x-www-form-urlencoded` is refused. For `+xml`, a name that starts with `json` is refused too: `application/json+xml` gets 415, and `application/xml+json` is read as JSON.
 - On a bypass route, the type is not checked. A body without `Content-Type` and a body of another type are streamed as they are. However, a non-empty body with two or more `Content-Type` headers gets 415 on any route, because different readers interpret different lines as the type.
 - A body with `Content-Length` is checked before the body is read. For a chunked body, whether it is empty is not known until it is read, so it is checked after it is read (for a body longer than the inspected length, after its first part of that length is read). An empty body can have any type.
+
+### Inspection of XML Bodies
+
+On an inspected route, a Coraza generation inspects a non-empty XML body, and a ModSecurity generation refuses it with 415. For an empty body, the proxy skips the body type check and the inspector skips the parsing, but the rules for headers still run. On a bypass route, neither engine inspects the body.
+
+- Types accepted:
+  - `application/xml`, `text/xml`, and `application/<name>+xml` (see "Body Types" above for the name). Other types, such as `image/svg+xml`, are not supported XML body types and get 415 on an inspected route.
+  - Whether an XML body is inspected depends on the engine configured for the destination upstream. When one proxy has upstreams of both engines, the same XML request is inspected on one and refused with 415 (`body type not supported`) on the other.
+  - On a route to a Coraza generation, a chunked body and a gzip body are handled as for the other types (see "Request Body Limits and Inspected Length" above).
+- What the rules see:
+  - After phase 1, `REQBODY_PROCESSOR` is `XML`. `XML:/*` has the character values, `XML://@*` has the attribute values, and `XML` has both. The values are not added to `ARGS` or `REQUEST_BODY` (the arguments of the query stay in `ARGS`).
+  - A character value is the text of an element up to the next tag. Text, CDATA, and references are joined into one value, and a comment or a processing instruction does not split it. A child element does (`<a>x<b/>y</a>` gives `x` and `y`). White space at both ends is removed once, and a value that is then empty is dropped. The standard XML processor of Coraza trims and splits each piece of text, so the results differ: `<a>ad<!-- x -->min</a>` gives `admin`, and `<a>ad <!-- x -->min</a>` gives `ad min`. Only the first matches `@streq admin`.
+  - In text and attribute values, character references and the five predefined entities (`&lt;`, `&gt;`, `&amp;`, `&apos;`, `&quot;`) are replaced once (`&amp;lt;` gives `&lt;`). Inside CDATA, nothing is replaced. Each attribute value is a value of its own and is not trimmed. A declaration of a namespace (`xmlns`) is an attribute value too.
+  - Rules do not see the names in complete tags, the contents of comments and processing instructions, or the XML declaration.
+  - In CRS 4.23.0, only the rules for Java attacks (`REQUEST-944-APPLICATION-ATTACK-JAVA.conf`) also read the attribute values. The other rules, such as those for XSS, SQL injection, and command execution, read only the character values, so an attack that is only in an attribute value (`<a b="&lt;script&gt;"/>`) does not match them. To inspect attribute values, write a rule of your own (`XML:/*|XML://@*` reads both kinds). In a generation in block mode, the following rule blocks the example above with 403. In a detect-only generation, it only reports the match.
+
+```text
+SecRule XML://@* "@rx (?i)<script" "id:100001,phase:2,deny,status:403,msg:'script in an XML attribute'"
+```
+
+- XML that is refused: the inspector process blocks it as a parse failure, and no XML value reaches the rules, not even those read before the failure.
+  - A document type declaration (`<!DOCTYPE`), and an entity other than the five predefined ones (`&nbsp;`, for example).
+  - A byte sequence that is not UTF-8, a UTF-16 byte order mark, and a character that XML 1.0 does not allow (also inside comments, CDATA sections, and character references).
+  - A broken structure: start and end tags that do not match, no root element or two, text other than white space outside the root, an attribute written twice, and a namespace prefix that is not declared.
+  - An XML declaration that is not first, whose `version` is not `1.0`, whose `encoding` is written but is not `UTF-8`, or whose `standalone` is written but is not `yes` or `no`.
+  - More than 64 open elements, more than 1000 character values, or more than 1000 attribute values (counted separately). These limits are fixed.
+  - A `charset` of the `Content-Type` other than UTF-8. Leave `charset` out or give `UTF-8` once. A repeated `charset`, a `charset*` parameter, and a malformed parameter are refused.
+  - Rule 4000001 blocks the parse failure of a body that was not cut, and rule 4000004 blocks that of a body that was cut. Both block in a detect-only generation too, and give 403 (4000001 follows the `status` of a phase 2 `SecDefaultAction` if there is one). The `rule` of the request log is that ID, these reserved IDs are not in `rules`, and the WAF detection headers are not added to a blocked response. If another rule has already blocked the request, its decision stands. If a rule of your own removes the reserved rule and the parse failure remains without another block, the request gets 503.
+- Long bodies: for an uncompressed body longer than `inspect_body`, the first `inspect_body` bytes are inspected, and the rest is passed on without inspection if the request is allowed. A gzip body has limits on both its lengths (see "Request Body Limits and Inspected Length" above).
+  - Cutting a body is not a failure in itself. A parse failure in the inspected part is blocked by 4000004. A duplicate attribute and a wrong namespace prefix are found when the end of the start tag is read.
+  - At the cut, an unfinished tag, an unfinished reference, an incomplete `<!`, and a partial UTF-8 character are added as one unchanged character value, which counts toward the 1000. The attributes of an unfinished tag are not in `XML://@*`. An unfinished CDATA section is joined to the text before it, and an unfinished comment, processing instruction, or declaration adds nothing.
 
 ### Headers Removed Before Forwarding
 
@@ -2784,6 +2819,23 @@ The log directory (`records.dir`), the certificates and keys, and the work direc
   - The updated admin process does not choose generations or roll back for a proxy of an earlier version (409). For details, see "Choosing and Rolling Back" and "Admin Screens" in the [admin reference](admin-reference.md).
   - The records shipper rejects unknown setting keys in the configuration file. Before you write `kernel.default_engine` or the `engine` of an upstream, replace the records shipper with the same build. The 0.1.0 proxy also rejects a configuration file that has `kernel.default_engine`, with `configuration has an unknown key` (exit 2).
   - Replace all the executables with those of the same release, and then restart the admin process, the proxy, and the records shipper in this order (the same order as step 8 of "Moving to the Managed Configuration"). If you restart the admin process first, then while the replacement is in progress, the updated admin process only refuses generation choices and rollbacks for the earlier proxy with 409, and the rules store and the switch history do not change.
+
+### Updating from 0.3.0
+
+- Before you update, check the chosen Coraza generation for rules of your own that use the ID 4000004 or contain the string `reserved_xml_error` (also in `msg`). The new inspector process cannot build such a generation (exit 11), so the proxy does not start with it, and a switch to it fails. If you find one, correct the rules, import the generation again, and choose it with `rules activate` before you update. Then take the backup described in "Backup Before an Update" above, and replace the executables.
+- The configuration file, the rules store, and the managed store are read as they are, and XML needs no setting key. A route to a Coraza generation now inspects the XML bodies that it refused with 415, and forwards them if they pass (see "Inspection of XML Bodies" above). A route to a ModSecurity generation still refuses them with 415.
+- To go on refusing XML, prepare a generation in block mode with a rule of your own that refuses the type, for example the following one, and choose it with `rules activate` before the new proxy starts.
+
+  ```text
+  SecRule REQUEST_HEADERS:Content-Type "@rx (?i)^\s*(?:text/xml|application/(?:[a-z0-9][a-z0-9.-]*\+)?xml)\s*(?:;|$)" "id:100020,phase:1,deny,status:415,msg:'XML bodies are not accepted'"
+  ```
+
+  - The rule works on inspected routes of a generation in block mode, and only if no earlier rule skips it. In a detect-only generation it only reports the match, and a bypass route does not run it.
+  - It checks the `Content-Type` header, so it matches an empty body with one of these types too, and it does not tell from the body whether it is XML. Its 415 is logged with the `reason` `blocked by a rule`, and it can have the body of `block_response`.
+  - With the executables of 0.3.0, the trial of the import has no XML request. With the new executables, the rule also blocks the XML request of the trial, and the import fails. Check in the output that rule 100020 blocks `POST / with an XML body`, and import again with `--accept-block` (`accept_block` in the admin API). This option accepts the blocks of all the trial requests, so check every `rules import: accepted a block:` line (for example, `rules import: accepted a block: POST / with an XML body: rule 100020 in phase 1, status 415`).
+  - The same happens when you import again a generation whose `tx.allowed_request_content_type` in `crs-setup.conf` does not include `application/xml` (the XML request of the trial has this type) and the CRS blocks that request.
+  - A generation that you go on using without importing it again is not tried again. The trial runs only at an import.
+- Use the same build for the proxy and the inspector process (`tukuyomi-inspector`). With the new proxy and the inspector process of 0.3.0, the XML request of the trial cannot be inspected, unless a rule blocks it first. Then `rules import` of a Coraza generation fails, even for a rule set that does not use XML (`rules import: the trial failed: POST / with an XML body: could not be inspected`, followed by the reason in parentheses), and `--accept-block` does not accept a failure to inspect. If a rule blocks the request first, passing the trial does not show that the builds match, and an XML body sent to the running proxy can get 503. With the old proxy and a new inspector process, the proxy still refuses XML with 415, but the limits of the new inspector process on rule IDs and variable names apply.
 
 ### Going Back to the Previous Version
 

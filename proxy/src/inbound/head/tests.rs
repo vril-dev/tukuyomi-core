@@ -533,6 +533,58 @@ fn the_head_says_whether_a_body_has_exactly_one_inspectable_content_type() {
 }
 
 #[test]
+fn the_head_says_whether_a_body_has_exactly_one_xml_content_type() {
+    let lengthy = |lines: &[&str]| {
+        let mut all = vec!["Content-Length: 1"];
+        all.extend_from_slice(lines);
+        head_with(&all)
+    };
+    // XML is not an `inspectable_type`: the caller asks for both, with the engine of the route.
+    for line in [
+        "Content-Type: application/xml",
+        "content-type:  TEXT/XML ; charset=UTF-8",
+        "Content-Type: application/soap+xml; action=\"urn:a;b\"",
+        "Content-Type: application/a+xml",
+        // The name is refused only when it really starts with `x-www-form-urlencoded` or `json`.
+        "Content-Type: application/xx-www-form-urlencoded+xml",
+        "Content-Type: application/jso+xml",
+    ] {
+        let head = ok(&lengthy(&[line]));
+        assert!(head.xml_type() && !head.inspectable_type(), "line {line:?}");
+    }
+    let named = |len: usize| format!("Content-Type: application/{}+xml", "a".repeat(len));
+    assert!(ok(&lengthy(&[&named(122)])).xml_type());
+    for lines in [
+        &[][..],
+        &[FORM],
+        &[JSON],
+        &[SUFFIXED],
+        &["Content-Type: application/xml+json"],
+        &["Content-Type: application/xml-dtd"],
+        &["Content-Type: text/xml-extra"],
+        &["Content-Type: text/x+xml"],
+        &["Content-Type: image/svg+xml"],
+        &["Content-Type: application/+xml"],
+        &["Content-Type: application/a_b+xml"],
+        &["Content-Type: application/json+xml"],
+        &["Content-Type: application/JSON-patch+xml"],
+        &["Content-Type: application/x-www-form-urlencoded+xml"],
+    ] {
+        assert!(!ok(&lengthy(lines)).xml_type(), "lines {lines:?}");
+    }
+    // Two lines are not a type, even when both are XML (with a body that has a length the head refuses them).
+    let twice = [
+        "Content-Type: application/xml",
+        "Content-Type: application/xml",
+    ];
+    let head = ok(&head_with(&[&["Content-Length: 0"][..], &twice].concat()));
+    assert!(!head.xml_type() && head.repeated_type());
+    assert!(!ok(&lengthy(&[&named(123)])).xml_type());
+    // No body: no type needed, and the flag says what the type is.
+    assert!(ok(&head_with(&["Content-Length: 0", "Content-Type: text/xml"])).xml_type());
+}
+
+#[test]
 fn the_first_broken_rule_decides() {
     // A size before the Host rule.
     let big = format!("GET / HTTP/1.1\r\nX-A: {}\r\n\r\n", "x".repeat(4097));

@@ -32,6 +32,11 @@ func withoutPath(err error) error {
 // checkRules looks for the name in lower case text.
 const bodyCutVar = "reserved_body_cut"
 
+// xmlErrorVar is the TX variable that the XML processor puts on the transaction
+// of a body that was cut when it finds an error in it, and that rule 4000004
+// reads (see reservedDirectives). It is in lower case for the same reason.
+const xmlErrorVar = "reserved_xml_error"
+
 // reservedDirectives follow the operator's rules in a separate WithDirectives
 // call. Coraza parses every call apart from the others (no continuation
 // or backtick state is carried over), and a later SecRuleEngine,
@@ -51,7 +56,16 @@ const bodyCutVar = "reserved_body_cut"
 // transaction of such a body (markCut), and rule 4000001 is a chain that
 // blocks a parse failure only when the variable is absent. The other two rules
 // block whatever the variable says.
-// Ids 4000001 to 4000003 are reserved for these rules (4000010 and 4000011 for
+// A body of XML that was cut is read as far as it goes (its end is no error) but
+// an error in what was read is one that the cut did not cause, and rule 4000001
+// does not block it. The processor of XML puts xmlErrorVar on the transaction
+// then, and rule 4000004, a chain of that variable, the processor and the body
+// failure, blocks with status 403. The variable comes first, so that the rule
+// goes no further on any other request: a chain that ran its first rule on every
+// body that fails would run the actions (setvar) that a SecDefaultAction of the
+// operator gives to each rule of the chain that matches, and change what a
+// record of a failed body says. For a body that was not cut rule 4000001 blocks.
+// Ids 4000001 to 4000004 are reserved for these rules (4000010 and 4000011 for
 // the rules of detectBegin and detectEnd). The start path rejects
 // SecIgnoreRuleCompilationErrors (checkRules) before newWAF, so a rule of the
 // operator with one of these ids stops NewWAF instead of displacing a reserved rule
@@ -70,6 +84,9 @@ SecRule REQBODY_ERROR "!@eq 0" "id:4000001,phase:2,t:none,deny,chain"
 SecRule &TX:` + bodyCutVar + ` "@eq 0" "t:none"
 SecRule ARGUMENTS_LIMIT_REACHED "!@eq 0" "id:4000002,phase:2,t:none,deny"
 SecRule URI_PARSE_ERROR "!@eq 0" "id:4000003,phase:2,t:none,deny"
+SecRule TX:` + xmlErrorVar + ` "@streq 1" "id:4000004,phase:2,t:none,deny,status:403,chain"
+SecRule REQBODY_PROCESSOR "@streq XML" "t:none,chain"
+SecRule REQBODY_ERROR "!@eq 0" "t:none"
 `
 
 // A bundle that only detects (detect of the bundle) puts two rules around the
@@ -102,9 +119,13 @@ const (
 func reservedID(id int) bool { return id >= reservedIDFirst && id <= reservedIDLast }
 
 // markCut puts bodyCutVar on the transaction of a body that was cut, which tells
-// rule 4000001 that the parse failure of the body is no reason to block. A
-// transaction or collection that is not of the expected type is not marked.
-func markCut(tx types.Transaction) bool {
+// rule 4000001 that the parse failure of the body is no reason to block (and the
+// processor of XML that the body was cut). When the body was not cut it takes
+// the variable away: that is for a body of XML, whose processor reads it, and a
+// rule of the operator in phase 1 may have put it there (checkRules cannot see a
+// key that a macro builds). A transaction or collection that is not of the
+// expected type is not marked.
+func markCut(tx types.Transaction, cut bool) bool {
 	ts, ok := tx.(plugintypes.TransactionState)
 	if !ok {
 		return false
@@ -113,14 +134,18 @@ func markCut(tx types.Transaction) bool {
 	if !ok {
 		return false
 	}
-	m.Set(bodyCutVar, []string{"1"})
+	if cut {
+		m.Set(bodyCutVar, []string{"1"})
+	} else {
+		m.Remove(bodyCutVar)
+	}
 	return true
 }
 
 // requestComplete is the guard before a Continue of phase 1 or 2: the rules
 // of the operator may have switched the rule engine or the body access off for
 // this transaction, may have replaced the request body processor, and a rule
-// of the reserved set (id 4000001 to 4000003) may have been skipped or
+// of the reserved set (id 4000001 to 4000004) may have been skipped or
 // dropped, so nothing is assumed from the rules. A rule engine Off or a body
 // that is not accessible make the inspection incomplete. Before the Continue
 // of phase 2 the raw value of each flag that the reserved rules test must be
@@ -128,17 +153,21 @@ func markCut(tx types.Transaction) bool {
 // body was cut (cut): the cut causes it, and rule 4000001 lets it pass then. For
 // a body that was not cut it stays a flag whatever bodyCutVar says, so a rule
 // that sets the variable on such a transaction by a key that a macro builds
-// (which checkRules cannot see) does not turn the block into a Continue.
+// (which checkRules cannot see) does not turn the block into a Continue. A body
+// of XML (wantProc XML) is no exception when it was cut: the processor reads it
+// as far as it goes and a failure of it is an error that the cut did not cause,
+// which rule 4000004 blocks.
 // For a request with a body (declared > 0) the request body
 // processor must equal wantProc, the one that the first Content-Type selects
 // (URLENCODED and MULTIPART: Coraza picks them; JSON, for application/json
-// and application/<name>+json: begin sets it; empty when it is none of these,
+// and application/<name>+json, and XML, for application/xml, text/xml and
+// application/<name>+xml: begin sets them; empty when it is none of these,
 // or when there is none), and wantProc must not be empty. Otherwise the body
 // was not parsed as the Content-Type says: a rule of the operator replaced the
 // processor (ctl:requestBodyProcessor), forced one
 // (ctl:forceRequestBodyVariable sets URLENCODED when the processor is empty),
 // or left it empty (an empty processor parses nothing and sets no error). For
-// JSON a replacement in phase 1 is undone by begin, and Coraza refuses one in
+// JSON and XML a replacement in phase 1 is undone by begin, and Coraza refuses one in
 // phase 2. A transaction or collection that is not of the expected type is
 // incomplete.
 // The assertions use the experimental plugin interface of the pinned Coraza
@@ -162,7 +191,7 @@ func requestComplete(tx types.Transaction, phase2 bool, declared uint64, wantPro
 		if !ok {
 			return false
 		}
-		if cut && v == variables.ReqbodyError {
+		if cut && wantProc != "XML" && v == variables.ReqbodyError {
 			continue
 		}
 		if g := s.Get(); g != "" && g != "0" {
@@ -271,7 +300,8 @@ func failingFile(files map[string][]byte, load []string, detect bool, budget tim
 // environment of the whole process, and ctl:requestBodyLimit sets the body
 // limit of one transaction. A rule that names bodyCutVar could set it on the
 // transaction of a body that was not cut, or remove it from one that was, and
-// so turn the block of rule 4000001 off or on. The operators that read a file
+// so turn the block of rule 4000001 off or on; one that names xmlErrorVar could
+// do the same to rule 4000004. The operators that read a file
 // (@pmFromFile, @pmf, @ipMatchFromFile, @ipMatchF and @validateSchema) are not
 // rejected here: newWAF gives the rules a root that holds the files of the
 // bundle only, so a rule that names any other file fails NewWAF.
@@ -287,7 +317,7 @@ func failingFile(files map[string][]byte, load []string, detect bool, budget tim
 // A directive name is matched by its start whatever its argument, so
 // SecDebugLogLevel, SecUploadFileMode and SecUploadFileLimit, which have no
 // effect of their own, are rejected too. The words @inspectFile, @rbl, setenv:,
-// ctl:requestBodyLimit and bodyCutVar are looked for in the whole reduced text
+// ctl:requestBodyLimit, bodyCutVar and xmlErrorVar are looked for in the whole reduced text
 // with the case folded, while Coraza reads operator and ctl names with their
 // case, so a word that stands only in an argument or in a string such as msg is
 // rejected too.
@@ -337,6 +367,9 @@ func checkRules(rules string) error {
 	}
 	if strings.Contains(text, bodyCutVar) {
 		return errors.New("the name " + bodyCutVar + " is reserved")
+	}
+	if strings.Contains(text, xmlErrorVar) {
+		return errors.New("the name " + xmlErrorVar + " is reserved")
 	}
 	return nil
 }

@@ -28,8 +28,9 @@
 //!
 //! The type itself is not a rule here, because a request on a route that skips the inspection is not refused for it.
 //! The head only says whether the body has exactly one `Content-Type` line, of a type that the inspection reads
-//! (`Head::inspectable_type`), and whether it has more than one line (`Head::repeated_type`). The caller refuses a
-//! body of another type with 415 once it knows that the request is inspected.
+//! (`Head::inspectable_type`), or of an XML type, which only the Coraza engine reads (`Head::xml_type`), and whether
+//! it has more than one line (`Head::repeated_type`). The caller refuses a body of another type with 415 once it
+//! knows that the request is inspected and by which engine.
 //!
 //! A refusal is a fixed answer with no body that closes the connection. It has the number of the request in an
 //! `X-Request-ID` field, so a client that was refused can name it.
@@ -149,6 +150,7 @@ pub struct Head {
     websocket: bool,
     gzip: bool,
     inspectable_type: bool,
+    xml_type: bool,
     repeated_type: bool,
     source: Source,
 }
@@ -243,6 +245,13 @@ impl Head {
     /// that the request is inspected.
     pub fn inspectable_type(&self) -> bool {
         self.inspectable_type
+    }
+
+    /// There is exactly one `Content-Type` and its type is XML: `application/xml`, `text/xml` or
+    /// `application/<name>+xml`. Only the Coraza engine reads it, so it is not an `inspectable_type`: the caller
+    /// asks for both, with the engine of the route.
+    pub fn xml_type(&self) -> bool {
+        self.xml_type
     }
 
     /// There is more than one `Content-Type` line. The head check refuses a body with a length that has them, and the
@@ -370,22 +379,42 @@ fn inspectable_essence(value: &[u8]) -> bool {
         || is_json_suffix_type(essence)
 }
 
-/// `application/<name>+json`, ASCII case ignored. The name has 1 to 122 bytes: the first is an ASCII letter or
-/// digit, the others ASCII letters, digits, `.` or `-`. A name that starts with `x-www-form-urlencoded` is
-/// refused: the inspection takes any type that starts with `application/x-www-form-urlencoded` for urlencoded,
-/// so such a body would not be read as JSON.
+/// `application/<name>+json`, ASCII case ignored: see `suffix_name`.
 fn is_json_suffix_type(essence: &[u8]) -> bool {
+    suffix_name(essence, b"+json").is_some()
+}
+
+/// The type of an XML body: `application/xml`, `text/xml` or `application/<name>+xml` (see `suffix_name`), the part
+/// before the first `;` without blanks, ASCII case ignored. A name that starts with `json` is refused: the
+/// inspection takes any type that starts with `application/json` for JSON, so such a body would not be read as XML.
+fn xml_essence(value: &[u8]) -> bool {
+    const JSON: &[u8] = b"json";
+    let essence = value
+        .split(|&b| b == b';')
+        .next()
+        .unwrap_or_default()
+        .trim_ascii();
+    essence.eq_ignore_ascii_case(b"application/xml")
+        || essence.eq_ignore_ascii_case(b"text/xml")
+        || suffix_name(essence, b"+xml").is_some_and(|name| {
+            !name
+                .get(..JSON.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(JSON))
+        })
+}
+
+/// The name of `application/<name><tail>` (`tail` is `+json` or `+xml`), ASCII case ignored, or `None`. The name has
+/// 1 to 122 bytes: the first is an ASCII letter or digit, the others ASCII letters, digits, `.` or `-`. A name that
+/// starts with `x-www-form-urlencoded` is refused: the inspection takes any type that starts with
+/// `application/x-www-form-urlencoded` for urlencoded, so such a body would not be read as JSON or XML.
+fn suffix_name<'a>(essence: &'a [u8], tail: &[u8]) -> Option<&'a [u8]> {
     const NAME_MAX: usize = 122;
     const FORM: &[u8] = b"x-www-form-urlencoded";
-    let Some((prefix, rest)) = essence.split_at_checked(b"application/".len()) else {
-        return false;
-    };
-    let Some(cut) = rest.len().checked_sub(b"+json".len()) else {
-        return false;
-    };
+    let (prefix, rest) = essence.split_at_checked(b"application/".len())?;
+    let cut = rest.len().checked_sub(tail.len())?;
     let (name, suffix) = rest.split_at(cut);
-    prefix.eq_ignore_ascii_case(b"application/")
-        && suffix.eq_ignore_ascii_case(b"+json")
+    (prefix.eq_ignore_ascii_case(b"application/")
+        && suffix.eq_ignore_ascii_case(tail)
         && (1..=NAME_MAX).contains(&name.len())
         && name.first().is_some_and(u8::is_ascii_alphanumeric)
         && name
@@ -393,7 +422,8 @@ fn is_json_suffix_type(essence: &[u8]) -> bool {
             .all(|&b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
         && !name
             .get(..FORM.len())
-            .is_some_and(|start| start.eq_ignore_ascii_case(FORM))
+            .is_some_and(|start| start.eq_ignore_ascii_case(FORM)))
+    .then_some(name)
 }
 
 /// The rules. `buf` is what has been read so far; `Ok(None)` while the head is not complete. The result has an
@@ -529,6 +559,7 @@ fn scan(buf: &[u8], lim: &Limits) -> Result<Option<Head>, Reject> {
         return Err(Reject::UnsupportedMedia);
     }
     let inspectable_type = matches!(types.as_slice(), [value] if inspectable_essence(value));
+    let xml_type = matches!(types.as_slice(), [value] if xml_essence(value));
 
     let websocket = method == b"GET"
         && !http10
@@ -552,6 +583,7 @@ fn scan(buf: &[u8], lim: &Limits) -> Result<Option<Head>, Reject> {
         websocket,
         gzip,
         inspectable_type,
+        xml_type,
         repeated_type: types.len() > 1,
         source: Source::Wire,
     }))

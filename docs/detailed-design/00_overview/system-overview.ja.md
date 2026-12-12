@@ -69,7 +69,7 @@ tukuyomi-core は tukuyomi（tukuyomi WAF）から派生した製品で、WAF �
 - リクエストごとの結果は、許可（`Allow`）、ブロック（`Block`）、検査不能（`Uninspectable`）の 3 つです。
   検査を完了できなかったリクエストは、許可になりません。
   検査できないと分かっている入力は、受け付けの時点で呼び出し側に返し（`Refused`）、許可にしません。
-  たとえば、ボディがあって Content-Type が `application/x-www-form-urlencoded`、`multipart/form-data`、`application/json`、`application/<name>+json` のどれでもないリクエストは、この形で返します。
+  たとえば、ボディがあって Content-Type が `application/x-www-form-urlencoded`、`multipart/form-data`、`application/json`、`application/<name>+json`（Coraza の世代へ向かうルートでは、`application/xml`、`text/xml`、`application/<name>+xml` も）のどれでもないリクエストは、この形で返します。
   Content-Encoding を伴うリクエストと、Transfer-Encoding を伴うリクエストも同じです。
   ただし、ボディの先頭だけを渡すリクエストのうち、Transfer-Encoding が `chunked` の 1 行だけで Content-Length を持たないものは受け付けます。HTTP/1.1 の chunked のボディの先頭を検査するためです。
 - 再起動の回数には、直近の一定の時間（設定のウィンドウ）の中での上限があります。
@@ -131,19 +131,21 @@ WAF としての完成を意味しません。
   違反や上限の超過があれば、ボディの無い決まった応答（400、408、413、414、415、417、431、501）で拒否し、アップストリームへは何も送りません。
   HTTP/2 と HTTP/3 のリクエストも同じ形に書き直し、同じ決まりで検証します。
 - ボディは、先頭から設定したバイト数（1 MiB まで）を検査します。
-  それより長いボディは、許可された後、残りを検査せずにアップストリームへ流します。
+  圧縮していないボディがそれより長いときは、許可された後、残りを検査せずにアップストリームへ流します。
   chunked のボディに対応しています。
   Content-Encoding は `gzip` だけを受け付けます。
   検査するルートでは、伸長したボディを Content-Encoding なしで検査します。
-  検査するルートでは、伸長した後に検査する長さを超えるもの、壊れたもの、ほかの符号化方式は拒否します。
-  検査するルートで扱うボディの型は、検査カーネルと同じく `application/x-www-form-urlencoded`、`multipart/form-data`、`application/json`、`application/<name>+json`（名前は英数字・`.`・`-`）だけです。
+  検査するルートでは、圧縮した長さか伸長した長さが、検査する長さかルートのボディの上限を超える gzip のボディ、壊れたもの、ほかの符号化方式は拒否します。
+  検査するルートで扱うボディの型は、検査カーネルと同じく `application/x-www-form-urlencoded`、`multipart/form-data`、`application/json`、`application/<name>+json` です。
+  Coraza の世代へ向かうルートでは、これに `application/xml`、`text/xml`、`application/<name>+xml` が加わります（名前の決まりは、[運用リファレンス](../../operations/operator-reference.ja.md) の「ボディの型」と「XML のボディの検査」）。
   検査するルートでは、ほかの型を 415 で拒否します。
   検査除外のルートでは、ボディの型を問わずに流します。
-  どのルートでも、Content-Type を 2 つ以上持つボディは 415 で拒否します。
-  JSON の型のボディは、検査プロセスが Coraza の JSON ボディプロセッサーを選んで解析します。この選択は運用者のルールでは変更できません。
+  どのルートでも、Content-Type を 2 つ以上持つ空でないボディは 415 で拒否します。
+  JSON の型のボディは、Coraza の世代では Coraza の JSON ボディプロセッサーで、ModSecurity の世代では ModSecurity の JSON ボディプロセッサーで解析します。どちらも、この選択は運用者のルールでは変更できません。
   JSON の入れ子は 64 段までです。
   配列の入れ子は、展開した量に上限があるため、短いボディではそれより浅くてもブロックされることがあります。
   64 段を超えるボディ、RFC 8259 に合わないボディ、引数の数の上限を超えるボディはブロックします。
+  Coraza の世代では、専用の XML ボディプロセッサーが検査対象の範囲を 1 回で解析します。文書型宣言、5 つの定義済み以外の実体、UTF-8 でないものはエラーにして、ブロックします。この選択も、運用者のルールでは変更できません。
 - アップストリームへ転送するのは、検査で許可（`Allow`）されたリクエスト、検知のみのモードで、運用者のルールがブロックするはずだったリクエスト、検査除外のルートのリクエストだけです。
   転送の前に、接続ごとのヘッダー（hop-by-hop ヘッダー。Connection とそれが挙げるもの、Keep-Alive、TE、Transfer-Encoding、Upgrade、Expect など）と、名前に `_` を含むヘッダーを除きます。
   転送するリクエストには、X-Forwarded-For、X-Forwarded-Host、X-Forwarded-Proto を付けます。
@@ -308,7 +310,7 @@ WAF としての完成を意味しません。
 
 - HTTP の受信と転送のうち、上の範囲外のもの（平文の HTTP/2、アップストリームへの HTTP/2 と HTTP/3、リクエストのトレーラー、1xx の応答の中継（WebSocket の 101 を除きます）、応答のキャッシュ）。
   対応する範囲は OV-05
-- XML のボディ、上の形以外の JSON の型（`text/json` など）、`gzip` 以外の Content-Encoding を持つボディの検査（AR-09）
+- ModSecurity の世代での XML のボディの検査（Coraza の世代では検査できます）、上の形以外の JSON の型（`text/json` など）、`gzip` 以外の Content-Encoding を持つボディの検査（AR-09）
 - 応答の検査（OV-04）
 - 設定ファイルそのものを管理 API や管理画面で編集すること（管理画面で編集できるのは managed 設定で、設定ファイルは値を表示するだけです）。
   管理プロセスとログ送信プロセスが、動作中に自分の設定の値を変更すること（管理プロセスは、managed 設定の検証と変更のたびに設定ファイルを再読み込みしますが、`admin` などの値は起動時の値のまま使います）。

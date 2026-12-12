@@ -2,7 +2,7 @@
 
 tukuyomi core handles the rules that inspect requests in units called generations. This chapter explains the three separate operations: creating a generation (import), choosing it (choice), and having the running proxy use it (SIGUSR1).
 
-It then covers making a new generation from a generation in the rules store, the flow from detect-only mode to block mode (including how to add rule exclusions), bypass routes, ModSecurity generations, and choosing the inspection engine for each upstream. The list of command arguments and exit codes is in "`rules`" in Appendix A (Operator Reference).
+It then covers making a new generation from a generation in the rules store, the flow from detect-only mode to block mode (including how to add rule exclusions), bypass routes, ModSecurity generations, choosing the inspection engine for each upstream, and protecting an application that receives XML. The list of command arguments and exit codes is in "`rules`" in Appendix A (Operator Reference).
 
 ## 4.1 How Generations Work
 
@@ -48,27 +48,51 @@ The main options are as follows.
 - `--engine <name>`: the inspection engine of the generation, `coraza` or `modsecurity` in lowercase.
 - `--detect-only`: makes a detect-only generation (see section 4.5).
 - `--block`: makes a generation in block mode, which is what `rules import` makes without `--detect-only`. Use it with `--base` to make a generation in block mode from a detect-only generation. It cannot be given together with `--detect-only`.
-- `--accept-block`: does not fail the trial even if a trial request is blocked.
+- `--accept-block`: accepts the blocks of the trial requests. Before using it, read "Accepting a Block in the Trial" below.
 - `--base <fingerprint>`: makes the generation from the generation with this fingerprint instead of from files (see "Making a Generation from a Base Generation" below).
 
 The naming rules for the files in a rule set, and the limits on their number and size, are in "`rules`" in Appendix A (Operator Reference).
 
 ### The Trial
 
-An import starts one inspector process and inspects three fixed requests (`GET /`, `POST /` with the form body `a=b`, and `POST /` with the JSON body `{"a":"b"}`). This is the trial.
+An import starts one inspector process and inspects fixed requests. This is the trial. A Coraza generation inspects four requests, and a ModSecurity generation inspects three. Both engines inspect `GET /`, `POST /` with the form body `a=b`, and `POST /` with the JSON body `{"a":"b"}`. Only a Coraza generation also inspects `POST /` with the XML body `<a>b</a>` (`Content-Type: application/xml`).
 
 A generation is created only if the trial passes, and `<fingerprint> created` is written to standard output. If a generation with the same content already exists, `<fingerprint> already exists` is written.
 
-- For a generation in block mode, the trial fails if even one trial request is blocked (unless `--accept-block` is given). If, for example, you made the settings in `crs-setup.conf` stricter, read the log and adjust them, or add `--accept-block`. For a detect-only generation, a match with a rule does not fail the trial.
-- The trial shows only that the rule set starts and lets ordinary requests through. It does not show that the rules are correct.
+- For a generation in block mode, the trial fails if even one trial request is blocked. For a detect-only generation, a match with a rule does not fail the trial. To accept a block that you intended, see "Accepting a Block in the Trial" below.
+- Every `rules import` runs the trial, including an import from a base generation, a change from a detect-only generation to one in block mode, and an upgrade of the CRS version. Importing the same content again also runs the trial, before `already exists` is reported. Choosing, starting, switching to, or rolling back to a stored generation without importing it again does not run the trial.
+- The trial shows only that the inspector process starts with the rule set and can inspect the fixed requests. It does not show that the rules are correct.
 - An import starts an inspector process, so it also runs the checks before start (see Chapter 3). The inspector process started for the trial is also restricted (Landlock and seccomp) in the same way as the other inspector processes.
+
+### Accepting a Block in the Trial
+
+In block mode, the import fails if a trial request is blocked, even if the block is intended. For example:
+
+- You added the rule from section 4.10 that refuses XML to a Coraza generation. The fourth trial request is blocked.
+- You removed `application/xml` from `tx.allowed_request_content_type` in `crs-setup.conf` (rule 900220), and the CRS blocks the fourth trial request. Removing only `text/xml` or `application/soap+xml` does not affect the content type of this request.
+
+To accept a block that you intended, proceed in this order.
+
+1. Import without `--accept-block`. The trial ends at the first block, so the `rules import: the trial failed:` line on standard error shows only the first request that was blocked and the rule.
+2. If the block is intended, import again with `--accept-block`.
+3. Before you choose the generation, check every `rules import: accepted a block:` line on standard error.
+
+`--accept-block` accepts the blocks of all trial requests (`GET /`, the form, JSON, and XML), not only the XML request. The import succeeds even if an unintended block is among them. It does not accept a failure to inspect a request or a failure to start the inspector process.
+
+In the admin API, set `accept_block` to `true` in `POST /api/generations`. The accepted blocks are in `trial.accepted` of the result. On the admin screens, after checking the block that failed the trial, choose "Accept the block and import". When editing rules, choose "Accept the block and save". Both actions accept all blocks in the trial. Check the blocks in the result before you choose the generation.
 
 ### Constraints on Operator Rules
 
 In a Coraza generation, the inspector process adds settings and rules after the operator rules given with `--rules` and `--rules-before`. Operator rules cannot change these settings and rules. For the constraints on ModSecurity generations, see section 4.7.
 
-- Rule IDs 4000001 to 4000003 are used by the inspector process in all generations. 4000010 and 4000011 are used in detect-only generations. If an operator rule uses the same ID, the rule set of that generation cannot be built.
-- A rule that contains `Include`, `SecIgnoreRuleCompilationErrors`, a directive whose name starts with `SecAuditLog`, `SecDebugLog`, or `SecUpload`, `ctl:ruleEngine`, `ctl:requestBodyAccess`, `ctl:requestBodyLimit`, `@inspectFile`, `@rbl`, `setenv:`, or the variable name `reserved_body_cut` is rejected. The check looks only at the text, so it also matches words inside `msg`, and it ignores case.
+- Rule IDs 4000001 to 4000004 are used by the inspector process in all Coraza generations. 4000010 and 4000011 are used in detect-only generations. If an operator rule uses the same ID, the rule set of that generation cannot be built.
+- A rule that contains any of the following is rejected:
+  - `Include` and `SecIgnoreRuleCompilationErrors`
+  - A directive whose name starts with `SecAuditLog`, `SecDebugLog`, or `SecUpload`
+  - `ctl:ruleEngine`, `ctl:requestBodyAccess`, and `ctl:requestBodyLimit`
+  - `@inspectFile`, `@rbl`, and `setenv:`
+  - The variable name `reserved_body_cut` or `reserved_xml_error`
+- The first two items are judged by the first word of the directive. The rest are checked on the text with whitespace and quotation marks removed, so they are rejected even inside `msg`. Neither check is case-sensitive.
 - Intentionally removing blocking rules with `ctl:ruleRemoveById`, `SecRuleRemoveById`, and so on is left to the operator's judgment and is not refused. For the file in which to put exclusions, see section 4.5.
 - By default, the CRS blocks `application/<name>+json` bodies. To accept them, add their types to the accepted types in `crs-setup.conf` before the import.
 
@@ -153,9 +177,9 @@ We recommend running in detect-only mode first. Check for false positives and ad
 
 A detect-only generation and a generation in block mode use the same rule files and differ only in whether they block. Note the following:
 
-- Even a detect-only generation blocks on the rules 4000001 to 4000003 that the inspector process adds.
+- Rules 4000001 to 4000003 block even in detect-only mode with either engine. In a Coraza generation, rule 4000004 also blocks errors in the inspected part of a cut XML body.
 - A Coraza detect-only generation adds marker rules (IDs 4000010 and 4000011) before and after the rules. If an operator rule removes or skips them, the request is treated as one that could not be inspected and gets 503. It is never silently blocked or passed through. A ModSecurity generation does not add marker rules.
-- An upstream whose engine has a detect-only chosen generation does not block a request that matches a rule of the operator. The rules that the inspector process adds (4000001 to 4000003) block even in a detect-only generation. At start, reload, and `config check`, the proxy writes an `upstream <name>: engine <engine>, mode detect` line for each such upstream (the line starts with `start:`, `reload:`, or `config check:`). This line shows which upstreams do not block.
+- An upstream whose engine has a detect-only chosen generation does not block a request that matches a rule of the operator. The rules that the inspector process adds (4000001 to 4000003, and 4000004 in a Coraza generation) block even in a detect-only generation. At start, reload, and `config check`, the proxy writes an `upstream <name>: engine <engine>, mode detect` line for each such upstream (the line starts with `start:`, `reload:`, or `config check:`). This line shows which upstreams do not block.
 
 ### Adding Rule Exclusions
 
@@ -230,10 +254,11 @@ To write it, add `engines` to `kernel` as follows (the other setting keys of `ke
 }
 ```
 
-The import procedure, the trial, `--detect-only`, bypass routes, and the CRS import are the same as for Coraza generations. The differences are as follows.
+The import procedure, `--detect-only`, bypass routes, and the CRS import are the same as for Coraza generations. The trial for a ModSecurity generation uses only the three requests common to both engines (see section 4.2). The differences are as follows.
 
 - Rule IDs 4000001 to 4000011 are reserved for the inspector process. If an operator rule uses one of them, the rule set of that generation cannot be built, whatever the mode.
 - Operator rules are accepted only in the fixed form that can be checked. A file with CR at the end of a line, a file that contains NUL, and a file that does not end with a newline are rejected. So is anything not in the fixed form, anything that breaks the limits on directives and actions, and anything that contains an operator or variable that cannot be used. In each case the inspector process does not start (exit 11) and the import fails. The reason and the name of the rule file appear in the `rules import: the inspector said:` line on standard error. Even syntax that ModSecurity can read is rejected unless it is in the fixed form that can be checked, so a harmless rule may be rejected.
+- A ModSecurity generation cannot inspect XML bodies. On an inspected route it refuses a nonempty XML body with 415 (see section 4.10).
 - The same rules and requests can give different results. For example, a JSON body nested 62 to 64 levels deep is blocked by Coraza but not by ModSecurity. A multipart body with an empty boundary is treated as uninspectable in a ModSecurity generation and gets 503.
 
 For the details of the accepted form and the differences from Coraza generations, see "ModSecurity Generations" in Appendix A (Operator Reference). To build the inspector process from source, see "ModSecurity Inspector" in Build and Deployment (`docs/build/binary-deployment.md`) in the repository documentation.
@@ -321,14 +346,50 @@ The following example adds a ModSecurity upstream `mod` to a proxy that has only
 
 If you send SIGHUP before step 3, ModSecurity is not running, so the reload is refused with `reload: configuration refused: the engine of an upstream is not ready (upstream mod)`. The proxy keeps running with the previous configuration, and the `refused` count of `tukuyomi_config_reloads_total` goes up by 1.
 
-## 4.10 Operational Notes
+## 4.10 Protecting an Application That Receives XML
+
+A Coraza generation also inspects XML bodies. A request with an XML body that passes the inspection is forwarded to the upstream. On an inspected route, only a Coraza generation can inspect a nonempty XML body; a route to a ModSecurity generation refuses such a body with 415 (see section 4.7). A bypass route forwards an XML body without inspection for either engine.
+
+- **Accepted types**: `application/xml`, `text/xml`, and `application/<name>+xml`. `<name>` is 1 to 122 bytes that start with an ASCII letter or digit, and a name that starts with `json` or `x-www-form-urlencoded` is not treated as XML. Other types, such as `image/svg+xml`, get 415 on an inspected route. In block mode, the default CRS configuration blocks the `+xml` types except `application/soap+xml`. As for `+json` types, add the types you use to `tx.allowed_request_content_type` in `crs-setup.conf` before the import (see section 4.2).
+- **What rules can see**: the text of an element is read with `XML:/*`, and the value of an attribute with `XML://@*`. Rules do not see the element and attribute names of a complete tag, or the contents of comments and processing instructions. A tag that is cut off by the limit on the inspected length is added as it is to the values of `XML:/*`, and its attributes do not appear in `XML://@*`. Text, CDATA, and character references in one element become one value, so the values are separated differently from Coraza's standard XML processor, and the result of an exact match can differ (`<a>ad<!-- x -->min</a>` matches `@streq admin`).
+- **XML that is refused**: the inspector process blocks the following as errors.
+  - A declaration such as `<!DOCTYPE`, and an entity other than the five predefined ones (`&lt;`, `&gt;`, `&amp;`, `&apos;`, and `&quot;`)
+  - Invalid UTF-8 byte sequences, and an XML declaration or a `charset` in `Content-Type` that specifies an encoding other than UTF-8
+  - More than 64 levels of nested elements, more than 1000 text values, or more than 1000 attribute values
+  - XML that is not well formed, such as a tag that is not closed or two root elements
+
+  Rule 4000001 blocks a body that was not cut, and rule 4000004 blocks a cut body, even in a detect-only generation. Rule 4000001 normally returns 403, or the `status` of the `SecDefaultAction` for phase 2 if one is set. Rule 4000004 returns 403. If another rule has already blocked the request, its decision stands.
+- **Long bodies**: for an uncompressed body longer than `proxy.inspect_body`, the proxy inspects the first `proxy.inspect_body` bytes. After it allows the request, it forwards the rest without inspection, subject to the body size limit. XML that ends in the middle of the inspected part is not an error by itself. A gzip body gets 413 unless both its compressed and its decompressed length fit within the limit (see "Request Body Limits and Inspected Length" in Appendix A (Operator Reference)).
+
+Of the values of an XML body, most CRS rules read only the text of elements (`XML:/*`). In CRS 4.23.0, the only rules that also read the values of attributes (`XML://@*`) are the rules for attacks on Java (`REQUEST-944-APPLICATION-ATTACK-JAVA.conf`). The rules for XSS, SQL injection, command execution, and so on do not inspect the attribute values of complete tags. To protect the values of attributes as well, add an operator rule. The following example blocks `<script` in the value of an attribute. To read the text of elements too, change `XML://@*` to `XML:/*|XML://@*`.
+
+```text
+SecRule XML://@* "@rx (?i)<script" "id:100001,phase:2,deny,status:403,msg:'script in an XML attribute'"
+```
+
+In block mode, this rule matches the attribute value in `<a b="&lt;script&gt;"/>` and blocks the request with 403. In detect-only mode, a match with this rule is recorded as a detection.
+
+If you do not want to receive XML, add a rule that refuses the `Content-Type` to a Coraza generation in block mode. The following rule blocks a request whose `Content-Type` is an XML type with 415, before the inspector process parses the XML. By then the proxy has finished reading the part of the body to inspect. The rule also matches an empty body of such a type. The log records the request as `blocked`, and the response includes the `block_response` body if configured (see section 6.8). In a detect-only generation, a match does not refuse the request.
+
+```text
+SecRule REQUEST_HEADERS:Content-Type "@rx (?i)^\s*(?:text/xml|application/(?:[a-z0-9][a-z0-9.-]*\+)?xml)\s*(?:;|$)" "id:100020,phase:1,deny,status:415,msg:'XML bodies are not accepted'"
+```
+
+This rule also blocks the XML request of the trial, so the import needs `--accept-block`. For the procedure and the precautions, see "Accepting a Block in the Trial" in section 4.2.
+
+When importing from files, write either rule in a file that you give with `--rules`. When making a generation from a base generation, edit or add a file in the loading order as described in section 4.2.
+
+For the detailed rules on the types and on the values that rules can see, see "Inspection of XML Bodies" in Appendix A (Operator Reference).
+
+## 4.11 Operational Notes
 
 To close the chapter, here are the points to watch when you manage rule sets and generations.
 
 - **A generation needs three operations before it is in use**: import, choice, and switch (SIGUSR1). The commands alone do not change the running proxy.
-- **Start with `--detect-only`**: check for false positives, then import a generation in block mode again. Even a detect-only generation blocks on rules 4000001 to 4000003.
+- **Start with `--detect-only`**: check for false positives, then import a generation in block mode again. Rules 4000001 to 4000003 block even in a detect-only generation (and rule 4000004 in a Coraza generation).
 - **The file for an exclusion depends on how the rule is removed**: put `ctl:ruleRemoveById`, which removes a rule while a request is inspected, in the rules read before the CRS, and `SecRuleRemoveById`, which removes a rule when the rules are loaded, in the rules read after the CRS (see section 4.5).
-- **Passing the trial does not mean that the rules are correct**: the trial shows only that the rule set starts and lets ordinary requests through (see section 4.2).
+- **Only Coraza generations inspect XML bodies**: most CRS rules do not read the values of attributes. Add an operator rule if you need it (see section 4.10).
+- **Passing the trial does not mean that the rules are correct**: the trial shows only that the inspector process starts with the rule set and can inspect the fixed requests. With `--accept-block`, it passes even if a trial request is blocked (see section 4.2).
 - **The `path` of a bypass route cannot be only `/`**: that would remove inspection of all requests. For the engine that inspects requests to the admin screens, keep the same route for the admin screens in every generation.
 - **`rules deactivate` does not stop an engine of the running proxy**: restart to stop it.
 - **Order for adding an upstream for an engine that is not running**: start the engine with SIGUSR1, then send SIGHUP.

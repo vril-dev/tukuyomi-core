@@ -121,12 +121,12 @@ The admin process responds to HTTP/1.1 requests on the loopback address of `admi
 - An API that reads a body returns 415 if `Content-Type` is not `application/json`. A body whose JSON has the wrong form, or that has a key that the API does not recognize, gets 400.
 - `HEAD` is handled as `GET`. A path that is not in the table gets 404, and a path in the table with another method gets 405 (with `Allow`).
 
-Slow responses: An import (including the trial), choosing a generation, and a rollback take time. For these, the time to build the response is the longer of the following two times plus 7 seconds (computed from the time setting keys in `proxy`). A request that times out gets 503 `unavailable`.
+Slow responses: An import (including the trial), choosing a generation, and a rollback take time. For these, the time to wait for the response is the longer of the following two times plus 7 seconds, with a minimum of 30 seconds (computed from the time setting keys in `proxy`). A request that times out gets 503 `unavailable`.
 
-- Import: `ready_wait_ms + 3 × inspect_wait_ms + stop_inspect_ms`
+- Import: `ready_wait_ms + 4 × inspect_wait_ms + stop_inspect_ms` (the calculation uses the four requests of the Coraza trial for both engines)
 - Choosing a generation and rollback: `ready_wait_ms + stop_inspect_ms + 14 seconds`
 
-With the example values from the operator reference (`ready_wait_ms` 30000, `inspect_wait_ms` 55000, `stop_inspect_ms` 10000), the limit is about 212 seconds. An import that goes smoothly takes far less time than this.
+With the example values from the operator reference (`ready_wait_ms` 30000, `inspect_wait_ms` 55000, `stop_inspect_ms` 10000), the limit is about 267 seconds. An import that goes smoothly takes far less time than this.
 
 ### Stopping and systemd
 
@@ -593,7 +593,7 @@ The body is a JSON object, and all keys are optional. An import is one of three 
 | `routes` | An array of bypass routes (the same form as a `--routes` file). With an edit, if omitted, the routes of the base, and `[]` leaves none. Not for an upgrade |
 | `engine` | The name of the inspection engine (it corresponds to `--engine`). `coraza` or `modsecurity` (lowercase). If omitted, the admin process's default engine (the same value as `default_engine` in `GET /api/status`); for an edit or an upgrade, the engine of the base |
 | `detect_only` | `true` makes a detect-only generation, and `false` one that blocks (`--detect-only` and `--block`). With an edit, if omitted, the mode of the base. Not for an upgrade |
-| `accept_block` | `true` keeps the import from failing even if a trial request is blocked |
+| `accept_block` | `true` keeps the import from failing even if trial requests are blocked. It accepts the blocks of all the trial requests (they are in `trial.accepted`), so check each of them |
 | `base` | The generation to make the new one from: 64 lowercase hexadecimal digits (it corresponds to `--base`) |
 | `put` | An array of `{"path", "data"}`: the files to put (it corresponds to `--put`). `path` is `rules/<name>` or `crs/crs-setup.conf`, and `data` is standard base64 (with padding). A file that replaces a file of the base keeps its place in the loading order, and a file with a `path` that the base does not have is not loaded unless `load` names it. Edit only |
 | `remove` | An array of the paths `rules/<name>` of the rule files to take out (it corresponds to `--remove`). Edit only |
@@ -614,7 +614,7 @@ The body is a JSON object, and all keys are optional. An import is one of three 
 - If `engine` is not the name of an engine, or if that engine cannot be used, it is refused with 400 before the files are collected: nothing is put in the rules store temporarily, and no trial is run. The message is one of these:
   - `engine is not the name of an engine (coraza or modsecurity)`
   - `kernel.engines has no inspector for the engine of the generation` (the configuration has no inspector process for that engine)
-- The trial is the same as for `rules import`: the admin process starts one inspector process and inspects three fixed requests (`GET /`, a form `POST /`, and a JSON `POST /`). The inspector process is the one for the engine named in `engine` (`kernel.inspector` for `coraza`, `kernel.engines` for `modsecurity`). It uses the values in `kernel`, and `ready_wait_ms`, `inspect_wait_ms`, `stop_inspect_ms`, and `drive_slice_ms` in `proxy`.
+- The trial is the same as for `rules import`: the admin process starts one inspector process and inspects fixed requests (`GET /`, a form `POST /`, a JSON `POST /`, and, for a Coraza generation only, an XML `POST /`). The inspector process is the one for the engine named in `engine` (`kernel.inspector` for `coraza`, `kernel.engines` for `modsecurity`). It uses the values in `kernel`, and `ready_wait_ms`, `inspect_wait_ms`, `stop_inspect_ms`, and `drive_slice_ms` in `proxy`.
 - Inside the admin process, imports, choices, rollbacks, and removals run one at a time, in order. If another change is in progress, the request does not wait and gets 409 `a change of the rules is under way`. If a command or another process holds the rules store's lock, it gets 409 `the rules store is in use by another command`.
 
 The response:
@@ -629,7 +629,7 @@ The response:
 | 500 | The trial could not be run | `{"error"}` |
 | 503 | The audit log line could not be written | `{"error": "unavailable"}` |
 
-`trial` is `{"passed": true, "accepted": [..]}` when it passed and `{"passed": false, "failure": <message>}` when it failed. If there is output from the inspector process, `detail` (up to 512 bytes) is added, whatever the value of `passed`. Even if all trial requests passed, if the inspector process or the work directory was not cleaned up, `passed` is `false`, `failure` is `the inspector did not stop cleanly; a process or a directory may be left behind`, the response is 422, and no generation is created. In that case, check that no process or directory is left behind on the host. `accepted` lists the blocks (`{"kind": "block", "probe", "rule", "phase", "status"}`) and detections (`{"kind": "detected", "probe", "rule", "status"}`) that the trial accepted. `probe` is the name of the trial request (`GET /`, `POST / with a urlencoded body`, `POST / with a JSON body`).
+`trial` is `{"passed": true, "accepted": [..]}` when it passed and `{"passed": false, "failure": <message>}` when it failed. If there is output from the inspector process, `detail` (up to 512 bytes) is added, whatever the value of `passed`. Even if all trial requests passed, if the inspector process or the work directory was not cleaned up, `passed` is `false`, `failure` is `the inspector did not stop cleanly; a process or a directory may be left behind`, the response is 422, and no generation is created. In that case, check that no process or directory is left behind on the host. `accepted` lists the blocks (`{"kind": "block", "probe", "rule", "phase", "status"}`) and detections (`{"kind": "detected", "probe", "rule", "status"}`) that the trial accepted. `probe` is the name of the trial request (`GET /`, `POST / with a urlencoded body`, `POST / with a JSON body`, and, for a Coraza generation, `POST / with an XML body`).
 
 ### Choosing and Rolling Back
 

@@ -223,11 +223,11 @@ Import the fetched CRS as a rule set generation.
 sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy rules import /etc/tukuyomi-core/config.json --crs /var/lib/tukuyomi-core/crs-4.23.0
 ```
 
-For the trial, the import starts one inspector process, which inspects three fixed requests. A generation is created only if the trial passes, and `<fingerprint> created` is written to standard output. `<fingerprint>` is the fingerprint of the generation (64 hexadecimal digits). If a generation with the same content already exists, `already exists` is written.
+For the trial, the import starts one inspector process, which inspects four fixed requests (three in a ModSecurity generation). A generation is created only if the trial passes, and `<fingerprint> created` is written to standard output. `<fingerprint>` is the fingerprint of the generation (64 hexadecimal digits). If a generation with the same content already exists, `already exists` is written.
 
 In this chapter, you make a generation in block mode, so that you can see an SQL injection request being blocked. For the first import in production, the documentation recommends adding `--detect-only` to make a detect-only generation, checking for false positives, and then switching to a generation in block mode (see Chapter 4).
 
-With a generation in block mode, if even one trial request is blocked, the trial fails and no generation is created. This can happen, for example, if you made the settings in `crs-setup.conf` stricter; read the log and fix the settings, or add `--accept-block`. For the list of import options, see "`rules`" in Appendix A (Operator Reference).
+With a generation in block mode, if even one trial request is blocked, the trial fails and no generation is created. Check the blocked request and the rule in the output on standard error. If the block is intended, see section 4.2 in Chapter 4 ("Accepting a Block in the Trial") for the procedure and the precautions. For the list of import options, see "`rules`" in Appendix A (Operator Reference).
 
 After the import, choose the generation, giving the value written above for `<fingerprint>`.
 
@@ -319,7 +319,7 @@ The proxy stops accepting new connections and requests, finishes the requests in
 | `config check` exits 2 | The configuration file has an error. A range error, or an error in the relation between setting keys, names the setting key (for example, `max_conns is out of range`). A format error (not JSON, an unknown setting key, a wrong type) does not say which setting key |
 | `config check` or the proxy start exits 1 with `rules store refused: no generation is chosen` | No generation is chosen for the default engine. Run `rules activate` as in section 2.7 |
 | `rules import` cannot read the CRS directory | If you run `fetch-crs.sh` as root, only root can read the files it creates. Delete that directory and fetch the CRS again as `tukuyomi` |
-| The `rules import` trial fails | On a Linux without Landlock or seccomp filters, the inspector process does not start, so the trial fails. With a generation in block mode, the trial also fails when a trial request is blocked (`--accept-block`) |
+| The `rules import` trial fails | On a Linux without Landlock or seccomp filters, the inspector process does not start, so the trial fails. In block mode, the trial also fails if a trial request is blocked. Check the blocked request and the rule in the output on standard error. If the block is intended, for example because you refuse XML, see section 4.2 in Chapter 4 before using `--accept-block` |
 | The proxy stops with `stop: the kernel failed, engine <engine>: Exit(14)` | On a Linux without Landlock or seccomp filters, the inspector process does not start. Check that the Linux is 5.13 or later, that `landlock` is in the LSM list, and that the environment does not refuse the `seccomp` system call. `rules import` shows the reason in its `the inspector said:` line |
 | Both the start and `rules import` fail with a directory error | Make the directories in the table of section 2.4 owned by `tukuyomi`, with permissions 0700. Symbolic links cannot be used. Neither the proxy nor the commands create these directories |
 | The start stops because a listener cannot be bound | Another process is using the same address and port. If even one listener cannot be bound, the proxy uses none of them and stops |

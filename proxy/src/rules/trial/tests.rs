@@ -8,6 +8,7 @@ struct Sent {
     uri: Vec<u8>,
     headers: Vec<(Vec<u8>, Vec<u8>)>,
     body: Vec<u8>,
+    body_cut: bool,
 }
 
 impl Sent {
@@ -80,6 +81,7 @@ impl TrialKernel for Fake {
                 .map(|(n, v)| (n.to_vec(), v.to_vec()))
                 .collect(),
             body: req.body.to_vec(),
+            body_cut: req.body_cut,
         });
         if let Some(verdict) = self.verdicts.pop_front() {
             self.answers.push((id, verdict));
@@ -153,20 +155,33 @@ const DETECTED: Verdict = Verdict::Detected {
 };
 
 fn go(kernel: &mut Fake, accept_block: bool) -> Finish {
-    run(kernel, &limits(accept_block), &AtomicBool::new(false))
+    go_with(kernel, accept_block, Engine::Coraza)
+}
+
+fn go_with(kernel: &mut Fake, accept_block: bool, engine: Engine) -> Finish {
+    run(
+        kernel,
+        &limits(accept_block),
+        engine,
+        &AtomicBool::new(false),
+    )
 }
 
 #[test]
-fn three_requests_of_the_fixed_shape_that_are_allowed_pass() {
-    let mut kernel = Fake::ready(&[Verdict::Allow; 3]);
+fn the_requests_of_the_fixed_shape_that_are_allowed_pass() {
+    let mut kernel = Fake::ready(&[Verdict::Allow; 4]);
     let finish = go(&mut kernel, false);
     assert!(finish.passed());
     assert_eq!(finish.result, Ok(Vec::new()));
     assert_eq!(kernel.shutdowns, 1);
 
-    let shapes: [(&[u8], &[u8]); 3] =
-        [(b"GET", b""), (b"POST", b"a=b"), (b"POST", br#"{"a":"b"}"#)];
-    assert_eq!(kernel.sent.len(), 3);
+    let shapes: [(&[u8], &[u8]); 4] = [
+        (b"GET", b""),
+        (b"POST", b"a=b"),
+        (b"POST", br#"{"a":"b"}"#),
+        (b"POST", b"<a>b</a>"),
+    ];
+    assert_eq!(kernel.sent.len(), 4);
     for (sent, (method, body)) in kernel.sent.iter().zip(shapes) {
         assert_eq!(
             (
@@ -197,12 +212,34 @@ fn three_requests_of_the_fixed_shape_that_are_allowed_pass() {
         kernel.sent[2].header("Content-Type"),
         Some(&b"application/json"[..])
     );
+    assert_eq!(
+        kernel.sent[3].header("Content-Type"),
+        Some(&b"application/xml"[..])
+    );
+    assert_eq!(kernel.sent[3].header("Content-Length"), Some(&b"8"[..]));
+    // No request of the trial is a cut body, and the fourth has the name that the operator is told.
+    assert!(kernel.sent.iter().all(|sent| !sent.body_cut));
+    assert_eq!(PROBES[3].name, "POST / with an XML body");
+}
+
+#[test]
+fn an_engine_that_does_not_read_xml_is_tried_with_three_requests() {
+    let mut kernel = Fake::ready(&[Verdict::Allow; 3]);
+    let finish = go_with(&mut kernel, false, Engine::ModSecurity);
+    assert!(finish.passed());
+    assert_eq!(kernel.sent.len(), 3);
+    assert!(
+        kernel
+            .sent
+            .iter()
+            .all(|sent| sent.header("Content-Type") != Some(&b"application/xml"[..]))
+    );
 }
 
 #[test]
 fn a_block_fails_the_trial_unless_it_is_accepted_and_an_uninspectable_request_always_fails() {
     // The trial stops at the first request that fails.
-    let mut kernel = Fake::ready(&[Verdict::Allow, BLOCK, Verdict::Allow]);
+    let mut kernel = Fake::ready(&[Verdict::Allow, BLOCK, Verdict::Allow, Verdict::Allow]);
     let finish = go(&mut kernel, false);
     let blocked = Failed::Blocked {
         probe: PROBES[1].name,
@@ -215,7 +252,7 @@ fn a_block_fails_the_trial_unless_it_is_accepted_and_an_uninspectable_request_al
     assert_eq!((kernel.sent.len(), kernel.shutdowns), (2, 1));
 
     // Accepted, the blocks are reported and the trial goes on.
-    let mut kernel = Fake::ready(&[BLOCK, Verdict::Allow, BLOCK]);
+    let mut kernel = Fake::ready(&[BLOCK, Verdict::Allow, BLOCK, BLOCK]);
     let finish = go(&mut kernel, true);
     let accepted = |probe: &Probe| Accepted::Block {
         probe: probe.name,
@@ -225,9 +262,32 @@ fn a_block_fails_the_trial_unless_it_is_accepted_and_an_uninspectable_request_al
     };
     assert_eq!(
         finish.result,
-        Ok(vec![accepted(&PROBES[0]), accepted(&PROBES[2])])
+        Ok(vec![
+            accepted(&PROBES[0]),
+            accepted(&PROBES[2]),
+            accepted(&PROBES[3])
+        ])
     );
     assert!(finish.passed());
+
+    // The request of XML is judged like the others: a block of it fails the trial, and an uninspectable one fails
+    // it even when blocks are accepted.
+    let mut kernel = Fake::ready(&[Verdict::Allow, Verdict::Allow, Verdict::Allow, BLOCK]);
+    let blocked = Failed::Blocked {
+        probe: PROBES[3].name,
+        phase: 1,
+        rule_id: 949110,
+        status: 403,
+    };
+    assert_eq!(go(&mut kernel, false).result, Err(blocked));
+    let lost = Verdict::Uninspectable(Reason::Unavailable);
+    let mut kernel = Fake::ready(&[Verdict::Allow, Verdict::Allow, Verdict::Allow, lost]);
+    let failed = Failed::Uninspectable {
+        probe: PROBES[3].name,
+        reason: Reason::Unavailable,
+    };
+    assert_eq!(go(&mut kernel, true).result, Err(failed));
+    assert_eq!(kernel.sent.len(), 4);
 
     // Not even then is a request that was not inspected a pass.
     let lost = Verdict::Uninspectable(Reason::Unavailable);
@@ -242,25 +302,33 @@ fn a_block_fails_the_trial_unless_it_is_accepted_and_an_uninspectable_request_al
 
 #[test]
 fn a_detection_of_a_bundle_that_detects_is_not_a_failure_and_is_reported() {
-    let mut kernel = Fake::ready(&[Verdict::Allow, DETECTED, Verdict::Allow]);
+    let mut kernel = Fake::ready(&[Verdict::Allow, DETECTED, Verdict::Allow, DETECTED]);
     let detect = Limits {
         mode: Mode::Detect,
         ..limits(false)
     };
-    let finish = run(&mut kernel, &detect, &AtomicBool::new(false));
-    let reported = Accepted::Detected {
-        probe: PROBES[1].name,
+    let finish = run(
+        &mut kernel,
+        &detect,
+        Engine::Coraza,
+        &AtomicBool::new(false),
+    );
+    let reported = |probe: &Probe| Accepted::Detected {
+        probe: probe.name,
         rule_id: 949110,
         status: 403,
     };
-    assert_eq!(finish.result, Ok(vec![reported]));
+    assert_eq!(
+        finish.result,
+        Ok(vec![reported(&PROBES[1]), reported(&PROBES[3])])
+    );
     assert!(finish.passed());
-    assert_eq!((kernel.sent.len(), kernel.shutdowns), (3, 1));
+    assert_eq!((kernel.sent.len(), kernel.shutdowns), (4, 1));
 }
 
 #[test]
 fn a_detection_of_a_bundle_that_blocks_fails_the_trial_even_when_blocks_are_accepted() {
-    let mut kernel = Fake::ready(&[Verdict::Allow, DETECTED, Verdict::Allow]);
+    let mut kernel = Fake::ready(&[Verdict::Allow, DETECTED, Verdict::Allow, Verdict::Allow]);
     let finish = go(&mut kernel, true);
     let failed = Failed::Uninspectable {
         probe: PROBES[1].name,
@@ -319,22 +387,27 @@ fn an_inspector_that_is_not_ready_in_time_or_a_request_without_a_verdict_fails()
 
 #[test]
 fn a_signal_ends_the_trial_and_the_kernel_is_still_shut_down() {
-    let mut kernel = Fake::ready(&[Verdict::Allow; 3]);
-    let finish = run(&mut kernel, &limits(false), &AtomicBool::new(true));
+    let mut kernel = Fake::ready(&[Verdict::Allow; 4]);
+    let finish = run(
+        &mut kernel,
+        &limits(false),
+        Engine::Coraza,
+        &AtomicBool::new(true),
+    );
     assert_eq!(finish.result, Err(Failed::Interrupted));
     assert_eq!((kernel.sent.len(), kernel.shutdowns), (0, 1));
 }
 
 #[test]
 fn a_trial_passes_only_if_the_inspector_is_gone_and_the_kernel_stopped() {
-    let mut kernel = Fake::ready(&[Verdict::Allow; 3]);
+    let mut kernel = Fake::ready(&[Verdict::Allow; 4]);
     kernel.dir_removed = false;
     let finish = go(&mut kernel, false);
     assert!(finish.result.is_ok());
     assert!(!finish.clean && !finish.passed());
 
     // The kernel failed while it was stopped: every request was fine, and the trial is not a pass.
-    let mut kernel = Fake::ready(&[Verdict::Allow; 3]);
+    let mut kernel = Fake::ready(&[Verdict::Allow; 4]);
     kernel.stop_phase = Phase::Failed(Failure::Exit(11));
     let finish = go(&mut kernel, false);
     assert_eq!(finish.result, Err(Failed::NotStopped));

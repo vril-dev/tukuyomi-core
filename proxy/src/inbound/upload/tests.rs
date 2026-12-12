@@ -706,23 +706,24 @@ fn a_body_of_a_type_that_is_not_read_goes_on_under_a_route_that_skips_the_inspec
  {
     run(async {
         let routes = || Routes::new(vec![Route::new(None, "/up/").unwrap()]).unwrap();
-        let xml = b"<a>1</a>";
+        let body = b"<a>1</a>";
         let post = |path: &str, type_line: &str, chunked: bool| {
             let mut request =
                 format!("POST {path} HTTP/1.1\r\nHost: example.test\r\n{type_line}").into_bytes();
             if chunked {
                 request.extend_from_slice(b"Transfer-Encoding: chunked\r\n\r\n");
-                request.extend_from_slice(&chunks(xml, 4));
+                request.extend_from_slice(&chunks(body, 4));
             } else {
-                request
-                    .extend_from_slice(format!("Content-Length: {}\r\n\r\n", xml.len()).as_bytes());
-                request.extend_from_slice(xml);
+                request.extend_from_slice(
+                    format!("Content-Length: {}\r\n\r\n", body.len()).as_bytes(),
+                );
+                request.extend_from_slice(body);
             }
             request
         };
         let nowhere = ForwardConfig::of(&["127.0.0.1:2".parse().unwrap()]);
         // A type that is not read, and none at all, with a length and chunked.
-        for type_line in ["Content-Type: application/xml\r\n", ""] {
+        for type_line in ["Content-Type: text/plain\r\n", ""] {
             for chunked in [false, true] {
                 let (addr, got) = upstream(None).await;
                 let forward = ForwardConfig::of(&[addr]);
@@ -735,7 +736,7 @@ fn a_body_of_a_type_that_is_not_read_goes_on_under_a_route_that_skips_the_inspec
                 );
                 let got = got.await.unwrap();
                 assert!(got.complete);
-                assert_eq!(got.body(), xml);
+                assert_eq!(got.body(), body);
                 // Another path, and two spellings of the path of the route that the matching does not take for
                 // it (an escape of a letter, and a `.` segment): inspected, so refused before the upstream.
                 for path in ["/dynamic", "/u%70/x", "/up/./x"] {

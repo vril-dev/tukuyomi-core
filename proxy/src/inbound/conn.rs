@@ -17,11 +17,12 @@
 //! the generation that serves that skips the inspection, and is forwarded without being inspected, or its first
 //! `inspect_body` bytes are read into a budgeted buffer and handed to the inspection driver as a
 //! ticket, and only an `Allow` or a `Detected` is forwarded. An inspected body has to be of a type that the
-//! inspection reads (`Head::inspectable_type`), or the answer is 415: before the body is read if it has a length,
-//! after it if it is chunked and not empty. So is a body with more than one `Content-Type` line, whether the
-//! inspection runs or not. A body that ends within those bytes is held whole and is
-//! forwarded as it was inspected (or, under a route that skips the inspection, as it was read). A longer one goes on
-//! past them: the ticket says that the body is cut, and once the request is let through the rest is passed on to the
+//! inspection reads (`Head::inspectable_type`, and `Head::xml_type` for the Coraza engine, the one that parses XML),
+//! or the answer is 415: before the body is read if it has a length, after it if it is chunked and not empty. So is a
+//! body with more than one `Content-Type` line, whether the inspection runs or not. A body that ends within those
+//! bytes is held whole and is forwarded as it was inspected (or, under a route that skips the inspection, as it was
+//! read). A longer one goes on past them: the ticket says that the body is cut, and once the request is let through
+//! the rest is passed on to the
 //! upstream as the client sends it (see `upload`), so what the request holds does not grow with the length of the
 //! body. The part of the body behind the inspected bytes is not inspected. A gzip body that is to be inspected is
 //! held whole and decoded by `represent::gunzip` (exactly one member), and the coded and the decoded body are each
@@ -77,6 +78,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use http::{Response, request::Parts};
 use tokio::time::Instant;
+use tukuyomi_kernel::Engine;
 
 use self::body::Taken;
 use self::fault::{PEER_CLOSED, upstream_stop};
@@ -375,10 +377,13 @@ impl Conn {
         } else {
             (cfg.inspect_body, limit)
         };
-        // The type of a body that is inspected has to be one that the inspection reads; under a route that skips the
-        // inspection any type goes, but not more than one `Content-Type` line. A body with a length is judged before
-        // it is read (the head check refuses the lines); a chunked one, which may be empty, below.
-        let typed = self.head.inspectable_type() || (bypass && !self.head.repeated_type());
+        // The type of a body that is inspected has to be one that the inspection reads, and an XML type is read by
+        // the Coraza engine only; under a route that skips the inspection any type goes, but not more than one
+        // `Content-Type` line. A body with a length is judged before it is read (the head check refuses the lines); a
+        // chunked one, which may be empty, below.
+        let typed = self.head.inspectable_type()
+            || (engine == Engine::Coraza && self.head.xml_type())
+            || (bypass && !self.head.repeated_type());
         if !typed && self.head.content_length().is_some_and(|n| n > 0) {
             return Err(Reject::UnsupportedMedia.into());
         }

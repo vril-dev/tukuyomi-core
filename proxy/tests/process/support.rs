@@ -1647,6 +1647,24 @@ pub(crate) const CLEAN_JSON: &str = concat!(
     "}\n"
 );
 
+pub(crate) const XML: &str = "application/xml";
+
+/// An XML body that rule 9206 blocks: the character value of its second element is `block`.
+pub(crate) const BLOCKED_XML: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><order><note>hello</note><probe>block</probe></order>";
+
+/// An XML body that a proxy which parsed and wrote it again would change: a declaration with single quotes, blanks and
+/// line breaks, a comment, a CDATA section, references, a three-byte character, a namespace with a prefix and an
+/// attribute, an instruction and a final line feed. Its element `probe` is `ok`.
+pub(crate) const CLEAN_XML: &str = concat!(
+    "<?xml version='1.0' encoding='UTF-8'?>\n",
+    "<!-- a comment -->\n",
+    "<o:order xmlns:o=\"urn:example:order\" o:id=\"7\">\n",
+    "  <o:probe>ok</o:probe>\n",
+    "  <o:note>caf&#xe9; &amp; \u{4e2d} <![CDATA[ <raw> ]]></o:note>\n",
+    "  <?pi data?>\n",
+    "</o:order>\n"
+);
+
 /// Whether `record` is the record of a request that rule `id` blocked with 403.
 pub(crate) fn blocked_by(record: &Value, id: i64) -> bool {
     is_answer(record, "blocked", 403, "blocked by a rule") && record["rule"] == id

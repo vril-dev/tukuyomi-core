@@ -168,13 +168,13 @@ TLS は使わず、HTTP/1.1 で応答します。
   表にあるパスでも、メソッドが違えば 405 になります（`Allow` を付けます）。
 
 時間のかかる応答: インポート（事前検証を含む）、世代の選択、ロールバックは、時間がかかります。
-これらの応答を作る時間は、次の 2 つのうち長い方に 7 秒を加えた時間です（`proxy` の時間の設定キーを使います）。
+これらの応答を待つ時間の上限は、次の 2 つのうち長い方に 7 秒を加えた時間です（`proxy` の時間の設定キーを使います）。ただし、計算した時間が 30 秒未満のときは 30 秒です。
 
-- インポート: `ready_wait_ms + 3 × inspect_wait_ms + stop_inspect_ms`
+- インポート: `ready_wait_ms + 4 × inspect_wait_ms + stop_inspect_ms`（どちらのエンジンでも、計算には Coraza の事前検証の 4 つのリクエストを使います）
 - 選択とロールバック: `ready_wait_ms + stop_inspect_ms + 14 秒`
 
 時間切れになったリクエストは、503 `unavailable` になります。
-運用リファレンスの例の値（`ready_wait_ms` 30000、`inspect_wait_ms` 55000、`stop_inspect_ms` 10000）では、上限は約 212 秒になります。
+運用リファレンスの例の値（`ready_wait_ms` 30000、`inspect_wait_ms` 55000、`stop_inspect_ms` 10000）では、上限は約 267 秒になります。
 問題なく終わるインポートなら、これよりずっと短い時間で済みます。
 
 ### 停止と systemd
@@ -955,7 +955,7 @@ API トークンは、プログラムから管理 API を使うためのトー�
 | `routes` | 検査除外のルートの配列です（`--routes` のファイルと同じ形式）。編集では、省略すると元の世代のルートのままで、`[]` だと、ルートの無い世代になります。CRS のバージョンを上げるときは書けません |
 | `engine` | 検査エンジンの名前です（`--engine` に対応します）。`coraza` か `modsecurity` を小文字で書きます。省略すると、管理プロセスのデフォルトのエンジン（`GET /api/status` の `default_engine` と同じ値）になります。編集と CRS のバージョンを上げる操作では、元の世代のエンジンです |
 | `detect_only` | `true` で検知のみの世代に、`false` でブロックする世代にします（`--detect-only` と `--block` に対応します）。編集では、省略すると元の世代のモードのままです。CRS のバージョンを上げるときは書けません |
-| `accept_block` | `true` で、事前検証のリクエストがブロックされても失敗にしません |
+| `accept_block` | `true` で、事前検証のリクエストがブロックされても失敗にしません。事前検証のすべてのリクエストのブロックを受け入れる（`trial.accepted` に入ります）ので、1 つずつ確かめてください |
 | `base` | 新しい世代の元にする世代で、64 桁の小文字の 16 進数です（`--base` に対応します） |
 | `put` | 入れるファイルの `{"path", "data"}` の配列です（`--put` に対応します）。`path` は `rules/<name>` か `crs/crs-setup.conf`、`data` は標準の base64（パディング付き）です。元の世代にあるファイルを置き換えても、読み込む順の位置は変わりません。元の世代に無い `path` のファイルは、`load` で指定しない限り読み込みません。編集だけで使います |
 | `remove` | 外すルールのファイルのパス `rules/<name>` の配列です（`--remove` に対応します）。編集だけで使います |
@@ -990,7 +990,7 @@ API トークンは、プログラムから管理 API を使うためのトー�
   - `engine is not the name of an engine (coraza or modsecurity)`
   - `kernel.engines has no inspector for the engine of the generation`（設定に、そのエンジンの検査プロセスが無い）
 - 事前検証は `rules import` と同じです。
-  管理プロセスが検査プロセスを 1 つ起動し、決まった 3 つのリクエスト（`GET /`、フォームの `POST /`、JSON の `POST /`）を検査します。
+  管理プロセスが検査プロセスを 1 つ起動し、決まったリクエスト（`GET /`、フォームの `POST /`、JSON の `POST /`、Coraza の世代ではさらに XML の `POST /`）を検査します。
   起動するのは、`engine` のエンジンの検査プロセスです（`coraza` は `kernel.inspector`、`modsecurity` は `kernel.engines`）。
   `kernel` の値と、`proxy` の `ready_wait_ms`・`inspect_wait_ms`・`stop_inspect_ms`・`drive_slice_ms` を使います。
 - インポート、選択、ロールバック、削除は、管理プロセスの中で 1 つずつ順に進みます。
@@ -1017,7 +1017,7 @@ API トークンは、プログラムから管理 API を使うためのトー�
 ホストにプロセスやディレクトリが残っていないか、確認してください。
 
 `accepted` は、事前検証で受け入れたブロック（`{"kind": "block", "probe", "rule", "phase", "status"}`）と検知（`{"kind": "detected", "probe", "rule", "status"}`）です。
-`probe` は、事前検証のリクエストの名前（`GET /`、`POST / with a urlencoded body`、`POST / with a JSON body`）です。
+`probe` は、事前検証のリクエストの名前（`GET /`、`POST / with a urlencoded body`、`POST / with a JSON body`、Coraza の世代では `POST / with an XML body`）です。
 
 ### 選択とロールバック
 

@@ -266,7 +266,7 @@ sudo -u tukuyomi tukuyomi-core_v0.3.0_linux_amd64/scripts/fetch-crs.sh /var/lib/
 sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy rules import /etc/tukuyomi-core/config.json --crs /var/lib/tukuyomi-core/crs-4.23.0
 ```
 
-インポートでは、事前検証として検査プロセスを 1 つ起動し、決まったリクエストを 3 つ検査します。
+インポートでは、事前検証として検査プロセスを 1 つ起動し、決まったリクエストを 4 つ検査します（ModSecurity の世代では 3 つです）。
 事前検証に通ったときだけ世代が作られ、標準出力に `<fingerprint> created` が出ます。`<fingerprint>` は世代のフィンガープリント（64 桁の 16 進数）です。
 同じ内容の世代がすでにある場合は、`already exists` が出ます。
 
@@ -275,7 +275,8 @@ sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy rules import /etc/tukuyom
 誤検知を確認してから、ブロックする世代に切り替えます（第4章）。
 
 ブロックする世代では、事前検証のリクエストが 1 つでもブロックされると事前検証が失敗し、世代は作られません。
-`crs-setup.conf` の設定を厳しくした場合などは、ログを見て設定を直すか、`--accept-block` を付けてください。
+標準エラーの出力で、ブロックされたリクエストとルールを確かめてください。
+意図したブロックを受け入れる手順と注意は、第4章の 4.2（「事前検証のブロックを受け入れる」）を参照してください。
 インポートのオプションの一覧は、付録A 運用リファレンスの「`rules`」にあります。
 
 インポートできたら、`<fingerprint>` に上で出た値を指定して、その世代を選択します。
@@ -389,7 +390,7 @@ sudo kill -TERM $(pgrep -u tukuyomi -x tukuyomi-proxy)
 | `config check` が exit 2 になる | 設定ファイルに誤りがあります。値の範囲や設定キーどうしの関係の誤りは、該当する設定キーの名前が出ます（例: `max_conns is out of range`）。形の誤り（JSON でない、未知の設定キー、型の違い）は、どの設定キーかを示しません |
 | `config check` やプロキシの起動が、`rules store refused: no generation is chosen` で exit 1 になる | デフォルトのエンジンの世代を選択していません。2.7 の `rules activate` を実行してください |
 | `rules import` が CRS のディレクトリを読めない | `fetch-crs.sh` を root で実行すると、できたファイルは root しか読めません。そのディレクトリを削除し、`tukuyomi` でダウンロードし直してください |
-| `rules import` の事前検証が失敗する | Landlock と seccomp のフィルターのどちらかを使えない Linux では検査プロセスが起動しないため、事前検証は失敗します。ブロックする世代では、事前検証のリクエストがブロックされた場合も失敗します。この場合は、ログを見て設定を直すか、`--accept-block` を付けてください |
+| `rules import` の事前検証が失敗する | Landlock と seccomp のフィルターのどちらかを使えない Linux では検査プロセスが起動しないため、事前検証は失敗します。ブロックする世代では、事前検証のリクエストがブロックされた場合も失敗します。標準エラーの出力で、ブロックされたリクエストとルールを確認してください。XML を意図して拒否する場合など、ブロックを受け入れる手順と注意は、第4章の 4.2 を参照してください |
 | プロキシが `stop: the kernel failed, engine <engine>: Exit(14)` で止まる | Landlock と seccomp のフィルターのどちらかを使えない Linux では、検査プロセスが起動しません。Linux 5.13 以上で、LSM の一覧に `landlock` があるか、環境が `seccomp` システムコールを拒否していないかを確認してください。理由は、`rules import` の `the inspector said:` の行に出ます |
 | ディレクトリのエラーで、起動も `rules import` も失敗する | 2.4 の表のディレクトリは、プロキシもコマンドも自動では作りません。シンボリックリンクは使えません。これらのディレクトリは、所有者 `tukuyomi`、権限 0700 にしてください |
 | リスナーをバインドできず、起動が止まる | ほかのプロセスが同じアドレスとポートを使っています。1 つでもバインドできないリスナーがあると、プロキシはどのリスナーも使わずに停止します |
