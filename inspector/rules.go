@@ -10,6 +10,10 @@ import (
 	"unicode"
 
 	"github.com/corazawaf/coraza/v3"
+	"github.com/corazawaf/coraza/v3/collection"
+	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
+	"github.com/corazawaf/coraza/v3/types"
+	"github.com/corazawaf/coraza/v3/types/variables"
 )
 
 // withoutPath drops the path of an *os.PathError, so that the start-up
@@ -96,6 +100,84 @@ const (
 
 // reservedID reports whether the id is one of them.
 func reservedID(id int) bool { return id >= reservedIDFirst && id <= reservedIDLast }
+
+// markCut puts bodyCutVar on the transaction of a body that was cut, which tells
+// rule 4000001 that the parse failure of the body is no reason to block. A
+// transaction or collection that is not of the expected type is not marked.
+func markCut(tx types.Transaction) bool {
+	ts, ok := tx.(plugintypes.TransactionState)
+	if !ok {
+		return false
+	}
+	m, ok := ts.Collection(variables.TX).(collection.Map)
+	if !ok {
+		return false
+	}
+	m.Set(bodyCutVar, []string{"1"})
+	return true
+}
+
+// requestComplete is the guard before a Continue of phase 1 or 2: the rules
+// of the operator may have switched the rule engine or the body access off for
+// this transaction, may have replaced the request body processor, and a rule
+// of the reserved set (id 4000001 to 4000003) may have been skipped or
+// dropped, so nothing is assumed from the rules. A rule engine Off or a body
+// that is not accessible make the inspection incomplete. Before the Continue
+// of phase 2 the raw value of each flag that the reserved rules test must be
+// empty or "0", except the parse failure of the body (REQBODY_ERROR) when the
+// body was cut (cut): the cut causes it, and rule 4000001 lets it pass then. For
+// a body that was not cut it stays a flag whatever bodyCutVar says, so a rule
+// that sets the variable on such a transaction by a key that a macro builds
+// (which checkRules cannot see) does not turn the block into a Continue.
+// For a request with a body (declared > 0) the request body
+// processor must equal wantProc, the one that the first Content-Type selects
+// (URLENCODED and MULTIPART: Coraza picks them; JSON, for application/json
+// and application/<name>+json: begin sets it; empty when it is none of these,
+// or when there is none), and wantProc must not be empty. Otherwise the body
+// was not parsed as the Content-Type says: a rule of the operator replaced the
+// processor (ctl:requestBodyProcessor), forced one
+// (ctl:forceRequestBodyVariable sets URLENCODED when the processor is empty),
+// or left it empty (an empty processor parses nothing and sets no error). For
+// JSON a replacement in phase 1 is undone by begin, and Coraza refuses one in
+// phase 2. A transaction or collection that is not of the expected type is
+// incomplete.
+// The assertions use the experimental plugin interface of the pinned Coraza
+// version; the Transaction that its WAF returns implements it. The callers
+// ask only for a Continue: a Block keeps its VERDICT.
+func requestComplete(tx types.Transaction, phase2 bool, declared uint64, wantProc string, cut bool) bool {
+	if tx.IsRuleEngineOff() || !tx.IsRequestBodyAccessible() {
+		return false
+	}
+	if !phase2 {
+		return true
+	}
+	ts, ok := tx.(plugintypes.TransactionState)
+	if !ok {
+		return false
+	}
+	for _, v := range [...]variables.RuleVariable{
+		variables.ReqbodyError, variables.ArgumentsLimitReached, variables.URIParseError,
+	} {
+		s, ok := ts.Collection(v).(collection.Single)
+		if !ok {
+			return false
+		}
+		if cut && v == variables.ReqbodyError {
+			continue
+		}
+		if g := s.Get(); g != "" && g != "0" {
+			return false
+		}
+	}
+	if declared == 0 {
+		return true
+	}
+	s, ok := ts.Collection(variables.ReqbodyProcessor).(collection.Single)
+	if !ok {
+		return false
+	}
+	return wantProc != "" && s.Get() == wantProc
+}
 
 // locateBudget bounds the search of failingFile. The process that starts the
 // inspector waits a limited time for the HELLO; a search that outlasts it would
