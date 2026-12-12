@@ -723,4 +723,4 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Gate<T> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

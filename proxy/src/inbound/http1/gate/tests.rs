@@ -569,13 +569,13 @@ fn a_connection_is_kept_only_when_a_response_is_complete_and_it_waits_for_the_ne
 }
 
 /// A stream that takes no byte from a write until the test gives it room.
-struct Paced {
-    inner: TcpStream,
-    room: Arc<StdMutex<(usize, Option<Waker>)>>,
+pub(in crate::inbound) struct Paced {
+    pub(in crate::inbound) inner: TcpStream,
+    pub(in crate::inbound) room: Arc<StdMutex<(usize, Option<Waker>)>>,
 }
 
 impl Paced {
-    fn give_room(room: &StdMutex<(usize, Option<Waker>)>) {
+    pub(in crate::inbound) fn give_room(room: &StdMutex<(usize, Option<Waker>)>) {
         let mut room = room.lock().unwrap();
         room.0 = usize::MAX;
         if let Some(waker) = room.1.take() {

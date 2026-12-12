@@ -43,6 +43,7 @@ use http::{Request, Response, Version};
 use hyper::body::Incoming;
 use hyper::server::conn::http1::Builder;
 use hyper::service::service_fn;
+use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::{Instant, sleep_until, timeout_at};
@@ -76,6 +77,8 @@ pub(super) struct Serving {
     served: AtomicU64,
     /// A response that ends the connection was given.
     closing: AtomicBool,
+    /// A request that hyper took for the start of an upgrade (it has `OnUpgrade`) was handed to the service.
+    upgrading: AtomicBool,
     /// The tunnel that the 101 response started. It runs once hyper is done with the connection. It has the record for
     /// its end from the start, so it is written also if the tunnel is dropped here.
     tunnel: Mutex<Option<Tunnel>>,
@@ -128,6 +131,7 @@ impl Serving {
             link,
             served: AtomicU64::new(0),
             closing: AtomicBool::new(false),
+            upgrading: AtomicBool::new(false),
             tunnel: Mutex::new(None),
         });
         (serving, gate)
@@ -150,8 +154,7 @@ impl Serving {
             let serving = self.clone();
             service_fn(move |req: Request<Incoming>| {
                 let serving = serving.clone();
-                // Boxed, for a connection that is polled without its shutdown needs a future that is `Unpin`.
-                Box::pin(async move { serving.request(req).await })
+                async move { serving.request(req).await }
             })
         };
         let mut server = Builder::new();
@@ -188,6 +191,7 @@ impl Serving {
             }
         });
         let mut told = false;
+        let mut flushed = false;
         let mut conn = server.serve_connection(TokioIo::new(&mut *gate), service);
         let mut by = self.session.conn_by();
         let mut limit = pin!(sleep_until(by));
@@ -206,7 +210,25 @@ impl Serving {
                     Pin::new(&mut conn).graceful_shutdown();
                 }
             }
-            if let Poll::Ready(done) = conn.poll_without_shutdown(cx) {
+            let mut polled = Pin::new(&mut conn).poll(cx);
+            // Hyper is done with a connection once it has put the last response in its buffer and has nothing more
+            // to read, which is so when the body of the request was not read. The poll that ends the connection
+            // flushes that buffer, `poll_without_shutdown` does not, and a stream that took a part of the response
+            // would lose the rest. When the service was handed a request that hyper took for the start of an
+            // upgrade, hyper ends without that flush, so the connection is polled once more; not after a 101, which
+            // has no body in the request and is out before hyper is done, and is followed by the tunnel. This is how
+            // hyper 1.12.0 behaves; the test
+            // `the_end_of_a_response_that_closes_the_connection_is_written_when_the_stream_stalls_in_it` fails if
+            // another version does not.
+            if matches!(polled, Poll::Ready(Ok(())))
+                && !flushed
+                && self.upgrading.load(Ordering::Acquire)
+                && lock(&self.tunnel).is_none()
+            {
+                flushed = true;
+                polled = Pin::new(&mut conn).poll(cx);
+            }
+            if let Poll::Ready(done) = polled {
                 return Poll::Ready(Some(done));
             }
             // The service may have put off the end of the connection while it was polled.
@@ -245,6 +267,9 @@ impl Serving {
             .served
             .fetch_add(1, Ordering::Relaxed)
             .saturating_add(1);
+        if req.extensions().get::<OnUpgrade>().is_some() {
+            self.upgrading.store(true, Ordering::Release);
+        }
         let (parts, body) = req.into_parts();
         let Some(Taken { head, start }) = self.link.take_for(&parts) else {
             // Hyper made a request of bytes that the head check did not pass as that request.

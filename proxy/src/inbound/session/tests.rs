@@ -85,7 +85,7 @@ async fn responses(sock: &TcpStream, n: usize) -> (Vec<Parsed>, bool) {
 }
 
 /// Everything the server sends until it closes the connection; a reset is a failure.
-async fn read_clean(sock: &TcpStream) -> Vec<u8> {
+pub(in crate::inbound) async fn read_clean(sock: &TcpStream) -> Vec<u8> {
     let mut out = Vec::new();
     let mut buf = [0u8; 4096];
     timeout(30 * SEC, async {
@@ -547,7 +547,7 @@ pub(in crate::inbound) fn streaming(upstream: SocketAddr, stream: Stream) -> For
 }
 
 /// The handshake of a WebSocket for `target`, with `upgrade` as the protocol.
-fn handshake(target: &str, upgrade: &str) -> Vec<u8> {
+pub(in crate::inbound) fn handshake(target: &str, upgrade: &str) -> Vec<u8> {
     format!(
         "GET {target} HTTP/1.1\r\nHost: h\r\nUpgrade: {upgrade}\r\nConnection: keep-alive, Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
     )
@@ -663,7 +663,7 @@ impl Drop for Raw {
 }
 
 /// Reads the head of a request from `sock`; the bytes behind it are returned too.
-async fn read_request(sock: &mut TcpStream) -> (Vec<u8>, Vec<u8>) {
+pub(in crate::inbound) async fn read_request(sock: &mut TcpStream) -> (Vec<u8>, Vec<u8>) {
     let mut held = Vec::new();
     let mut buf = [0u8; 4096];
     loop {
@@ -1620,7 +1620,7 @@ fn a_redirect_listener_sends_a_served_host_with_a_route_to_https_and_answers_any
 // ---- the challenge of the CA that issues the certificates with acme ----
 
 /// The challenge for the host `a.example` with its files in `dir`.
-fn challenge_in(dir: &Path) -> Challenge {
+pub(in crate::inbound) fn challenge_in(dir: &Path) -> Challenge {
     let acme = AcmeConfig {
         directory_url: "https://ca.example/dir".to_owned(),
         contact_email: "ops@example.test".to_owned(),
