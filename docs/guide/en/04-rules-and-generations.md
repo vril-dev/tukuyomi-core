@@ -92,6 +92,8 @@ In a Coraza generation, the inspector process adds settings and rules after the 
   - `ctl:ruleEngine`, `ctl:requestBodyAccess`, and `ctl:requestBodyLimit`
   - `@inspectFile`, `@rbl`, and `setenv:`
   - The variable name `reserved_body_cut` or `reserved_xml_error`
+  - A `setvar` without a value (`setvar:tx.name` or `setvar:!tx.name`). Specify a value even when removing a variable, as in `setvar:!tx.name=1`
+  - The macro `%{JSON}` (and `%{JSON.name}`)
 - The first two items are judged by the first word of the directive. The rest are checked on the text with whitespace and quotation marks removed, so they are rejected even inside `msg`. Neither check is case-sensitive.
 - Intentionally removing blocking rules with `ctl:ruleRemoveById`, `SecRuleRemoveById`, and so on is left to the operator's judgment and is not refused. For the file in which to put exclusions, see section 4.5.
 - By default, the CRS blocks `application/<name>+json` bodies. To accept them, add their types to the accepted types in `crs-setup.conf` before the import.

@@ -37,6 +37,12 @@ func TestCheckRules(t *testing.T) {
 		{"setvar of the cut variable", act + "setvar:tx.reserved_body_cut=1\"\n"},
 		{"the cut variable as a target, in capitals", `SecRule TX:Reserved_Body_Cut "@eq 0" "id:5,phase:2,pass"` + "\n"},
 		{"setvar of the XML error variable", act + "setvar:tx.reserved_xml_error=1\"\n"},
+		{"setvar that removes a variable, without a value", act + "setvar:!tx.name\"\n"},
+		{"setvar without a value, before an action with =", act + "SetVar : 'tx.name',msg:'a=b'\"\n"},
+		{"setvar without a value, before a directive with =", act + "setvar:tx.name\"\nSecRule ARGS \"@rx a=b\" \"id:2,phase:1,pass\"\n"},
+		{"the second setvar without a value", act + "setvar:tx.a=1,setvar:tx.b\"\n"},
+		{"the macro of JSON", act + "msg:'%{JSON}'\"\n"},
+		{"the macro of JSON with a key, in lower case", `SecRule ARGS "@streq %{json.a}" "id:5,phase:2,pass"` + "\n"},
 		{"open continuation", "SecRuleEngine On\nSecAction \"id:1,phase:1,pass\" \\"},
 		{"open backtick", "SecDataset x `\na\n"},
 		{"line over 64 KiB", act + "msg:'" + strings.Repeat("a", 70000) + "'\"\n"},
@@ -58,6 +64,8 @@ func TestCheckRules(t *testing.T) {
 		{"comment line in a continuation", act + "\\\n# ctl:ruleEngine=Off\npass\"\n"},
 		{"engine and limit directives", "SecRuleEngine DetectionOnly\nSecRequestBodyLimitAction ProcessPartial\nSecRequestBodyAccess Off\nSecRequestBodyJsonDepthLimit 1024\n"},
 		{"other ctl", act + "ctl:requestBodyProcessor=JSON\"\n"},
+		{"setvar with a value", act + "setvar:tx.a=1,setvar:'tx.b=+%{tx.a}',setvar:!tx.a=1\"\n"},
+		{"JSON as a target", `SecRule &JSON "@eq 1" "id:5,phase:2,pass,msg:'%{MATCHED_VAR}'"` + "\n"},
 		{"word include as an argument", "SecRule ARGS \"@contains include\" \"id:5,phase:1,pass\"\n"},
 		{"SecAuditEngine", "SecAuditEngine RelevantOnly\n"},
 		{"@pmFromFile", "SecRule ARGS \"@pmFromFile /x/words.data\" \"id:5,phase:1,pass\"\n"},
@@ -97,6 +105,21 @@ func getQuery(waf coraza.WAF, query string) *types.Interruption {
 	it := tx.ProcessRequestHeaders()
 	tx.ProcessLogging()
 	return it
+}
+
+// The form of setvar that checkRules leaves for removing a variable removes it.
+func TestSetvarRemovesWithValue(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	waf, err := newWAF(ruleBundle(`SecAction "id:1,phase:1,pass,nolog,setvar:tx.name=1"` + "\n" +
+		`SecRule TX:name "@eq 1" "id:2,phase:1,pass,nolog,setvar:!tx.name=1,setvar:tx.ran=1"` + "\n" +
+		`SecRule TX:ran "@eq 1" "id:3,phase:1,deny,status:403,chain"` + "\n" +
+		`SecRule &TX:name "@eq 0"` + "\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if it := getQuery(waf, "q=1"); it == nil || it.RuleID != 3 {
+		t.Fatalf("the variable was not set, or not removed: %+v", it)
+	}
 }
 
 // The rules read the data file of the bundle that sits in the directory of the

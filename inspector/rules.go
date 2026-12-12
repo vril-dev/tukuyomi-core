@@ -301,7 +301,10 @@ func failingFile(files map[string][]byte, load []string, detect bool, budget tim
 // limit of one transaction. A rule that names bodyCutVar could set it on the
 // transaction of a body that was not cut, or remove it from one that was, and
 // so turn the block of rule 4000001 off or on; one that names xmlErrorVar could
-// do the same to rule 4000004. The operators that read a file
+// do the same to rule 4000004. Coraza builds a setvar without a value
+// (setvar:!tx.name too) and a macro of the variable JSON, which it has no
+// collection for, and panics when it runs one of them, which ends the process
+// for every request in it. The operators that read a file
 // (@pmFromFile, @pmf, @ipMatchFromFile, @ipMatchF and @validateSchema) are not
 // rejected here: newWAF gives the rules a root that holds the files of the
 // bundle only, so a rule that names any other file fails NewWAF.
@@ -317,10 +320,10 @@ func failingFile(files map[string][]byte, load []string, detect bool, budget tim
 // A directive name is matched by its start whatever its argument, so
 // SecDebugLogLevel, SecUploadFileMode and SecUploadFileLimit, which have no
 // effect of their own, are rejected too. The words @inspectFile, @rbl, setenv:,
-// ctl:requestBodyLimit, bodyCutVar and xmlErrorVar are looked for in the whole reduced text
-// with the case folded, while Coraza reads operator and ctl names with their
+// ctl:requestBodyLimit, bodyCutVar, xmlErrorVar and the macro of JSON are looked
+// for in the whole reduced text with the case folded, while Coraza reads operator and ctl names with their
 // case, so a word that stands only in an argument or in a string such as msg is
-// rejected too.
+// rejected too. A setvar is looked for in the same way, directive by directive.
 //
 // The text is first reduced to its logical directives (logicalDirectives).
 // Coraza removes no backslash between the directive text and the comparison of
@@ -347,17 +350,12 @@ func checkRules(rules string) error {
 		if name := strings.ToLower(first); strings.HasPrefix(name, "secauditlog") || strings.HasPrefix(name, "secdebuglog") || strings.HasPrefix(name, "secupload") {
 			return errors.New("the SecAuditLog, SecDebugLog and SecUpload directives are not allowed")
 		}
+		if hasBareSetvar(l) {
+			return errors.New("setvar without a value is not allowed")
+		}
 	}
 	// Whole text, not per directive: no space, quote or line break is kept.
-	text := strings.Map(func(r rune) rune {
-		switch {
-		case unicode.IsSpace(r), r == '\'', r == '"':
-			return -1
-		case 'A' <= r && r <= 'Z':
-			return r + 'a' - 'A'
-		}
-		return r
-	}, strings.Join(logical, "\n"))
+	text := reduced(strings.Join(logical, "\n"))
 	if strings.Contains(text, "ctl:ruleengine") || strings.Contains(text, "ctl:requestbodyaccess") {
 		return errors.New("ctl of ruleEngine or requestBodyAccess is not allowed")
 	}
@@ -371,7 +369,37 @@ func checkRules(rules string) error {
 	if strings.Contains(text, xmlErrorVar) {
 		return errors.New("the name " + xmlErrorVar + " is reserved")
 	}
+	if strings.Contains(text, "%{json}") || strings.Contains(text, "%{json.") {
+		return errors.New("the macro %{JSON} is not allowed")
+	}
 	return nil
+}
+
+// reduced returns the text without white space and quotes, with the ASCII
+// letters in lower case.
+func reduced(text string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsSpace(r), r == '\'', r == '"':
+			return -1
+		case 'A' <= r && r <= 'Z':
+			return r + 'a' - 'A'
+		}
+		return r
+	}, text)
+}
+
+// hasBareSetvar reports whether a logical directive has a setvar without a "=".
+// Coraza ends the argument of an action at a comma outside quotes or at the end
+// of the directive. The first comma of any kind is never later, so what stands
+// before it is a part of the argument.
+func hasBareSetvar(directive string) bool {
+	for part := range strings.SplitSeq(reduced(directive), ",") {
+		if i := strings.LastIndex(part, "setvar:"); i >= 0 && !strings.Contains(part[i:], "=") {
+			return true
+		}
+	}
+	return false
 }
 
 // logicalDirectives reduces the text of one rule file to the logical

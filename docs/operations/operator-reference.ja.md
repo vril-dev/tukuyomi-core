@@ -2243,6 +2243,9 @@ Coraza の世代で、運用者のルールの後に検査プロセスが追加�
   - `ctl:ruleEngine`・`ctl:requestBodyAccess`・`ctl:requestBodyLimit`
   - `@inspectFile`・`@rbl`・`setenv:`
   - 変数の名前 `reserved_body_cut` と `reserved_xml_error`
+  - 値の無い `setvar`（`setvar:tx.name`・`setvar:!tx.name`）と、マクロ `%{JSON}`（`%{JSON.name}` も）。どちらも、実行すると Coraza が異常終了します。
+    変数を消すときも、`setvar:!tx.name=1` のように値を付けます。
+    引用符の中のカンマも区切りと見るので、`setvar:'tx.a,b=1'` のように、名前にカンマがある `setvar` も受け付けません。
 - 運用者のルールがボディの処理（`ctl:requestBodyProcessor` など）を変更したり、上のルールを実行時に外したりして、検査が終わったと検証できないリクエストは 503 になります。
   ModSecurity の世代で、ほかに検査できないものとして扱うリクエストは、「ModSecurity の世代」を参照してください。
 
@@ -2251,7 +2254,7 @@ Coraza の世代で、運用者のルールの後に検査プロセスが追加�
 - ブロックするルールを `ctl:ruleRemoveById`、`SecRuleRemoveById` などで意図的に外すことは運用者の判断に任せ、拒否はしません。
 - ただし Coraza の世代では、`SecMarker` より後ろで `SecRuleRemoveByMsg` を使うと、Coraza が異常終了してルールセットを組み立てられません（exit 11）。
   CRS は `SecMarker` を多く使うので、`SecRuleRemoveByMsg` は CRS と一緒には使えません。
-- インポートと検査プロセスが検出するのは、マーカーの事故（存在しないマーカーや、前にあるマーカーへの `skipAfter`、名前の打ち間違い）だけです。
+- ルールを意図せず飛ばす書き方のうち、インポートと検査プロセスが検出するのは、マーカーの事故（存在しないマーカーや、前にあるマーカーへの `skipAfter`、名前の打ち間違い）だけです。
 - Coraza の推奨設定には、`REQBODY_ERROR`・`MULTIPART_STRICT_ERROR` を見るルール（200002、200003）があります。
   ボディを途中で切ると解析が失敗することがあるため、運用者がこれを追加すると、先頭で切ったボディもブロックします。
   - 検査プロセスのルール 4000001 は、切ったボディの解析の失敗ではブロックしません。切った XML のボディの解析の失敗は、ルール 4000004 がブロックします。
@@ -4363,6 +4366,10 @@ sudo tar -C / -cpf /var/backups/tukuyomi-core/before-update.tar etc/tukuyomi-cor
 - 更新の前に、選択中の Coraza の世代で、運用者のルールがルール ID 4000004 を使っていないことと、ルールに `reserved_xml_error` という文字列がないことを確かめてください。`msg` の中も対象です。
   新しい検査プロセスは、該当する世代を組み立てられない（exit 11）ので、その世代ではプロキシが起動できず、その世代への切り替えも失敗します。
   該当するときは、ルールを直し、世代をインポートし直して、`rules activate` で修正した世代を選択してから更新してください。
+- 同じように、運用者のルールに、値の無い `setvar`（`setvar:tx.name`・`setvar:!tx.name`）とマクロ `%{JSON}` がないことも確かめてください。
+  0.3.0 はこのようなルールも受け付けますが、実行すると検査プロセスが異常終了し、そのプロセスの判定を待っているリクエストは 503 になります。
+  新しい検査プロセスは、ルールを読むときに拒否します（exit 11）。
+  `setvar:tx.name` は `setvar:tx.name=1` に、`setvar:!tx.name` は `setvar:!tx.name=1` に直し、`%{JSON}` は取り除きます。
   そのうえで、上の「更新前のバックアップ」を取ってから、実行ファイルを入れ替えます。
 - 設定ファイル、ルールストア、managed ストアは、そのまま読めます。XML のために書く設定キーはありません。
   Coraza の世代へ向かうルートは、これまで 415 にしていた XML のボディを検査し、通れば転送します（上の「XML のボディの検査」）。
@@ -4389,7 +4396,7 @@ sudo tar -C / -cpf /var/backups/tukuyomi-core/before-update.tar etc/tukuyomi-cor
   先にルールがブロックしない限り、XML を使わないルールセットでも、Coraza の世代の `rules import` が失敗します（`rules import: the trial failed: POST / with an XML body: could not be inspected` の後ろに、理由が括弧で続きます）。
   `--accept-block` でも、検査できないことは受け入れられません。
   ルールが先にブロックしたときは、事前検証に通っても、ビルドがそろっているとは限らず、稼働中のプロキシへ送った XML のボディが 503 になることがあります。
-  古いプロキシに新しい検査プロセスを組み合わせると、プロキシは XML をこれまでどおり 415 で拒否しますが、新しい検査プロセスのルール ID と変数名の制限は適用されます。
+  古いプロキシに新しい検査プロセスを組み合わせると、プロキシは XML をこれまでどおり 415 で拒否しますが、新しい検査プロセスが受け付けないルール（上のルール ID、変数名、値の無い `setvar`、`%{JSON}`）の制限は適用されます。
 
 ### 前のバージョンへの切り戻し
 

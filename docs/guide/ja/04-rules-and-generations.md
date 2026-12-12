@@ -132,6 +132,8 @@ ModSecurity の世代の決まりは、4.7 を参照してください。
   - `ctl:ruleEngine`・`ctl:requestBodyAccess`・`ctl:requestBodyLimit`
   - `@inspectFile`・`@rbl`・`setenv:`
   - 変数の名前 `reserved_body_cut`・`reserved_xml_error`
+  - 値の無い `setvar`（`setvar:tx.name`・`setvar:!tx.name`）。変数を消すときも、`setvar:!tx.name=1` のように値を付けます。
+  - マクロ `%{JSON}`（`%{JSON.name}` も）
 - 上の最初の 2 つは、ディレクティブの先頭の語で判定します。
   残りは、空白と引用符を除いた文字の並びで調べるため、`msg` の中にあっても拒否します。
   どちらも、大文字と小文字は区別しません。
