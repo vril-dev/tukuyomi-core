@@ -567,7 +567,9 @@ fn sigusr1_switches_to_the_chosen_generation_and_a_generation_in_use_is_not_remo
 
 /// Rules for the records of what matched: a request to `/detail-probe` is matched by a rule that is logged (severity
 /// 4), by one that is not (severity 0, which must not count), by one that sets the score, and is denied by a rule
-/// that is logged (severity 2). The rule that denies decides, so it is not in the list of the rules that matched.
+/// that is logged (severity 2). The rule that denies decides, so it is not in the list of the rules that matched. A
+/// request to `/pass-probe` is matched by one rule that is logged and nothing denies it: it is let through with that rule
+/// in its record, whatever the generation does.
 const DETAIL_RULES: &str = concat!(
     "SecRule REQUEST_URI \"@beginsWith /detail-probe\" \"id:9301,phase:2,pass,log,severity:4,msg:'logged'\"\n",
     "SecRule REQUEST_URI \"@beginsWith /detail-probe\" \"id:9302,phase:2,pass,nolog,severity:0\"\n",
@@ -575,10 +577,11 @@ const DETAIL_RULES: &str = concat!(
     "\"id:9303,phase:2,pass,nolog,setvar:tx.blocking_inbound_anomaly_score=7\"\n",
     "SecRule REQUEST_URI \"@beginsWith /detail-probe\" ",
     "\"id:9304,phase:2,deny,status:403,log,severity:2,msg:'denied'\"\n",
+    "SecRule REQUEST_URI \"@beginsWith /pass-probe\" \"id:9305,phase:2,pass,log,severity:4,msg:'logged'\"\n",
 );
 
 /// Imports the test rules and `DETAIL_RULES` as one generation, which blocks or only detects, and chooses it.
-fn import_detail_rules(root: &Path, detect_only: bool) {
+pub(crate) fn import_detail_rules(root: &Path, detect_only: bool) {
     let extra = root.join("detail.conf");
     fs::write(&extra, DETAIL_RULES).expect("write the rule file");
     let basic = rules_file();
@@ -613,30 +616,59 @@ fn assert_detail(record: &Value, mode: &str) {
     assert!(no(record, "rules_more"), "{record}");
 }
 
+/// The answer has neither `X-WAF-Hit` nor `X-WAF-RuleIDs`.
+pub(crate) fn assert_no_waf_fields(answer: &Message) {
+    assert!(answer.values("x-waf-hit").is_empty(), "{:?}", answer.fields);
+    assert!(
+        answer.values("x-waf-ruleids").is_empty(),
+        "{:?}",
+        answer.fields
+    );
+}
+
 #[test]
 #[ignore = "needs a built inspector"]
 fn a_blocked_request_has_the_rules_that_matched_it_in_its_record() {
     let mut proxy = Proxy::spawn_with("rules_matched_block", Knobs::quick(), |root| {
         import_detail_rules(root, false);
+        add_object(root, "expose_waf_debug_headers", json!(true));
     });
     proxy
         .records
         .wait_lines("the proxy to listen", 1, |l| l == "start: listening");
     proxy.wait_inspector(None);
-    assert_empty_answer(&exchange(proxy.port, &get("/detail-probe")), 403);
+    // The upstream writes the two fields of its own, in several lines, to every answer.
+    proxy.upstream.answer_with_waf_fields();
+    // The answer to a request that a rule blocked is the proxy's, and has none of the two fields.
+    let blocked = exchange(proxy.port, &get("/detail-probe"));
+    assert_empty_answer(&blocked, 403);
+    assert_no_waf_fields(&blocked.message());
     let record = proxy
         .records
         .conn("the blocked record", |l| blocked_by(l, 9304));
     assert_detail(&record, "block");
-    // A request that no rule matched has none of it.
-    assert_eq!(exchange(proxy.port, &get("/ok")).status(), 200);
+    // A request that no rule matched has none of it, and with the key on its answer has none of the two fields, not
+    // even those of the upstream.
+    let ok = exchange(proxy.port, &get("/ok"));
+    assert_eq!(ok.status(), 200);
+    assert_no_waf_fields(&ok.message());
     let clean = proxy.records.conn("the forwarded record", |l| {
         is_answer(l, "forwarded", 200, "forwarded")
     });
     for key in ["rules", "rules_more", "severity", "score"] {
         assert!(no(&clean, key), "{key} in {clean}");
     }
-    proxy.finish(1);
+    // A request that a rule matched and nothing blocked is let through. Its record has the rule, and the answer has one
+    // of each field, with that number, and nothing of the upstream's.
+    let passed = exchange(proxy.port, &get("/pass-probe")).message();
+    let record = proxy.records.conn("the record of the passed request", |l| {
+        is_answer(l, "forwarded", 200, "forwarded") && l["rules"] == json!([9305])
+    });
+    assert!(no(&record, "rule"), "{record}");
+    assert_eq!(passed.status(), 200);
+    assert_eq!(passed.values("x-waf-hit"), ["1"]);
+    assert_eq!(passed.values("x-waf-ruleids"), ["9305"]);
+    proxy.finish(2);
 }
 
 #[test]
@@ -645,13 +677,19 @@ fn a_request_that_is_let_through_by_a_detecting_generation_has_the_rules_that_ma
  {
     let mut proxy = Proxy::spawn_with("rules_matched_detect", Knobs::quick(), |root| {
         import_detail_rules(root, true);
+        add_object(root, "expose_waf_debug_headers", json!(true));
     });
     proxy
         .records
         .wait_lines("the proxy to listen", 1, |l| l == "start: listening");
     proxy.wait_inspector(None);
+    proxy.upstream.answer_with_waf_fields();
     let reply = exchange(proxy.port, &get("/detail-probe"));
     assert_eq!(reply.status(), 200, "answer: {:?}", reply.text());
+    // The rules that matched, then the rule that would have denied the request, once each.
+    let answer = reply.message();
+    assert_eq!(answer.values("x-waf-hit"), ["1"]);
+    assert_eq!(answer.values("x-waf-ruleids"), ["9301,9304"]);
     let record = proxy.records.conn("the detection record", |l| {
         is_answer(l, "forwarded", 200, "detected by a rule")
     });

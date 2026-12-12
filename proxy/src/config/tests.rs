@@ -2438,6 +2438,52 @@ fn the_host_policies_of_a_main_file_are_checked_as_those_of_a_version_and_refuse
     );
 }
 
+#[test]
+fn expose_waf_debug_headers_is_a_boolean_of_the_file_and_of_a_host_policy_and_never_null() {
+    let expose = |value: Value| ("", "expose_waf_debug_headers", value);
+    let one = |policy: Value| host_policies(Value::Array(vec![policy]));
+    // Left out, it is off, for the file and for a policy, which then goes on with the one of the file.
+    let loaded = parse(&doc(&[one(
+        serde_json::json!({"name": "a", "hosts": ["a.test"], "access": {}}),
+    )]))
+    .unwrap();
+    assert!(!loaded.policy.expose_waf_debug_headers);
+    assert_eq!(
+        loaded.policy.host_policies[0].expose_waf_debug_headers,
+        None
+    );
+    // Written, `false` is a value as `true` is, and a policy that has the key alone is accepted.
+    for value in [true, false] {
+        let loaded = parse(&doc(&[
+            expose(Value::Bool(value)),
+            one(
+                serde_json::json!({"name": "a", "hosts": ["a.test"], "expose_waf_debug_headers": !value}),
+            ),
+        ]))
+        .unwrap();
+        assert_eq!(loaded.policy.expose_waf_debug_headers, value);
+        assert_eq!(
+            loaded.policy.host_policies[0].expose_waf_debug_headers,
+            Some(!value)
+        );
+    }
+    refuse(
+        &[one(serde_json::json!({"name": "a", "hosts": ["a.test"]}))],
+        "a host policy has none of access, rate_limit and expose_waf_debug_headers",
+    );
+    // Not `null`, which would read as a key that is left out, and no other type.
+    for value in [Value::Null, "true".into(), 1.into(), serde_json::json!({})] {
+        let wrong = "configuration has a value of the wrong type";
+        refuse(&[expose(value.clone())], wrong);
+        refuse(
+            &[one(
+                serde_json::json!({"name": "a", "hosts": ["a.test"], "expose_waf_debug_headers": value}),
+            )],
+            wrong,
+        );
+    }
+}
+
 // ---- countries and geo ----
 
 const GEO_SHA256: &str = "abababababababababababababababababababababababababababababababab";

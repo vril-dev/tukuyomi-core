@@ -1,14 +1,15 @@
-// The screen of the policy: the global access control and rate limit, which apply to every request but those of the
-// route to this admin screen, and the host policies. A host policy holds, for the requests of its hosts, each of the two
-// parts in one of three states: inherited from the global one, its own in the place of the global one, or not used. The
-// list of the host policies is above one panel that edits the policy that is open. What is typed goes to the draft, and
-// nothing is saved here: the band above the form checks and saves it. A global part can be turned off, and a part of a
-// host policy can be put in another state, and what it holds stays in the draft meanwhile. The list is drawn again with
-// every change and the panel is not, so that what is typed and the focus stay. Nothing runs when the module is loaded.
+// The policy screen edits global and per-host settings for access control, rate limits and WAF detection headers. A host
+// policy holds, for the requests of its hosts, each of the two parts in one of three states: inherited from the global
+// one, its own in the place of the global one, or not used; the WAF detection headers are one more choice of three states,
+// inherited, on or off. The list of the host policies is above one panel that edits the policy that is open. What is typed
+// goes to the draft, and nothing is saved here: the band above the form checks and saves it. A global part can be turned
+// off, and a part of a host policy can be put in another state, and what it holds stays in the draft meanwhile. The list
+// is drawn again with every change and the panel is not, so that what is typed and the focus stay. Nothing runs when the
+// module is loaded.
 
 import { badge, button, el, mount, notice } from '../../../dom.js';
 import { lazy, t, w } from '../../../i18n.js';
-import { checkbox, choice, panelWith } from '../../../parts.js';
+import { checkbox, choice, nextId, panelWith } from '../../../parts.js';
 import { Table } from '../../../table.js';
 import { mountScreen } from '../../screen.js';
 import { EditScreen, unreachedNotice } from '../bar.js';
@@ -29,6 +30,13 @@ const MODES = {
   off: () => w('edit.host.off'),
 };
 
+/** The states of the WAF detection headers of a host policy, in the order of its choice. */
+const EXPOSE_MODES = {
+  inherit: () => w('edit.host.inherit'),
+  on: () => w('managed.waf.on'),
+  off: () => w('managed.waf.off'),
+};
+
 /** What each state of a part does, for the access control (`access`) and for the rate limit (`rate`). */
 const MODE_HINTS = {
   access: { inherit: () => w('edit.host.access_inherit'), own: () => w('edit.host.access_own'), off: () => w('edit.host.access_off') },
@@ -36,7 +44,7 @@ const MODE_HINTS = {
 };
 
 /** The items whose places stay when the panel of a host policy is drawn again: the global parts and the list. */
-const OUTSIDE_PANEL = new Set(['access', 'rate', 'host_policies']);
+const OUTSIDE_PANEL = new Set(['access', 'rate', 'expose', 'host_policies']);
 
 const nameOf = (policy) => (policy.name.trim() === '' ? w('edit.group.unnamed') : policy.name.trim());
 
@@ -54,13 +62,16 @@ class PolicyScreen extends EditScreen {
     this.accessBox = el('div', { class: 'tc-stack' });
     this.rateNote = el('div', { class: 'tc-stack', tabindex: '-1' });
     this.rateBox = el('div', { class: 'tc-stack' });
+    this.exposeNote = el('div', { class: 'tc-stack', tabindex: '-1' });
+    this.exposeBox = el('div', { class: 'tc-stack' });
     /** What a change of each global part says of the host policies that it does not reach. */
     this.accessReach = el('div');
     this.rateReach = el('div');
+    this.exposeReach = el('div');
     /** The draft that the list was drawn from, what the lines of the list were last drawn from, and the names that the notice of each global part was last drawn from. */
     this.shown = null;
     this.listKey = null;
-    this.reachKeys = { access: null, rate_limit: null };
+    this.reachKeys = { access: null, rate_limit: null, expose_waf_debug_headers: null };
     this.hostsNote = el('div', { class: 'tc-stack', tabindex: '-1' });
     this.panelBox = el('div');
     /** The host policy whose panel is drawn. */
@@ -76,6 +87,7 @@ class PolicyScreen extends EditScreen {
         { key: 'hosts', label: w('edit.col.hosts'), value: (policy) => linesOf(policy.hosts).map((entry) => entry.text).join(' '), mono: true, long: true, cell: (policy) => hostsCell(policy) },
         { key: 'access', label: w('edit.access.title'), value: (policy) => policy.access.mode, filter: false, cell: (policy) => MODES[policy.access.mode]() },
         { key: 'rate', label: w('edit.rate.title'), value: (policy) => policy.rate.mode, filter: false, cell: (policy) => MODES[policy.rate.mode]() },
+        { key: 'expose', label: w('edit.waf_headers.title'), value: (policy) => policy.expose, filter: false, cell: (policy) => EXPOSE_MODES[policy.expose]() },
         { key: 'marks', label: w('col.state'), value: (policy) => this.marksOf(policy).map((name) => MARKS[name].text()).join(' '), cell: (policy) => this.marksCell(policy) },
         { key: 'actions', label: w('col.actions'), value: () => '', sortable: false, filter: false, cell: (policy) => button('small', w('edit.upstreams.edit'), () => this.openHostPolicy(policy.cid)) },
       ],
@@ -85,7 +97,8 @@ class PolicyScreen extends EditScreen {
       notice('info', w('edit.policy.not_admin_route')),
       panelWith(w('edit.area.access'), [], this.accessNote, this.accessReach, this.accessBox).node,
       panelWith(w('edit.area.rate_limit'), [], this.rateNote, this.rateReach, this.rateBox).node,
-      panelWith(w('edit.hosts.list_title'), [this.addButton], el('p', { class: 'tc-muted tc-small' }, w('edit.hosts.hint')), this.hostsNote, this.table.node).node,
+      panelWith(w('edit.area.waf_headers'), [], this.exposeNote, this.exposeReach, this.exposeBox).node,
+      panelWith(w('edit.hosts.list_title'), [this.addButton], el('p', { class: 'tc-muted tc-small' }, w('edit.hosts.hint')), el('p', { class: 'tc-muted tc-small' }, w('edit.hosts.hint_other')), this.hostsNote, this.table.node).node,
       this.panelBox,
     );
   }
@@ -94,18 +107,20 @@ class PolicyScreen extends EditScreen {
     this.places.clear();
     this.placeNote('access', 'notice', this.accessNote);
     this.placeNote('rate', 'notice', this.rateNote);
+    this.placeNote('expose', 'notice', this.exposeNote);
     this.placeNote('host_policies', 'notice', this.hostsNote);
     this.drawAccess(draft);
     this.drawRate(draft);
+    this.drawExpose(draft);
     this.listKey = null;
-    this.reachKeys = { access: null, rate_limit: null };
+    this.reachKeys = { access: null, rate_limit: null, expose_waf_debug_headers: null };
     this.drawPanel(draft);
   }
 
   drawList(draft) {
     this.shown = draft;
     // Only when a line would change: a drawing writes the count, which is read out, and takes the focus from a button of the list.
-    const key = JSON.stringify(draft.hostPolicies.map((policy) => [policy.cid, policy.name, policy.hosts, policy.access.mode, policy.rate.mode, this.marksOf(policy)]));
+    const key = JSON.stringify(draft.hostPolicies.map((policy) => [policy.cid, policy.name, policy.hosts, policy.access.mode, policy.rate.mode, policy.expose, this.marksOf(policy)]));
     if (key !== this.listKey) {
       this.listKey = key;
       this.table.update({ rows: draft.hostPolicies, loading: false });
@@ -115,6 +130,7 @@ class PolicyScreen extends EditScreen {
     for (const [kind, box] of [
       ['access', this.accessReach],
       ['rate_limit', this.rateReach],
+      ['expose_waf_debug_headers', this.exposeReach],
     ]) {
       const names = draft.unreached(kind);
       const reachKey = JSON.stringify(names);
@@ -169,6 +185,17 @@ class PolicyScreen extends EditScreen {
     this.placeField('rate', 'exempt_cidrs', exempt);
     mount(fields, number('rate', w('edit.rate.rate'), w('edit.rate.rate_hint')), number('burst', w('edit.rate.burst'), w('edit.rate.burst_hint')), number('keys', w('edit.rate.keys'), w('edit.rate.keys_hint')), exempt.node);
     mount(this.rateBox, this.partSwitch(draft, rate, w('edit.rate.use'), fields), fields);
+  }
+
+  /** The choice of the WAF detection headers: whether the proxy adds them to the responses that the upstreams gave. */
+  drawExpose(draft) {
+    const { expose } = draft;
+    const use = checkbox((checked) => draft.write(expose, 'on', checked));
+    use.checked = expose.on;
+    // The warning is read out with the choice.
+    const warning = el('p', { class: 'tc-muted tc-small', id: nextId('waf-headers-warning') }, w('edit.waf_headers.warning'));
+    use.setAttribute('aria-describedby', warning.getAttribute('id'));
+    mount(this.exposeBox, choice(w('edit.waf_headers.use'), use, w('edit.waf_headers.hint')), warning);
   }
 
   // ---- the list of the host policies ----
@@ -240,6 +267,7 @@ class PolicyScreen extends EditScreen {
         el('div', { class: 'tc-fields' }, name.node, hosts.node),
         this.accessPart(draft, policy),
         this.ratePart(draft, policy),
+        this.exposePart(draft, policy),
         el('div', { class: 'tc-actions' }, button('small danger', w('edit.host.remove'), remove)),
       ).node,
     );
@@ -319,6 +347,17 @@ class PolicyScreen extends EditScreen {
       exempt.node,
     );
     return el('div', { class: 'tc-stack' }, el('h3', {}, w('edit.rate.title')), note, el('div', { class: 'tc-fields' }, this.modeChoice(draft, policy, 'rate', w('edit.rate.title'), fields)), fields);
+  }
+
+  /** The part of a panel for the WAF detection headers: the choice of whether the global setting holds (`inherit`) or they are on or off for these hosts. */
+  exposePart(draft, policy) {
+    const options = Object.entries(EXPOSE_MODES).map(([mode, words]) => ({ value: mode, label: words() }));
+    const box = selectBox(w('edit.waf_headers.title'), options, policy.expose, {
+      hint: w('edit.host.waf_headers_hint'),
+      onChange: (value) => draft.write(policy, 'expose', value),
+    });
+    this.placeField(policy.cid, 'expose', box);
+    return el('div', { class: 'tc-stack' }, el('h3', {}, w('edit.waf_headers.title')), el('div', { class: 'tc-fields' }, box.node));
   }
 }
 

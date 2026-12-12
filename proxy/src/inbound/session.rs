@@ -25,8 +25,11 @@
 //! `alt_svc_max_age_ms` of its `http3`, in place of any that the upstream or the route gave: it tells the client that
 //! the same origin speaks HTTP/3 at the same port, and it is added to the responses of HTTP/3 as well, so that a client
 //! that speaks only HTTP/3 is told again before the offer runs out. A head that is refused with bytes (see
-//! `Reject::response`), and a stream that hyper or h2 refuses before it reaches the service, have none. The counters
-//! that `/metrics` shows (see
+//! `Reject::response`), and a stream that hyper or h2 refuses before it reaches the service, have none. The response
+//! of the upstream to a request that the rules judged (let through, or matched while the rules only detect), for a
+//! `Host` that has `expose_waf_debug_headers`, has exactly one `X-WAF-Hit` field, `1`, and one `X-WAF-RuleIDs` field,
+//! the numbers of the rules that matched, when there is at least one number to tell (see `rule_ids_of`); no other
+//! response has either, whatever the upstream or the route gave. The counters that `/metrics` shows (see
 //! `log::counters`) are added when the answer is noted, before its record is queued. The record has the address of the
 //! client that the inspection was told (see `conn`); a record that is written before a request has been read has the
 //! address of the peer, and no method, `Host` or path, which are written only when the head of the request passed
@@ -79,6 +82,13 @@ static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
 
 /// The field that carries the number of a request, to the upstream and back to the client.
 static X_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
+
+/// The fields that tell a client that a rule matched its request, and which (see `rule_ids_of`).
+static X_WAF_HIT: HeaderName = HeaderName::from_static("x-waf-hit");
+static X_WAF_RULE_IDS: HeaderName = HeaderName::from_static("x-waf-ruleids");
+
+/// The most rule numbers in `X-WAF-RuleIDs`: the most that one verdict lists.
+const MAX_WAF_RULE_IDS: usize = 16;
 
 /// The numbers of the requests of one start of the proxy: 8 random bytes from the crypto provider, taken once, and a
 /// count from 1. A number is the 16 lower-case hexadecimal digits of the random bytes, a `-` and the count in
@@ -402,6 +412,42 @@ fn alt_svc_of(cfg: &ProxyConfig, listener: usize) -> Option<HeaderValue> {
     .ok()
 }
 
+/// The `X-WAF-RuleIDs` field that a response is to have; none if it is to have neither it nor `X-WAF-Hit`, for the two
+/// go together. A response has them when the request had `expose_waf_debug_headers`, the response is the upstream's,
+/// the rules judged the request (it was allowed, or a rule matched while the rules only detect), and some rule number
+/// is to be told. The numbers are those that matched, in the order the inspection gave them, and for a request that a
+/// rule matched while the rules only detect, the number of that rule, last, unless it is there already or is not above
+/// 0. There are at most `MAX_WAF_RULE_IDS` of them, and a full list gives its last place to that rule. The field is at
+/// most 319 bytes: 16 numbers of 19 digits and 15 commas.
+fn rule_ids_of(noted: &Noted) -> Option<HeaderValue> {
+    if !noted.expose_waf_debug_headers || noted.reply.class != Class::Forwarded {
+        return None;
+    }
+    let judge = noted.judged?;
+    let decided = match judge.verdict {
+        Verdict::Allow => None,
+        Verdict::Detected { rule_id, .. } => Some(rule_id),
+        Verdict::Block { .. } | Verdict::Uninspectable(_) => return None,
+    };
+    let matched = judge.matched.ids();
+    let decided = decided.filter(|&rule| rule > 0 && !matched.contains(&rule));
+    let kept = if decided.is_some() {
+        &matched[..matched.len().min(MAX_WAF_RULE_IDS - 1)]
+    } else {
+        matched
+    };
+    let ids: Vec<String> = kept
+        .iter()
+        .copied()
+        .chain(decided)
+        .map(|rule| rule.to_string())
+        .collect();
+    if ids.is_empty() {
+        return None;
+    }
+    HeaderValue::from_str(&ids.join(",")).ok()
+}
+
 impl Session {
     /// The state of a connection that the listener at `listener` took and that speaks `proto`. `gauge` counts the
     /// bytes read from its stream. A connection of QUIC has no stream of bytes for a gauge to count (its streams are
@@ -471,9 +517,10 @@ impl Session {
     }
 
     /// The response as it goes to hyper, with exactly one `X-Request-ID` field, the number of its request (also in
-    /// place of one that the upstream sent), and, on a listener with `http3`, exactly one `Alt-Svc` field (also in
-    /// place of those that the upstream and the route gave), followed by the record and the drop of `guard` once it is
-    /// complete (see `Tracked`).
+    /// place of one that the upstream sent), on a listener with `http3`, exactly one `Alt-Svc` field (also in place of
+    /// those that the upstream and the route gave), and, for a response that is to have them (see `rule_ids_of`),
+    /// exactly one `X-WAF-Hit` and one `X-WAF-RuleIDs` field, and none in any other, whatever the upstream or the route
+    /// gave. They are followed by the record and the drop of `guard` once it is complete (see `Tracked`).
     pub(super) fn track<G>(
         self: &Arc<Self>,
         noted: Noted,
@@ -491,6 +538,14 @@ impl Session {
         }
         if let Some(alt_svc) = &self.alt_svc {
             response.headers_mut().insert(ALT_SVC, alt_svc.clone());
+        }
+        response.headers_mut().remove(&X_WAF_HIT);
+        response.headers_mut().remove(&X_WAF_RULE_IDS);
+        if let Some(ids) = rule_ids_of(&noted) {
+            response
+                .headers_mut()
+                .insert(X_WAF_HIT.clone(), HeaderValue::from_static("1"));
+            response.headers_mut().insert(X_WAF_RULE_IDS.clone(), ids);
         }
         response.map(|body| Tracked {
             body,

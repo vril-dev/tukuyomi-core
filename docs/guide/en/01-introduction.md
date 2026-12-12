@@ -13,6 +13,7 @@ Main features:
 - Receiving HTTP/1.1 requests, and HTTP/2 and HTTP/3 requests over TLS, and forwarding them to upstreams
 - Request inspection with Coraza or ModSecurity v3 (managing rule set generations, and a detect-only mode)
 - Access control by IP address and country, and rate limiting (global and per host)
+- WAF detection headers, which show in the response headers the rule IDs that the WAF reports for a request that passed inspection (off when omitted; global and per host)
 - Certificate issuance and renewal with ACME (HTTP-01)
 - Admin API and admin screens (editing the managed configuration and applying it without stopping the proxy, operations on rule set generations, log search, and an audit log)
 - Log files, and log shipping to PostgreSQL / MySQL
@@ -81,7 +82,7 @@ A request from a client is handled in the following order. Only the main stages 
 2. **Access control and rate limits**: a request refused by access control by IP address and country gets 403, and a request over the rate limit gets 429. Both checks come before the route is chosen. If there are host policies (`host_policies`), they apply in place of the global settings (they can also inherit the global settings).
 3. **Route selection**: the upstream is chosen by the `Host` and path of the request. If no route matches and there is no default upstream, the response is 404.
 4. **Inspection**: on a route that is inspected, the inspector process of the engine that the destination upstream uses inspects the URI, the headers, and the start of the request body. The result is one of three: allow, block, or uninspectable. A request that matches a bypass route is forwarded without inspection.
-5. **Forwarding**: allowed requests, and requests that matched a rule in detect-only mode, are forwarded to the upstream. A blocked request is not forwarded, and the proxy responds with the status code of the rule.
+5. **Forwarding**: allowed requests, and requests that a rule would have blocked in detect-only mode, are forwarded to the upstream. A blocked request is not forwarded, and the proxy responds with the status code of the rule. On a host that has the WAF detection headers on, the forwarded response gets the rule IDs that the WAF reports (see Chapter 6).
 
 Keep the following in mind when you run tukuyomi core:
 
@@ -95,10 +96,10 @@ Keep the following in mind when you run tukuyomi core:
 The proxy, the admin process, and the records shipper read the same configuration file. The file is one JSON object in UTF-8, up to 256 KiB. The top-level setting keys are as follows.
 
 ```text
-{"proxy": {..}, "forward": {..}, "kernel": {..}, "rules": {"store": {..}}, "acme": {..}, "status": {..}, "records": {..}, "access": {..}, "rate_limit": {..}, "host_policies": [..], "geo": {..}, "admin": {..}, "managed": {..}}
+{"proxy": {..}, "forward": {..}, "kernel": {..}, "rules": {"store": {..}}, "acme": {..}, "status": {..}, "records": {..}, "access": {..}, "rate_limit": {..}, "host_policies": [..], "expose_waf_debug_headers": .., "geo": {..}, "admin": {..}, "managed": {..}}
 ```
 
-Of these, `acme`, `status`, `records`, `access`, `rate_limit`, `host_policies`, `geo`, `admin`, and `managed` are optional. Every setting key must be written unless it is defined as optional. **No value has a default.** This is why the first configuration file is long (see Chapter 2).
+Of these, `acme`, `status`, `records`, `access`, `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `geo`, `admin`, and `managed` are optional. Every setting key must be written unless it is defined as optional. The effect of omitting a setting key depends on the setting key and where it appears. Omitting the top-level `expose_waf_debug_headers` turns the headers off. Omitting it from a host policy inherits the global value. With `managed`, some settings belong in a version (see Chapter 5). The first configuration file is long because many setting keys must be written (see Chapter 2).
 
 Keep the following in mind about the configuration file:
 
@@ -117,7 +118,7 @@ Two mechanisms come up throughout this book. Their names are similar, so this se
 
 A rule set generation is the whole rule set that `rules import` creates. It represents the combination of rules and settings in effect at a point in time, and is identified by the fingerprint of its content (the SHA-256 of the manifest). A generation never changes after it is created; each update makes a new generation.
 
-- A generation has the engine that inspects with it (Coraza or ModSecurity) and a mode. The mode is either block mode or detect-only mode, which lets a request that matches a rule through and records it in the log. A generation can also have bypass routes (Host and path).
+- A generation has the engine that inspects with it (Coraza or ModSecurity) and a mode. The mode is either block mode or detect-only mode, which also lets through a request that a rule would have blocked, and records it in the log. A generation can also have bypass routes (Host and path).
 - An import starts one inspector process, which inspects fixed requests (the trial), and only a rule set that passes becomes a generation. An imported generation is not used until `rules activate` chooses it; one generation is chosen for each engine.
 - Choosing a generation with the command does not switch the running proxy. The proxy switches when it receives SIGUSR1, and it keeps running during the switch. The admin screens and the admin API choose the generation and then ask the proxy to switch over the control socket.
 - The engine that inspects can be chosen for each upstream (the `engine` of the upstream; if omitted, the default engine).
@@ -126,7 +127,7 @@ The CRS is not bundled. It is fetched with a script that pins the version and th
 
 ### Managed Configuration
 
-The managed configuration moves part of the configuration out of the configuration file, so that it can be changed from the admin screens and the admin API. It covers sites and certificates, upstreams, routes, the default upstream, global access control and rate limits, and host policies. These are saved as versions in the managed store (the directory set in `managed.dir` in the configuration).
+The managed configuration moves part of the configuration out of the configuration file, so that it can be changed from the admin screens and the admin API. It covers sites and certificates, upstreams, routes, the default upstream, the global access control, rate limits, and WAF detection headers, and host policies. These are saved as versions in the managed store (the directory set in `managed.dir` in the configuration).
 
 - The name of a version is the SHA-256 of its content, and the content of a saved version does not change. A version is not the same thing as a rule set generation.
 - From the admin screens and the admin API, you can check and save a version and apply it to the running proxy without stopping it. Saved versions remain, so you can go back to a previous version.
@@ -154,6 +155,7 @@ This section summarizes what 0.3.0 implements, following the items of "Current S
 | Rule generations | Importing rule sets, choosing and switching generations for each engine, choosing the inspection engine for each upstream, detect-only mode, and bypass routes. The admin API and the admin screens can also import, choose, switch, and roll back, and make a new generation from a generation by editing its files or upgrading its CRS |
 | HTTP/HTTPS receiving and forwarding | Listeners for plain HTTP, TLS, and redirect to https. A TLS listener can also receive HTTP/2 and HTTP/3 (HTTP/3 over QUIC, on a UDP socket at the address and port of the listener), and the responses of a listener that receives HTTP/3 carry an `Alt-Svc` header that names the port of HTTP/3. A listener can also be one that a TCP load balancer sends its connections to with the PROXY protocol (`proxy_protocol`), and it takes the client address from the header. TLS connections to each upstream, server selection by weight, marking failing servers as failed, and forwarding of WebSocket (opened with `Upgrade` on HTTP/1.1, and on HTTP/2 and HTTP/3 with an extended CONNECT, which the proxy always tells clients that it accepts; frames are not inspected). An upstream can choose how a server is picked (`balance`: `round_robin`, `least_conn`, or `hash`), keep a client on one server (`sticky`), and check its servers (`health`), and an operator can drain a server and override its weight while the proxy runs. A route can match the path with a regular expression (`path_regex`) and can have a `priority` |
 | Access control and rate limits | Global allow and deny by IP address and country, and per-client rate limits. Both can be set differently for each host with host policies. The country database is not bundled; the operator provides it |
+| WAF detection headers | The proxy adds the headers `X-WAF-Hit` and `X-WAF-RuleIDs` to the response of the upstream, with the rule IDs that the WAF reports for a request that passed inspection. They are off when omitted, and are switched with the global settings and the host policies. Clients can see the rule IDs |
 | Managed configuration | Sites and certificates, upstreams, routes, and so on are saved as versions. They are changed from the admin screens and the admin API and applied without stopping the proxy |
 | Logs | One JSON object per line is written to standard error and, if configured, also to log files. The records shipper can ship the lines to PostgreSQL or MySQL. The admin API and the admin screens can search the log files |
 | Monitoring | `/healthz`, `/readyz`, and `/metrics` (Prometheus text format) on the monitoring listener, and notifications to systemd (`Type=notify`) |

@@ -191,6 +191,8 @@ pub(super) struct Handled {
 struct Answered {
     response: Response<OriginBody>,
     passed: Passed,
+    /// The `expose_waf_debug_headers` that held for the `Host` of the request (see `route`).
+    expose_waf_debug_headers: bool,
     tunnel: Option<Tunnel>,
     stream: Option<Stream>,
 }
@@ -245,15 +247,19 @@ impl Conn {
         if let Some(handled) = self.challenge() {
             return handled;
         }
+        // Whether the response may carry `X-WAF-Hit` and `X-WAF-RuleIDs`: it is the response of the upstream alone.
+        let mut exposes = false;
         let (reply, response, tunnel, stream) = match self.exchange(parts, body).await {
             Ok(Answered {
                 response,
                 passed,
+                expose_waf_debug_headers,
                 tunnel,
                 stream,
             }) => {
                 let reply = Reply::forwarded(response.status().as_u16(), passed);
                 let response = Ok(response.map(|body| Out::Origin(Box::pin(body))));
+                exposes = expose_waf_debug_headers;
                 (reply, response, tunnel, stream)
             }
             Err(Stop::Reply(reply)) => (reply, Ok(answer(reply.status)), None, None),
@@ -271,6 +277,7 @@ impl Conn {
             ),
         };
         let mut noted = self.noted(reply);
+        noted.expose_waf_debug_headers = exposes;
         // A request whose client went away while its body was read is kept on a route that keeps only some records,
         // as one that is dropped before its answer is (`unanswered`).
         if reply.reason == PEER_CLOSED {
@@ -310,7 +317,7 @@ impl Conn {
 
     /// Everything up to the response of the upstream, and how the request was let through.
     async fn exchange(&self, parts: Parts, body: ClientBody) -> Result<Answered, Stop> {
-        let route = self.route()?;
+        let (route, expose_waf_debug_headers) = self.route()?;
         let cfg = &self.ctx.setup.cfg;
         // The engine is the one of the group that the request goes to, taken once: the routes that skip the
         // inspection and the ticket are those of this engine, and of no other.
@@ -446,6 +453,7 @@ impl Conn {
         Ok(Answered {
             response,
             passed,
+            expose_waf_debug_headers,
             tunnel,
             stream,
         })

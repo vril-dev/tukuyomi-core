@@ -147,7 +147,7 @@ We recommend running in detect-only mode first. Check for false positives and ad
 
 1. Import a detect-only generation with `--detect-only`. The command is the first example in section 4.2.
 2. Choose it with `rules activate <config> <fingerprint>`, and switch with SIGUSR1.
-3. A detect-only generation lets through even the requests that match a rule. For such a request, the request log shows `class` as `forwarded` and `reason` as `detected by a rule`, and `rule` holds the ID of the matching rule (for logs, see Chapter 7).
+3. A detect-only generation also lets through the requests that a rule of the operator would have blocked. For such a request, the request log shows `class` as `forwarded` and `reason` as `detected by a rule`; `rule` holds the ID of the rule that would have blocked it, and `rules` holds the IDs of the other rules that matched (for logs, see Chapter 7). If you turn on the WAF detection headers for the host that you check, you can also check the rule IDs in `X-WAF-RuleIDs` of the response (see section 6.7).
 4. Look at `rule` in the log to find false positives, and write exclusions for those rules (see "Adding Rule Exclusions" below).
 5. Import a generation in block mode again, with the files that hold the exclusions and without `--detect-only`. Choose it with `rules activate` and switch with SIGUSR1. On the admin screens, import it on the Rule import screen, or make it from the detect-only generation on the Edit rules screen (see "Changing Exclusions from a Base Generation" below).
 

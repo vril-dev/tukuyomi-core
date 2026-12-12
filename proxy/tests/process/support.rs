@@ -32,6 +32,9 @@ pub(crate) const FRAME: u64 = 64 * 1024;
 pub(crate) const UPSTREAM_BODY: &str = "hello-from-upstream";
 /// The `Alt-Svc` field that the upstream gives (see `Upstream::answer_with_alt_svc`).
 pub(crate) const UPSTREAM_ALT_SVC: &str = "h2=\":8443\"; ma=3600";
+/// The lines of `X-WAF-Hit` and `X-WAF-RuleIDs` that the upstream gives, in both cases and more than once, with values
+/// that no rule of a test gives (see `Upstream::answer_with_waf_fields`).
+const UPSTREAM_WAF_FIELDS: &str = "X-WAF-Hit: 0\r\nx-waf-hit: yes\r\nX-Waf-RuleIDs: 999\r\nx-waf-ruleids: 1,2,3\r\nX-WAF-RuleIDs: 7\r\n";
 /// The longest head the proxy reads from the upstream, interim answers included (`upstream_head_wire`).
 pub(crate) const UPSTREAM_HEAD_WIRE: usize = 64 * 1024;
 /// The time the kernel gives a process to end after it was told to stop (`kill_grace`).
@@ -538,22 +541,23 @@ pub(crate) fn free_port() -> u16 {
 // ---------------------------------------------------------------------------------------------------------
 
 /// The answer of the upstream: it ends the connection, unless the upstream keeps connections. With `alt_svc` it has an
-/// `Alt-Svc` field of its own as well.
-fn upstream_reply(keeps: bool, alt_svc: bool) -> Vec<u8> {
+/// `Alt-Svc` field of its own as well, and with `waf_fields` the lines of `UPSTREAM_WAF_FIELDS`.
+fn upstream_reply(keeps: bool, alt_svc: bool, waf_fields: bool) -> Vec<u8> {
     let alt_svc = if alt_svc {
         format!("Alt-Svc: {UPSTREAM_ALT_SVC}\r\n")
     } else {
         String::new()
     };
+    let waf_fields = if waf_fields { UPSTREAM_WAF_FIELDS } else { "" };
     if keeps {
         return format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nX-Up: visible\r\nX-Request-ID: from-the-upstream\r\n{alt_svc}\r\n{UPSTREAM_BODY}",
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nX-Up: visible\r\nX-Request-ID: from-the-upstream\r\n{alt_svc}{waf_fields}\r\n{UPSTREAM_BODY}",
             UPSTREAM_BODY.len()
         )
         .into_bytes();
     }
     format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close, X-Up-Hop\r\nKeep-Alive: timeout=9\r\nX-Up-Hop: 1\r\nX-Up: visible\r\nX-Request-ID: from-the-upstream\r\n{alt_svc}\r\n{UPSTREAM_BODY}",
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close, X-Up-Hop\r\nKeep-Alive: timeout=9\r\nX-Up-Hop: 1\r\nX-Up: visible\r\nX-Request-ID: from-the-upstream\r\n{alt_svc}{waf_fields}\r\n{UPSTREAM_BODY}",
         UPSTREAM_BODY.len()
     )
     .into_bytes()
@@ -573,6 +577,8 @@ pub(crate) struct Seen {
     wrong_accept: AtomicBool,
     /// The ordinary answer has an `Alt-Svc` field.
     alt_svc: AtomicBool,
+    /// The ordinary answer has the lines of `UPSTREAM_WAF_FIELDS`.
+    waf_fields: AtomicBool,
 }
 
 /// A loopback listener on a port of its own that answers every request with `upstream_reply`. It counts every
@@ -637,6 +643,11 @@ impl Upstream {
     /// Gives the ordinary answer an `Alt-Svc` field, `UPSTREAM_ALT_SVC`, from now on.
     pub(crate) fn answer_with_alt_svc(&self) {
         self.seen.alt_svc.store(true, Ordering::SeqCst);
+    }
+
+    /// Gives the ordinary answer the lines of `X-WAF-Hit` and `X-WAF-RuleIDs` of `UPSTREAM_WAF_FIELDS` from now on.
+    pub(crate) fn answer_with_waf_fields(&self) {
+        self.seen.waf_fields.store(true, Ordering::SeqCst);
     }
 
     /// Closes the listener (the port then refuses connections) once every connection that was waiting to be
@@ -804,7 +815,12 @@ fn serve_upstream(mut sock: TcpStream, seen: &Seen, keeps: bool) {
             return;
         }
         let alt_svc = seen.alt_svc.load(Ordering::SeqCst);
-        if sock.write_all(&upstream_reply(keeps, alt_svc)).is_err() || !keeps {
+        let waf_fields = seen.waf_fields.load(Ordering::SeqCst);
+        if sock
+            .write_all(&upstream_reply(keeps, alt_svc, waf_fields))
+            .is_err()
+            || !keeps
+        {
             return;
         }
     }

@@ -33,8 +33,8 @@ This book rearranges the English documentation in the tukuyomi core repository (
   (source: "Commands", "Signals", and "Rule Sets and Generations" in docs/operations/operator-reference.md)
 - **Chapter 5. Managed Configuration and the Admin Screens** — preparing the admin process, users and roles, managed configuration versions and applying them, and the admin screens
   (source: "Managed Configuration" in docs/operations/operator-reference.md, docs/operations/admin-reference.md)
-- **Chapter 6. Access Control and Rate Limiting** — `access`, rate limiting, host policies, and the country database
-  (source: "Access Control and Rate Limits" in docs/operations/operator-reference.md)
+- **Chapter 6. Access Control and Rate Limiting** — `access`, rate limiting, host policies, the WAF detection headers, and the country database
+  (source: "Access Control and Rate Limits" and "WAF Detection Headers" in docs/operations/operator-reference.md)
 - **Chapter 7. Logs and the Records Shipper** — request logs, log files, and the records shipper
   (source: "Logs" and "Records Shipper" in docs/operations/operator-reference.md)
 - **Chapter 8. Certificates with ACME** — requirements, the first issue, and renewal

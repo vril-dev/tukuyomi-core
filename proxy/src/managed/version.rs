@@ -2,8 +2,8 @@
 //! files by their paths.
 //!
 //! A version is one JSON object `{"sites": [..], "upstreams": {..}, "routes": [..], "default_upstream": "..",
-//! "access"?: {..}, "rate_limit"?: {..}, "host_policies"?: [..]}`. `upstreams`, `routes`, `default_upstream`, `access`,
-//! `rate_limit` and `host_policies` are
+//! "access"?: {..}, "rate_limit"?: {..}, "host_policies"?: [..], "expose_waf_debug_headers"?: true}`. `upstreams`,
+//! `routes`, `default_upstream`, `access`, `rate_limit`, `host_policies` and `expose_waf_debug_headers` are
 //! written and checked as in a main file without `managed` (see `config`, whose sentences the refusals are), except the
 //! `tls` of a group, `{"ca", "server_name"?}`, whose `ca` is the SHA-256 of a file of the store: the file of the
 //! authorities. `sites` is a list of 0 to 64 sites `{"name", "hosts", "certificate"}`: the name is written as the
@@ -25,8 +25,8 @@
 //! host of the way (with any port), that no server is at `admin.listen` (the way is the proxy's own; a name that comes
 //! to that address is refused when it is looked up), then the `records` of the routes with the `records` of the main
 //! file, then
-//! `access`, `rate_limit` and `host_policies` (no host of which is the host of the way), and last that the main file
-//! has `geo` if a list of countries is there. The files that it
+//! `access`, `rate_limit`, `host_policies` (no host of which is the host of the way) and `expose_waf_debug_headers`,
+//! and last that the main file has `geo` if a list of countries is there. The files that it
 //! names are read by `load`.
 //!
 //! A refusal of `check` is its sentence alone, as for the main file. The admin process checks a version that a request
@@ -46,8 +46,8 @@
 //! `sent` reads the version that a request sends in the form of a version. A repeated key, and a text that is not JSON,
 //! are refused about no place. For any other refusal of that reading, the version is read again item by item, in the
 //! order of the check: the keys at the top (an unknown one is about no place, a missing one about its key), then each
-//! site, each group in the byte order of the names, each route, `default_upstream`, `access`, `rate_limit` and each
-//! host policy, each
+//! site, each group in the byte order of the names, each route, `default_upstream`, `access`, `rate_limit`, each host
+//! policy and `expose_waf_debug_headers`, each
 //! read in its form; the first item that is refused gives both the sentence and the place, which is the item
 //! (`sites[1]`, `upstreams.app`, `routes[0]`). When no item is refused, the refusal is the sentence of the first
 //! reading, about no place.
@@ -121,6 +121,8 @@ pub(crate) struct Raw<C, T> {
     rate_limit: Option<Object<RawRateLimit>>,
     #[serde(default, deserialize_with = "present")]
     host_policies: Option<Vec<Object<RawHostPolicy>>>,
+    #[serde(default, deserialize_with = "present")]
+    expose_waf_debug_headers: Option<bool>,
 }
 
 /// A version as the store keeps it.
@@ -272,7 +274,8 @@ pub(crate) struct Checked<F> {
     pub(crate) sites: Vec<SiteOf<F>>,
     /// The groups, the routes and the default group, with the `resolve_timeout` of the main file.
     pub(crate) forward: ForwardSettings,
-    /// The `access`, the `rate_limit` and the host policies, with the `geo` of the main file.
+    /// The `access`, the `rate_limit`, the host policies and the `expose_waf_debug_headers`, with the `geo` of the main
+    /// file.
     pub(crate) policy: PolicyConfig,
 }
 
@@ -381,7 +384,14 @@ impl<C: Certificate, T> Raw<C, T> {
             let at = required.filter(|_| main.records.is_none());
             (e, at.map(|at| At::Route(at, Some("records"))))
         })?;
-        let routed = config::routed(self.access, self.rate_limit, self.host_policies, geo, admin);
+        let routed = config::routed(
+            self.access,
+            self.rate_limit,
+            self.host_policies,
+            self.expose_waf_debug_headers,
+            geo,
+            admin,
+        );
         let policy = routed.map_err(|(e, at)| {
             // A sentence of a `rate_limit` is about one of its keys; one of an `access` is about its lists.
             let inner = RATE_KEYS.iter().find(|(text, _)| *text == e.0);

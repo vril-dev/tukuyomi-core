@@ -19,7 +19,7 @@ const FILE = /^files\[([0-9]{1,3})\]$/;
 const SITE = /^sites\[([0-9]{1,4})\](?:\.(name|hosts|certificate|certificate\.chain|certificate\.key|certificate\.acme))?$/;
 const SITE_HOST = /^sites\[([0-9]{1,4})\]\.hosts\[([0-9]{1,4})\]$/;
 const ROUTE = /^routes\[([0-9]{1,4})\](?:\.(host|path|path_regex|priority|upstream|max_body|records|access|stream|rewrite\.host|rewrite\.path|rewrite\.query|rewrite\.request_headers|rewrite\.response_headers))?$/;
-const HOST_POLICY = /^host_policies\[([0-9]{1,4})\](?:\.(name|hosts|access|rate_limit|rate_limit\.rate|rate_limit\.burst|rate_limit\.keys|rate_limit\.exempt_cidrs))?$/;
+const HOST_POLICY = /^host_policies\[([0-9]{1,4})\](?:\.(name|hosts|access|rate_limit|rate_limit\.rate|rate_limit\.burst|rate_limit\.keys|rate_limit\.exempt_cidrs|expose_waf_debug_headers))?$/;
 const HOST_POLICY_HOST = /^host_policies\[([0-9]{1,4})\]\.hosts\[([0-9]{1,4})\]$/;
 
 // The places that are a key alone. A `Map`, so that a name from outside cannot find what every object has.
@@ -28,6 +28,7 @@ const FIXED = new Map([
   ['default_upstream', { screen: 'upstreams', panel: null, cid: 'default', field: 'default' }],
   ['access', { screen: 'policy', panel: null, cid: 'access', field: 'notice' }],
   ['rate_limit', { screen: 'policy', panel: null, cid: 'rate', field: 'notice' }],
+  ['expose_waf_debug_headers', { screen: 'policy', panel: null, cid: 'expose', field: 'notice' }],
   ['sites', { screen: 'sites', panel: null, cid: 'sites', field: 'notice' }],
   ['routes', { screen: 'routes', panel: null, cid: 'routes', field: 'notice' }],
   ['host_policies', { screen: 'policy', panel: null, cid: 'host_policies', field: 'notice' }],
@@ -91,7 +92,7 @@ function placeOfRoute(cid, key) {
   return { screen: 'routes', panel: cid, cid, field: ROUTE_FIELDS.get(key) };
 }
 
-// What a key under a host policy stands for: the field of the policy, or of one of its two parts (null: the policy),
+// What a key under a host policy stands for: the field of the policy (the choice of the WAF detection headers is one), or of one of its two parts (null: the policy),
 // which have numbers of their own, made from the number of the policy. A part as a whole is told above its fields.
 const HOST_POLICY_FIELDS = new Map([
   ['name', { part: null, field: 'name' }],
@@ -102,6 +103,7 @@ const HOST_POLICY_FIELDS = new Map([
   ['rate_limit.burst', { part: 'rate', field: 'burst' }],
   ['rate_limit.keys', { part: 'rate', field: 'keys' }],
   ['rate_limit.exempt_cidrs', { part: 'rate', field: 'exempt_cidrs' }],
+  ['expose_waf_debug_headers', { part: null, field: 'expose' }],
 ]);
 
 function placeOfHostPolicy(cid, key) {

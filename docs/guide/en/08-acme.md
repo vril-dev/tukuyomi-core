@@ -72,7 +72,7 @@ In the configuration file, write `acme` and a certificate that has `acme`. The f
 }
 ```
 
-This example is an excerpt of a configuration file. It leaves out the `proxy` setting keys other than `listeners`, as well as `forward`, `kernel`, `rules`, and so on. Settings have no default values, so a real configuration file must have every setting key except those defined as optional. For the list of setting keys, see "Configuration File" in Appendix A (Operator Reference).
+This example is an excerpt of a configuration file. It leaves out the `proxy` setting keys other than `listeners`, as well as `forward`, `kernel`, `rules`, and so on. A real configuration file must have every setting key except those defined as optional. For the list of setting keys, see "Configuration File" in Appendix A (Operator Reference).
 
 - A certificate's `acme` has the form `{"renew_before_days"}` (1 to 60) and marks it as a certificate that `acme renew` issues and renews. The hosts of this certificate cannot have `*.`.
 - In a configuration without `managed`, write the top-level `acme` only when some certificate has `acme`. When you write it, include all six of these setting keys.

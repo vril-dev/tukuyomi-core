@@ -42,6 +42,20 @@ fn a_main_file_with_managed_writes_none_of_what_a_version_holds() {
         main_refusal(&fixture, |m| m["host_policies"] = json!([])),
         "the configuration has host_policies while it has managed"
     );
+    // Even `false`: the key is the version's too; the sentence about the host policies comes first.
+    for value in [json!(false), json!(true)] {
+        assert_eq!(
+            main_refusal(&fixture, |m| m["expose_waf_debug_headers"] = value.clone()),
+            "the configuration has expose_waf_debug_headers while it has managed"
+        );
+    }
+    assert_eq!(
+        main_refusal(&fixture, |m| {
+            m["host_policies"] = json!([]);
+            m["expose_waf_debug_headers"] = json!(false);
+        }),
+        "the configuration has host_policies while it has managed"
+    );
     assert_eq!(
         main_refusal(&fixture, |m| {
             m["proxy"]["listeners"] = json!([{"address": "127.0.0.1:8443", "tls": {

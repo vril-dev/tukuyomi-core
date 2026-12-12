@@ -26,6 +26,7 @@ use tokio::time::{sleep, timeout};
 
 use crate::quic::{NAME, Quic, add_listener, http3_on, lasting, metric, start};
 use crate::reload::rewrite;
+use crate::rules::import_detail_rules;
 use crate::support::*;
 use crate::tls::{Pki, client_trusting, over_tls, request};
 use crate::{http2, quic};
@@ -1976,6 +1977,52 @@ fn a_listener_with_http3_gives_one_alt_svc_of_its_own_in_the_responses_of_h1_h2_
     assert_eq!(answer.status(), 400);
     assert_eq!(answer.values("x-request-id").len(), 1);
     assert!(answer.values("alt-svc").is_empty());
+    proxy.finish(3);
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
+fn the_responses_of_h1_h2_and_h3_have_one_x_waf_hit_and_one_x_waf_ruleids_whatever_the_upstream_gives()
+ {
+    let mut pki = Pki::new("h3_waf_fields");
+    let files = pki.issue("a", &["a.example", "*.a.example"]);
+    let port = free_port();
+    let proxy = Proxy::start_with("h3_waf_fields", Knobs::quick(), |root| {
+        // The generation lets `/pass-probe` through with one rule that matched it, and denies `/detail-probe`.
+        import_detail_rules(root, false);
+        http2::add_listener(root, port, &files);
+        rewrite(root, |config| {
+            let listeners = config["proxy"]["listeners"].as_array_mut().unwrap();
+            listeners.last_mut().unwrap()["tls"]["http3"] = quic::http3(8);
+            config["expose_waf_debug_headers"] = json!(true);
+        });
+    });
+    // The upstream writes the two fields of its own, in both cases and in several lines, to every answer.
+    proxy.upstream.answer_with_waf_fields();
+
+    let (answer, _) = over_tls(&pki, port, NAME, &request("/pass-probe", NAME));
+    assert_eq!(answer.status(), 200, "{:?}", answer.start);
+    assert_eq!(answer.values("x-waf-hit"), ["1"]);
+    assert_eq!(answer.values("x-waf-ruleids"), ["9305"]);
+
+    let (status, fields) = http2::Client::connect(&pki, port).get_fields("/pass-probe");
+    assert_eq!(status, 200);
+    let values = |name: &str| -> Vec<&str> {
+        fields
+            .get_all(name)
+            .iter()
+            .map(|value| value.to_str().unwrap())
+            .collect()
+    };
+    assert_eq!(values("x-waf-hit"), ["1"]);
+    assert_eq!(values("x-waf-ruleids"), ["9305"]);
+
+    let client = Client::connect(&pki, port);
+    let reply = client.get("/pass-probe");
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.values("x-waf-hit"), ["1"]);
+    assert_eq!(reply.values("x-waf-ruleids"), ["9305"]);
+    client.close();
     proxy.finish(3);
 }
 

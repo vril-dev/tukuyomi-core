@@ -36,7 +36,7 @@ During a generation switch, the old generation keeps answering, so the proxy sta
 
 The `/metrics` values are held in the proxy's memory, so they start again from 0 after a restart. Label values are only fixed words or names from the configuration; values that come from requests are not used as labels. The metrics fall into the following groups by what they watch.
 
-- **Request results**: `tukuyomi_requests_total` (the `class` label has the same 7 values as `class` in the request log), `tukuyomi_waf_rule_hits_total` (`decision` is `block` or `detect`), `tukuyomi_uninspectable_total` (requests that could not be inspected), `tukuyomi_policy_refusals_total` (requests refused by the access control and the rate limit)
+- **Request results**: `tukuyomi_requests_total` (the `class` label has the same 7 values as `class` in the request log), `tukuyomi_waf_rule_hits_total` (`decision` is `block` or `detect`; the counts do not match the number of responses that got the WAF detection headers), `tukuyomi_uninspectable_total` (requests that could not be inspected), `tukuyomi_policy_refusals_total` (requests refused by the access control and the rate limit)
 - **Inspector processes and rule generations**: `tukuyomi_inspector_up` (1 if the inspection kernels of all started engines are ready, 0 otherwise), `tukuyomi_inspector_restarts_total`, `tukuyomi_inspector_engine_up` and `tukuyomi_inspector_engine_restarts_total` for each engine, and `tukuyomi_rules_generation_info`, which shows the generation that is receiving requests
 - **Results of operations (the `result` label)**: `tukuyomi_rules_switches_total` (generation switches by SIGUSR1 and by the control socket), `tukuyomi_certificate_reloads_total` (SIGUSR2), `tukuyomi_config_reloads_total` (SIGHUP and `reload` on the control socket)
 - **Logs**: `tukuyomi_records_dropped_total`, `tukuyomi_record_write_errors_total`, `tukuyomi_record_file_errors_total`, `tukuyomi_records_refused_total`, `tukuyomi_records_healthy`, `tukuyomi_records_admitting`, `tukuyomi_records_unshipped_bytes` (see Chapter 7)
@@ -90,7 +90,7 @@ A configuration reload can change the following.
 - The setting keys of `proxy` (except the setting keys that cannot change, listed below), and the listeners (adding, removing, reordering, TLS and certificates, `http2`, `http3`, `redirect`, `proxy_protocol`)
 - `forward` (the upstreams and the routes; with `managed`, the sites, upstreams, routes, and default upstream of the version). The `engine` of an upstream can change if the new engine is running.
 - The `ca_file` of an upstream, the certificates and keys of the listeners, and the ACME challenges
-- The global `access` and `rate_limit`, `host_policies`, and `geo`
+- The global `access`, `rate_limit`, and `expose_waf_debug_headers`, `host_policies`, and `geo`
 - The certificate and `access` of the admin route
 - `records.keep`
 
@@ -102,7 +102,7 @@ The setting keys that cannot change while running are as follows. If any of them
 
 ### Connections and Listeners
 
-Connections accepted after the switch use the new configuration. Open connections keep using the configuration they were accepted with, and are closed without their requests being refused.
+Connections accepted after the switch use the new configuration. Open connections keep using the configuration they were accepted with, and are closed without their requests being refused. The same goes for the WAF detection headers (see section 6.7): even after you turn them off, a request received on a connection that was already open still gets the previous setting.
 
 - HTTP/1.1: a connection waiting for its next request after a response is closed at once. A connection in the middle of a response gets `Connection: close` on that response and is then closed.
 - HTTP/2: the proxy sends `GOAWAY` and closes the connection after the open streams end.
@@ -216,7 +216,13 @@ The following changes made after the update are lost.
 - The users, API tokens, and sessions you made
 - Audit log lines in the admin store
 
-The log directory is not restored, so the logs written after the update remain. For other notes, see "Going Back to the Previous Version" in Appendix A (Operator Reference).
+The log directory is not restored, so the logs written after the update remain.
+
+If you wrote `expose_waf_debug_headers` after the update, restoring the backup also returns the configuration to what it was before you wrote it. If you go back to the previous version while keeping the updated configuration, remove `expose_waf_debug_headers`, including explicit `false` values, from the configuration file, from the managed version that you select, and from the host policies, because the previous version does not know it. Remove the whole of an entry that has only this setting key. Then check which entry is chosen and which access control and rate limit apply.
+
+A managed version cannot be changed. Select an existing version that does not have the setting key, or import a document without it with `managed import` and select that version. If the global value of the original version is an explicit `false`, turning the headers off in the admin screens leaves the `false` in place. Finally, run `config check` with the previous version.
+
+For other notes, see "Going Back to the Previous Version" in Appendix A (Operator Reference).
 
 ## 9.5 Taking an Upstream Server Out of Service
 

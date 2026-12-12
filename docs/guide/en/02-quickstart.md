@@ -27,7 +27,7 @@ Before the commands, here is what you prepare and in what order.
 
 1. **Place the executables** (section 2.3): check the SHA-256 of the tarball before extracting it.
 2. **Prepare the OS user and directories** (section 2.4): the proxy does not run as root, so create a dedicated OS user. Neither the proxy nor the commands create the directories named in the configuration, so create them first.
-3. **Write the configuration file** (section 2.5): values have no defaults, so write every required setting key.
+3. **Write the configuration file** (section 2.5): write every setting key except the optional ones.
 4. **Fetch the CRS** (section 2.6): the CRS is not bundled, so fetch it with a script that pins the version and the checksum.
 5. **Import the rule set and choose it as a generation** (section 2.7): the import tries the rule set in an inspector process (the trial), and only a rule set that passes becomes a "generation". Once started, the proxy inspects with the chosen generation, and it does not start without one.
 6. **Check the configuration and start** (section 2.8)
@@ -299,7 +299,7 @@ Each request log is one line of JSON. Look at the following fields:
 - The query is not recorded in the log. Tell the two requests apart by `path` and `id`. `id` is the same value as the `X-Request-ID` of the response.
 - For the list of log fields, see "Request Log (`request`)" in Appendix A (Operator Reference).
 
-If you had imported a detect-only generation, the SQL injection request would also be forwarded to the upstream. Its log would have `class` `forwarded` and `reason` `detected by a rule`, with the ID of the matching rule in `rule` (see "Detect-Only Mode" in Appendix A (Operator Reference)).
+If you had imported a detect-only generation, the SQL injection request would also be forwarded to the upstream. Its log would have `class` `forwarded` and `reason` `detected by a rule`, with the ID of the rule that would have blocked the request in `rule` (see "Detect-Only Mode" in Appendix A (Operator Reference)). This example omits `expose_waf_debug_headers`. If you try the same request in detect-only mode, you can turn it on for the host to see the reported rule IDs in the response (see section 6.7).
 
 ## 2.10 Stopping
 

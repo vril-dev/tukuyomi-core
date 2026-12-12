@@ -11,7 +11,7 @@ import { w } from '../../i18n.js';
 import { emptyField } from '../../parts.js';
 import { isJob, sameJob } from '../job.js';
 import { notReached, same } from './changes.js';
-import { NAME, accessOf, builtAccess, builtHealth, builtHostPolicy, builtRate, builtServer, builtSite, builtSticky, builtTls, fault, groupOf, hostPolicyOf, hostPolicyText, linesOf, newGroup, newHostPolicy, newServer, newSite, plain, rateOf, readableHealth, readableHostPolicy, readableSite, readableSticky, siteOf, siteText, snapshot, withBalance } from './items.js';
+import { NAME, accessOf, builtAccess, builtExpose, builtHealth, builtHostPolicy, builtRate, builtServer, builtSite, builtSticky, builtTls, exposeOf, fault, groupOf, hostPolicyOf, hostPolicyText, linesOf, newGroup, newHostPolicy, newServer, newSite, plain, rateOf, readableFlag, readableHealth, readableHostPolicy, readableSite, readableSticky, siteOf, siteText, snapshot, withBalance } from './items.js';
 import { builtRoute, makeForm, newRoute, readableRoute, routeChanged, routeLine, routeOf } from './route-items.js';
 
 // An edit of a draft with changes that comes this long after the last request keeps the session alive: an edit is use.
@@ -36,6 +36,7 @@ export function readableVersion(version) {
     typeof version.default_upstream === 'string' &&
     optional('access') &&
     optional('rate_limit') &&
+    readableFlag(version, 'expose_waf_debug_headers') &&
     (!Object.hasOwn(version, 'host_policies') || (Array.isArray(version.host_policies) && version.host_policies.every(readableHostPolicy)))
   );
 }
@@ -88,6 +89,7 @@ export class Draft {
     this.sites = source.sites.map(siteOf);
     this.access = accessOf(source.access, 'access');
     this.rate = rateOf(source.rate_limit, 'rate');
+    this.expose = exposeOf(source.expose_waf_debug_headers, 'expose');
     this.hostPolicies = (source.host_policies ?? []).map(hostPolicyOf);
   }
 
@@ -442,13 +444,16 @@ export class Draft {
   }
 
   /**
-   * The names of the host policies that a change of the global `kind` (`access` or `rate_limit`) would not reach, as
-   * the draft holds them now (see `notReached`). The global part is built alone and compared with the base version, and
-   * one that is not in its form is told as a change.
+   * The names of the host policies that a change of the global `kind` (`access`, `rate_limit` or
+   * `expose_waf_debug_headers`) would not reach, as the draft holds them now (see `notReached`). The global part is
+   * built alone and compared with the base version, and one that is not in its form is told as a change.
    */
   unreached(kind) {
     const faults = [];
-    const global = kind === 'access' ? builtAccess(this.access, 'policy', null, faults) : builtRate(this.rate, null, faults);
+    let global;
+    if (kind === 'access') global = builtAccess(this.access, 'policy', null, faults);
+    else if (kind === 'rate_limit') global = builtRate(this.rate, null, faults);
+    else global = builtExpose(this.expose);
     const after = { [kind]: global, host_policies: this.hostPolicies.map((policy) => builtHostPolicy(policy, [])) };
     return notReached(this.baseVersion, after, kind, faults.length > 0);
   }
@@ -544,6 +549,7 @@ export class Draft {
     const routes = this.routes.map((route) => builtRoute(route, this.nameOf(route.ref), faults));
     const access = builtAccess(this.access, 'policy', null, faults);
     const rate = builtRate(this.rate, null, faults);
+    const expose = builtExpose(this.expose);
     const hostPolicies = this.hostPolicies.map((policy) => builtHostPolicy(policy, faults));
     if (faults.length > 0) return { faults };
     const version = {
@@ -555,9 +561,11 @@ export class Draft {
     };
     delete version.access;
     delete version.rate_limit;
+    delete version.expose_waf_debug_headers;
     delete version.host_policies;
     if (access !== undefined) version.access = access;
     if (rate !== undefined) version.rate_limit = rate;
+    if (expose !== undefined) version.expose_waf_debug_headers = expose;
     if (hostPolicies.length > 0 || Object.hasOwn(this.source, 'host_policies')) version.host_policies = hostPolicies;
     map.sites = this.sites.map((site) => ({ cid: site.cid, hostLines: linesOf(site.hosts).map((entry) => entry.line) }));
     map.routes = this.routes.map((route) => route.cid);

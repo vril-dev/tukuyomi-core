@@ -1,6 +1,8 @@
 //! The route that a request takes, before its body is read: the policy for the `Host`, the `Host` against the
 //! certificate (421), the search for the route (404), the access lists (403), the limit of the body (413), the
-//! admission of the record that is to be kept, and the way to the admin process.
+//! admission of the record that is to be kept, and the way to the admin process. With the route comes whether the
+//! response may carry `X-WAF-Hit` and `X-WAF-RuleIDs`, as the policy for the `Host` says (never on the way to the
+//! admin process).
 
 use std::sync::atomic::Ordering;
 
@@ -20,20 +22,18 @@ impl Conn {
     /// allow the client (see `Upstreams::accesses`); if none has, nobody is turned away and that is not asked. On a
     /// connection that ended TLS the `Host` has to be covered by the certificate of the handshake first, or the
     /// answer is 421: the client may not use a connection for a site that its certificate does not stand for. Last
-    /// comes the admission of a request that needs its record kept (see `keep`).
-    pub(super) fn route(&self) -> Result<Route<'_>, Stop> {
+    /// comes the admission of a request that needs its record kept (see `keep`). The route comes with the
+    /// `expose_waf_debug_headers` that holds for the `Host` of the request, read once, before the policy asks.
+    pub(super) fn route(&self) -> Result<(Route<'_>, bool), Stop> {
         let client = self.client.ip();
         let ctx = &self.ctx;
         if let Some((route, access)) = ctx.setup.upstreams.admin(self.head.host()) {
-            return self.admin(route, access);
+            return self.admin(route, access).map(|route| (route, false));
         }
-        policy::check(
-            ctx.setup.scope(self.head.host()),
-            &ctx.shared.counters,
-            client,
-            self.country,
-        )
-        .map_err(|refusal| self.turned_away_by(refusal))?;
+        let scope = ctx.setup.scope(self.head.host());
+        let expose_waf_debug_headers = scope.exposes_waf_debug_headers();
+        policy::check(scope, &ctx.shared.counters, client, self.country)
+            .map_err(|refusal| self.turned_away_by(refusal))?;
         let (host, target) = (self.head.host(), self.head.target());
         if let Scheme::Https(hosts) = &self.scheme
             && !hosts.covers_host(host)
@@ -62,7 +62,7 @@ impl Conn {
             return Err(self.turned_away(413, "body over the limit of the route"));
         }
         self.admit_records(keeps)?;
-        Ok(route)
+        Ok((route, expose_waf_debug_headers))
     }
 
     /// The way to the admin process, without the policy: over a connection of its certificate (else 421, for an HTTP/2

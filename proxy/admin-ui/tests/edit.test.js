@@ -1285,3 +1285,134 @@ test('the lines of what a change does name the host policies that are added, tak
   // A version that leaves them out has none.
   assert.deepEqual(changesBetween(sampleVersion(), { ...sampleVersion(), host_policies: [] }), []);
 });
+
+/** A version whose global WAF detection headers are written as `false`: three host policies inherit the global setting, one enables the headers and one disables them. */
+function exposedVersion() {
+  const version = hostedVersion();
+  version.expose_waf_debug_headers = false;
+  version.host_policies.push(
+    { name: 'on', hosts: ['on.example'], expose_waf_debug_headers: true },
+    { name: 'off', hosts: ['off.example'], expose_waf_debug_headers: false },
+  );
+  return version;
+}
+
+test('the WAF detection headers are built back as the version held them: left out stays out, false stays, and a draft that was only opened holds no change', () => {
+  const version = sampleVersion();
+  const draft = draftOf(version);
+  assert.deepEqual([draft.expose.on, draft.changed], [false, false]);
+  assert.equal(Object.hasOwn(draft.build().version, 'expose_waf_debug_headers'), false);
+  // On is written as `true`; off again is as the version had it, which is no key.
+  draft.write(draft.expose, 'on', true);
+  assert.equal(draft.build().version.expose_waf_debug_headers, true);
+  assert.equal(draft.changed, true);
+  draft.write(draft.expose, 'on', false);
+  assert.deepEqual(draft.build().version, version);
+  assert.equal(draft.changed, false);
+  // A version that wrote `false` keeps it when it is opened and when the switch is turned on and off again; a version that wrote `true` loses the key when it is turned off.
+  const written = { ...version, expose_waf_debug_headers: false };
+  const kept = draftOf(written);
+  assert.deepEqual([kept.expose.on, kept.changed], [false, false]);
+  assert.deepEqual(kept.build().version, written);
+  kept.write(kept.expose, 'on', true);
+  assert.equal(kept.build().version.expose_waf_debug_headers, true);
+  kept.write(kept.expose, 'on', false);
+  assert.deepEqual(kept.build().version, written);
+  assert.equal(kept.changed, false);
+  const live = draftOf({ ...version, expose_waf_debug_headers: true });
+  assert.equal(live.expose.on, true);
+  live.write(live.expose, 'on', false);
+  assert.equal(Object.hasOwn(live.build().version, 'expose_waf_debug_headers'), false);
+  // Another field edited in a version that does not have the key does not add it, and a new base changes neither what the draft carries nor what it holds.
+  draft.write(groupNamed(draft, 'app'), 'engine', 'coraza');
+  assert.equal(Object.hasOwn(draft.build().version, 'expose_waf_debug_headers'), false);
+  kept.rebase(OTHER, sampleVersion());
+  assert.equal(kept.build().version.expose_waf_debug_headers, false);
+  forgetDraft();
+});
+
+test('a version whose WAF detection headers are not a boolean is not edited', () => {
+  const version = exposedVersion();
+  assert.equal(readableVersion(version), true);
+  for (const value of [null, 'false', 'true', 0, 1, {}, []]) {
+    assert.equal(readableVersion({ ...version, expose_waf_debug_headers: value }), false, JSON.stringify(value));
+    const hosts = version.host_policies.map((policy, at) => (at === 3 ? { ...policy, expose_waf_debug_headers: value } : policy));
+    assert.equal(readableVersion({ ...version, host_policies: hosts }), false, JSON.stringify(value));
+  }
+});
+
+test('a host policy chooses to inherit the WAF detection headers, to turn them on or to turn them off, and a policy that says only that is built whole', () => {
+  const version = exposedVersion();
+  const draft = draftOf(version);
+  assert.deepEqual(draft.hostPolicies.map((policy) => policy.expose), ['inherit', 'inherit', 'inherit', 'on', 'off']);
+  assert.deepEqual(draft.build().version, version);
+  assert.equal(draft.changed, false);
+  const [open, , , on, off] = draft.hostPolicies;
+  // Each state is written as it is: `false` is a value and not a key that is left out.
+  draft.write(open, 'expose', 'off');
+  draft.write(on, 'expose', 'inherit');
+  draft.write(off, 'expose', 'on');
+  const hosts = draft.build().version.host_policies;
+  assert.equal(hosts[0].expose_waf_debug_headers, false);
+  assert.equal(Object.hasOwn(hosts[3], 'expose_waf_debug_headers'), false);
+  assert.equal(hosts[4].expose_waf_debug_headers, true);
+  assert.deepEqual([open, on, off].map((policy) => draft.hostPolicyChanged(policy)), [true, true, true]);
+  // Back to what they were: no change, and the policy that had nothing else is not changed either.
+  draft.write(open, 'expose', 'inherit');
+  draft.write(on, 'expose', 'on');
+  draft.write(off, 'expose', 'off');
+  assert.deepEqual(draft.build().version, version);
+  assert.deepEqual([open, on, off].map((policy) => draft.hostPolicyChanged(policy)), [false, false, false]);
+  // A word that is none of the three is not read as `true`: the policy inherits.
+  draft.write(open, 'expose', 'false');
+  assert.equal(Object.hasOwn(draft.build().version.host_policies[0], 'expose_waf_debug_headers'), false);
+  // A new policy inherits, and one that is turned on holds a key of its own.
+  const fresh = draft.addHostPolicy();
+  assert.equal(fresh.expose, 'inherit');
+  draft.write(fresh, 'name', 'new');
+  draft.write(fresh, 'hosts', 'new.example');
+  draft.write(fresh, 'expose', 'on');
+  assert.deepEqual(draft.build().version.host_policies[5], { name: 'new', hosts: ['new.example'], expose_waf_debug_headers: true });
+  forgetDraft();
+});
+
+test('the warning about a change of the global WAF detection headers lists the per-host overrides of the version after the change, and only when the global headers switch on or off', () => {
+  const before = exposedVersion();
+  // Left out and `false` are the same for the requests: no change, and no warning.
+  const omitted = { ...exposedVersion() };
+  delete omitted.expose_waf_debug_headers;
+  assert.deepEqual(notReached(before, omitted, 'expose_waf_debug_headers'), []);
+  // Turned on, it does not reach the host policies that say `true` or `false`, and does reach those that say nothing. The hosts that are listed are those of the version after: one that was taken away is not, and one that was added is.
+  const turnedOn = { ...exposedVersion(), expose_waf_debug_headers: true };
+  turnedOn.host_policies = [...turnedOn.host_policies.filter((policy) => policy.name !== 'off'), { name: 'added', hosts: ['added.example'], expose_waf_debug_headers: false }];
+  assert.deepEqual(notReached(before, turnedOn, 'expose_waf_debug_headers'), ['on', 'added']);
+  assert.deepEqual(notReached(before, turnedOn, 'access'), []);
+  // The draft gives the same answer for what it holds now.
+  const draft = draftOf(exposedVersion());
+  assert.deepEqual(draft.unreached('expose_waf_debug_headers'), []);
+  draft.write(draft.expose, 'on', true);
+  assert.deepEqual(draft.unreached('expose_waf_debug_headers'), ['on', 'off']);
+  draft.write(draft.hostPolicies[4], 'expose', 'inherit');
+  assert.deepEqual(draft.unreached('expose_waf_debug_headers'), ['on']);
+  // The lines of a saving tell a key that is left out and a `false` apart, though the requests do not tell them apart.
+  assert.deepEqual(changesBetween(before, omitted).map((line) => [line.area, line.action]), [['waf_headers', 'remove']]);
+  assert.deepEqual(changesBetween(omitted, before).map((line) => [line.area, line.action]), [['waf_headers', 'add']]);
+  assert.deepEqual(changesBetween(before, turnedOn).map((line) => [line.area, line.action]), [['waf_headers', 'change'], ['host_policy', 'remove'], ['host_policy', 'add']]);
+  // A draft made from a version that wrote `false`, on a base that left the key out: it holds a change and the lines say that the key is added, but no warning says that the change does not reach, for the headers are off in both (the confirmation asks `notReached` as it is asked here).
+  const fromVersion = new Draft({ base: FP, baseVersion: omitted, source: before, fromVersion: true });
+  assert.equal(fromVersion.changed, true);
+  assert.deepEqual(changesBetween(omitted, fromVersion.build().version).map((line) => [line.area, line.action]), [['waf_headers', 'add']]);
+  assert.deepEqual(notReached(omitted, fromVersion.build().version, 'expose_waf_debug_headers'), []);
+  assert.deepEqual(fromVersion.unreached('expose_waf_debug_headers'), []);
+  forgetDraft();
+});
+
+test('a refusal about the WAF detection headers is found at the note of the global part, at the note of its policy, or at its choice', () => {
+  const draft = draftOf(exposedVersion());
+  const { map } = draft.build();
+  const policy = draft.hostPolicies[3];
+  assert.deepEqual(locate('expose_waf_debug_headers', map), { screen: 'policy', panel: null, cid: 'expose', field: 'notice' });
+  assert.deepEqual(locate('host_policies[3]', map), { screen: 'policy', panel: policy.cid, cid: policy.cid, field: 'notice' });
+  assert.deepEqual(locate('host_policies[3].expose_waf_debug_headers', map), { screen: 'policy', panel: policy.cid, cid: policy.cid, field: 'expose' });
+  assert.equal(locate('host_policies[5].expose_waf_debug_headers', map), null);
+});

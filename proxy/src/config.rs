@@ -1,6 +1,7 @@
 //! The configuration file: one JSON object `{"proxy": {..}, "forward": {..}, "kernel": {..}, "rules": {"store":
 //! {..}}, "acme": {..}, "status": {..}, "records": {..}, "access": {..}, "rate_limit": {..}, "host_policies": [..],
-//! "geo": {..}, "admin": {..}, "managed": {..}}`; every value is chosen by the operator and checked here.
+//! "expose_waf_debug_headers": true, "geo": {..}, "admin": {..}, "managed": {..}}`; every value is chosen by the
+//! operator and checked here.
 //!
 //! The file is read whole (at most 256 KiB, UTF-8) and deserialized into plain structs; the result keeps the
 //! SHA-256 of the bytes that were read. Every key must be present (a route may leave out its `host`, its `path`,
@@ -11,27 +12,27 @@
 //! leave out the rest), and its `sticky` (which may leave out every key); a listener may leave out its `tls`, its
 //! `redirect` and its `proxy_protocol`, and the `tls` of a listener may leave out its `http2` and its `http3`, and a
 //! certificate of a listener may leave out its `acme`; the file may leave out `acme`, which it must have when a
-//! certificate has one, see `acme`, and `status`, which has the one key `listen`, see `listeners::status`, and `records`,
-//! `access`, `rate_limit`, `host_policies`, `geo` and `admin`, see their files (`access`, `rate_limit`, `host_policies`
-//! and `geo` are in `policy`); an unknown or repeated key is refused, and so is a value of the wrong type, an array in
-//! place of an object and `null` for a key that may be left out included (such a key is either left out or has a
-//! value). A refusal is one fixed sentence per kind of fault and never carries a key or a value from the file. Then the
-//! values are checked in a fixed order and the first broken rule is returned: the `proxy` bounds, the `status` object
-//! against the listeners (before `forward`, for no server may be at its address), the `rules.store` values and the
-//! conversion of the `kernel` object into `tukuyomi_kernel::Config` with that type's own check (before `forward`, for
-//! the engine of a group is checked against them), the `forward` values (see `forward`; the names of the servers are
-//! not looked up here, `forward::resolve` does that when the proxy starts), the `records` object (and that the
-//! `records` of the routes suit it), the `access`, `rate_limit`, `host_policies` and `geo` objects (see `policy`) and
-//! that `geo` is there if a list of countries is, the `admin` object against the listeners and the status listener, the
-//! `acme` object with the certificates that have `acme` (that of `admin.route` included), the directories, the control
-//! socket and the files of `acme` against each other (see `places`), and last the relations between the `proxy` and
-//! `kernel` objects.
+//! certificate has one, see `acme`, and `status`, which has the one key `listen`, see `listeners::status`, and
+//! `records`, `access`, `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `geo` and `admin`, see their files
+//! (`access`, `rate_limit`, `host_policies`, `expose_waf_debug_headers` and `geo` are in `policy`); an unknown or
+//! repeated key is refused, and so is a value of the wrong type, an array in place of an object and `null` for a key
+//! that may be left out included (such a key is either left out or has a value). A refusal is one fixed sentence per
+//! kind of fault and never carries a key or a value from the file. Then the values are checked in a fixed order and the
+//! first broken rule is returned: the `proxy` bounds, the `status` object against the listeners (before `forward`, for
+//! no server may be at its address), the `rules.store` values and the conversion of the `kernel` object into
+//! `tukuyomi_kernel::Config` with that type's own check (before `forward`, for the engine of a group is checked against
+//! them), the `forward` values (see `forward`; the names of the servers are not looked up here, `forward::resolve` does
+//! that when the proxy starts), the `records` object (and that the `records` of the routes suit it), the `access`,
+//! `rate_limit`, `host_policies`, `expose_waf_debug_headers` and `geo` objects (see `policy`) and that `geo` is there
+//! if a list of countries is, the `admin` object against the listeners and the status listener, the `acme` object with
+//! the certificates that have `acme` (that of `admin.route` included), the directories, the control socket and the
+//! files of `acme` against each other (see `places`), and last the relations between the `proxy` and `kernel` objects.
 //!
 //! `managed` may be left out. When it is there it is `{"dir"}`, the directory of the managed store (see `managed`),
 //! an absolute clean path of at most 3840 bytes, and the file does not write how the proxy routes: `forward` has
 //! `resolve_timeout_ms` only, the `tls` of a listener has no `certificates`, and the file has no `access`, no
-//! `rate_limit` and no `host_policies`. The upstream groups, the routes, the default group, the `access`, the
-//! `rate_limit`, the host policies and the sites with
+//! `rate_limit`, no `host_policies` and no `expose_waf_debug_headers`. The upstream groups, the routes, the default
+//! group, the `access`, the `rate_limit`, the host policies, the `expose_waf_debug_headers` and the sites with
 //! their certificates come from a version of the store, which is checked after the values of this file and against
 //! them, by the same rules and with the same sentences (see `managed::version`). Its `admin`, if it has one, writes
 //! the way to the admin process (`admin.route`, see `admin`). A file without `managed` is read as it always was.
@@ -213,8 +214,9 @@ pub struct Loaded {
     pub status: Option<StatusConfig>,
     /// There if the file has the `records` object.
     pub records: Option<Records>,
-    /// What turns a request away before its route is looked for: the `access`, `rate_limit`, `host_policies` and `geo`
-    /// objects. For a file with `managed` the first three are the version's and `geo` is the main file's.
+    /// What turns a request away before its route is looked for, and whether the responses carry `X-WAF-Hit` and
+    /// `X-WAF-RuleIDs`: the `access`, `rate_limit`, `host_policies`, `expose_waf_debug_headers` and `geo` objects. For
+    /// a file with `managed` the first four are the version's and `geo` is the main file's.
     pub policy: PolicyConfig,
     /// There if the file has the `admin` object.
     pub admin: Option<AdminConfig>,
@@ -246,7 +248,8 @@ pub struct MainFile {
 /// The main file, checked, with its policy and its routing.
 pub(crate) struct Built {
     pub(crate) main: MainFile,
-    /// The `access`, the `rate_limit`, the `host_policies` and the `geo` of the file; with `managed`, its `geo` only.
+    /// The `access`, the `rate_limit`, the `host_policies`, the `expose_waf_debug_headers` and the `geo` of the file;
+    /// with `managed`, its `geo` only.
     pub(crate) policy: PolicyConfig,
     pub(crate) routing: Routing,
 }
@@ -287,6 +290,8 @@ struct RawFile {
     rate_limit: Option<Object<policy::RawRateLimit>>,
     #[serde(default, deserialize_with = "present")]
     host_policies: Option<Vec<Object<policy::RawHostPolicy>>>,
+    #[serde(default, deserialize_with = "present")]
+    expose_waf_debug_headers: Option<bool>,
     #[serde(default, deserialize_with = "present")]
     geo: Option<Object<policy::RawGeo>>,
     #[serde(default, deserialize_with = "present")]

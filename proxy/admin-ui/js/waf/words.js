@@ -131,7 +131,7 @@ export const ja = {
   'import.r.form': 'ルートの形式が正しくありません。パスを文字列で入力してください。',
   'import.r.count': 'ルート {n} 件',
   'import.detect': '検知のみ（遮断しない）',
-  'import.detect_hint': 'ルールに一致したリクエストをログに残すだけで、遮断しません。',
+  'import.detect_hint': 'ルールに一致したリクエストも遮断せず、ログに残します。',
   'import.summary': 'ファイル {files} 件、合計 {bytes}、最大 {largest}',
   'import.limits': '上限: 128 ファイル、1 ファイルあたり 2 MiB、合計 8 MiB。CRS のファイルも数に含まれます。',
   'import.p.none': 'ルールファイルを選ぶか、CRS を使ってください。',

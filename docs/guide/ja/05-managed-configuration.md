@@ -136,12 +136,13 @@ unset PW
   `access` の `allow_cidrs` では、管理画面を使うユーザーのアドレスだけを許可します。
 - **平文のリスナー**: この Host を平文のリスナーに通さないでください。
   ルートはリスナーに関係なく選択されるので、`redirect` でない平文のリスナーがあると、パスワードが暗号化されずに流れるおそれがあります。
-- **適用されるポリシー**: 全体の設定（全体のアクセス制御とレート制限）とホストごとの設定は、この Host へのリクエストにも適用されます（第6章）。
+- **適用されるポリシー**: 全体の設定（全体のアクセス制御、レート制限、WAF 検出ヘッダー）とホストごとの設定は、この Host へのリクエストにも適用されます（第6章）。
+  WAF 検出ヘッダーも、ほかのルートと同じ条件で、管理画面の応答に付きます。
 
 `managed` のある設定では、管理画面のルートを `admin.route` に書きます。
 このルートはプロキシが自分で作成するもので、`host`（管理画面のホスト名）、`certificate`、`access` を持ちます。
 `access` の `allow_cidrs` は必ず書き、空にはできません。
-このルートには、全体の設定もホストごとの設定も適用されません（5.9。例は 5.11）。
+このルートには、全体の設定もホストごとの設定も適用されず、WAF 検出ヘッダーも付きません（5.9。例は 5.11）。
 
 次の 2 つは、どちらの設定でも書きます。
 
@@ -291,7 +292,7 @@ managed 設定は、設定の一部を設定ファイルの外にある managed 
 - アップストリーム
 - ルート
 - デフォルトのアップストリーム
-- 全体のアクセス制御とレート制限
+- 全体のアクセス制御、レート制限、WAF 検出ヘッダー
 - ホストごとの設定
 
 使い始めるには、設定ファイルに `managed` を書きます。
@@ -310,7 +311,7 @@ managed 設定は、設定の一部を設定ファイルの外にある managed 
 その代わり、次のことが必要になります。
 
 - **設定ファイルに書けなくなる設定キーがある**: `forward` は `resolve_timeout_ms` だけになります。
-  TLS のリスナーの `certificates`、全体の `access`・`rate_limit`、`host_policies` も書けません。これらはバージョンに書きます。
+  TLS のリスナーの `certificates`、全体の `access`・`rate_limit`・`expose_waf_debug_headers`、`host_policies` も書けません。`expose_waf_debug_headers` は `false` でも書けません。これらはバージョンに書きます。
 - **管理画面のルート**: 設定に `admin` があれば、管理画面のルート（`admin.route`）が必須です。
   このルートに適用されるネットワークの制限は、`admin.route.access` の `allow_cidrs` だけです。
 - **`managed` を追加するときと外すとき**: `managed` の有無と `managed.dir` は、動作中に変更できません。
@@ -343,9 +344,10 @@ managed ストアには、次のものがあります。
 バージョンは手で書かず、`managed import` か管理画面で作成します。
 
 バージョンは JSON で、`sites`、`upstreams`、`routes`、`default_upstream` を持ちます。
-省略できる `access`、`rate_limit`、`host_policies` も持てます。
+省略できる `access`、`rate_limit`、`host_policies`、`expose_waf_debug_headers` も持てます。
 
-`upstreams`、`routes`、`default_upstream`、`access`、`rate_limit`、`host_policies` は、`managed` の無い設定ファイルの `forward` や、第6章と同じ形で書きます。
+`upstreams`、`routes`、`default_upstream` は、`managed` の無い設定ファイルの `forward` と同じ形で書きます。
+`access`、`rate_limit`、`host_policies`、`expose_waf_debug_headers` の書き方は、第6章と同じです。
 違うのはアップストリームの `tls` の `ca` だけで、ここには managed ストアの `files/` にあるファイルの SHA-256 を書きます。
 
 `sites` のサイトは、`{"name", "hosts", "certificate"}` と書きます。
@@ -480,6 +482,9 @@ ACME のサイトを使う場合は、付録A 運用リファレンスの「ACME
 
 - **管理画面のルート**: 管理画面のホストのルートは `forward.routes` から外し、そのルートの `access` は `admin.route.access` にコピーします。
   管理画面のルートには全体の設定が適用されないので、コピーし損ねると、管理画面に到達できる相手が変わります。
+  移行前に、全体の `access` やホストごとの設定の `access` で管理画面への接続を制限していたときは、その制限も `admin.route.access` に書きます。
+- **全体の設定**: 設定ファイルにある全体の `access`・`rate_limit`・`expose_waf_debug_headers` と `host_policies` は、バージョンに移し、設定ファイルからは消します。
+  `host_policies` の項目では、`hosts` から `admin.route.host` と同じホストを外し、ホストが残らない項目は消します。バージョンには、管理画面のルートのホストを書けないためです。
 - **ACME のサイト**: 現在の証明書チェーンと秘密鍵は、managed ストアの `acme/<hosts-sha256>/` にコピーします。
   コピーしないと、`acme renew` と SIGUSR2 の後まで、そのサイトのホストに TLS で接続できません。
 - **移行前の構成**: 元の設定ファイル、実行ファイル、ユニットを残してから、新しい設定ファイルを元のパスに置きます。
@@ -579,7 +584,8 @@ SIGHUP が拒否されると、`current` は動作中のプロキシが拒否し
   「保存して反映する」は、検証、確認、保存と反映の順に進みます。
   「変更なし」の下書きは保存できません。
 - **確認の表示**: 確認には、保存する変更が名前で並びます。
-  ルートの書き換えには秘密の値を書けるため、値は表示しません。
+  ルートの書き換えには秘密の値を書けるため、その値は表示しません。
+  あわせて表示する比較表では、全体の WAF 検出ヘッダーを「有効」「無効」「無効（既定）」に分けて示します。
 
 次の操作では、先に確認を表示します。
 

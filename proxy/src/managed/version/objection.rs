@@ -16,8 +16,8 @@ use crate::config::{
 };
 use crate::managed::store::MAX_BYTES;
 
-/// The keys at the top of a version: the four that it has, then the three that it may leave out.
-const KEYS: [&str; 7] = [
+/// The keys at the top of a version: the four that it has, then the four that it may leave out.
+const KEYS: [&str; 8] = [
     "sites",
     "upstreams",
     "routes",
@@ -25,6 +25,7 @@ const KEYS: [&str; 7] = [
     "access",
     "rate_limit",
     "host_policies",
+    "expose_waf_debug_headers",
 ];
 const REQUIRED: usize = 4;
 
@@ -158,6 +159,7 @@ fn item(version: &Value) -> Option<Objection> {
             let policy = |at: usize, key: Option<&'static str>| At::HostPolicy(at, key, None);
             list("host_policies", policy, reads::<Object<RawHostPolicy>>)
         })
+        .or_else(|| one("expose_waf_debug_headers", reads::<bool>))
 }
 
 /// The reading of an item of a version in its form, a refusal as its sentence.

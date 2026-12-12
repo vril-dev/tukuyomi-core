@@ -521,7 +521,7 @@ fn the_host_policies_are_bounded_and_a_refusal_is_about_the_policy_the_host_or_t
         )
     );
 
-    // `{}` turns each off; a rate limit is that or the whole one, and a policy has one of the two at least.
+    // `{}` turns each off; a rate limit is that or the whole one, and a policy has one of the three keys at least.
     let off = accepted(&built, &with(json!([limited("a", "a.test", json!({}))])));
     assert_eq!(off.host_policies[0].rate_limit, HostRateLimit::Off);
     let open = accepted(&built, &with(json!([host_policy("a", json!(["a.test"]))])));
@@ -540,7 +540,7 @@ fn the_host_policies_are_bounded_and_a_refusal_is_about_the_policy_the_host_or_t
     assert_eq!(
         one(json!({"name": "a", "hosts": ["a.test"]})),
         (
-            "a host policy has neither access nor rate_limit",
+            "a host policy has none of access, rate_limit and expose_waf_debug_headers",
             at("host_policies[0]")
         )
     );
@@ -581,6 +581,55 @@ fn the_host_policies_are_bounded_and_a_refusal_is_about_the_policy_the_host_or_t
             at("host_policies[1]")
         )
     );
+}
+
+#[test]
+fn expose_waf_debug_headers_is_a_key_of_a_version_and_of_a_host_policy_and_a_wrong_type_is_about_its_place()
+ {
+    let fixture = Fixture::new();
+    let built = with_admin(&fixture);
+    let base = fixture.plain_version(b"chain", b"key");
+    let with = |top: Option<Value>, policies: Option<Value>| {
+        let mut version = base.clone();
+        if let Some(top) = top {
+            version["expose_waf_debug_headers"] = top;
+        }
+        if let Some(policies) = policies {
+            version["host_policies"] = policies;
+        }
+        version
+    };
+    // Left out, it is off; written, `true` and `false` are values; a policy with the key alone is a policy.
+    assert!(!accepted(&built, &with(None, None)).expose_waf_debug_headers);
+    for value in [true, false] {
+        let policy =
+            json!([{"name": "a", "hosts": ["a.test"], "expose_waf_debug_headers": !value}]);
+        let policy = accepted(&built, &with(Some(json!(value)), Some(policy)));
+        assert_eq!(policy.expose_waf_debug_headers, value);
+        assert_eq!(
+            policy.host_policies[0].expose_waf_debug_headers,
+            Some(!value)
+        );
+    }
+    // A value of another type, `null` among them, is about the key at the top and about the policy in a policy; the
+    // policies are read before the key at the top.
+    let wrong = "configuration has a value of the wrong type";
+    let place = |version: Value| unread(&json!({ "version": version }).to_string());
+    for value in [json!(null), json!("true"), json!(1), json!({})] {
+        assert_eq!(
+            place(with(Some(value.clone()), None)),
+            (wrong, at("expose_waf_debug_headers"))
+        );
+        let policy = json!([{"name": "a", "hosts": ["a.test"], "expose_waf_debug_headers": value}]);
+        assert_eq!(
+            place(with(Some(json!(true)), Some(policy.clone()))),
+            (wrong, at("host_policies[0]"))
+        );
+        assert_eq!(
+            place(with(Some(value), Some(policy))),
+            (wrong, at("host_policies[0]"))
+        );
+    }
 }
 
 #[test]

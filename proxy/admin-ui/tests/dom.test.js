@@ -917,7 +917,8 @@ test('the screen of the upstream groups makes a draft from the selected version,
 
 /**
  * A screen of the draft on the fake page, with an API that gives `version`, and answers a check with the 400 for `at` (and
- * `sentence`). `status` is the answer of `GET /api/status` and `config` what `GET /api/config` adds to its answer.
+ * `sentence`). `status` is the answer of `GET /api/status` and `config` what `GET /api/config` adds to its answer. `answer`, when it is given
+ * (or when the function that is given gives something), is the answer of a check in the place of the refusal.
  */
 async function editScreen(id, version, refusal, { status = { proxy: { config: 'c'.repeat(64) } }, config = {}, answer = null } = {}) {
   setLanguage('en');
@@ -928,7 +929,8 @@ async function editScreen(id, version, refusal, { status = { proxy: { config: 'c
     async call(method, path, body) {
       if (method === 'POST') {
         sent.push(path, body);
-        if (answer !== null) return answer;
+        const given = typeof answer === 'function' ? answer() : answer;
+        if (given !== null) return given;
         const { at, sentence } = refusal();
         throw new ApiError('refused', 400, sentence, { error: sentence, at });
       }
@@ -1225,6 +1227,116 @@ test('no default upstream is told as such in a confirmation and in the content o
   assert.equal(String(defaultGroupView('')), 'Not set');
   assert.equal(defaultGroupView('app'), 'app');
   assert.equal(defaultGroupView(null), '—');
+});
+
+test('the screen of the policy turns on the WAF detection headers for all and chooses them for a host policy, tells in the screen and in the confirmation what the change does not reach, and tells a refusal at the place that the API names', async () => {
+  const policy = { name: 'shop', hosts: ['shop.example'], access: { deny_cidrs: ['192.0.2.0/24'] } };
+  const version = { sites: [], upstreams: groupOfOne, routes: [], default_upstream: '', host_policies: [policy] };
+  let refusal = null;
+  const { root, screen, sent, pressed, control } = await editScreen('policy', version, () => refusal, { answer: () => (refusal === null ? { version: OTHER, detect: [] } : null) });
+  const choose = (label, value) => {
+    control(label).value = value;
+    control(label).dispatch('change');
+  };
+  const use = () => root.querySelectorAll('label').find((item) => item.textContent.startsWith('Add WAF detection headers')).querySelector('input');
+  const reach = 'do not inherit the global WAF detection headers';
+  /** The text of the confirmation that a saving asks, which is then cancelled. */
+  const confirmation = async () => {
+    pressed('Save and apply');
+    await wait();
+    await wait();
+    const dialog = root.querySelector('dialog');
+    const said = dialog.textContent;
+    press(dialog.querySelectorAll('button').find((item) => item.textContent === 'Cancel'));
+    await wait();
+    return said;
+  };
+  // Opened, the choice is off and the draft holds no change; the warning is read out with the choice.
+  assert.equal(use().checked, false);
+  assert.equal(heldDraft().changed, false);
+  assert.equal(root.querySelector(`[id="${use().getAttribute('aria-describedby')}"]`).textContent.startsWith('Clients can see the rule IDs'), true);
+  use().checked = true;
+  use().dispatch('change');
+  assert.equal(heldDraft().build().version.expose_waf_debug_headers, true);
+  assert.equal(root.textContent.includes(reach), false);
+  // The choice of a host policy is made in its panel, among the three that the list names.
+  pressed('Edit');
+  const options = control('WAF detection headers').querySelectorAll('option');
+  assert.deepEqual(options.map((one) => [one.getAttribute('value'), one.textContent]), [['inherit', 'Inherit'], ['on', 'Enabled'], ['off', 'Disabled']]);
+  assert.equal(control('WAF detection headers').value, 'inherit');
+  choose('WAF detection headers', 'off');
+  assert.equal(heldDraft().build().version.host_policies[0].expose_waf_debug_headers, false);
+  assert.equal(root.querySelector('[data-row]').textContent.includes('Disabled'), true);
+  assert.equal(root.querySelector('[data-row]').textContent.includes('Changed'), true);
+  // A host policy that holds a value does not follow the global choice: the screen and the confirmation both say which.
+  assert.equal(root.textContent.includes(`Per-host settings that ${reach}: 1 (shop)`), true);
+  const asked = await confirmation();
+  assert.equal(sent[0], '/api/managed/check');
+  assert.equal(asked.includes('Add Global WAF detection headers'), true);
+  assert.equal(asked.includes(`Per-host settings that ${reach}: 1 (shop)`), true);
+  assert.equal(asked.includes('Disabled (default)'), true);
+  // Back to inheriting, both stop saying it.
+  choose('WAF detection headers', 'inherit');
+  assert.equal(root.textContent.includes(reach), false);
+  assert.equal((await confirmation()).includes(reach), false);
+  // A refusal of a policy that inherits all three is told at the policy, whose panel opens again, and is taken away with what is chosen.
+  choose('Access control', 'inherit');
+  refusal = { at: 'host_policies[0]', sentence: 'a host policy has none of access, rate_limit and expose_waf_debug_headers' };
+  pressed('Close');
+  pressed('Check');
+  await wait();
+  await wait();
+  const said = document.activeElement;
+  assert.equal(said.getAttribute('tabindex'), '-1');
+  assert.equal(said.textContent, refusal.sentence);
+  assert.equal(control('WAF detection headers').value, 'inherit');
+  choose('WAF detection headers', 'on');
+  assert.equal(root.textContent.includes(refusal.sentence), false);
+  // A refusal about the whole proxy is told in the panel of the WAF detection headers, which takes the focus.
+  refusal = { at: 'expose_waf_debug_headers', sentence: 'configuration has a value of the wrong type' };
+  pressed('Close');
+  pressed('Check');
+  await wait();
+  await wait();
+  const whole = document.activeElement;
+  assert.equal(whole.textContent, refusal.sentence);
+  let panel = whole;
+  while (panel !== null && panel.tag !== 'section') panel = panel.parent;
+  assert.equal(panel.querySelector('h2').textContent, 'Global WAF detection headers');
+  screen.stop();
+  assert.equal(forgetDraft(), true);
+  // A draft made from a version that wrote `false`, on a base that left the key out, holds a change that the confirmation lists, and says nothing of what it does not reach: the headers are off in both.
+  refusal = null;
+  const written = { ...version, expose_waf_debug_headers: false, host_policies: [{ ...policy, expose_waf_debug_headers: false }] };
+  draftFromVersion(FP, version, OTHER, written, null);
+  const again = await editScreen('policy', version, () => null, { answer: { version: OTHER, detect: [] } });
+  assert.equal(heldDraft().changed, true);
+  assert.equal(again.root.textContent.includes(reach), false);
+  press(again.root.querySelectorAll('button').find((item) => item.textContent === 'Save and apply'));
+  await wait();
+  await wait();
+  const dialog = again.root.querySelector('dialog');
+  assert.equal(dialog.textContent.includes('Add Global WAF detection headers'), true);
+  assert.equal(dialog.textContent.includes(reach), false);
+  press(dialog.querySelectorAll('button').find((item) => item.textContent === 'Cancel'));
+  again.screen.stop();
+  forgetDraft();
+});
+
+test('a confirmation and the content of a version tell the WAF detection headers as enabled, disabled, disabled by default (left out) or not read', () => {
+  setLanguage('en');
+  const version = (more) => ({ sites: [], upstreams: {}, routes: [], default_upstream: '', ...more });
+  const row = (before, after) => diffRows(FP, OTHER, before, after).find((one) => String(one.label) === 'Global WAF detection headers');
+  const [left, off, on] = [{}, { expose_waf_debug_headers: false }, { expose_waf_debug_headers: true }].map((more) => countsOf(version(more)));
+  assert.deepEqual([String(row(left, on).now), String(row(left, on).after), row(left, on).changed], ['Disabled (default)', 'Enabled', true]);
+  // A key that is left out and a `false` are told apart, for what a version holds is what is saved.
+  assert.deepEqual([String(row(left, off).after), row(left, off).changed], ['Disabled', true]);
+  assert.equal(row(off, off).changed, false);
+  // What is not a boolean, and a version that was not read, are not told as a state.
+  assert.equal(row(countsOf(version({ expose_waf_debug_headers: 'false' })), on).now, '—');
+  assert.equal(row(countsOf([]), on).now, '—');
+  assert.equal(row(null, on).now, '—');
+  assert.equal(row(on, countsOf(null)).after, '—');
 });
 
 test('the screen of the upstream groups chooses the engine of a group, says what is known of the engine before a saving, and tells a refusal at the choice', async () => {

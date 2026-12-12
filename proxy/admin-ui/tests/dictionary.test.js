@@ -66,6 +66,21 @@ test('the sentences that the API gives for the engines have their words in both 
   setLanguage('en');
 });
 
+test('the sentences that the API gives for the host policies, and for what the main file may not hold while it has managed, have their words in both languages, spelled as the API gives them', () => {
+  const sentences = [
+    'a host policy has none of access, rate_limit and expose_waf_debug_headers',
+    'the configuration has access or rate_limit while it has managed',
+    'the configuration has host_policies while it has managed',
+    'the configuration has expose_waf_debug_headers while it has managed',
+  ];
+  for (const text of sentences) {
+    setLanguage('ja');
+    assert.notEqual(sentence(text), text, text);
+    assert.equal(Object.hasOwn(dictionaries.en, text), true, text);
+  }
+  setLanguage('en');
+});
+
 test('the language is the saved one, else the first language of the browser that we have, else English', () => {
   assert.equal(pickLanguage('ja', ['en-US']), 'ja');
   assert.equal(pickLanguage(null, ['fr-FR', 'ja-JP']), 'ja');

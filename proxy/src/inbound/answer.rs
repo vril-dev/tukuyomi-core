@@ -339,7 +339,8 @@ pub(super) struct Keeping {
 /// and the rules that matched the request, if any did, and how the record is kept. The record shows the generation, the
 /// mode and the rules; the counters read the verdict. Only numbers, fixed texts, the name of a group from the
 /// configuration, addresses in their canonical forms and the request's own text as the record writes it (see
-/// `log::record`), so nothing the peer sent gets in as it is.
+/// `log::record`), so nothing the peer sent gets in as it is. It also says whether the response may carry `X-WAF-Hit`
+/// and `X-WAF-RuleIDs`, which the record does not show.
 pub(super) struct Noted {
     pub(super) id: String,
     pub(super) reply: Reply,
@@ -349,6 +350,9 @@ pub(super) struct Noted {
     pub(super) body: Option<Sizes>,
     pub(super) judged: Option<Judge>,
     pub(super) keeping: Keeping,
+    /// Whether the response may carry `X-WAF-Hit` and `X-WAF-RuleIDs`: the `expose_waf_debug_headers` that held for the
+    /// `Host` of the request. It is set only for a response of the upstream, and is `false` for any other answer.
+    pub(super) expose_waf_debug_headers: bool,
 }
 
 impl Noted {
@@ -363,6 +367,7 @@ impl Noted {
             body: None,
             judged: None,
             keeping: Keeping::default(),
+            expose_waf_debug_headers: false,
         }
     }
 

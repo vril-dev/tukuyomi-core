@@ -22,7 +22,7 @@ The output of the short-lived commands (`config check`, `rules`, `managed`, `acm
 
 ### Request Log (`request`)
 
-One request log is written for every request to which the proxy wrote a response, including refusals of the header section, redirects, and responses to ACME challenges. The log is written when the response has been sent (or cut off), so for a streamed response the log appears when the response ends.
+One request log is written for every request to which the proxy wrote a response, including refusals of the header section, redirects, and responses to ACME challenges. The log is written when the response has been sent (or cut off), so for a streamed response the log appears when the response ends. When the `records` of the route is `security`, though, the log of a request that was let through as usual is not written, and neither is the log of a request on a `required` route that was refused with 503 because the records shipper is behind (see section 7.4).
 
 ```text
 {"ts":"2026-10-27T03:53:27.123Z","type":"request","id":"0186af5443bddbd9-1","conn":1,"listener":0,"proto":"h1","tls":false,"client":"192.0.2.10","method":"GET","host":"example.com","path":"/q","class":"blocked","status":403,"reason":"blocked by a rule","ms":3,"mode":"block","engine":"coraza","generation":"2f3bda9b9ca7db60","rule":949110,"rules":[941100,941110],"severity":2,"score":10,"sent":0}
@@ -36,7 +36,7 @@ Start with these fields.
 - `proto`: the protocol of the request, which is `h1` (HTTP/1.1 and HTTP/1.0), `h2` (HTTP/2), or `h3` (HTTP/3).
 - `client`, `method`, `host`, `path`: the client address, the method, the `Host`, and the part of the request target before the `?`, in that order.
 - `class`, `status`, `reason`: the result of the request.
-- `rule`, `rules`, `severity`, `score`: the ID of the rule that blocked the request (in detect-only mode, the ID of the rule that matched), the IDs of the other rules that matched, the severity, and the CRS anomaly score, in that order.
+- `rule`, `rules`, `severity`, `score`: the ID of the rule that blocked the request (in detect-only mode, the ID of the rule that would have blocked the request), the IDs of the other rules that matched, the severity, and the CRS anomaly score, in that order.
 - `mode`, `engine`, `generation`: the mode of the generation that made the decision (`block` or `detect`), that generation's engine, and the first 16 digits of its fingerprint, in that order. A request that was not inspected (including one that a bypass route let through) has none of these three fields.
 - `ms`, `sent`: the time taken in milliseconds, and the number of response body bytes sent to the client.
 
@@ -50,7 +50,9 @@ Start with these fields.
 - `failed`: the proxy could not respond because of a problem on its side (busy, unable to inspect, an upstream failure)
 - `closed`: nothing was returned
 
-A line whose `class` is `forwarded` can still record a rule match: if its `reason` is `detected by a rule`, the request matched a rule in detect-only mode and was let through. A line whose `reason` is `bypassed by a route` is a request that a bypass route let through.
+A line whose `class` is `forwarded` can still record a rule match: if its `reason` is `detected by a rule`, a rule would have blocked the request in detect-only mode and it was let through. A request that matched only rules that let it through still has `reason` `forwarded` and no `rule`, even in detect-only mode. A line whose `reason` is `bypassed by a route` is a request that a bypass route let through.
+
+For the relationship between `X-WAF-RuleIDs` and the `rules` and `rule` fields in the log, see section 6.7.
 
 In the values that come from the request (`method`, `host`, `path`), bytes outside the range 0x21 to 0x7e, as well as `"` and `\`, are replaced with `%XX` (uppercase hexadecimal). Then `method` is cut at 32 bytes, `host` at 255 bytes, and `path` at 1024 bytes.
 
@@ -153,10 +155,12 @@ For each route, you can choose what happens when logs cannot be kept and which l
 
 `security` writes logs for the following four kinds of requests.
 
-- Requests that a rule decided on (blocked requests, and requests that matched in detect-only mode)
+- Requests that a rule decided on (blocked requests, and requests that a rule would have blocked but that were let through in detect-only mode)
 - Requests that could not be inspected
 - Requests refused by the global `access` and `rate_limit` and by host policies
 - Requests cut off after they were accepted and before the response
+
+The log of a request that matched a rule and was let through as usual is not written. A response can have the WAF detection headers and still have no log line.
 
 Set the value in the route's `records`. A route without it uses the global `records.keep` (`best_effort` or `required`), and if `records.keep` is not written either, the value is `best_effort`. The default upstream has no `records`, so requests that go to it use `records.keep`.
 
@@ -224,7 +228,7 @@ tukuyomi-records-ship <config>
 ```
 
 - For `<config>`, give the absolute path of the proxy's configuration file. It must have `records.ship`; if it does not, the records shipper writes a `records-ship: configuration refused: there is no records.ship object` line and exits.
-- It reads only the configuration file, not the versions in the managed store or the country database. It rejects a configuration file with unknown setting keys, so before you add a new setting key (`managed`, `host_policies`, `kernel.default_engine`, the `engine` of an upstream, and so on) to the configuration, replace the records shipper with the same build as the proxy.
+- It reads only the configuration file, not the versions in the managed store or the country database. It rejects a configuration file with unknown setting keys, so before you add a new setting key (`managed`, `host_policies`, `expose_waf_debug_headers`, `kernel.default_engine`, the `engine` of an upstream, and so on) to the configuration, replace the records shipper with the same build as the proxy.
 - Run it as the same OS user as the proxy. It will not run as root.
 - The file system that holds the log directory must report file creation times (the btime of `statx`). The records shipper has been tested on ext4 only. On a file system that does not report them, the records shipper does not start, and the proxy, unable to tell how far behind the records shipper is, refuses `required` requests.
 - The exit codes are 0 (stopped by SIGTERM, SIGINT, or SIGHUP), 1 (the connection string cannot be read, the DB refused the login, and so on), and 2 (an argument error, or the configuration was rejected).

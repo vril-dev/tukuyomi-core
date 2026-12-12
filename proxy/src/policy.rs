@@ -1,8 +1,10 @@
 //! What turns a request away before its route is looked for, whichever route it would take and whether or not the
 //! route skips the inspection: the networks and countries that may not use the proxy at all (`access` of the
 //! configuration, the type `forward::client_ip::Access` that a route has as well) and the most requests a client may
-//! make (`rate`), each of the configuration or of the host policy of the `Host` of the request (`scope`). The values
-//! come from the top-level `access`, `rate_limit`, `host_policies` and `geo` objects (see `config`), are
+//! make (`rate`), each of the configuration or of the host policy of the `Host` of the request (`scope`). The scope
+//! also tells whether the response of the request may carry `X-WAF-Hit` and `X-WAF-RuleIDs`, which turns nothing away.
+//! The values come from the top-level `access`, `rate_limit`, `host_policies`, `expose_waf_debug_headers` and `geo`
+//! objects (see `config`), are
 //! read when the proxy starts and each time it reads the configuration file again, and stay as they are between. The
 //! countries are those that `country` reads from the database that `geo` names. `check` asks the `access` and the
 //! rate limit of the scope in that order. `inbound::conn` calls it at the start of every request, and the listener that

@@ -13,7 +13,7 @@ use tokio::net::TcpListener;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
-use tukuyomi_kernel::{Engine, Verdict};
+use tukuyomi_kernel::{Engine, Matched, Reason, Verdict};
 
 use super::*;
 use crate::acme::base64;
@@ -22,19 +22,22 @@ use crate::config::{
     MinVersion, ProxyProtocolConfig, RateLimitConfig, RouteConfig, TlsConfig,
 };
 use crate::forward::client_ip::{Access, Cidr};
+use crate::inbound::answer::{Passed, answer};
 use crate::inbound::challenge::Challenge;
 use crate::inbound::challenge::tests::Dir;
 use crate::inbound::conn::tests::{
     BLOCK, FORM, Mode, Parsed, Rig, config, finish_sending, form_post, guarded, parse_response,
     put, read_all, routed_to_h_test, run,
 };
+use crate::inbound::transport::io::Gauge;
 use crate::inbound::transport::tls::tests::{Pki, listener as tls_listener};
 use crate::inbound::transport::tls::{Files, Tls};
-use crate::inspect::driver::Outcome;
+use crate::inspect::driver::{Judge, Outcome};
 use crate::log::Lines;
 use crate::log::is_answer;
 use crate::policy::RateLimit;
 use crate::route::{Rule, Table};
+use crate::rules::bundle::{self, Fingerprint};
 
 const SEC: Duration = Duration::from_secs(1);
 
@@ -1939,6 +1942,210 @@ fn a_redirect_listener_sends_the_host_of_the_way_to_the_admin_process_to_https_w
                 403
             );
             assert!(rig.finish(tokio::spawn(async {})).await.is_empty());
+        }
+    });
+}
+
+/// A request that was judged with `verdict` and the rules `ids`, for a `Host` that has `expose_waf_debug_headers`, whose
+/// response came from the upstream. A detection is the verdict of a generation that only detects, and the request goes
+/// on as one that was allowed does; `more` is not set.
+fn judged(verdict: Verdict, ids: &[i64]) -> Noted {
+    let mut listed = [0i64; 16];
+    listed[..ids.len()].copy_from_slice(ids);
+    let (mode, passed) = match verdict {
+        Verdict::Detected { rule_id, .. } => {
+            (bundle::Mode::Detect, Passed::Detected { rule: rule_id })
+        }
+        _ => (bundle::Mode::Block, Passed::Allowed),
+    };
+    let mut noted = Noted::new(
+        "id".to_owned(),
+        Reply::forwarded(200, passed),
+        "203.0.113.9".parse().unwrap(),
+    );
+    noted.expose_waf_debug_headers = true;
+    noted.judged = Some(Judge {
+        generation: Fingerprint::from_hex(&[b'a'; 64]).unwrap(),
+        engine: Engine::Coraza,
+        mode,
+        verdict,
+        matched: Matched {
+            count: u8::try_from(ids.len()).unwrap(),
+            ids: listed,
+            more: false,
+            severity: 255,
+            score: -1,
+        },
+    });
+    noted
+}
+
+fn detected(rule_id: i64) -> Verdict {
+    Verdict::Detected {
+        rule_id,
+        status: 403,
+    }
+}
+
+#[test]
+fn the_rule_numbers_of_a_response_are_those_that_matched_and_the_deciding_rule_and_at_most_16() {
+    let said = |noted: &Noted| rule_ids_of(noted).map(|value| value.to_str().unwrap().to_owned());
+    // Neither the first nor the last is in the place of the order of the numbers, so that a list that is sorted or cut
+    // at the wrong end is found.
+    let mut sixteen: Vec<i64> = (101..=116).collect();
+    sixteen.swap(0, 15);
+    let text = |ids: &[i64]| ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+    // Allowed: the numbers in the order they came, none if there are none, a severity alone included.
+    assert_eq!(said(&judged(Verdict::Allow, &[])), None);
+    let mut heavy = judged(Verdict::Allow, &[]);
+    heavy.judged.as_mut().unwrap().matched.severity = 2;
+    assert_eq!(said(&heavy), None);
+    assert_eq!(
+        said(&judged(Verdict::Allow, &[942100, 949110])),
+        Some("942100,949110".to_owned())
+    );
+    assert_eq!(
+        said(&judged(Verdict::Allow, &sixteen)),
+        Some(text(&sixteen))
+    );
+    // Detected: the deciding rule last.
+    assert_eq!(said(&judged(detected(9304), &[])), Some("9304".to_owned()));
+    assert_eq!(
+        said(&judged(detected(9304), &[9301])),
+        Some("9301,9304".to_owned())
+    );
+    assert_eq!(
+        said(&judged(detected(900), &sixteen[..15])),
+        Some(format!("{},900", text(&sixteen[..15])))
+    );
+    // With 16 listed it takes the place of the 16th, whether or not more rules matched than the 16 that are listed.
+    for more in [false, true] {
+        let mut full = judged(detected(900), &sixteen);
+        full.judged.as_mut().unwrap().matched.more = more;
+        assert_eq!(said(&full), Some(format!("{},900", text(&sixteen[..15]))));
+    }
+    // A deciding rule that is listed already is not added again: the 16 stay, whichever place it has.
+    for listed in [101, 109, 116] {
+        assert_eq!(
+            said(&judged(detected(listed), &sixteen)),
+            Some(text(&sixteen))
+        );
+    }
+    // A number that is not above 0 is not added, and nothing else is cut for it.
+    for rule in [0, -1, i64::MIN] {
+        assert_eq!(said(&judged(detected(rule), &[])), None);
+        assert_eq!(
+            said(&judged(detected(rule), &sixteen)),
+            Some(text(&sixteen))
+        );
+    }
+    // The longest value: 16 numbers of 19 digits and 15 commas.
+    let longest: Vec<i64> = (0..15).map(|n| i64::MAX - n).collect();
+    assert_eq!(
+        said(&judged(detected(i64::MAX - 20), &longest))
+            .unwrap()
+            .len(),
+        319
+    );
+    // No numbers for a request that no rule judged as allowed or detected, or a response that is not the upstream's, or
+    // a `Host` that does not have the key.
+    let lost = Verdict::Uninspectable(Reason::InspectorLost);
+    let block = Verdict::Block {
+        phase: 1,
+        rule_id: 9304,
+        status: 403,
+    };
+    for verdict in [lost, block] {
+        assert_eq!(said(&judged(verdict, &[9301])), None);
+    }
+    let mut bypassed = judged(Verdict::Allow, &[9301]);
+    bypassed.judged = None;
+    let mut failed = judged(Verdict::Allow, &[9301]);
+    failed.reply = Reply::failed(502, "upstream unavailable");
+    let mut off = judged(Verdict::Allow, &[9301]);
+    off.expose_waf_debug_headers = false;
+    for noted in [bypassed, failed, off] {
+        assert_eq!(said(&noted), None);
+    }
+}
+
+#[test]
+fn the_two_fields_are_the_proxys_alone_and_a_response_that_has_none_loses_those_of_the_upstream() {
+    run(async {
+        let rig = Rig::new(config(), Mode::Gone).await;
+        let local = "127.0.0.1:8080".parse().unwrap();
+        let session = Session::new(
+            &rig.ctx,
+            "203.0.113.9:40000".parse().unwrap(),
+            local,
+            0,
+            Proto::H1,
+            Instant::now(),
+            Scheme::Http,
+            Gauge::unbounded(),
+        );
+        // What the fields of a response come to after `track`, for an upstream that wrote both in several lines, or none.
+        let tracked = |noted: Noted, upstream_writes: bool| {
+            let mut response = answer(noted.reply.status);
+            for (name, values) in [
+                ("x-waf-hit", ["0", "1", "yes"]),
+                ("x-waf-ruleids", ["1", "999", "1,2,3"]),
+            ] {
+                for value in values.into_iter().filter(|_| upstream_writes) {
+                    response.headers_mut().append(
+                        HeaderName::from_static(name),
+                        HeaderValue::from_static(value),
+                    );
+                }
+            }
+            let response = session.track(noted, response, Instant::now(), ());
+            let all = |name: &str| -> Vec<String> {
+                response
+                    .headers()
+                    .get_all(name)
+                    .iter()
+                    .map(|value| value.to_str().unwrap().to_owned())
+                    .collect()
+            };
+            (all("x-waf-hit"), all("x-waf-ruleids"))
+        };
+        let both = |ids: &str| (vec!["1".to_owned()], vec![ids.to_owned()]);
+        let neither = || (Vec::<String>::new(), Vec::<String>::new());
+        // A response with numbers has one of each, when the upstream wrote none, and nothing of the upstream's when it
+        // wrote some.
+        let allowed = judged(Verdict::Allow, &[942100, 949110]);
+        assert_eq!(tracked(allowed, false), both("942100,949110"));
+        assert_eq!(
+            tracked(judged(detected(9304), &[9301]), true),
+            both("9301,9304")
+        );
+        // The upstream's own 502 is a response of the upstream; the 502 that the proxy makes after the inspection is not.
+        let mut upstream_fault = judged(Verdict::Allow, &[9301]);
+        upstream_fault.reply = Reply::forwarded(502, Passed::Allowed);
+        assert_eq!(tracked(upstream_fault, true), both("9301"));
+        let mut proxy_fault = judged(Verdict::Allow, &[9301]);
+        proxy_fault.reply = Reply::failed(502, "upstream unavailable");
+        assert_eq!(tracked(proxy_fault, true), neither());
+        // Allowed with no number, key off, no verdict (a route that skips the inspection), a block, and no inspection.
+        let mut off = judged(Verdict::Allow, &[9301]);
+        off.expose_waf_debug_headers = false;
+        let mut bypassed = judged(Verdict::Allow, &[9301]);
+        bypassed.judged = None;
+        let mut blocked = judged(
+            Verdict::Block {
+                phase: 1,
+                rule_id: 9304,
+                status: 403,
+            },
+            &[9301],
+        );
+        blocked.reply = Reply {
+            class: Class::Blocked,
+            rule: Some(9304),
+            ..Reply::rejected(403, "blocked by a rule")
+        };
+        for noted in [judged(Verdict::Allow, &[]), off, bypassed, blocked] {
+            assert_eq!(tracked(noted, true), neither());
         }
     });
 }

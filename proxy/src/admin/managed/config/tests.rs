@@ -53,10 +53,13 @@ fn the_values_of_the_main_file_are_shown_without_its_paths() {
         (&json!(true), &json!(true), &json!(true))
     );
     assert_eq!(managed["forward"], json!({"resolve_timeout_ms": 30000}));
+    // A key that the file leaves out is not shown, and one that it writes as `false` is.
+    assert_eq!(managed.get("expose_waf_debug_headers"), None);
     // Without `managed` the file writes its routing, which is shown, the paths in it too.
     fixture_without_managed(&rig.fixture);
     let unmanaged = values(&path);
     assert_eq!(unmanaged["managed"], json!(false));
+    assert_eq!(unmanaged["expose_waf_debug_headers"], json!(false));
     assert_eq!(
         unmanaged["forward"]["upstreams"]["app"],
         json!({
@@ -107,6 +110,7 @@ fn fixture_without_managed(fixture: &crate::managed::store::tests::Fixture) {
             "sticky": {"ttl_ms": 60000, "same_site": "none"},
         }});
         m["kernel"]["default_engine"] = json!("coraza");
+        m["expose_waf_debug_headers"] = json!(false);
         m["proxy"]["listeners"][0]["proxy_protocol"] = json!({"trusted_cidrs": ["10.0.0.0/8"]});
         m["forward"]["routes"] = json!([]);
         m["forward"]["default_upstream"] = json!("app");

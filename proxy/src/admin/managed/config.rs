@@ -190,6 +190,7 @@ static TOP: Shown = Object(&[
     ("access", Plain),
     ("rate_limit", Plain),
     ("host_policies", Plain),
+    ("expose_waf_debug_headers", Plain),
     ("geo", Object(&[("country_db", Path), ("sha256", Plain)])),
     (
         "admin",

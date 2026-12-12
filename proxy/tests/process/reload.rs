@@ -24,7 +24,7 @@ use tukuyomi_proxy::rules::bundle::{hex, sha256};
 use crate::engines::add_generation;
 use crate::http2::{Client, add_listener};
 use crate::keepalive::read_response;
-use crate::rules::rules;
+use crate::rules::{assert_no_waf_fields, import_detail_rules, rules};
 use crate::support::*;
 use crate::tls::Pki;
 use crate::upstreams::two_servers;
@@ -204,6 +204,43 @@ fn a_file_that_is_not_valid_is_refused_and_the_old_configuration_goes_on() {
     assert!(proxy.others[0].requests().is_empty());
     drop(sock);
     proxy.finish(2);
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
+fn sighup_turns_the_x_waf_fields_on_and_off_for_the_connections_that_begin() {
+    let proxy = Proxy::start_with("reload_waf_fields", Knobs::quick(), |root| {
+        import_detail_rules(root, false);
+    });
+    // The upstream writes the two fields of its own to every answer, which the proxy never passes on.
+    proxy.upstream.answer_with_waf_fields();
+    let pass_probe = || exchange(proxy.port, &get("/pass-probe")).message();
+    // The key is left out: a request that a rule matched and that is let through has none of the two fields.
+    let answer = pass_probe();
+    assert_eq!(answer.status(), 200);
+    assert_no_waf_fields(&answer);
+    // The file is written with the key on and read again: the next connection has them, with the number of the rule;
+    // then off and read again: it has none.
+    for on in [true, false] {
+        rewrite(proxy.root(), |config| {
+            config["expose_waf_debug_headers"] = json!(on);
+        });
+        let file = fs::read(proxy.root().join("config.json")).expect("read the configuration");
+        proxy.signal("HUP");
+        let digest = hex(&sha256(&file));
+        proxy.records.wait_lines("the replacement", 1, |l| {
+            l == format!("reload: configuration replaced {digest}")
+        });
+        let answer = pass_probe();
+        assert_eq!(answer.status(), 200);
+        if on {
+            assert_eq!(answer.values("x-waf-hit"), ["1"]);
+            assert_eq!(answer.values("x-waf-ruleids"), ["9305"]);
+        } else {
+            assert_no_waf_fields(&answer);
+        }
+    }
+    proxy.finish(3);
 }
 
 #[test]

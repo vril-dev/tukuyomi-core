@@ -1,6 +1,6 @@
 # Chapter 6. Access Control and Rate Limiting
 
-This chapter describes the policies that refuse requests before a route is chosen: the global access control (`access`), the global rate limit (`rate_limit`), the host policies (`host_policies`), and the country database (`geo`).
+This chapter describes the policies that refuse requests before a route is chosen: the global access control (`access`), the global rate limit (`rate_limit`), the host policies (`host_policies`), and the country database (`geo`). It also describes the WAF detection headers (`expose_waf_debug_headers`), which add the rule IDs that the WAF reports to a response. They refuse nothing, but the global value and the per-host values combine in the same way as for the access control and the rate limit, so they are described here.
 
 It first shows where the policies take effect in the order of request checks. It then goes through the setting keys one by one and shows how the host policies combine with the global settings. The full rules for the setting keys are in Appendix A (Operator Reference), so this chapter refers you there.
 
@@ -14,12 +14,13 @@ The top-level `access`, `rate_limit`, `host_policies`, and `geo` of the configur
 | `rate_limit` | The global rate limit. It sets the number of requests per second that one client may keep making |
 | `host_policies` | The host policies. They apply to each host instead of the global settings |
 | `geo` | The country database. It determines the country of the client address when a country list is used |
+| `expose_waf_debug_headers` | The WAF detection headers. They add the rule IDs that the WAF reports to the response of the upstream |
 
-- **Omitting**: a policy that is omitted is not applied; all four are optional.
-- **A configuration with `managed`**: `access`, `rate_limit`, and `host_policies` are written in the version, not in the configuration file (see Chapter 5). `geo` is written in the configuration file.
+- **Omitting**: all five are optional. An omitted `access`, `rate_limit`, or `host_policies` is not applied, and an omitted `expose_waf_debug_headers` is off (`false`).
+- **A configuration with `managed`**: `access`, `rate_limit`, `host_policies`, and `expose_waf_debug_headers` are written in the version, not in the configuration file (see Chapter 5). The configuration file cannot have `expose_waf_debug_headers` even as `false`. `geo` is written in the configuration file.
 - **Loading**: the values are read at start and at a configuration reload (see Chapter 9).
 - **`access` of a route**: a separate setting that takes effect after a route is chosen. Its form and its rules for refusing are the same as those of the global `access`. See "`forward`" in Appendix A (Operator Reference).
-- **Admin route**: `admin.route` gets none of these policies. The only network restriction that applies to it is `admin.route.access`.
+- **Admin route**: `admin.route` gets none of these policies. The only network restriction that applies to it is `admin.route.access`. The WAF detection headers are never added to the responses of this route either.
 
 ## 6.2 Order of Request Checks
 
@@ -44,11 +45,13 @@ This chapter is about checks 4 and 5. A request that falls under check 3 does no
 - **Where they apply**: checks 4 and 5 apply in the same way to requests that match a bypass route and to the redirect listener. Even if the inspector process is stopped, the refusing response does not change. They do not apply to the monitoring listener.
 - **What is not counted**: a request refused in check 1 and a challenge answered in check 2 are not counted by the access control or the rate limit.
 - **Body and connection**: a request refused in checks 3 to 9 gets its response before the body is read. On an HTTP/1.1 connection, when a request with a body is refused, the connection is closed after the response.
+- **Checking that the log can be kept**: on a route whose `records` is `required`, the proxy checks after check 9 that it can keep the log. If it cannot, for example because the records shipper is behind, it refuses the request with 503 before the body is read, and `reason` in the log is `records cannot be kept` (see section 7.4).
 - **Logs and metrics**: a refused request appears in the log (`class` is `rejected`). A request refused in check 4 or 5 is counted in `tukuyomi_policy_refusals_total` in `/metrics`, whether the global settings or a host policy refused it (see Chapter 9).
+- **WAF detection headers**: they are not added to the responses to requests refused here, nor to the response to a request that a rule blocked (see section 6.7).
 
 ## 6.3 Client and Country
 
-The global `access` and `rate_limit`, the host policies, the `access` of a route, and `admin.route.access` all look at the same client address. The country is also determined from that address.
+The `access` and `rate_limit` of the global settings and of the host policies, the `access` of a route, and `admin.route.access` all look at the same client address. The country is also determined from that address.
 
 How the client address is decided depends on the peer that sent the request.
 
@@ -87,7 +90,7 @@ For the range of each setting key, see "`access`" in Appendix A (Operator Refere
   - `allow_countries` is not empty and the country of the client is not in it
 - **Both `allow_cidrs` and `allow_countries`**: only the clients that are in both pass. There is no way to let a network through regardless of its country.
 - **Refusing response**: 403 with an empty body, without `Retry-After`.
-- **Country lists and `geo`**: a country list needs `geo` (see section 6.7).
+- **Country lists and `geo`**: a country list needs `geo` (see section 6.8).
 
 For example:
 
@@ -149,10 +152,10 @@ Note the following about the size of the table that counts clients.
 
 ## 6.6 Host Policies (`host_policies`)
 
-Write the host policies in `host_policies`. They are per-host settings that apply in place of the global access control and rate limit.
+Write the host policies in `host_policies`. They are per-host settings that apply in place of the global access control, rate limit, and WAF detection headers.
 
 ```text
-[{"name", "hosts", "access"?, "rate_limit"?}, ..]
+[{"name", "hosts", "access"?, "rate_limit"?, "expose_waf_debug_headers"?}, ..]
 ```
 
 | Setting key | Meaning |
@@ -161,10 +164,12 @@ Write the host policies in `host_policies`. They are per-host settings that appl
 | `hosts` | The hosts to apply to. The same form as the `host` of a route, without a port (a lowercase name, or `*.` and a name) |
 | `access` | The access control for these hosts. The same form as the global `access` |
 | `rate_limit` | The rate limit for these hosts. The same form as the global `rate_limit` with all of `rate`, `burst`, and `keys` written, or `{}` |
+| `expose_waf_debug_headers` | The WAF detection headers for these hosts: `true` (on) or `false` (off). If omitted, the global value is inherited (see section 6.7) |
 
 - **Hosts that cannot be written**: the same host cannot be written twice, not even in different entries, and the host of the admin route (`admin.route.host`) cannot be written. The number of entries and the number of hosts each have a maximum.
-- **Empty entries**: an entry with neither `access` nor `rate_limit` is rejected.
-- **How an entry is chosen**: by the `Host` of the request, in the same way as for routes. Case is ignored, one trailing `.` is dropped, and the port is not looked at. A named host matches before a `*.` host, and a longer `*.` host before a shorter one. The global settings apply to a request that matches no entry.
+- **Empty entries**: an entry that has none of `access`, `rate_limit`, and `expose_waf_debug_headers` is rejected. An `expose_waf_debug_headers` of `false` counts as written.
+- **How an entry is chosen**: by the `Host` that the proxy received, in the same way as for routes. Case is ignored, one trailing `.` is dropped, and a valid port is not used in the comparison. A named host matches before a `*.` host, and a longer `*.` host before a shorter one. Only one entry is chosen. If the proxy can read the `Host` but no entry matches, the global settings apply.
+- **When the `Host` cannot be read**: the proxy checks the global settings and the `access` and `rate_limit` of every entry. In this case the response does not get the WAF detection headers.
 
 Access control and rate limiting each take one of the following three forms. The table also shows the wording on the admin screens.
 
@@ -173,6 +178,8 @@ Access control and rate limiting each take one of the following three forms. The
 | Do not write the setting key | Inherit | The global `access` applies | Counted in the global table. Requests from the same client are counted together with those to other hosts |
 | Write a value | Settings for this host | This `access` applies instead of the global one | Counted in the table of this host policy instead of the global one |
 | `{}` | Not used | Nobody is refused | Not counted |
+
+The value of `expose_waf_debug_headers` is only `true` or `false`; `{}` and `null` are rejected.
 
 For example:
 
@@ -190,18 +197,55 @@ In this example, the hosts are handled as follows.
 - `api.example.com` and `*.api.example.com`: the global `access` applies. Their rate limit is counted in the table of this entry.
 - `status.example.com`: neither access control nor a rate limit applies.
 
-Two points need care.
+Three points need care.
 
 - **Hosts with "Settings for this host" and "Not used"**: refusals by the global settings (including a `deny_cidrs` added in a hurry) do not take effect for them. When you change the global settings, also review the host policies that do not inherit them.
-- **Requests that arrive with another `Host`**: a host policy applies only to requests that arrive with its `Host`. Requests with another `Host` (a `Host` that is an IP address, or a name that is in no entry) may reach the same upstream through the default upstream, a route without `host`, or a `*.` route, and only the global settings apply to them. Writing a route for each host and leaving the default upstream empty avoids this.
+- **Requests that arrive with another `Host`**: a host policy applies only to requests that arrive with its `Host`. Requests with a `Host` that no entry matches (a name that is in no entry, an IP address, and so on) may reach the same upstream through the default upstream, a route without `host`, or a `*.` route, and only the global settings apply to them. Writing a route for each host and leaving the default upstream empty avoids this.
+- **Adding a host policy**: a setting key that the added entry does not write comes from the global settings, not from another matching `*.` entry. For example, when the `*.example.com` entry has an `access`, adding an `app.example.com` entry that writes only `rate_limit` or only `expose_waf_debug_headers` means that the `access` of `*.example.com` no longer applies to `app.example.com`; the global `access` does. If you need an `access`, write it in the added entry too. The same holds for the WAF detection headers: if you turn them on globally and off in the `*.example.com` entry, a host `app.example.com` that has an entry with only `access` follows the global value, so it gets the headers.
 
-Each entry has its own rate limit table, so one client can get through up to the global `rate` plus the `rate` of each entry.
+Only an entry whose `rate_limit` has `rate`, `burst`, and `keys` has its own rate limit table. An entry that omits `rate_limit` shares the global table, and an entry with `{}` does not count requests. Because the tables count separately, the requests of one client to several hosts together can exceed the global `rate`.
 
-At a configuration reload, a table is carried over when an entry with the same `name` has its own table both before and after, and `keys`, `rate`, and `burst` are all the same. Other entries start counting from empty.
+At a configuration reload, an own table is carried over when an entry with the same `name` has its own table both before and after, and `keys`, `rate`, and `burst` are all the same. Any other own table starts counting from empty.
 
 For the detailed rules, such as how a `Host` that is an IPv6 address is handled, see "Host Policies (`host_policies`)" in Appendix A (Operator Reference).
 
-## 6.7 Country Database (`geo`)
+## 6.7 WAF Detection Headers (`expose_waf_debug_headers`)
+
+When you look into a false positive, for example in detect-only mode, you may want to see which rules a request matched without opening the log. When `expose_waf_debug_headers` is on and the WAF reports at least one rule ID for a request that passes inspection, the proxy adds the WAF detection headers to the response of the upstream.
+
+```text
+X-WAF-Hit: 1
+X-WAF-RuleIDs: 942100,949110
+```
+
+`X-WAF-Hit` is always `1`, and `X-WAF-RuleIDs` lists the reported rule IDs joined with `,` (the value here is only an example). The two headers always come together.
+
+`X-WAF-RuleIDs` lists the IDs in the same order as `rules` in the request log. In detect-only mode, the proxy appends the ID of the rule that would have blocked the request (`rule` in the log) if that ID is positive and is not already in the list. If this would exceed 16 IDs, it keeps the first 15 and the appended ID. Nothing shows that IDs were cut. You can find the log line with the `X-Request-ID` of the response (see Chapter 7).
+
+The headers are not added to the response to a request that a rule blocked, to a 403 or 429 from the access control or the rate limit, to a response of a bypass route, to a response that the proxy makes itself, or to a response of the admin route (`admin.route`). If the upstream returns a header of the same name, the proxy removes it, even when this setting is off. Editing these two headers in the `rewrite.response_headers` of a route does not change what the client receives: the values of `set` and `add` are not sent, and `remove` cannot suppress the headers that the proxy adds.
+
+Clients can see the rule IDs. They show which rule a request hit, so they are a clue for an attacker. If a CDN or another cache serves a stored response to a different client, that client can see the IDs too. After you turn the headers off, or after a 304 that revalidates the response, the IDs in a stored response may remain. There is no setting to limit the headers by the client address. Turn them on only for the host that you are checking, only while you check, and turn them off when you are done.
+
+They are off when omitted. To turn them on for one host only, do not write the global setting. Write `expose_waf_debug_headers` in the entry of that host in `host_policies`. The following example assumes that there are no other host policies.
+
+```json
+"host_policies": [
+  {"name": "check", "hosts": ["check.example.com"], "expose_waf_debug_headers": true}
+]
+```
+
+This is an excerpt of a configuration. In this example, only the responses for `check.example.com` get the headers, and the other hosts follow the global value (off, because it is omitted). If an entry already matches the host, add the setting to that entry instead of adding a new one, because the same host cannot be written in two entries. For a `*.` entry, or for separating one host from an entry that has several hosts, see section 6.6. To turn them on for all hosts, write `"expose_waf_debug_headers": true` at the top level of the configuration file (or at the top level of the version, in a configuration with `managed`). Then `false` in a host policy turns them off for all the hosts to which that entry applies.
+
+After a successful reload (SIGHUP, `systemctl reload`) or apply, new connections use the new setting. Existing connections keep the previous setting (see section 9.2). With a managed configuration, the selected and running versions can differ. When you turn the headers off, check the running version as well (see section 5.13).
+
+Note the following.
+
+- **Relation to the log**: when the `records` of the route is `security`, the log of a request that matched a rule and was let through as usual is not written, so a response can have the headers and have no log line. A request that was let through in detect-only mode although a rule would have blocked it is logged.
+- **Metrics**: in `tukuyomi_waf_rule_hits_total`, `block` counts the requests that a rule blocked, and `detect` counts the requests that a rule would have blocked but that were let through in detect-only mode (`reason` is `detected by a rule` in the log). These counts do not match the number of responses that got the headers.
+
+For the detailed conditions and the order of the IDs, see "WAF Detection Headers" in Appendix A (Operator Reference).
+
+## 6.8 Country Database (`geo`)
 
 `geo` is the database that determines the country of the client address when you use a country list (`deny_countries` and `allow_countries`). Write both of its setting keys, `country_db` and `sha256`.
 
@@ -236,30 +280,37 @@ Replace the database with these steps.
 
 If you replace only the file, under the same name, then as long as `sha256` does not match it, the commands that read the whole configuration reject the configuration. A proxy that restarts also rejects it, and a reload of the proxy is refused. For all the checks, see "Country Database (`geo`)" in Appendix A (Operator Reference).
 
-## 6.8 Editing in the Admin Screens
+## 6.9 Editing in the Admin Screens
 
-When you use the managed configuration, edit the global access control and rate limits and the host policies in the admin screens. Use the Access control and rate limits screen in the Policy menu, which an operator or above can use.
+When you use the managed configuration, edit the global access control, rate limits, and WAF detection headers, and the host policies, in the admin screens. Use the Access control and rate limits screen in the Policy menu, which an operator or above can use.
 
 This screen shares one draft of the managed configuration with the Sites, Upstreams, and Routes screens. A change has no effect until you press "Save and apply" (see Chapter 5).
 
 From the top, the screen has the following.
 
 1. The notice "The global settings and the per-host settings do not apply to the admin route."
-2. The panel for the global access control and rate limits
+2. The panels for the global access control, rate limits, and WAF detection headers
 3. The list of host policies, with "Add a per-host setting"
 4. The panel for editing the host policy that is open
 
-In the editing panel, write a name and the hosts (one per line). For access control and for rate limiting, choose "Inherit", "Settings for this host", or "Not used". These correspond to the three forms in the table in section 6.6. Your input stays in the draft when you switch.
+The panel for the WAF detection headers has the check box "Add WAF detection headers to upstream responses".
+
+In the editing panel, write a name and the hosts (one per line). For access control and for rate limiting, choose "Inherit", "Settings for this host", or "Not used". These correspond to the three forms in the table in section 6.6. For the WAF detection headers, choose "Inherit", "Enabled", or "Disabled", which correspond to not writing the setting key, `true`, and `false`. Your input stays in the draft when you switch.
 
 The screen shows the following.
 
-- **When you change the global settings**: in a draft that changes the global access control or rate limit, the panel of the global settings and the confirmation of "Save and apply" show "Per-host settings that do not inherit the global access control: {n} ({names}). This change does not apply to them." (`{n}` is the number and `{names}` are the names; rate limits use the same form). This is because global changes (including an urgent denial) do not take effect for hosts with "Settings for this host" or "Not used".
-- **List of host policies**: the list shows "A per-host setting applies only to requests whose Host header is one of its hosts. Only the global settings apply to requests for other hosts that reach the same upstream through the default upstream, a route whose host starts with *., or a route without a host. We recommend writing a route for each host and setting the default upstream to 'None'."
+- **When you change the global settings**: in a draft that changes the global access control or rate limit, the panel of the global settings and the confirmation of "Save and apply" show "Per-host settings that do not inherit the global access control: {n} ({names}). This change does not apply to them." (`{n}` is the number and `{names}` are the names; rate limits use the same form). This is because global changes (including an urgent denial) do not take effect for hosts with "Settings for this host" or "Not used". For the WAF detection headers, when you turn the global setting on or off and the draft has host policies set to "Enabled" or "Disabled", the same places show "Per-host settings that do not inherit the global WAF detection headers: {n} ({names}). This change does not apply to them." A change between an omitted setting and an explicit `false` does not show this notice.
+- **Panel of the WAF detection headers**: the panel shows "Clients can see the rule IDs. If a CDN or another cache stores the response, other clients may see them too."
+- **List of host policies**: the list shows the following notes.
+  - Only one per-host setting is chosen for a request, and an item set to "Inherit" uses the global setting.
+  - If you add a setting for a host that the setting for `*.example.com` also covers, that host no longer uses the setting for `*.example.com`. Depending on the global settings, the access control can become looser, or WAF detection headers can be added that show rule IDs to clients.
+  - Only the global settings apply to requests for other hosts that reach the same upstream through the default upstream, a route whose host starts with `*.`, or a route without a host. WAF detection headers are not added to a request whose Host header cannot be read.
+  - It recommends writing a route for each host and setting the default upstream to "None".
 - **Where check errors point**: if you write a country list while the configuration file has no `geo`, the `at` of the check points to the access control of that host policy. If you write the same host as the admin route, the `at` of the check points to that row.
 
 For the setting keys of a host policy, the rules for comparing hosts, and how the policies are layered, see "Host Policies (`host_policies`)" in Appendix A (Operator Reference). For the description of the screen, see "Admin Screens" in Appendix B (Admin Reference).
 
-## 6.9 Operational Notes
+## 6.10 Operational Notes
 
 To close the chapter, here are the points to watch when you manage access control and rate limits.
 
@@ -267,5 +318,6 @@ To close the chapter, here are the points to watch when you manage access contro
 - **`allow_countries` and `UNKNOWN`**: when you write `allow_countries`, consider whether `UNKNOWN` is needed. Without `UNKNOWN`, clients with private addresses (such as monitoring on the same network) are refused.
 - **Size of `keys`**: make `keys` of `rate_limit` sufficiently larger than the number of clients that come at the same time. If it is too small, real clients are removed from the table and the limit is loosened. The memory is about 100 bytes per client.
 - **Finding the cause of a refusal**: the `reason` (`denied by access`, `too many requests`) and `host` in the log show the cause. Check the number of refusals with `tukuyomi_policy_refusals_total` in `/metrics` (see Chapter 7 and Chapter 9).
-- **Admin screens without `managed`**: the global settings and the host policies apply to the host that forwards to the admin screens (see section 5.3). Set them to suit how many people use the admin screens and how often they send requests.
-- **Combination with an earlier build**: an earlier build that does not know the setting key `host_policies` rejects a configuration file or a version that has it, as having an unknown setting key. The records shipper also reads the configuration file, so before you write `host_policies` in the configuration file, replace the records shipper with the same build as the proxy.
+- **WAF detection headers**: turn them on only while you check, and only for the host that you check. Clients can see the rule IDs, and a cache in front of the proxy may keep them (see section 6.7).
+- **Admin screens without `managed`**: the global settings and the host policies apply to the host that forwards to the admin screens (see section 5.3). Set them to suit how many people use the admin screens and how often they send requests. The WAF detection headers are added to the responses of the admin screens under the same conditions as for any other route.
+- **Combination with an earlier build**: an earlier build that does not know `host_policies` or `expose_waf_debug_headers` rejects a configuration file or a version that has it, as having an unknown setting key. This is the same when `expose_waf_debug_headers` is `false`. The records shipper also reads the configuration file, so before you write `host_policies` or `expose_waf_debug_headers` in the configuration file, replace the records shipper with the same build as the proxy. For going back to the previous version, see section 9.4.

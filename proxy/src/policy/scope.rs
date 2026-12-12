@@ -1,20 +1,25 @@
-//! The scope of a request: the `access` and the rate limit that the policy asks of it (see `check`), chosen by its
-//! `Host` from the host policies of the configuration (see `config::policy`).
+//! The scope of a request: the `access` and the rate limit that the policy asks of it (see `check`), and whether its
+//! response may carry `X-WAF-Hit` and `X-WAF-RuleIDs`, chosen by its `Host` from the host policies of the
+//! configuration (see `config::policy`).
 //!
 //! A request whose `Host` is a host of a host policy is asked by that policy: by its `access`, if it has one, in the
 //! place of the `access` of the configuration, and by its rate limit, which counts the request in a table of its own,
 //! in the table of the configuration (when the policy leaves it out) or nowhere (`{}`). Any other request is asked by
-//! the `access` and the `rate_limit` of the configuration. The policy is looked up as a route is, in the table of the
-//! hosts that the check of the configuration made (`PolicyConfig::by_host`), so a request meets the policy of the host
-//! that the routes take it for: the case of its `Host` and one `.` at its end do not count, its port is not looked at,
-//! a name comes before a `*.` host and a longer `*.` host before a shorter one.
+//! the `access` and the `rate_limit` of the configuration. The same goes for `expose_waf_debug_headers`: the policy's
+//! if it has one, else the one of the configuration. Only one policy is chosen for a request, so a key that it leaves
+//! out is the one of the configuration, never that of another policy whose hosts the request matches as well. The
+//! policy is looked up as a route is, in the table of the hosts that the check of the configuration made
+//! (`PolicyConfig::by_host`), so a request meets the policy of the host that the routes take it for: the case of its
+//! `Host` and one `.` at its end do not count, its port is not looked at, a name comes before a `*.` host and a longer
+//! `*.` host before a shorter one.
 //!
 //! A request whose `Host` cannot be read as a name and a port (see `route::RequestHost`), or that has none, holds for
 //! no route that has a host, and goes to a route without one or to the default group, which may well be the group
 //! behind a host that has a policy of its own. So it is taken as a request for any host, as the access lists of the
 //! routes take it (see `route::Table::could_hold`): it has to pass the `access` of the configuration and the `access`
 //! of every host policy that has one, and it is counted in the table of the configuration and in the table of every
-//! host policy that has one, up to the first table that turns it away, at most 65 tables for one request. A request
+//! host policy that has one, up to the first table that turns it away, at most 65 tables for one request. Its response
+//! never carries the two fields: no policy can be said to be the one of its `Host`. A request
 //! whose `Host` can be read but is a host that no policy names (an IPv6 literal among them, for the host of a policy
 //! has no `[`) is asked by the policy of the
 //! configuration alone, even where a route takes it to the same group as a host with a policy of its own.
@@ -43,11 +48,13 @@ enum Limit {
     Own(RateLimit),
 }
 
-/// A host policy, made: its name, its `access` if it has one, and its rate limit.
+/// A host policy, made: its name, its `access` if it has one, its rate limit, and its `expose_waf_debug_headers` if
+/// it has one.
 struct Host {
     name: String,
     access: Option<Access>,
     limit: Limit,
+    expose_waf_debug_headers: Option<bool>,
 }
 
 /// The policy of one configuration, made: the `access` and the rate limit of the configuration, the host policies, and
@@ -55,6 +62,7 @@ struct Host {
 pub struct Scopes {
     access: Access,
     rate_limit: Option<RateLimit>,
+    expose_waf_debug_headers: bool,
     hosts: Vec<Host>,
     by_host: Table<usize>,
     /// The clients that the tables of the policies before this one dropped to make room, in the tables that no table
@@ -68,6 +76,7 @@ pub enum Scope<'a> {
     One {
         access: &'a Access,
         rate_limit: Option<&'a RateLimit>,
+        expose_waf_debug_headers: bool,
     },
     /// Every `access` and every table, for a request whose `Host` cannot be read.
     Every(&'a Scopes),
@@ -106,12 +115,14 @@ impl Scopes {
                     name: policy.name,
                     access: policy.access,
                     limit,
+                    expose_waf_debug_headers: policy.expose_waf_debug_headers,
                 }
             })
             .collect();
         let mut scopes = Scopes {
             access: config.access,
             rate_limit,
+            expose_waf_debug_headers: config.expose_waf_debug_headers,
             hosts,
             by_host: config.by_host,
             evicted_before: 0,
@@ -150,6 +161,7 @@ impl Scopes {
             return Scope::One {
                 access: &self.access,
                 rate_limit: self.rate_limit.as_ref(),
+                expose_waf_debug_headers: self.expose_waf_debug_headers,
             };
         };
         Scope::One {
@@ -159,6 +171,9 @@ impl Scopes {
                 Limit::Off => None,
                 Limit::Own(limit) => Some(limit),
             },
+            expose_waf_debug_headers: policy
+                .expose_waf_debug_headers
+                .unwrap_or(self.expose_waf_debug_headers),
         }
     }
 
@@ -220,6 +235,7 @@ impl Scopes {
         Scopes {
             access,
             rate_limit,
+            expose_waf_debug_headers: false,
             hosts: Vec::new(),
             by_host: Table::default(),
             evicted_before: 0,
@@ -240,6 +256,18 @@ impl Scope<'_> {
                         .filter_map(|host| host.access.as_ref())
                         .all(|access| access.permits(client, country))
             }
+        }
+    }
+
+    /// Whether the response may carry `X-WAF-Hit` and `X-WAF-RuleIDs`. A request that is asked by every policy has no
+    /// policy of its own to say so, and gets none.
+    pub fn exposes_waf_debug_headers(&self) -> bool {
+        match self {
+            Scope::One {
+                expose_waf_debug_headers,
+                ..
+            } => *expose_waf_debug_headers,
+            Scope::Every(_) => false,
         }
     }
 

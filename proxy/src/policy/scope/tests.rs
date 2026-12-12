@@ -14,13 +14,14 @@ fn read<T: DeserializeOwned>(value: &Value) -> Option<T> {
         .then(|| serde_json::from_value(value.clone()).expect("the form of the object"))
 }
 
-/// The policy of a configuration with the `access`, the `rate_limit` and the `host_policies` of `policy`, checked as
-/// those of a version are, whose tables follow those of `earlier`.
+/// The policy of a configuration with the `access`, the `rate_limit`, the `host_policies` and the
+/// `expose_waf_debug_headers` of `policy`, checked as those of a version are, whose tables follow those of `earlier`.
 fn scopes(policy: Value, earlier: Option<&Scopes>) -> Scopes {
     let config = config::routed(
         read(&policy["access"]),
         read(&policy["rate_limit"]),
         read(&policy["host_policies"]),
+        read(&policy["expose_waf_debug_headers"]),
         None,
         None,
     )
@@ -233,4 +234,71 @@ fn the_table_of_a_host_policy_goes_on_by_its_name_and_its_numbers_when_the_confi
             .collect::<Vec<_>>(),
         [None]
     );
+}
+
+/// Whether the response to a request with the `Host` `host` (none: it has no `Host`) may carry the two fields.
+fn exposes(scopes: &Scopes, host: Option<&str>) -> bool {
+    scopes
+        .scope(host.map(str::as_bytes))
+        .exposes_waf_debug_headers()
+}
+
+#[test]
+fn the_waf_headers_are_the_key_of_the_policy_of_the_host_or_else_that_of_the_configuration() {
+    let policies = json!([
+        {"name": "on", "hosts": ["on.test"], "expose_waf_debug_headers": true},
+        {"name": "off", "hosts": ["off.test"], "expose_waf_debug_headers": false},
+        {"name": "silent", "hosts": ["silent.test"], "access": {}},
+    ]);
+    // The key of the configuration may be left out (off), `false` or `true`; a policy that has it replaces it, and a
+    // policy that leaves it out goes on with it.
+    for (top, on, off, silent, other) in [
+        (json!(null), true, false, false, false),
+        (json!(false), true, false, false, false),
+        (json!(true), true, false, true, true),
+    ] {
+        let scopes = scopes(
+            json!({"expose_waf_debug_headers": top, "host_policies": policies}),
+            None,
+        );
+        let said = |host| exposes(&scopes, Some(host));
+        assert_eq!(said("on.test"), on, "{top}");
+        assert_eq!(said("off.test"), off, "{top}");
+        assert_eq!(said("silent.test"), silent, "{top}");
+        // A `Host` that no policy names, the literal of an IPv6 address among them, is the configuration's.
+        assert_eq!(said("other.test"), other, "{top}");
+        assert_eq!(said("[::1]:8443"), other, "{top}");
+    }
+}
+
+#[test]
+fn only_one_policy_is_chosen_so_the_waf_headers_of_a_wider_policy_are_not_inherited() {
+    let scopes = scopes(
+        json!({
+            "expose_waf_debug_headers": true,
+            "host_policies": [
+                {"name": "wild", "hosts": ["*.example.test"], "expose_waf_debug_headers": false},
+                {"name": "app", "hosts": ["app.example.test"], "access": {}},
+            ],
+        }),
+        None,
+    );
+    // `app` leaves the key out and takes the configuration's, not the `false` of the `*.` host that also matches.
+    assert!(exposes(&scopes, Some("app.example.test")));
+    assert!(!exposes(&scopes, Some("www.example.test")));
+}
+
+#[test]
+fn a_request_whose_host_cannot_be_read_never_gets_the_waf_headers() {
+    let scopes = scopes(
+        json!({
+            "expose_waf_debug_headers": true,
+            "host_policies": [{"name": "a", "hosts": ["a.test"], "expose_waf_debug_headers": true}],
+        }),
+        None,
+    );
+    assert!(exposes(&scopes, Some("a.test")));
+    for host in [None, Some("a.test:0443"), Some("a_test"), Some("a.test..")] {
+        assert!(!exposes(&scopes, host), "{host:?}");
+    }
 }

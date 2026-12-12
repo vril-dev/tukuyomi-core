@@ -47,7 +47,7 @@
 ラベルの値は決まった語か設定の名前だけで、リクエストから来る値はラベルにしません。
 メトリクスは見る対象ごとに次のようにまとまっています。
 
-- **リクエストの結果**: `tukuyomi_requests_total`（`class` ラベルは、リクエストのログの `class` と同じ 7 つ）、`tukuyomi_waf_rule_hits_total`（`decision` が `block` か `detect`）、`tukuyomi_uninspectable_total`（検査できなかったリクエスト）、`tukuyomi_policy_refusals_total`（アクセス制御とレート制限で拒否したリクエスト）
+- **リクエストの結果**: `tukuyomi_requests_total`（`class` ラベルは、リクエストのログの `class` と同じ 7 つ）、`tukuyomi_waf_rule_hits_total`（`decision` が `block` か `detect`。WAF 検出ヘッダーを付けた応答の数とは一致しません）、`tukuyomi_uninspectable_total`（検査できなかったリクエスト）、`tukuyomi_policy_refusals_total`（アクセス制御とレート制限で拒否したリクエスト）
 - **検査プロセスとルールの世代**: `tukuyomi_inspector_up`（起動しているエンジンの検査カーネルがすべて準備できていれば 1、そうでなければ 0）、`tukuyomi_inspector_restarts_total`、エンジンごとの `tukuyomi_inspector_engine_up` と `tukuyomi_inspector_engine_restarts_total`、リクエストを受けている世代を示す `tukuyomi_rules_generation_info`
 - **操作の結果（`result` ラベル）**: `tukuyomi_rules_switches_total`（SIGUSR1 と制御ソケットによる世代の切り替え）、`tukuyomi_certificate_reloads_total`（SIGUSR2）、`tukuyomi_config_reloads_total`（SIGHUP と制御ソケットの `reload`）
 - **ログ**: `tukuyomi_records_dropped_total`、`tukuyomi_record_write_errors_total`、`tukuyomi_record_file_errors_total`、`tukuyomi_records_refused_total`、`tukuyomi_records_healthy`、`tukuyomi_records_admitting`、`tukuyomi_records_unshipped_bytes`（第7章）
@@ -112,7 +112,7 @@ SIGHUP を受けると、プロキシは起動のときと同じパスの設定�
   `managed` のある設定では、バージョンのサイト、アップストリーム、ルート、デフォルトのアップストリームがこれに当たります。
   アップストリームの `engine` は、変更後のエンジンが稼働していれば変更できます。
 - アップストリームの `ca_file`、リスナーの証明書と鍵、ACME のチャレンジ
-- 全体の `access`・`rate_limit`、`host_policies`、`geo`
+- 全体の `access`・`rate_limit`・`expose_waf_debug_headers`、`host_policies`、`geo`
 - 管理画面のルートの証明書と `access`
 - `records.keep`
 
@@ -129,6 +129,7 @@ SIGHUP を受けると、プロキシは起動のときと同じパスの設定�
 
 切り替えた後に受け付けた接続は、新しい設定を使います。
 すでに開いている接続は受け付けたときの設定を使い続け、リクエストを拒否せずに閉じます。
+WAF 検出ヘッダー（6.7）も同じで、無効にした後も、すでに開いている接続で受けたリクエストには前の設定が効きます。
 
 - HTTP/1.1 では、応答した後で次のリクエストを待っている接続は、すぐに閉じます。
   応答の途中の接続は、その応答に `Connection: close` を付けて閉じます。
@@ -310,6 +311,14 @@ sudo tar -C / -xpf /var/backups/tukuyomi-core/before-update.tar
 - 管理データの保存先にある監査ログの行
 
 ログのディレクトリは戻さないため、更新の後のログは残ります。
+
+更新の後に `expose_waf_debug_headers` を書いたときも、バックアップを戻せば、それを書く前の設定に戻ります。
+バックアップを戻さず、更新後の設定のまま戻すときは、前のバージョンがこの設定キーを知らないので、`false` も含めて、設定ファイル、選ぶ managed 設定のバージョン、ホストごとの設定から消します。
+この設定キーだけを持つ項目は、項目ごと消します。消した後に、どの項目が選ばれ、どのアクセス制御とレート制限が適用されるかを確かめてください。
+managed 設定のバージョンは変えられません。この設定キーの無い既存のバージョンを選ぶか、キーを消した文書を `managed import` で取り込んで選びます。
+管理画面で全体を無効にしても、元のバージョンの全体に `false` が書いてあれば、`false` が残ります。
+最後に、前のバージョンの `config check` で確かめます。
+
 ほかの注意点は、付録A 運用リファレンスの「前のバージョンへの切り戻し」を参照してください。
 
 ## 9.5　アップストリームのサーバーを止めずに外す

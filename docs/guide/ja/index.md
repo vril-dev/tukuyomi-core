@@ -36,8 +36,8 @@ build: "pandoc → EPUB 3、pandoc → HTML → Chrome → PDF"
   （source: docs/operations/operator-reference.ja.md の「コマンド」「シグナル」「ルールセットと世代」）
 - **第5章　managed 設定と管理画面** — 管理プロセスの用意、ユーザーとロール、managed 設定のバージョンと反映、管理画面
   （source: docs/operations/operator-reference.ja.md の「managed 設定」、docs/operations/admin-reference.ja.md）
-- **第6章　アクセス制御とレート制限** — `access`、レート制限、ホストごとの設定、国のデータベース
-  （source: docs/operations/operator-reference.ja.md の「アクセス制御とレート制限」）
+- **第6章　アクセス制御とレート制限** — `access`、レート制限、ホストごとの設定、WAF 検出ヘッダー、国のデータベース
+  （source: docs/operations/operator-reference.ja.md の「アクセス制御とレート制限」「WAF 検出ヘッダー」）
 - **第7章　ログとログ送信** — リクエストのログ、ログファイル、ログ送信プロセス
   （source: docs/operations/operator-reference.ja.md の「ログ」「ログ送信プロセス」）
 - **第8章　ACME による証明書** — 必要なもの、初回の発行、更新

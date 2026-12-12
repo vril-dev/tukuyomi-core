@@ -58,16 +58,16 @@
 //! `kernel`. A setup is what the configuration gives the connections: the other values of `proxy`, the upstream groups
 //! and the routes to them (the names of the servers are looked up again, and the CA files of the groups that have `tls`
 //! are read again), the TLS of the listeners with the hosts of their certificates (the certificate and key files are
-//! read again) and the answer to the challenge of the CA, the `access`, the `rate_limit`, the host policies and the
-//! country database (see `policy`), and the `records.keep`. A connection that starts after that takes the new setup.
-//! A connection that is open keeps the setup it started with for its requests, and is wound down: an HTTP/1.1
-//! connection that waits for its next request is closed, one with a request under way, or with part of the head of the
-//! next one, is closed after its response, an HTTP/2 connection is told with a `GOAWAY` and ends when its open streams
-//! are done, and a QUIC connection is told with a `GOAWAY` and closed with `H3_NO_ERROR` when its open requests are done
-//! and the client has taken their responses in (one that has no request open is closed at once, with no `GOAWAY`). No
-//! request is turned away for that, but a stream that the client opens on a QUIC connection after its `GOAWAY` is
-//! (the client may send it again on another connection). A tunnel (a WebSocket that the proxy copies) and a response of
-//! a route with a `stream` go on until their own time.
+//! read again) and the answer to the challenge of the CA, the `access`, the `rate_limit`, the host policies, the
+//! `expose_waf_debug_headers` and the country database (see `policy`), and the `records.keep`. A connection that starts
+//! after that takes the new setup. A connection that is open keeps the setup it started with for its requests, and is
+//! wound down: an HTTP/1.1 connection that waits for its next request is closed, one with a request under way, or with
+//! part of the head of the next one, is closed after its response, an HTTP/2 connection is told with a `GOAWAY` and
+//! ends when its open streams are done, and a QUIC connection is told with a `GOAWAY` and closed with `H3_NO_ERROR`
+//! when its open requests are done and the client has taken their responses in (one that has no request open is closed
+//! at once, with no `GOAWAY`). No request is turned away for that, but a stream that the client opens on a QUIC
+//! connection after its `GOAWAY` is (the client may send it again on another connection). A tunnel (a WebSocket that
+//! the proxy copies) and a response of a route with a `stream` go on until their own time.
 //! The clients that the rate limit counts go on being counted when the old and the new
 //! configuration both have a `rate_limit` with the same `keys`, `rate` and `burst`; otherwise the new limit counts from
 //! nothing, and a line says so. So it is for the table of a host policy with that of the policy of the same name (see

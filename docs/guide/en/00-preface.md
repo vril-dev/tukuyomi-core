@@ -34,7 +34,7 @@ Read in order, the book takes you all the way from getting the release and start
 - **Chapter 1** explains what tukuyomi core does and which processes it consists of. It also lists what 0.3.0 implements and what it does not.
 - **Chapter 2** shows, step by step, how to start tukuyomi core by hand from the release tarball and confirm that an SQL injection request is blocked.
 - **Chapter 3** explains a production deployment with systemd.
-- **Chapters 4 to 9** cover rule sets and generations, the managed configuration and the admin screens, access control and rate limiting, logs and the records shipper, certificates with ACME, and day-to-day operations, one topic per chapter. If you already run tukuyomi core, you can go straight to the chapter you need from the table of contents.
+- **Chapters 4 to 9** cover rule sets and generations, the managed configuration and the admin screens, access control and rate limiting (including the WAF detection headers that add rule IDs to responses), logs and the records shipper, certificates with ACME, and day-to-day operations, one topic per chapter. If you already run tukuyomi core, you can go straight to the chapter you need from the table of contents.
 - **Appendix A. Operator Reference** and **Appendix B. Admin Reference** at the end of the book contain the text of the operator reference and the admin reference from the documentation in the repository. Only the heading levels and the links between documents are changed to fit the book.
 - **Appendix C. Release Notes** contains the release notes of 0.3.0, 0.2.2, 0.2.1, 0.2.0, and 0.1.0.
 

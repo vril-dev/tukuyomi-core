@@ -1,6 +1,6 @@
 // The items of a draft of the managed configuration and how each goes to and from a version: the groups of upstreams with
-// their servers, their health check and their sticky sessions, the access control, the rate limit, the sites and the host
-// policies. An item holds the text that was typed and a number of its own (`cid`) that never leaves the page; what is
+// their servers, their health check and their sticky sessions, the access control, the rate limit, the WAF detection
+// headers, the sites and the host policies. An item holds the text that was typed and a number of its own (`cid`) that never leaves the page; what is
 // built from it starts from the object that it was read from, so a key that no form holds stays as it was. Nothing runs
 // when the module is loaded.
 
@@ -42,6 +42,9 @@ const ACCESS_LISTS = [
 ];
 
 export const plain = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+/** Whether the key `key` of the object `raw` is left out or a boolean. */
+export const readableFlag = (raw, key) => !Object.hasOwn(raw, key) || typeof raw[key] === 'boolean';
 
 /** Whether `value` is a list of strings. */
 export const texts = (value) => Array.isArray(value) && value.every((item) => typeof item === 'string');
@@ -371,6 +374,21 @@ function rateNumbers(rate, panel, faults) {
   return built;
 }
 
+/** The item of the WAF detection headers that a version holds as `raw` (`true`, `false`, or undefined when it leaves the key out). */
+export function exposeOf(raw, cid) {
+  return { cid, on: raw === true, raw };
+}
+
+/**
+ * The `expose_waf_debug_headers` of the policy screen, or undefined when it is left out. The headers are off by default,
+ * so the key is not written when they are off unless the version wrote `false` (as `builtSticky` does for `http_only`,
+ * which is on by default).
+ */
+export function builtExpose(expose) {
+  if (expose.on) return true;
+  return expose.raw === false ? false : undefined;
+}
+
 // ---- the sites ----
 
 /** What a site holds as text, to tell whether it has changed since the draft was made: of its certificate, only what its kind uses. */
@@ -452,6 +470,12 @@ function rateMode(raw) {
   return Object.keys(raw).length === 0 ? 'off' : 'own';
 }
 
+/** The state of the `expose_waf_debug_headers` of a host policy, from what the version holds (`raw`, or undefined): `inherit` (left out: the global one holds), `on` (`true`) or `off` (`false`). */
+function exposeMode(raw) {
+  if (raw === true) return 'on';
+  return raw === false ? 'off' : 'inherit';
+}
+
 /** A part of a host policy: the item of an access control or a rate limit, with the state `mode` in the place of its switch (`on`). */
 const hostPart = ({ on, ...fields }, mode) => ({ ...fields, mode });
 
@@ -460,7 +484,7 @@ export function hostPolicyText(policy) {
   const { access, rate } = policy;
   const lists = access.mode === 'own' ? ACCESS_LISTS.map(([key]) => access[key]) : null;
   const numbers = rate.mode === 'own' ? [rate.rate, rate.burst, rate.keys, rate.exempt_cidrs] : null;
-  return JSON.stringify([policy.name, policy.hosts, access.mode, lists, rate.mode, numbers]);
+  return JSON.stringify([policy.name, policy.hosts, access.mode, lists, rate.mode, numbers, policy.expose]);
 }
 
 /** The item of a host policy of a version. Its two parts have numbers of their own, made from its number, so that a refusal of a part as a whole goes when the part is written to. */
@@ -473,13 +497,14 @@ export function hostPolicyOf(raw) {
     hosts: linesText(raw.hosts),
     access: hostPart(accessOf(raw.access, `${cid}.access`), accessMode(raw.access)),
     rate: hostPart(rateOf(raw.rate_limit, `${cid}.rate`), rateMode(raw.rate_limit)),
+    expose: exposeMode(raw.expose_waf_debug_headers),
     raw,
   };
   policy.origin = hostPolicyText(policy);
   return policy;
 }
 
-/** A new host policy, which inherits both parts until it says otherwise. */
+/** A new host policy, which inherits its two parts and the WAF detection headers until it says otherwise. */
 export function newHostPolicy() {
   const cid = nextCid();
   return {
@@ -489,6 +514,7 @@ export function newHostPolicy() {
     hosts: '',
     access: hostPart(accessOf(undefined, `${cid}.access`), 'inherit'),
     rate: hostPart(rateOf(undefined, `${cid}.rate`), 'inherit'),
+    expose: 'inherit',
     raw: {},
   };
 }
@@ -496,7 +522,7 @@ export function newHostPolicy() {
 /** Whether the host policy `raw` of a version has the form that its item is made from. */
 export function readableHostPolicy(raw) {
   const part = (key) => !Object.hasOwn(raw, key) || plain(raw[key]);
-  return plain(raw) && typeof raw.name === 'string' && texts(raw.hosts) && part('access') && part('rate_limit');
+  return plain(raw) && typeof raw.name === 'string' && texts(raw.hosts) && part('access') && part('rate_limit') && readableFlag(raw, 'expose_waf_debug_headers');
 }
 
 /**
@@ -521,6 +547,12 @@ function builtHostRate(policy, faults) {
   return rateNumbers(rate, policy.cid, faults);
 }
 
+/** The `expose_waf_debug_headers` of a host policy, or undefined when it is inherited: both `true` and `false` are explicit overrides, and leaving the key out inherits the global setting. */
+function builtHostExpose(policy) {
+  if (policy.expose === 'on') return true;
+  return policy.expose === 'off' ? false : undefined;
+}
+
 /** The host policy as the version holds it. A part that is inherited is not written. */
 export function builtHostPolicy(policy, faults) {
   const report = (key) => (words) => faults.push(fault('policy', policy.cid, policy.cid, key, words));
@@ -532,6 +564,7 @@ export function builtHostPolicy(policy, faults) {
   for (const [key, value] of [
     ['access', builtHostAccess(policy, faults)],
     ['rate_limit', builtHostRate(policy, faults)],
+    ['expose_waf_debug_headers', builtHostExpose(policy)],
   ]) {
     if (value === undefined) delete built[key];
     else built[key] = value;

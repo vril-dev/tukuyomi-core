@@ -36,7 +36,7 @@ export function servingView(state) {
  * value, so that a line of a confirmation can tell whether it changes.
  */
 export function countsOf(version, defaultName = null) {
-  const readable = version !== null && typeof version === 'object';
+  const readable = version !== null && typeof version === 'object' && !Array.isArray(version);
   const object = readable ? version : {};
   const length = (value) => (Array.isArray(value) ? value.length : null);
   const named = object.upstreams !== null && typeof object.upstreams === 'object' && !Array.isArray(object.upstreams) ? Object.values(object.upstreams) : null;
@@ -55,7 +55,27 @@ export function countsOf(version, defaultName = null) {
     defaultUpstream: typeof object.default_upstream === 'string' ? object.default_upstream : null,
     access: has(object.access),
     rateLimit: has(object.rate_limit),
+    // The WAF detection headers are off when the key is left out and when it is `false`, and a version tells them apart; `has` would count a `false` as set.
+    wafHeaders: readable ? wafHeadersOf(object.expose_waf_debug_headers) : null,
   };
+}
+
+/** The state of the `expose_waf_debug_headers` of a version: `on`, `off` (written as `false`), `default` (left out) or null for what is none of these. */
+function wafHeadersOf(value) {
+  if (value === undefined) return 'default';
+  if (value === true) return 'on';
+  return value === false ? 'off' : null;
+}
+
+const WAF_HEADERS = {
+  on: () => w('managed.waf.on'),
+  off: () => w('managed.waf.off'),
+  default: () => w('managed.waf.default'),
+};
+
+/** How a confirmation and the content of a version tell the WAF detection headers in the state `state` (see `countsOf`): null is what could not be read. */
+export function wafHeadersView(state) {
+  return state === null ? '—' : WAF_HEADERS[state]();
 }
 
 /** How a confirmation and the content of a version tell the default group `name`: null is what could not be read, and the empty name is no group. */
@@ -104,6 +124,7 @@ export function diffRows(from, to, before, after, { gone = false, detecting = []
     counted(w('managed.diff.default'), 'defaultUpstream', (counts, key) => (counts === null ? '—' : defaultGroupView(counts[key]))),
     counted(w('managed.diff.access'), 'access', present),
     counted(w('managed.diff.rate_limit'), 'rateLimit', present),
+    counted(w('managed.diff.waf_headers'), 'wafHeaders', (counts, key) => (counts === null ? '—' : wafHeadersView(counts[key]))),
     counted(w('managed.diff.host_policies'), 'hostPolicies', number),
   ];
 }

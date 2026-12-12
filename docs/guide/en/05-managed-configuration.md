@@ -109,9 +109,9 @@ The other setting keys of `forward` are omitted in this example, and `admin.list
 
 - **Certificate and allowed addresses**: put a certificate that has `admin.example.com` in its `hosts` on the TLS listener. In the `allow_cidrs` of `access`, allow only the addresses of the people who use the admin screens.
 - **Plaintext listeners**: do not route this host through a plaintext listener. A route is chosen regardless of the listener, so if there is a plaintext listener that is not `redirect`, the password may flow unencrypted.
-- **Policies that apply**: the global settings (the global access control and rate limits) and the host policies also apply to requests for this host (see Chapter 6).
+- **Policies that apply**: the global settings (the global access control, rate limits, and WAF detection headers) and the host policies also apply to requests for this host (see Chapter 6). The WAF detection headers are added to the responses of the admin screens under the same conditions as for any other route.
 
-In a configuration with `managed`, write the route of the admin screens in `admin.route`. The proxy creates this route itself. It has `host` (the host name of the admin screens), `certificate`, and `access`. The `allow_cidrs` of `access` is required and cannot be empty. Neither the global settings nor the host policies apply to this route (see section 5.9; section 5.11 has an example).
+In a configuration with `managed`, write the route of the admin screens in `admin.route`. The proxy creates this route itself. It has `host` (the host name of the admin screens), `certificate`, and `access`. The `allow_cidrs` of `access` is required and cannot be empty. Neither the global settings nor the host policies apply to this route, and it never gets the WAF detection headers (see section 5.9; section 5.11 has an example).
 
 Write the following two in either configuration.
 
@@ -214,7 +214,7 @@ The managed configuration stores part of the configuration as versions in the ma
 - Upstreams
 - Routes
 - The default upstream
-- The global access control and rate limits
+- The global access control, rate limits, and WAF detection headers
 - Host policies
 
 To start using it, write `managed` in the configuration file. A configuration file without `managed` is read as before. This section lists what you can do with it and what you need in exchange.
@@ -227,7 +227,7 @@ With the managed configuration, you can do the following.
 
 In exchange, you need the following.
 
-- **Setting keys the configuration file can no longer have**: `forward` is limited to `resolve_timeout_ms`. `certificates` of a TLS listener, the global `access` and `rate_limit`, and `host_policies` cannot be written either. Write these in a version.
+- **Setting keys the configuration file can no longer have**: `forward` is limited to `resolve_timeout_ms`. `certificates` of a TLS listener, the global `access`, `rate_limit`, and `expose_waf_debug_headers`, and `host_policies` cannot be written either (`expose_waf_debug_headers` cannot be written even as `false`). Write these in a version.
 - **Admin route**: if the configuration has `admin`, `admin.route` is required. The only network restriction that applies to it is `allow_cidrs` of `admin.route.access`.
 - **Adding and removing `managed`**: whether `managed` is present, and `managed.dir`, cannot change while running, so restart the proxy and the admin process. A configuration reload cannot change them (it is refused).
 - **A generation with the bypass routes**: the admin route also goes through WAF inspection by the default engine, so use a generation that has the bypass routes from section 5.4 for the default engine. When you change the default engine, put the same routes into the generation of the new default engine as well.
@@ -249,9 +249,9 @@ The managed store holds the following.
 
 The names of versions and files are the SHA-256 of their contents, and they do not change after they are created. Do not write a version by hand; create it with `managed import` or in the admin screens.
 
-A version is JSON with `sites`, `upstreams`, `routes`, and `default_upstream`. It can also have the optional `access`, `rate_limit`, and `host_policies`.
+A version is JSON with `sites`, `upstreams`, `routes`, and `default_upstream`. It can also have the optional `access`, `rate_limit`, `host_policies`, and `expose_waf_debug_headers`.
 
-`upstreams`, `routes`, `default_upstream`, `access`, `rate_limit`, and `host_policies` are written in the same form as `forward` in a configuration file without `managed` and as in Chapter 6. The only difference is `ca` in the `tls` of an upstream, which holds the SHA-256 of a file in `files/` of the managed store.
+`upstreams`, `routes`, and `default_upstream` are written in the same form as `forward` in a configuration file without `managed`. `access`, `rate_limit`, `host_policies`, and `expose_waf_debug_headers` are written as in Chapter 6. The only difference is `ca` in the `tls` of an upstream, which holds the SHA-256 of a file in `files/` of the managed store.
 
 A site in `sites` is written as `{"name", "hosts", "certificate"}`. `certificate` is either `{"chain", "key"}` or `{"acme": {"renew_before_days"}}`. For the whole form and its rules, see "Managed Store and Versions" in Appendix A (Operator Reference).
 
@@ -354,7 +354,8 @@ For an ACME site, see "ACME Sites" in Appendix A (Operator Reference).
 
 A proxy and an admin process that run with a configuration file without `managed` can move to the managed configuration. There is no conversion command, so write the configuration file and the version document by hand. The table of what moves where and the steps are in "Moving to the Managed Configuration" in Appendix A (Operator Reference). This section lists only the points where mistakes are likely.
 
-- **Admin route**: remove the route for the host of the admin screens from `forward.routes`, and copy its `access` to `admin.route.access`. The global settings do not apply to the admin route, so if you forget to copy it, who can reach the admin screens changes.
+- **Admin route**: remove the route for the host of the admin screens from `forward.routes`, and copy its `access` to `admin.route.access`. The global settings do not apply to the admin route, so if you forget to copy it, who can reach the admin screens changes. If the global `access` or the `access` of a host policy limited who could reach the admin screens before the move, write that limit in `admin.route.access` as well.
+- **Global settings**: move the global `access`, `rate_limit`, and `expose_waf_debug_headers` and the `host_policies` of the configuration file into the version, and remove them from the configuration file. In each entry of `host_policies`, remove from `hosts` the host that is the same as `admin.route.host`, and remove an entry that is left with no hosts, because a version cannot have the host of the admin route.
 - **ACME sites**: copy the current certificate chain and private key to `acme/<hosts-sha256>/` of the managed store. If you do not, TLS connections to the hosts of that site fail until after `acme renew` and SIGUSR2.
 - **Configuration before the move**: keep the original configuration file, executables, and units, and then put the new configuration file at the original path.
 - **Order of restarts**: restart the admin process, the proxy, and the records shipper, in this order (`systemctl restart`). `admin.route.host` and `managed` cannot change while running, so `systemctl reload` is refused. From the restart of the admin process until the restart of the proxy, requests to change the managed configuration are refused with 409 (nothing is changed).
@@ -422,7 +423,7 @@ The four screens (Sites, Upstreams, Routes, and Access control and rate limits) 
 - **Source of the draft**: the selected version. From the Configuration versions screen, you can also start from another version. A change made here has no effect until you press "Save and apply".
 - **Page memory**: the draft exists only in this page's memory and is lost when you log out, when the session ends, and when you close the tab.
 - **Check and save**: "Check" in the bar checks the draft without saving it and, if it is refused, shows the error in its field. "Save and apply" checks the draft, shows a confirmation, and then saves and applies it. A draft with "No changes" cannot be saved.
-- **Confirmation**: it lists the changes to save by name and does not show their values, because a rewritten route can contain a secret.
+- **Confirmation**: it lists the changes to save by name and does not show the values of a rewritten route, because it can contain a secret. In the comparison table of the confirmation, the global WAF detection headers are shown as "Enabled", "Disabled", or "Disabled (default)".
 
 The following operations show a confirmation first.
 
