@@ -9,12 +9,10 @@
 pub mod acme;
 pub mod admin;
 pub mod config;
-pub mod forward;
-pub mod inbound;
-pub mod inspect;
+mod gateway;
 pub mod log;
 pub mod managed;
-pub mod policy;
-pub mod route;
 pub mod rules;
 pub mod run;
+
+pub use gateway::{forward, inbound, inspect, policy, route};

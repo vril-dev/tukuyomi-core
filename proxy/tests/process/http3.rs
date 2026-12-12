@@ -31,9 +31,9 @@ use crate::support::*;
 use crate::tls::{Pki, client_trusting, over_tls, request};
 use crate::{http2, quic};
 
-#[path = "../../src/inbound/http3/wire/qpack/huffman/codes.rs"]
+#[path = "../../src/gateway/inbound/http3/wire/qpack/huffman/codes.rs"]
 mod codes;
-#[path = "../../src/inbound/http3/wire/qpack/table.rs"]
+#[path = "../../src/gateway/inbound/http3/wire/qpack/table.rs"]
 mod table;
 
 /// The error codes of HTTP/3 that the tests look for.
