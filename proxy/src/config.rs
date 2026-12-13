@@ -1,7 +1,7 @@
 //! The configuration file: one JSON object `{"proxy": {..}, "forward": {..}, "kernel": {..}, "rules": {"store":
 //! {..}}, "acme": {..}, "status": {..}, "records": {..}, "access": {..}, "rate_limit": {..}, "host_policies": [..],
 //! "expose_waf_debug_headers": true, "block_response": {..}, "upstream_error_response": {..}, "geo": {..},
-//! "admin": {..}, "managed": {..}, "reputation_store": {..}, "reputation": true}`; every value is chosen by the
+//! "admin": {..}, "managed": {..}, "reputation_store": {..}, "reputation": true, "notifications": {..}}`; every value is chosen by the
 //! operator and checked here.
 //!
 //! The file is read whole (at most 256 KiB, UTF-8) and deserialized into plain structs; the result keeps the
@@ -32,6 +32,10 @@
 //! object against the listeners and the status listener, the `acme` object with
 //! the certificates that have `acme` (that of `admin.route` included), the directories, the control socket and the
 //! files of `acme` against each other (see `places`), and last the relations between the `proxy` and `kernel` objects.
+//!
+//! `notifications` may be left out; the process that sends the notices reads it (see `build::notifications`: the
+//! window, the two counts, the directory of its state and the webhook, whose URL and key are in files of mode 0600). It
+//! needs `status`, is the main file's alone with or without `managed`, and cannot change while the proxy runs.
 //!
 //! `managed` may be left out. When it is there it is `{"dir"}`, the directory of the managed store (see `managed`),
 //! an absolute clean path of at most 3840 bytes, and the file does not write how the proxy routes: `forward` has
@@ -107,6 +111,7 @@ mod rewrite;
 
 pub use acme::AcmeConfig;
 pub use admin::{AdminConfig, AdminRoute, AdminStoreConfig, Mfa};
+pub use build::notifications::{Format, Notifications, Webhook};
 pub use forward::{
     Address, AdminWay, Balance, ForwardConfig, ForwardSettings, GroupConfig, HashKey, Health,
     RouteConfig, SameSite, ServerConfig, Sticky, Stream,
@@ -237,6 +242,8 @@ pub struct Loaded {
     pub admin_route: Option<AdminRoute>,
     /// There if the file has the `managed` object.
     pub managed: Option<ManagedConfig>,
+    /// There if the file has the `notifications` object. It is the main file's alone, with or without `managed`.
+    pub notifications: Option<Notifications>,
     /// The version that was read, there if and only if `managed` is.
     pub version: Option<Version>,
     /// There if the file has the `reputation_store` object.
@@ -258,6 +265,7 @@ pub struct MainFile {
     pub admin_route: Option<AdminRoute>,
     pub managed: Option<ManagedConfig>,
     pub reputation_store: Option<ReputationStore>,
+    pub notifications: Option<Notifications>,
     pub sha256: [u8; 32],
 }
 
@@ -322,6 +330,8 @@ struct RawFile {
     reputation_store: Option<Object<policy::RawReputationStore>>,
     #[serde(default, deserialize_with = "present")]
     reputation: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
+    notifications: Option<Object<build::notifications::RawNotifications>>,
 }
 
 #[derive(Deserialize)]
@@ -538,4 +548,4 @@ pub fn clean_abs(p: &Path) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -131,3 +131,37 @@ fn fixture_without_managed(fixture: &crate::managed::store::tests::Fixture) {
         });
     });
 }
+
+#[test]
+fn the_notifications_are_shown_by_their_numbers_and_the_form_and_a_path_of_theirs_is_true_or_null()
+{
+    let rig = rig(false);
+    let path = rig.fixture.root().join("config.json");
+    let mut file: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    file["status"] = json!({"listen": "127.0.0.1:9180"});
+    file["notifications"] = json!({
+        "dir": "/var/lib/tukuyomi-notifications",
+        "active": 100,
+        "escalated": 500,
+        "webhook": {
+            "format": "slack",
+            "url_file": "/etc/tukuyomi-notifications/webhook.url",
+            "ca_file": "/etc/tukuyomi-notifications/roots.pem",
+        },
+    });
+    fs::write(&path, file.to_string()).unwrap();
+    let answer = rig.get(Op::Config, "/api/config");
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    // The numbers that are written are shown, the ones that are left out are not made up, and a path is `true`.
+    assert_eq!(
+        answer.body["notifications"],
+        json!({
+            "dir": true,
+            "active": 100,
+            "escalated": 500,
+            "webhook": {"format": "slack", "url_file": true, "ca_file": true, "secret_file": null},
+        })
+    );
+    let text = answer.body.to_string();
+    assert!(!text.contains("tukuyomi-notifications"));
+}

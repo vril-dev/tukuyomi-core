@@ -335,4 +335,4 @@ The checks before start also include two more conditions: SIGCHLD is not ignored
 - **This chapter does not set up the admin screens or log shipping to a DB**: the admin process is covered in Chapter 5, and the records shipper in Chapter 7.
 - **Names match the deployment example of Chapter 3**: the OS user, the directories, and the location of the executables.
 
-Chapter 3 moves the proxy that you started by hand here into a systemd unit. It also explains the units for the admin process and the records shipper, the certificate renewal timer, the checks before start, and restricting the inspector processes.
+Chapter 3 moves the proxy that you started by hand here into a systemd unit. It also explains the units for the admin process, the records shipper, and the notification process, the certificate renewal timer, the checks before start, and restricting the inspector processes.

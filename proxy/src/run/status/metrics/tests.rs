@@ -363,3 +363,24 @@ fn the_gauges_of_the_servers_have_a_sample_for_each_server_under_the_group_and_i
     assert!(text.contains("# TYPE tukuyomi_upstream_server_excluded gauge\n"));
     assert!(!text.contains("tukuyomi_upstream_server_excluded{"));
 }
+
+#[test]
+fn the_page_is_one_that_the_notification_process_reads_with_the_reputation_among_the_refusals() {
+    let counters = Counters::start();
+    for _ in 0..3 {
+        counters.add_rule_hit(RuleHit::Block);
+    }
+    counters.add_rule_hit(RuleHit::Detect);
+    for _ in 0..2 {
+        counters.add_policy_refusal(Policy::Access);
+    }
+    counters.add_policy_refusal(Policy::RateLimit);
+    for _ in 0..4 {
+        counters.add_policy_refusal(Policy::Reputation);
+    }
+    let text = render(&scrape(&counters, vec![("main", 1)]));
+    assert_eq!(
+        crate::run::delivery::notifications::read_page(&text),
+        Some((true, [3, 2, 1], Some(4)))
+    );
+}

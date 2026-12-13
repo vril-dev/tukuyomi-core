@@ -84,6 +84,7 @@ pub mod status;
 
 mod activate;
 mod generations;
+mod notifications;
 
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -132,6 +133,7 @@ pub enum Op {
     Remove,
     History,
     Records,
+    Notifications,
 }
 
 impl Op {
@@ -148,6 +150,7 @@ impl Op {
             Op::Remove => "remove",
             Op::History => "history",
             Op::Records => "records",
+            Op::Notifications => "notifications",
         }
     }
 }
@@ -165,7 +168,7 @@ const fn route(method: Method, path: &'static str, least: Role, op: Op) -> Route
 }
 
 /// The routes of the rules. A `*` at the end of a path stands for the rest of the path of a request.
-pub(super) static ROUTES: [Route; 10] = [
+pub(super) static ROUTES: [Route; 11] = [
     route(Method::GET, "/api/status", Role::Viewer, Op::Status),
     route(
         Method::GET,
@@ -196,6 +199,12 @@ pub(super) static ROUTES: [Route; 10] = [
     route(Method::POST, "/api/rollback", Role::Operator, Op::Rollback),
     route(Method::GET, "/api/history", Role::Viewer, Op::History),
     route(Method::GET, "/api/records", Role::Viewer, Op::Records),
+    route(
+        Method::GET,
+        "/api/notifications",
+        Role::Viewer,
+        Op::Notifications,
+    ),
 ];
 
 /// The path as the table has it: a path below `/api/generations/` is `/api/generations/*`, or, with `file` after the
@@ -258,6 +267,8 @@ pub struct Config<'a> {
     /// The engine that inspects what names none (`kernel.default_engine`): the one whose chosen generation `status`
     /// shows.
     pub default_engine: Engine,
+    /// The directory of the state of the notification process, if the configuration has `notifications`.
+    pub notifications: Option<&'a Path>,
 }
 
 /// Who asked, for the audit log.
@@ -312,6 +323,7 @@ pub struct Waf {
     records: Option<Records>,
     waits: Waits,
     default_engine: Engine,
+    notifications: Option<PathBuf>,
     store: Arc<dyn AdminStore>,
     audit: Arc<AuditLog>,
     trial: Box<dyn Trial>,
@@ -336,6 +348,7 @@ impl Waf {
             records: config.records.cloned(),
             waits: config.waits,
             default_engine: config.default_engine,
+            notifications: config.notifications.map(Path::to_path_buf),
             store,
             audit,
             trial,
@@ -364,6 +377,10 @@ impl Waf {
             records: loaded.records.as_ref(),
             waits,
             default_engine: loaded.kernel.default_engine(),
+            notifications: loaded
+                .notifications
+                .as_ref()
+                .map(|notifications| notifications.dir.as_path()),
         };
         let trial = Box::new(Inspector::new(loaded.kernel.clone(), waits));
         Waf::new(config, store, audit, trial)
@@ -399,6 +416,7 @@ impl Waf {
             Op::Remove => self.remove(&req.path, &caller),
             Op::History => self.history(),
             Op::Records => self.records(&req.query),
+            Op::Notifications => self.notifications(),
         }
     }
 

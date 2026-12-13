@@ -3,7 +3,8 @@
 //! steps from the configuration to the kernel configuration), `serve` (the
 //! runtime part: the driver, the wait for the kernel, the listeners and the accept side), `reload` (SIGHUP, SIGUSR1
 //! and SIGUSR2), `stop`, `signals` (what the process waits for, behind one poll), `status` (the listener that answers
-//! `/healthz`, `/readyz` and `/metrics`), `control` (the socket on which the admin process asks for the state, for a
+//! `/healthz`, `/readyz` and `/metrics`), `delivery` (what the processes that send to the outside share, and the short
+//! command `notify test`), `control` (the socket on which the admin process asks for the state, for a
 //! switch and for a reading of the configuration with a managed version), `notify` (the notices to the service
 //! manager, which the admin process sends as well) and `host` (the checks of the host process, which the admin process
 //! makes as well).
@@ -60,7 +61,7 @@
 //! endpoints of QUIC are put in that order too, and are given the new TLS and values for the connections that start
 //! from then on. Those values are `proxy.max_conns`, `max_buffered_bytes`, `drive_slice_ms`, `ready_wait_ms`,
 //! `stop_inspect_ms`, `stop_wait_ms`, `records` but for its `keep`, `status`, `admin`, `rules.store`, `managed`,
-//! `kernel` and `reputation_store`. A setup is what the configuration gives the connections: the other values of `proxy`, the upstream groups
+//! `kernel`, `reputation_store` and `notifications`. A setup is what the configuration gives the connections: the other values of `proxy`, the upstream groups
 //! and the routes to them (the names of the servers are looked up again, and the CA files of the groups that have `tls`
 //! are read again), the TLS of the listeners with the hosts of their certificates (the certificate and key files are
 //! read again) and the answer to the challenge of the CA, the `access`, the `rate_limit`, the host policies, the
@@ -149,6 +150,7 @@
 //! at the end.
 
 mod control;
+pub(crate) mod delivery;
 pub(crate) mod host;
 pub(crate) mod notify;
 mod reload;

@@ -354,6 +354,7 @@ fn rig_with(with_proxy: bool, records: Option<Records>, default_engine: Engine) 
         records: records.as_ref(),
         waits: WAITS,
         default_engine,
+        notifications: None,
     };
     let modsecurity = Arc::new(AtomicBool::new(false));
     let trial = FakeTrial {
@@ -1677,7 +1678,7 @@ fn the_table_gives_each_route_its_role_and_a_generation_in_a_path_is_a_star() {
         assert_eq!(route.least, Some(least), "{} {}", route.method, route.path);
         assert!(route.path.starts_with("/api/"));
     }
-    assert_eq!(ROUTES.len(), 10);
+    assert_eq!(ROUTES.len(), 11);
     // The server gives an answer the longer of an import with a trial that runs out all its times (6 s here) and two
     // waits for a switch (16 s), and a margin.
     let mut rig = rig(false);
@@ -1945,4 +1946,71 @@ fn the_status_names_the_default_engine() {
         let status = rig.get(Op::Status, "/api/status", "").body;
         assert_eq!(status["default_engine"], name);
     }
+}
+
+#[test]
+fn the_notifications_route_says_that_they_are_not_configured_not_confirmed_or_reads_the_state() {
+    let mut rig = rig(false);
+    let answer = rig.get(Op::Notifications, "/api/notifications", "");
+    assert_eq!(
+        (answer.status, answer.body),
+        (StatusCode::OK, json!({"configured": false}))
+    );
+    let dir = scratch();
+    rig.waf.notifications = Some(dir.path().to_path_buf());
+    let answer = rig.get(Op::Notifications, "/api/notifications", "");
+    assert_eq!(
+        (answer.status, answer.body),
+        (
+            StatusCode::OK,
+            json!({"configured": true, "phase": "unconfirmed"})
+        )
+    );
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let state = |at: u64| {
+        format!(
+            "{{\"version\":1,\"updated_at_ms\":{at},\"phase\":\"running\",\"status\":\"normal\",\"inspector\":\"up\",\"waiting\":0,\"failed\":0,\"dropped\":0}}\n"
+        )
+    };
+    // The process writes the file with the mode 0600, in a directory of its own with the mode 0700.
+    let write = |at: u64| {
+        let path = dir.path().join("notify.state");
+        let _ = fs::remove_file(&path);
+        fs::write(&path, state(at)).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    };
+    write(now);
+    let answer = rig.get(Op::Notifications, "/api/notifications", "");
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(answer.body["phase"], "running");
+    assert_eq!(answer.body["inspector"], "up");
+    write(now - 60_000);
+    let answer = rig.get(Op::Notifications, "/api/notifications", "");
+    assert_eq!(answer.body["phase"], "stale");
+    assert!(answer.body.get("inspector").is_none());
+    // A file that is not one that the process writes, and a directory that is not private, are not read.
+    fs::write(dir.path().join("notify.state"), "{}\n").unwrap();
+    assert_eq!(
+        rig.get(Op::Notifications, "/api/notifications", "").status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    write(now);
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(
+        rig.get(Op::Notifications, "/api/notifications", "").status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    // The route is for the viewer, takes a token, and has no way to send anything: one GET and no more.
+    let route = ROUTES
+        .iter()
+        .filter(|r| r.path == "/api/notifications")
+        .collect::<Vec<_>>();
+    assert_eq!(route.len(), 1);
+    assert_eq!(
+        (route[0].method.as_str(), route[0].least, route[0].token),
+        ("GET", Some(Role::Viewer), true)
+    );
 }

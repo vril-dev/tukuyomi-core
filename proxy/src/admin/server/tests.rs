@@ -906,6 +906,7 @@ fn the_routes_of_the_rules_are_in_the_table_with_the_roles_it_gives_them() {
         ("GET", one.as_str()),
         ("GET", "/api/history"),
         ("GET", "/api/records"),
+        ("GET", "/api/notifications"),
     ];
     let (vera, ola) = (rig.login("vera"), rig.login("ola"));
     let ola_cookie = format!("{COOKIE_NAME}={}", ola.id);

@@ -126,6 +126,37 @@ test('the sentences that the API gives for the IP reputation have their words in
   setLanguage('en');
 });
 
+test('the sentences that the configuration file and a reading of it again give about the notifications have their words in both languages, spelled as the API gives them', () => {
+  const path = 'is not an absolute clean path of at most 3840 bytes';
+  const sentences = [
+    'notifications requires status',
+    `notifications dir ${path}`,
+    'notifications window_ms is not a multiple of 10000 from 10000 to 3600000',
+    'notifications active is not 1 to 1000000000',
+    'notifications escalated is not 1 to 1000000000',
+    'notifications escalated is not greater than active',
+    'notifications cooldown_ms is not 10000 to 86400000',
+    'notifications webhook format is not signed_json or slack',
+    'notifications webhook signed_json requires secret_file',
+    'notifications webhook slack does not take secret_file',
+    `notifications webhook url_file ${path}`,
+    `notifications webhook ca_file ${path}`,
+    `notifications webhook secret_file ${path}`,
+    'the notifications dir overlaps another working directory',
+    'a notification file is inside a working directory',
+    'a notification secret file is used more than once',
+    'notifications cannot change while running',
+  ];
+  for (const text of sentences) {
+    setLanguage('ja');
+    assert.notEqual(sentence(text), text, text);
+    assert.equal(Object.hasOwn(dictionaries.en, text), true, text);
+    setLanguage('en');
+    assert.notEqual(sentence(text), text, text);
+  }
+  setLanguage('en');
+});
+
 test('the language is the saved one, else the first language of the browser that we have, else English', () => {
   assert.equal(pickLanguage('ja', ['en-US']), 'ja');
   assert.equal(pickLanguage(null, ['fr-FR', 'ja-JP']), 'ja');

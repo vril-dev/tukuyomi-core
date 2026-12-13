@@ -7,12 +7,14 @@
 //! addresses to turn away into the reputation store (`policy::reputation::command`); nothing of the proxy starts in
 //! any of them. When it is `admin` the process is
 //! the admin process (`admin <config>`, see `admin`) or one of the short commands `admin bootstrap <config> <name>`
-//! and `admin reset <config> <name>`.
+//! and `admin reset <config> <name>`, and when it is `notify` it is the notification process (`notify <config>`, which
+//! runs all the time) or the short command `notify test <config>`, which sends one test notice
+//! (`run::delivery::notifications`).
 //!
 //! This file starts the logger and the panic hook, runs `run::start` (see `run` for the rest), and flushes the log
 //! before the process ends with the exit code that `start` gave, or the failure code if it panicked. The logger
-//! writes JSON, except in the short commands and in `admin bootstrap` and `admin reset`, which write texts for
-//! a person to read.
+//! writes JSON, except in the short commands and in `admin bootstrap`, `admin reset` and `notify test`, which write
+//! texts for a person to read.
 
 use std::io::{self, Write};
 use std::panic::{self, AssertUnwindSafe};
@@ -44,6 +46,7 @@ fn main() -> ExitCode {
         {
             Format::Text
         }
+        (Some(first), Some(second)) if first == "notify" && second == "test" => Format::Text,
         _ => Format::Json,
     };
     let log = match log::start_logger(format) {

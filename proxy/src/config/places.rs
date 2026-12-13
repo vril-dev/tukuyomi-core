@@ -19,6 +19,9 @@
 //! one of the places above (the `managed.dir` and the `challenge_dir` of `acme` included) and against `tmp_root` of the
 //! kernel, in the same way: the list and the record of its choice are kept there and nothing else may write there.
 //!
+//! The directory and the files of `notifications` are checked against all of these as well, and against the directory
+//! of `reputation_store`, whether the file has `managed` or not (see `notifications`).
+//!
 //! The `managed` object itself, `{"dir"}`, is read here too: its directory is written as the rules store `dir` is.
 
 use std::os::unix::ffi::OsStrExt;
@@ -26,10 +29,13 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use super::acme::certificates;
 use super::{
-    AcmeConfig, AdminConfig, AdminRoute, AdminStoreConfig, ConfigError, KernelSettings,
-    MAX_STORE_DIR, Records, ReputationStore, clean_abs, ensure,
+    AcmeConfig, AdminConfig, AdminRoute, AdminStoreConfig, ConfigError, ForwardSettings, GeoConfig,
+    KernelSettings, ListenerConfig, MAX_STORE_DIR, Notifications, Records, ReputationStore,
+    clean_abs, ensure,
 };
+use crate::forward::tls::Authorities;
 
 /// Where the managed store is, as the file names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -127,4 +133,106 @@ pub(super) fn separate(
         )?;
     }
     Ok(())
+}
+
+/// What the places of `notifications` are checked against: the places of the file, each of which is a part of the
+/// configuration that is checked already.
+pub(super) struct Others<'a> {
+    pub rules: &'a Path,
+    pub kernel: &'a KernelSettings,
+    pub records: Option<&'a Records>,
+    pub admin: Option<&'a AdminConfig>,
+    pub managed: Option<&'a ManagedConfig>,
+    pub acme: Option<&'a AcmeConfig>,
+    pub route: Option<&'a AdminRoute>,
+    pub geo: Option<&'a GeoConfig>,
+    pub listeners: &'a [ListenerConfig],
+    /// The groups of a file without `managed`.
+    pub forward: Option<&'a ForwardSettings>,
+    pub reputation: Option<&'a ReputationStore>,
+}
+
+/// The directory of `notifications` is none of the working directories of the file (the directory of `reputation_store`
+/// among them) and not inside or around one, and
+/// no file of `notifications` (the file of the URL, the file of the key and the authorities) is inside a working
+/// directory or in the directory of `notifications`; the file of the URL and the file of the key are not any other
+/// file of the configuration, and the authorities are no file of a certificate, a key, an account, a connection string
+/// or a database, but may be authorities that another part of the configuration reads too. And no file of the
+/// configuration that is a secret, a certificate or the like is inside the directory of `notifications`.
+pub(super) fn notifications(n: &Notifications, others: &Others<'_>) -> Result<(), ConfigError> {
+    let mut dirs: Vec<&Path> = vec![others.rules, &others.kernel.0.tmp_root];
+    dirs.extend(others.records.map(|records| records.dir.as_path()));
+    if let Some(admin) = others.admin {
+        let AdminStoreConfig::File { dir } = &admin.store;
+        dirs.push(dir);
+        dirs.push(admin.control.parent().unwrap_or(Path::new("/")));
+    }
+    dirs.extend(others.managed.map(|managed| managed.dir.as_path()));
+    dirs.extend(others.acme.map(|acme| acme.challenge_dir.as_path()));
+    dirs.extend(others.reputation.map(|reputation| reputation.dir.as_path()));
+    ensure(
+        dirs.iter().all(|place| !overlap(&n.dir, place)),
+        "the notifications dir overlaps another working directory",
+    )?;
+    let url = n.webhook.url_file.as_path();
+    let ca = n.webhook.ca_file.as_path();
+    let secret = match &n.webhook.format {
+        crate::config::Format::SignedJson { secret_file } => Some(secret_file.as_path()),
+        crate::config::Format::Slack => None,
+    };
+    let mut files: Vec<&Path> = vec![url, ca];
+    files.extend(secret);
+    // The files that other parts of the configuration read: secrets, certificates, keys, a database; and, apart, the
+    // authorities that a part checks a server against.
+    let mut kept: Vec<&Path> = Vec::new();
+    let mut authorities: Vec<&Path> = Vec::new();
+    kept.extend(
+        others
+            .records
+            .and_then(|records| records.ship.as_ref())
+            .map(|ship| ship.dsn_file.as_path()),
+    );
+    kept.extend(others.geo.map(|geo| geo.country_db.as_path()));
+    if let Some(acme) = others.acme {
+        kept.push(&acme.account_key_file);
+        authorities.push(&acme.ca_file);
+    }
+    for certificate in certificates(others.listeners, others.route) {
+        kept.push(&certificate.cert_file);
+        kept.push(&certificate.key_file);
+    }
+    if let Some(forward) = others.forward {
+        for settings in forward.groups.iter().filter_map(|group| group.tls.as_ref()) {
+            if let Authorities::File(file) = &settings.authorities {
+                authorities.push(file);
+            }
+        }
+    }
+    // The files of the URL and of the key are not in the directory of the CRS either: an import takes the `.data` files
+    // of it into a generation, which an operator of the admin process can read.
+    let crs = others.admin.and_then(|admin| admin.crs_dir.as_deref());
+    ensure(
+        [Some(url), secret]
+            .into_iter()
+            .flatten()
+            .all(|file| crs.is_none_or(|crs| !file.starts_with(crs)))
+            && files.iter().all(|file| {
+                !dirs.iter().any(|place| file.starts_with(place)) && !file.starts_with(&n.dir)
+            })
+            && kept
+                .iter()
+                .chain(&authorities)
+                .all(|file| !file.starts_with(&n.dir)),
+        "a notification file is inside a working directory",
+    )?;
+    let secrets: Vec<&Path> = [Some(url), secret].into_iter().flatten().collect();
+    ensure(
+        secrets.iter().enumerate().all(|(i, file)| {
+            !secrets[i + 1..].contains(file)
+                && !kept.contains(file)
+                && !authorities.contains(file)
+                && *file != ca
+        }) && !kept.contains(&ca),
+        "a notification secret file is used more than once",
+    )
 }

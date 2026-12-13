@@ -7,6 +7,7 @@ import { lazy, setLanguage, w } from '../js/i18n.js';
 import { ENGINE_IDS, outcomeView } from '../js/parts.js';
 import { draftFromVersion, forgetDraft, heldDraft } from '../js/managed/edit/draft.js';
 import { screens as generationScreens } from '../js/waf/generations.js';
+import { stateOf as notificationStateOf } from '../js/waf/notifications.js';
 import { screens as wafScreens } from '../js/waf/waf.js';
 import { screens as importScreens } from '../js/waf/import.js';
 import { jobResult } from '../js/managed/job.js';
@@ -329,6 +330,113 @@ test('the overview shows the numbers of the proxy, and a dash where the proxy ga
   const away = shown(null);
   assert.equal(times(away, 'The proxy cannot be reached.'), 1);
   assert.equal(times(away, 'Unavailable'), 6);
+});
+
+/** The overview with a fake API: `answers` give what `GET /api/notifications` answers, in turn (a function answers by its result, a thrown error is a refusal), and `asked` counts the reads. The state of the proxy could not be read. */
+function notificationOverview(answers) {
+  const asked = [];
+  const api = {
+    async call(method, path) {
+      if (path !== '/api/notifications') return { managed: false };
+      asked.push(method);
+      const answer = answers[Math.min(asked.length, answers.length) - 1];
+      if (answer instanceof Error) throw answer;
+      return typeof answer === 'function' ? answer() : answer;
+    },
+  };
+  const root = document.createElement('main');
+  document.body.append(root);
+  const status = () => ({ data: null, error: new Error('no status'), at: null, busy: false });
+  const mounted = wafScreens[0].mount({ status, onStatus: () => () => {}, refreshStatus() {}, describe: String, api }, root);
+  return { root, asked, mounted };
+}
+
+const NOTIFICATIONS = { configured: true, phase: 'running', updated_at_ms: 1_800_000_000_000, status: 'normal', inspector: 'up', refusals: 'active', last_at_ms: 1_799_999_995_000, last_result: 'success', waiting: 2, failed: 3, dropped: 1000 };
+
+test('the card of the notifications on the overview tells each state of the process without the state of the proxy, shows no value that it does not know, and is one line when they are not configured', async () => {
+  setLanguage('en');
+  const shown = async (answer) => {
+    const { root, mounted } = notificationOverview([answer]);
+    await wait();
+    await wait();
+    mounted.stop();
+    return root;
+  };
+  const panels = (root) => root.querySelectorAll('section').filter((item) => item.querySelector('h2')?.textContent === 'Notifications');
+  // A process that runs, with the proxy's own state unread: the card is there, with each value in words and each number as a number.
+  const running = await shown(NOTIFICATIONS);
+  assert.equal(panels(running).length, 1);
+  for (const text of ['Running', 'Observing', 'High (active or more)', 'Sent', '1,000', 'tukuyomi-proxy notify test <config>', 'absolute path of the configuration file', 'rules blocked']) assert.equal(running.textContent.includes(text), true, text);
+  assert.equal(running.textContent.includes('no status'), true);
+  assert.equal(running.textContent.includes('values below are those from when it stopped'), false);
+  // Stopping and stopped carry the values of the file as well; not confirmed and not updating carry none, and not updating shows only the last update.
+  assert.equal((await shown({ ...NOTIFICATIONS, phase: 'stopping' })).textContent.includes('Stopping'), true);
+  // A stopped process says that its values are those of the time it stopped; an inspector that is down is unavailable, and not told as stopped.
+  const stopped = (await shown({ ...NOTIFICATIONS, phase: 'stopped', inspector: 'down', waiting: 0 })).textContent;
+  assert.deepEqual(['Stopped', 'values below are those from when it stopped', 'Unavailable', 'Observing'].map((text) => stopped.includes(text)), [true, true, true, true]);
+  const unconfirmed = (await shown({ configured: true, phase: 'unconfirmed' })).textContent;
+  assert.deepEqual(['Not confirmed', 'has not written its state yet', 'Observing'].map((text) => unconfirmed.includes(text)), [true, true, false]);
+  const stale = (await shown({ configured: true, phase: 'stale', updated_at_ms: NOTIFICATIONS.updated_at_ms })).textContent;
+  assert.deepEqual(['Not updating', 'Last update', 'Observing', 'Waiting', 'Sent'].map((text) => stale.includes(text)), [true, true, false, false, false]);
+  // Not configured is a line of words: no panel, no badge, and no way to try.
+  const none = await shown({ configured: false });
+  assert.deepEqual([panels(none).length, none.textContent.includes('Notifications are not configured.'), none.textContent.includes('notify test')], [0, true, false]);
+  // What cannot be read is told as such, and nothing of an earlier answer stays: a refusal, a failure and an answer that is none of ours.
+  for (const answer of [new ApiError('unavailable', 503, 'unavailable', {}), new Error('closed'), { managed: false }, { configured: 'yes' }, { configured: true, phase: 'paused' }, [], null]) {
+    const root = await shown(answer);
+    assert.deepEqual([panels(root).length, root.textContent.includes('Cannot be read'), root.textContent.includes('notify test')], [1, true, false], String(answer?.message ?? JSON.stringify(answer)));
+  }
+  // A word that is not known, and a number that is not one, are dashes; the time and the result of the last delivery come together.
+  const odd = notificationStateOf({ ...NOTIFICATIONS, updated_at_ms: 'x', status: 'weird', inspector: 1, refusals: null, last_at_ms: 5, last_result: 'nope', waiting: 33, failed: -1, dropped: 1.5 });
+  assert.deepEqual(odd, { kind: 'running', at: null, observation: null, inspector: null, refusals: null, last: null, waiting: null, failed: null, dropped: null });
+  assert.equal(notificationStateOf({ ...NOTIFICATIONS, last_result: undefined }).last, null);
+  // The inspector and the refusals are told only with an observation that is normal: with any other they are dashes, whatever the answer holds.
+  for (const status of ['starting', 'stopping', 'unreadable']) {
+    const other = notificationStateOf({ ...NOTIFICATIONS, status, inspector: 'up', refusals: 'quiet' });
+    assert.deepEqual([other.observation, other.inspector, other.refusals], [status, null, null], status);
+  }
+  assert.deepEqual([notificationStateOf(NOTIFICATIONS).inspector, notificationStateOf(NOTIFICATIONS).refusals], ['up', 'active']);
+  // A time that a date cannot hold is not shown as a number.
+  assert.deepEqual([notificationStateOf({ ...NOTIFICATIONS, updated_at_ms: 9e15 }).at, notificationStateOf({ configured: true, phase: 'stale', updated_at_ms: 0 }).at], [null, null]);
+  assert.deepEqual(notificationStateOf({ ...NOTIFICATIONS, waiting: 32 }).waiting, 32);
+  const text = (await shown({ ...NOTIFICATIONS, updated_at_ms: 'x', status: 'weird', inspector: 1, refusals: null, last_at_ms: 5, last_result: 'nope', waiting: 33, failed: -1, dropped: 1.5 })).textContent;
+  assert.deepEqual(['weird', 'nope', '33'].map((word) => text.includes(word)), [false, false, false]);
+  assert.equal(text.split('—').length - 1 >= 8, true);
+  // In Japanese the card says what it says in English.
+  setLanguage('ja');
+  const japanese = (await shown(NOTIFICATIONS)).textContent;
+  for (const word of ['通知', '稼働中', '観測できています', '多い（active 以上）', '成功', '拒否数', 'tukuyomi-proxy notify test <config>', '設定ファイルの絶対パス']) assert.equal(japanese.includes(word), true, word);
+  const japaneseStopped = (await shown({ ...NOTIFICATIONS, phase: 'stopped', inspector: 'down' })).textContent;
+  for (const word of ['停止済み', '停止したときのもの', '利用できません']) assert.equal(japaneseStopped.includes(word), true, word);
+  setLanguage('en');
+});
+
+test('the card of the notifications is read when the overview is opened and when it is read again, and an answer that came late is not shown', async () => {
+  setLanguage('en');
+  let release;
+  const slow = () => new Promise((resolve) => {
+    release = () => resolve({ ...NOTIFICATIONS, waiting: 7 });
+  });
+  const { root, asked, mounted } = notificationOverview([{ ...NOTIFICATIONS, waiting: 1 }, slow, { ...NOTIFICATIONS, waiting: 5 }]);
+  await wait();
+  assert.equal(asked.length, 1);
+  const waitingOf = () => root.textContent.match(/Waiting(\d+)/)?.[1];
+  assert.equal(waitingOf(), '1');
+  // Read again twice: the answer of the first of the two comes after the second, and does not replace it.
+  press(root.querySelectorAll('button').find((item) => item.textContent === 'Reload'));
+  press(root.querySelectorAll('button').find((item) => item.textContent === 'Reload'));
+  await wait();
+  assert.equal(asked.length, 3);
+  assert.equal(waitingOf(), '5');
+  release();
+  await wait();
+  assert.equal(waitingOf(), '5');
+  // A screen that was left shows nothing more.
+  mounted.stop();
+  const left = notificationOverview([{ ...NOTIFICATIONS, waiting: 9 }]);
+  left.mounted.stop();
+  await wait();
+  assert.equal(left.root.textContent.includes('Notifications'), false);
 });
 
 test('the list of generations is a table, and the address of one generation opens its detail and closes it again', async () => {

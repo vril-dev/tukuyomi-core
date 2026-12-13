@@ -8,6 +8,9 @@ use std::time::Duration;
 use tukuyomi_kernel::limits::{BODY, HEADER_TOTAL};
 
 use super::listeners::{self, status};
+
+pub(super) mod notifications;
+
 use super::{
     Built, ConfigError, GIB, KIB, MAX_CONN_MS, MAX_MS, MAX_STORE_DIR, MIB, MainFile, Object,
     ProxyConfig, RawFile, RawRules, Routing, STREAM_HOLD, StoreConfig, acme, addresses, admin,
@@ -35,6 +38,7 @@ pub(super) fn build(file: RawFile, sha256: [u8; 32]) -> Result<Built, ConfigErro
         managed: m,
         reputation_store: rs,
         reputation: rp,
+        notifications: nt,
     } = file;
     // The routing of a file with `managed` is in its version. Without `managed`, the three keys of the routing are
     // required, and a missing one is found before any value is checked, as serde finds a missing key that is not
@@ -229,6 +233,7 @@ pub(super) fn build(file: RawFile, sha256: [u8; 32]) -> Result<Built, ConfigErro
         "access has a list of countries while geo is left out",
     )?;
     let acme = acme::check(a, &listeners, admin_route.as_ref(), versioned)?;
+    let notifications = notifications::check(nt, status.is_some())?;
     places::separate(
         &dir,
         records.as_ref(),
@@ -239,6 +244,24 @@ pub(super) fn build(file: RawFile, sha256: [u8; 32]) -> Result<Built, ConfigErro
         reputation_store.as_ref(),
         &kernel,
     )?;
+    if let Some(notifications) = &notifications {
+        places::notifications(
+            notifications,
+            &places::Others {
+                rules: &dir,
+                kernel: &kernel,
+                records: records.as_ref(),
+                admin: admin.as_ref(),
+                managed: managed.as_ref(),
+                acme: acme.as_ref(),
+                route: admin_route.as_ref(),
+                geo: policy.geo.as_ref(),
+                listeners: &listeners,
+                forward: forward.as_ref(),
+                reputation: reputation_store.as_ref(),
+            },
+        )?;
+    }
 
     let proxy = ProxyConfig {
         listeners,
@@ -287,6 +310,7 @@ pub(super) fn build(file: RawFile, sha256: [u8; 32]) -> Result<Built, ConfigErro
         admin_route,
         managed,
         reputation_store,
+        notifications,
         sha256,
     };
     let routing = match forward {

@@ -209,6 +209,8 @@ TLS は使わず、HTTP/1.1 で応答します。
 - `LogRateLimitIntervalSec=0` を指定します。
   監査ログの行は標準エラー（ジャーナル）にも出力されるので、journald のレート制限で失われないようにします。
 - プロキシのユニットとの間に、順序を付ける必要はありません。
+- プロキシの `ExecReload` は写しません。管理プロセスにとって SIGHUP は停止のシグナルなので、リロードすると管理プロセスが止まります。
+- 通知を使うときは、管理プロセスが状態のディレクトリ（`notifications.dir`）を読みます。プロキシのユニットと違い、管理プロセスのユニットでは、そのディレクトリを `InaccessiblePaths` で隠さないでください。API が 503 になります。状態のディレクトリには `ReadOnlyPaths=-/var/lib/tukuyomi-notifications` を使い、URL と鍵のファイルを置くディレクトリは隠したままにします（[ビルドと配置](../build/binary-deployment.ja.md) の「通知のユニット」）。
 
 管理プロセスのログは、プロキシと同じく、標準エラーに 1 行 1 件の JSON で出力されます（[運用リファレンス](operator-reference.ja.md) の「ログ」）。
 出力するのは、`admin:` で始まる文の `line` と、監査ログの行の `audit` です。
@@ -255,7 +257,7 @@ TLS は使わず、HTTP/1.1 で応答します。
 - アップストリームのサーバーのアドレスには、プロキシのルートを通して外部から使うために `admin.listen` を書けます（下の「外部からの利用」）。
   リスナーと `status.listen` は書けません。
 - ディレクトリはそれぞれ別の場所にします。
-  ルールストア（`rules.store.dir`）、`records.dir`（あるとき）、`admin.store.dir`、`admin.control` を置くディレクトリ、`managed.dir`（あるとき）、`acme.challenge_dir`（あるとき）、`reputation_store.dir`（あるとき）は、どれも同じディレクトリにすることも、互いの中に置くこともできません。
+  ルールストア（`rules.store.dir`）、`records.dir`（あるとき）、`admin.store.dir`、`admin.control` を置くディレクトリ、`managed.dir`（あるとき）、`acme.challenge_dir`（あるとき）、`reputation_store.dir`（あるとき）、`notifications.dir`（あるとき）は、どれも同じディレクトリにすることも、互いの中に置くこともできません。
   `admin.control` そのものも、ルールストア、`records.dir`、`admin.store.dir` の中には置けません。
 - `admin.route.host` を変更すると、ブラウザーで開く URL も変わります。
   `admin.origin` も新しいホストに合わせて（下の「外部からの利用」）、管理プロセスを再起動してください。
@@ -559,7 +561,7 @@ SecRule REQUEST_HEADERS:Host "@rx ^admin\.example\.com(?::[0-9]{1,5})?$" \
 
 | ロール | できること |
 |---|---|
-| `viewer` | 状態、アップストリームのサーバーの状態、世代の一覧と詳細（ファイルの一覧）、切り替えの履歴、ログを読めます。managed 設定については、状態、バージョンの一覧、反映の処理、設定の変更履歴を読めます。自分のパスワード、二要素認証、API トークンを扱えます |
+| `viewer` | プロキシ、通知、アップストリームのサーバーの状態、世代の一覧と詳細（ファイルの一覧）、切り替えの履歴、ログを読めます。managed 設定については、状態、バージョンの一覧、反映の処理、設定の変更履歴を読めます。自分のパスワード、二要素認証、API トークンを扱えます |
 | `operator` | viewer のすべてに加えて、監査ログと世代のファイルの内容を読めます。ルールのインポート、世代の選択、ロールバック、削除ができます。アップストリームのサーバーについては、drain、重みの上書き、失敗の数を消す操作もできます。managed 設定については、バージョンの内容と証明書の情報、設定ファイルの値を読めるほか、検証、保存して反映、名前で反映、ロールバック、削除ができます |
 | `owner` | operator のすべてに加えて、ユーザーの作成、ロールと有効・無効の変更、ほかのユーザーのパスワードと二要素認証の初期化、全員の API トークンの閲覧と削除ができます |
 
@@ -745,7 +747,7 @@ API トークンは、プログラムから管理 API を使うためのトー�
     50 個の数には、期限が切れたトークンも含まれます。
     期限が切れたトークンは自動では削除されないので、`DELETE /api/account/tokens/<id>` で削除します。
   - 応答は、トークンの情報（`id`、`owner`、`name`、`role`、`created`、`expires`、`expired`、`last_used`。時刻はミリ秒のエポック）に、`token`（全体の文字列）を加えたものです。
-- **使える API**: 状態、アップストリームのサーバーの状態、世代（ファイルの内容を含みます）、インポート、選択、ロールバック、削除、履歴、ログ、監査ログ、managed 設定と設定ファイルの値の API です（下の「API のパスの一覧」で「トークン」が ○ のもの）。
+- **使える API**: 状態、アップストリームのサーバーの状態、通知の状態、世代（ファイルの内容を含みます）、インポート、選択、ロールバック、削除、履歴、ログ、監査ログ、managed 設定と設定ファイルの値の API です（下の「API のパスの一覧」で「トークン」が ○ のもの）。
   アカウントの API と、ユーザーの管理の API には使えません（403）。
   owner のトークンで、ほかのユーザーのパスワードや二要素認証を初期化し、そのユーザーとしてログインできてしまうのを防ぐためです。
 - **リクエストのロール**: トークンのロールです（所有者のロール以下）。
@@ -810,7 +812,7 @@ API トークンは、プログラムから管理 API を使うためのトー�
 | `managed-apply`、`managed-activate`、`managed-rollback` | managed 設定の「保存して反映」「名前で反映」「ロールバック」の操作（下の「managed 設定の操作」） |
 | `managed-remove` | managed 設定のバージョンの削除 |
 | `create`、`reset` | コマンド `admin bootstrap`、`admin reset` |
-| API ごとの `action` | 拒否した API の名前で、`denied` の行を書きます（下の注）。名前は、上の世代の操作、アップストリームのサーバーの操作、managed 設定の `action` のほかに、`status`、`upstreams`（`GET /api/upstreams`）、`upstream`（`GET /api/upstreams/<name>`）、`generations`、`generation`（世代 1 つの読み出し）、`generation_file`（世代のファイル 1 つの読み出し）、`history`、`records`、`audit`、`session`、`users`、`user_update`（`PUT /api/users/<name>`）、`tokens`、`managed`（`GET /api/managed`）、`managed-versions`、`managed-version`（バージョン 1 つの読み出し）、`managed-job`、`managed-history`、`managed-check`、`managed-certificates`、`config`（`GET /api/config`）です |
+| API ごとの `action` | 拒否した API の名前で、`denied` の行を書きます（下の注）。名前は、上の世代の操作、アップストリームのサーバーの操作、managed 設定の `action` のほかに、`status`、`upstreams`（`GET /api/upstreams`）、`upstream`（`GET /api/upstreams/<name>`）、`generations`、`generation`（世代 1 つの読み出し）、`generation_file`（世代のファイル 1 つの読み出し）、`history`、`records`、`notifications`（`GET /api/notifications`）、`audit`、`session`、`users`、`user_update`（`PUT /api/users/<name>`）、`tokens`、`managed`（`GET /api/managed`）、`managed-versions`、`managed-version`（バージョン 1 つの読み出し）、`managed-job`、`managed-history`、`managed-check`、`managed-certificates`、`config`（`GET /api/config`）です |
 
 - API ごとの検証で拒否したリクエストは、ユーザーが分かっていれば `denied` の行を書きます。
   `reason` は、`origin`、`csrf`、`token`（API トークンが使えない API）、`role`、`state`、`second factor pending`、`password change`、`second factor setup` です。
@@ -1236,6 +1238,7 @@ managed 設定を使うかどうか、managed ストアとバージョンの形�
   パスの値（証明書、秘密鍵、CA のファイル、ディレクトリ、検査プロセス、ソケット、データベースのファイル）は、書かれていれば `true`、無ければ `null` を返します。パスの文字列は返しません。
   `expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation_store`、`reputation` は、設定ファイルにあるときだけ返します。`expose_waf_debug_headers` と `reputation` は `false` も返します。
   `reputation_store` の `dir` は `true` で返し、`max_age_ms` と `exempt_cidrs` は書いたとおりに返します（省略した既定値は補いません）。
+  `notifications` は、設定ファイルにあるときに返します。`window_ms`、`active`、`escalated`、`cooldown_ms`、`webhook.format` は書いたとおりに返し（省略した既定値は補いません）、`dir`、`webhook.url_file`、`webhook.ca_file`、`webhook.secret_file` は、書かれていれば `true`、無ければ `null` で返します。
   managed 設定のバージョンに書いた値は、この応答に含まれません。
 - operator 以上に限るのは、ルートの書き換えに秘密を書けるうえに、サーバーとリスナーのアドレスも含まれるためです。
 
@@ -1753,23 +1756,65 @@ managed 設定を使っていなくても使えます。
   - ログファイルのディレクトリが、所有者と権限の検証に通らない: 503。文は検証の文
   - ファイルを読めない: 503 `unavailable`
 
+## 通知
+
+`GET /api/notifications`（viewer 以上。API トークンも使えます）は、通知プロセスが書く状態を返します（[運用リファレンス](operator-reference.ja.md) の「監視」の「通知」）。
+管理プロセスが読むのは、`notifications.dir` の `notify.state` だけです。
+通知プロセスには接続せず、URL・鍵・CA のファイルも開かず、何も送りません。
+送信、試験、再送を行う API はありません。試験を送るときは、プロキシのホストで、サービスの OS ユーザーとして `tukuyomi-proxy notify test <config>` を実行します。設定した送信先に、実際に送ります。
+
+- ディレクトリは、管理プロセスが起動時に持っていた `notifications.dir` です。変更したら管理プロセスを再起動してください（`GET /api/config` は、リクエストのたびに設定ファイルを読み直しますが、`dir` は `true` とだけ返し、パスは返しません）。
+- 通知プロセスと管理プロセスは、同じ OS ユーザーで動かします。読むときに、ディレクトリ（本物のディレクトリで、権限 0700）とファイル（リンクではない通常のファイルで、同じユーザーの所有、権限 0600、名前が 1 つ、末尾の改行を含めて 8 KiB 以下、通知プロセスが書き得る形の JSON のオブジェクト）を検証します。所有者が違うファイルと、末尾の改行が無いファイルも 503 です。ディレクトリの中の `lock` は、ここでは検証せず、通知プロセスが起動時に検証します。
+- 応答は次のとおりです。
+  - 設定に `notifications` が無いとき: 200 `{"configured":false}`。
+  - 状態のファイルが無いとき: 200 `{"configured":true,"phase":"unconfirmed"}`。通知プロセスが、まだ動いていない可能性があります。ファイルの時刻が管理プロセスの時刻より後のとき、時刻が分からないときも `unconfirmed` です。ディレクトリが無いときは、`unconfirmed` ではなく 503 です。
+  - `phase` が `running` か `stopping` で、ファイルが 30 秒以上更新されていないとき: 200 `{"configured":true,"phase":"stale","updated_at_ms":...}` だけを返します。観測結果と数は返しません。古い「正常」を現在の状態と取り違えないようにするためです。`phase` が `stopped` のファイルは、古くてもそのまま返します。
+  - ディレクトリかファイルを使えないとき（上）: 503 `{"error":"unavailable"}`。ファイルが無い `unconfirmed` とは別です。
+  - それ以外は、下の表のキーを持つ 200 です。管理プロセスは、検証した語と数から作り直して返し、ファイルをそのまま返すことはありません。
+
+| キー | 内容 |
+|---|---|
+| `configured` | `true` |
+| `phase` | 通知プロセスが書いた `running`、`stopping`、`stopped` |
+| `updated_at_ms` | 通知プロセスがこの状態の内容を作った時刻（UNIX ミリ秒）。ファイルは、約 10 秒ごと、および変化があったときに書かれます |
+| `status` | 通知プロセスが見たプロキシの状態。`normal`、`starting`、`stopping`、`unreadable`。最初の状態が決まるまでは含まれません |
+| `inspector` | `up` か `down`。`status` が `normal` のときだけです |
+| `refusals` | `quiet`、`active`、`escalated`。`status` が `normal` で、窓がそろっているときだけです |
+| `last_at_ms`、`last_result` | 最後の通知の成否が決まった時刻（UNIX ミリ秒）と、その結果。`success` か、失敗の種類（`dns`、`address`、`connect`、`tls`、`timeout`、`http`、`invalid_response`、`local`）です。どちらも、最初の通知が終わった後に一緒に含まれます。`http` にステータスコードは付きません |
+| `waiting` | 最初の送信を待っている通知の数（0〜32）。送信中のものか、再試行を待っているものは数えません |
+| `failed` | 送信先に届いたと確認できなかった通知の数 |
+| `dropped` | 送信を終える前に捨てた通知の数（再試行を待っていたものを含みます） |
+
+- `failed` と `dropped` は、通知プロセスが起動するたびに 0 から数えます。`stopped` のときの値は、停止したときのものです。状態は 10 秒ごとに書かれるので、約 10 秒前のものであることがあります。
+- 概要の画面の「通知」のカードに、この情報を表示します（下の「管理画面」）。
+
+例です（最後の行は、503 の本文です）。
+
+```json
+{"configured":false}
+{"configured":true,"phase":"unconfirmed"}
+{"configured":true,"phase":"stale","updated_at_ms":1800000000000}
+{"configured":true,"phase":"running","updated_at_ms":1800000000000,"status":"normal","inspector":"up","refusals":"active","last_at_ms":1799999995000,"last_result":"success","waiting":0,"failed":0,"dropped":0}
+{"error":"unavailable"}
+```
+
 ## 管理画面
 
 管理画面は管理プロセスが提供します。
 ブラウザーで `https://admin.example.com/`（`admin.origin`）を開きます。
 
 - 画面のファイルは `proxy/admin-ui/` にあり、実行ファイルに組み込むので、管理プロセスと管理画面はいつも同じバージョンです。
-  ホストのファイルは読み込みません。
+  管理画面の HTML、CSS、JavaScript のファイルを、ホストから読み込むことはありません。
 - 提供するパスは、`GET /`（ページ）と `GET /ui/<ui-version>/<name>` だけです。
-  後者で提供するファイルは、スタイルシート、アイコン、44 個のスクリプトの、合わせて 46 個です。
+  後者で提供するファイルは、スタイルシート、アイコン、46 個のスクリプトの、合わせて 48 個です。
   スクリプトの名前は、`proxy/admin-ui/js/` からのパスです（`js/app.js` は `/ui/<ui-version>/app.js`、`js/waf/waf.js` は `/ui/<ui-version>/waf/waf.js`）。
   ファイルに秘密は含まれないので、セッションは不要です。
-- パスの `<ui-version>` は、46 個のファイルの名前と内容から作る、16 桁の小文字の 16 進数です。
+- パスの `<ui-version>` は、48 個のファイルの名前と内容から作る、16 桁の小文字の 16 進数です。
   ファイルごとに名前と SHA-256 を並べた一覧を作り、その一覧の SHA-256 の先頭 16 桁を使います。
   `<ui-version>` はページかファイルへの最初のリクエストが来たときに 1 回だけ作ります。
   ページを提供するときは、ページの中の `/ui/` を `/ui/<ui-version>/` に置き換えます。
   ファイルの内容が変わらなければ、`<ui-version>` も変わりません。
-- `<ui-version>` の無い `/ui/<name>`、`<ui-version>` が違うパス、46 個に無い名前は、どれも API の表に回って 404 になります。
+- `<ui-version>` の無い `/ui/<name>`、`<ui-version>` が違うパス、48 個に無い名前は、どれも API の表に回って 404 になります。
   ページと、`<ui-version>` の下のファイルに、`GET` と `HEAD` 以外のメソッドを送ると、405（`Allow: GET, HEAD`）になります。
 - ページとファイルの応答のヘッダー:
 
@@ -1814,7 +1859,7 @@ managed 設定を使っていなくても使えます。
 
 | メニュー | 画面 | ロール | 内容 |
 |---|---|---|---|
-| （名前なし） | 概要 | viewer 以上 | プロキシの数、プロキシの状態（全部のエンジンの準備ができているか、世代の切り替え中か）、エンジンごとの世代の状態、現在の設定ファイルの SHA-256 を表示します。プロキシの数は「リクエスト」「ブロック」「ポリシーで拒否」「アップストリームのエラー」「設定のリロード」の 5 つです。数の内容は、上の「一覧と内容」の `GET /api/status` を参照してください。「リクエスト」の下には起動からの時間を添えます。エンジンごとの枠には、エンジンの名前（デフォルトのエンジンにはラベル「デフォルト」）、検査カーネルの段階、選択中の世代、稼働中の世代、モード、ロールバック先と、2 つの世代がどうなっているかの文を表示します。選択中の世代があるのにプロキシで稼働していないエンジンには、ラベル「未起動」と、ルールの世代の画面でエンジンを起動するよう促す文（「このエンジンには選択中の世代がありますが、プロキシで稼働していません。ルールの世代の画面で、エンジンを起動してください。」）を表示します。選択中の世代も稼働中の世代も無く、デフォルトのエンジンでもないエンジンは、表示しません。切り替えの途中ではないのに、どれかのエンジンで 2 つの世代が違うときと、選択中の世代があるのにそのエンジンが稼働していないときは、画面上部の帯に警告を表示します。切り替えの途中のときは、概要の画面にその旨だけを表示します。managed 設定を使っているときは、「managed 設定」の枠に、選択中のバージョンと稼働中のバージョン、2 つが「一致」か「不一致」かを表示します。反映の処理の間は、「一致」「不一致」の代わりに「反映中」と表示します。「設定のバージョンを開く」で、設定のバージョンの画面へ移れます |
+| （名前なし） | 概要 | viewer 以上 | プロキシの数、プロキシの状態（全部のエンジンの準備ができているか、世代の切り替え中か）、エンジンごとの世代の状態、現在の設定ファイルの SHA-256 を表示します。プロキシの数は「リクエスト」「ブロック」「ポリシーで拒否」「アップストリームのエラー」「設定のリロード」の 5 つです。数の内容は、上の「一覧と内容」の `GET /api/status` を参照してください。「リクエスト」の下には起動からの時間を添えます。エンジンごとの枠には、エンジンの名前（デフォルトのエンジンにはラベル「デフォルト」）、検査カーネルの段階、選択中の世代、稼働中の世代、モード、ロールバック先と、2 つの世代がどうなっているかの文を表示します。選択中の世代があるのにプロキシで稼働していないエンジンには、ラベル「未起動」と、ルールの世代の画面でエンジンを起動するよう促す文（「このエンジンには選択中の世代がありますが、プロキシで稼働していません。ルールの世代の画面で、エンジンを起動してください。」）を表示します。選択中の世代も稼働中の世代も無く、デフォルトのエンジンでもないエンジンは、表示しません。切り替えの途中ではないのに、どれかのエンジンで 2 つの世代が違うときと、選択中の世代があるのにそのエンジンが稼働していないときは、画面上部の帯に警告を表示します。切り替えの途中のときは、エンジンの枠に、切り替え中のために世代が違うことを表示します。「通知」のカードは、いつもどおり表示します。managed 設定を使っているときは、「managed 設定」の枠に、選択中のバージョンと稼働中のバージョン、2 つが「一致」か「不一致」かを表示します。反映の処理の間は、「一致」「不一致」の代わりに「反映中」と表示します。「設定のバージョンを開く」で、設定のバージョンの画面へ移れます。枠の下には「通知」のカードがあり、画面を開いたときと、読み直したときに `GET /api/notifications` を読みます（上の「通知」）。設定に `notifications` が無いときは、そのことを示す 1 行だけです。あるときは、通知プロセスの状態（稼働中、停止処理中、停止済み、状態未確認、更新停止、取得失敗）、最後の更新、プロキシの観測、検査の状態（項目名は「検査プロセス」。稼働中、または利用できません。利用できないのは、エンジンの一部だけのこともあります）、拒否数（少ない、多い、非常に多い）、最後の送信とその結果、「送信待ち」「失敗」「破棄」の数を表示します。検査プロセスと拒否数に値が出るのは、プロキシを正常に観測できているときだけで、ほかのときは `—` です。更新停止のときは、最後の更新の時刻だけを表示し、停止済みのときは、停止時の値であることを表示します。カードにボタンはありません。試験の送り方（プロキシのホストで `tukuyomi-proxy notify test <config>`。`<config>` は設定ファイルの絶対パス）を文で示します。ただし、状態を読めないとき（「取得失敗」。上の 503 のとき）は示しません |
 | WAF | ルールの世代 | viewer 以上 | 世代の一覧と詳細（ファイル、読み込む順、検査除外のルート）を表示します。operator 以上は、世代のエンジンごとに、選択、プロキシの切り替え、エンジンの起動、削除ができます。選択は「この世代に切り替える」で行います。選択中の世代にプロキシが追い付いていないときは、「プロキシに反映する」で切り替えます。選択中の世代があるエンジンがプロキシで稼働していないときは、「エンジンを起動する」で起動します。マニフェストが読めず、エンジンが分からない世代には、選択と起動のボタンを表示しません。どのエンジンでも、選択中の世代、稼働中の世代、ロールバック先は削除できません。operator 以上は、ファイルの表の「内容」の列でファイルの内容を表示し（viewer にはこの列が無く、画面はファイルを読む API を呼びません）、「この世代から下書きを作成する」でルールの編集の下書きを作り（下の「ルールの編集の画面」）、「CRS のバージョンを上げる」で CRS のバージョンを上げられます。選択中でも稼働中でもなく、どのエンジンのロールバック先でもない世代には、プロキシが稼働中の世代を返しているときだけ、ラベル「未使用」を表示します |
 | WAF | ルールのインポート | operator 以上 | ブラウザーでファイルを選択し、検査エンジン（Coraza か ModSecurity）、CRS の使用と使わないファイル、検査除外のルート、検知のみを指定してインポートします。検査エンジンの初期値はデフォルトのエンジンで、デフォルトのエンジンが分からないときは Coraza です。検査除外のルートは、1 行に 1 つずつ、ホスト（省略できます）とパスを書きます。説明には、「管理画面へのリクエストは、managed のある設定ファイルではデフォルトのエンジンで検査されます。managed の無い設定ファイルでは、管理プロセスへ転送するアップストリームのエンジンで検査されます。インポートのリクエストが検査でブロックされるときは、そのエンジンの世代に、検査除外のルートを入れてください。」と表示します。アクションはいつも `bypass` で、送信するボディの `routes` は、`--routes` のファイルと同じ形式の JSON です。ホストだけの行はエラーとして表示し、何も書かない行は送信しません。CRS の前に読むルールのファイルは、「CRS の前に読むルール」で選びます。`--rules-before` と同じく、`crs/crs-setup.conf` の後、CRS のルールの前に読み込まれ、CRS が必要です。CRS を使わないときは、画面がそう表示し、送信しません。上限はブラウザーでも数えます。事前検証でブロックされたときは、確認を経て「ブロックを受け入れてインポートする」ができます。新しい世代は選択されません |
 | WAF | ルールの編集 | operator 以上 | ルールの世代の下書きを編集し、新しい世代として保存します（下の「ルールの編集の画面」）。メニューでは「ルールのインポート」の次です。下書きが無いときは、その旨を表示して、「ルールの世代」の画面へのリンクを出します |
@@ -2300,6 +2345,7 @@ managed 設定の画面:
 | GET | `/api/managed/history` | viewer | ○ | 通常 | 設定の変更履歴 |
 | GET | `/api/config` | operator | ○ | 通常 | 設定ファイルの値 |
 | GET | `/api/records` | viewer | ○ | 通常 | ログの読み出し |
+| GET | `/api/notifications` | viewer | ○ | 通常 | 通知の状態（上の「通知」） |
 | GET | `/api/audit` | operator | ○ | 通常 | 監査ログの最新 200 行 |
 | GET | `/api/users` | owner | × | 通常 | ユーザーの一覧 |
 | POST | `/api/users` | owner | × | 通常 | ユーザーの作成。`{"name", "role", "password"}` |
@@ -2321,6 +2367,7 @@ managed 設定の画面:
   - `GET /api/users`: `{"users": [..]}`（`name`、`role`、`disabled`、`mfa`、`must_change`、`created`、`changed`）。
     `POST /api/users` と `PUT /api/users/<name>` は、そのユーザーを返します
   - `GET /api/account/tokens`、`GET /api/tokens`: `{"tokens": [..]}`（新しい順。秘密は含みません）
+  - `GET /api/notifications`: 200 `{"configured", ...}`（上の「通知」）、または 503 `{"error"}`
   - `GET /api/upstreams`、`GET /api/upstreams/<name>`: 200 `{"reachable", "older", "proxy"}`（上の「アップストリームの状態」）
   - `POST /api/upstreams/<name>/drain`、`POST /api/upstreams/<name>/weight`、`POST /api/upstreams/<name>/clear`: 200 `{"result", "replaced"}`（上の「アップストリームの状態」）
   - `POST /api/managed/check`: 200 `{"version", "detect"}`。
@@ -2381,7 +2428,7 @@ managed 設定の画面:
 | 429 | クライアントの回数の超過 | `too many tries` |
 | 500 | 管理プロセスの中の不整合、ルールストアか managed ストアを読めない、選択中の世代の記録が壊れている・食い違っている | `internal error`、ルールストアと managed ストアの文（`the current generation record is broken` と `the current generation records of the engine disagree` を含む） |
 | 502 | プロキシが切り替えなかった | `the proxy did not switch` |
-| 503 | 保存先や監査ログの行を読み書きできない、応答が時間内に用意できない（30 秒。上の「時間のかかる応答」の API はもっと長い。処理が済んだ後のこともあります）、プロキシに接続できない、サーバーを変更した結果が分からない、managed 設定の検証が重なった | `unavailable`、`the proxy cannot be reached`、`the proxy is busy`、`the proxy did not say how the switch ended`、`the result is not known`、`a check of a managed version is under way` |
+| 503 | 保存先や監査ログの行を読み書きできない、通知の状態を使えない（`GET /api/notifications`）、応答が時間内に用意できない（30 秒。上の「時間のかかる応答」の API はもっと長い。処理が済んだ後のこともあります）、プロキシに接続できない、サーバーを変更した結果が分からない、managed 設定の検証が重なった | `unavailable`、`the proxy cannot be reached`、`the proxy is busy`、`the proxy did not say how the switch ended`、`the result is not known`、`a check of a managed version is under way` |
 
 `the current generation record is broken` または `the current generation records of the engine disagree` の 500 は、管理 API では直せません。
 `GET /api/generations` と `GET /api/status` も 500 になるため、管理画面では世代の一覧の表示も切り替えもできません。

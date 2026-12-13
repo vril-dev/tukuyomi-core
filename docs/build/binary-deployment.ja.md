@@ -14,12 +14,13 @@
 
 | 構成要素 | 内容 |
 |---|---|
-| `tukuyomi-proxy`（Rust、`proxy/`） | HTTP/HTTPS のリクエストを受信して転送します。検査カーネル（`kernel/`、Rust のライブラリ）を組み込み、検査プロセスの起動・停止・再起動を受け持ちます。同じ実行ファイルに、ルールストアのコマンド（`rules`）、managed 設定のコマンド（`managed`）、IP レピュテーションのリストのコマンド（`reputation import`）、証明書のコマンド（`acme renew`）、設定の検証（`config check`）、管理プロセス（`admin`）も入っています |
+| `tukuyomi-proxy`（Rust、`proxy/`） | HTTP/HTTPS のリクエストを受信して転送します。検査カーネル（`kernel/`、Rust のライブラリ）を組み込み、検査プロセスの起動・停止・再起動を受け持ちます。同じ実行ファイルに、ルールストアのコマンド（`rules`）、managed 設定のコマンド（`managed`）、IP レピュテーションのリストのコマンド（`reputation import`）、通知プロセスとその試験（`notify`）、証明書のコマンド（`acme renew`）、設定の検証（`config check`）、管理プロセス（`admin`）も入っています |
 | `tukuyomi-inspector`（Go、`inspector/`） | Coraza でリクエストを検査します。プロキシが子プロセスとして起動し、引き継いだ Unix ドメインソケットのペアで通信します。待ち受けるポートは持ちません。設定の `kernel.inspector` に指定します |
 | `tukuyomi-inspector-modsecurity`（Rust と C++、`inspector-modsecurity/`） | ModSecurity v3（libmodsecurity 3.0.17）でリクエストを検査します。必要になるのは、ModSecurity の世代（`rules import --engine modsecurity`）を使う場合と、デフォルトのエンジンかアップストリームのエンジンに `modsecurity` を指定する場合だけです。使わないホストでは省略できます。プロキシが子プロセスとして起動し、引き継いだ Unix ドメインソケットのペアで通信します。待ち受けるポートは持ちません。設定の `kernel.engines.modsecurity.inspector` に指定します |
 | `tukuyomi-records-ship`（Rust、`records-ship/`） | ログ送信プロセスで、プロキシのログファイルの行を PostgreSQL か MySQL のテーブルへ送ります。ログを DB へ送る場合だけ必要で、送らないホストでは省略できます。プロキシとは別のユニットで動き、同じ設定ファイルを読みます。待ち受けるポートは持ちません |
 | 管理プロセス | 同じ実行ファイルの `tukuyomi-proxy admin <config>` です。プロキシとは別のユニットで動かします。ループバックアドレスで待ち受け、管理 API と管理画面（実行ファイルに組み込み済み）を提供します。ルールの世代を操作し、制御ソケットを通じてプロキシに切り替えを依頼します |
-| 設定ファイル | 1 つの JSON ファイルです。省略できると決まっている設定キー（`acme`、`records`、`access`、`rate_limit`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation_store`、`reputation`、`geo`、`admin` など）以外には、デフォルト値がないので、すべて書きます。プロキシと管理プロセスが同じファイルを読みます |
+| 通知プロセス | 同じ実行ファイルの `tukuyomi-proxy notify <config>` です。プロキシとは別のユニットで動かします。プロキシの監視用のリスナー（`status`）を読んで、通知を webhook へ送ります。通知を使うときだけ必要です（[運用リファレンス](../operations/operator-reference.ja.md) の「通知」）。通知が届くことは、保証しません |
+| 設定ファイル | 1 つの JSON ファイルです。省略できると決まっている設定キー（`acme`、`records`、`access`、`rate_limit`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation_store`、`reputation`、`geo`、`admin` など）以外には、デフォルト値がないので、すべて書きます。プロキシ、管理プロセス、ログ送信プロセス、通知プロセスが同じファイルを読みます |
 | ルールストア | ルールの世代を置くディレクトリです（設定の `rules.store.dir`）。`rules import` が世代を作り、`rules activate` が使う世代をエンジン（Coraza か ModSecurity）ごとに選択します。管理プロセスも同じ操作をします |
 | 検査プロセスの作業ディレクトリ | 起動ごとの一時ディレクトリを作る親ディレクトリです（設定の `kernel.tmp_root`） |
 | 証明書と鍵 | TLS のリスナーで使います。`acme renew` で発行・更新するか、運用者が置きます |
@@ -27,10 +28,11 @@
 | 接続文字列のファイル | ログ送信プロセスが DB に接続するための文字列（パスワードを含む）を書いたファイルです（設定の `records.ship.db_dsn_file`）。ログ送信プロセスだけが読みます |
 | 管理データの保存先 | 管理プロセスが、ユーザー、API トークン、監査ログ、切り替えの履歴を置くディレクトリです（設定の `admin.store.dir`） |
 | 制御ソケット | プロキシが管理プロセスからの依頼を受ける Unix ドメインソケットです（設定の `admin.control`） |
+| 通知のファイル | webhook の URL のファイル、鍵のファイル、CA のファイル（設定の `notifications.webhook`）と、通知プロセスのディレクトリ（`notifications.dir`）です。秘密と、通知プロセスの状態が入ります |
 | レピュテーションストア | IP レピュテーションのリストを置くディレクトリです（設定の `reputation_store.dir`）。IP レピュテーションを使うときだけ必要です。`reputation import` がリストを置き、プロキシが読みます。リストは運用者が用意し、製品には含まれません |
 | 国のデータベース | アクセス制御（`access`）の国の指定に使う、MaxMind DB 形式のファイルです（設定の `geo.country_db`）。運用者が用意します |
 
-検査プロセス、管理プロセス、ログ送信プロセスは、プロキシと同じ OS ユーザーで動きます。
+検査プロセス、管理プロセス、ログ送信プロセス、通知プロセスは、プロキシと同じ OS ユーザーで動きます。
 
 ## 必要な環境
 
@@ -55,7 +57,7 @@
 - ModSecurity の検査プロセスを動かすホストに必要な共有ライブラリは、libstdc++、libgcc_s、libc、libm だけです。
   libmodsecurity、YAJL、PCRE2 は実行ファイルに静的リンクしてあるため、インストールは不要です。
 - 常時動くのは、プロキシ 1 つと、起動したエンジンごとに 1 つずつの検査プロセスです。
-  管理プロセスとログ送信プロセスは、これとは別のプロセスです。
+  管理プロセス、ログ送信プロセス、通知プロセスは、これとは別のプロセスです。
   - Coraza だけなら検査プロセスは 1 つで、Coraza と ModSecurity の両方を起動すると 2 つになります。
   - エンジンの世代を切り替えている間は、そのエンジンの検査プロセスが一時的に 1 つ増えます。
     切り替えはプロキシ全体で同時に 1 つまでです。
@@ -240,6 +242,8 @@ sudo -u tukuyomi scripts/fetch-crs.sh /var/lib/tukuyomi-core/crs-4.23.0
   別の OS ユーザーで動かすと、どれも使えません。
 - ログ送信プロセスも、ログのディレクトリを読んでそこに `ship.state` を書くため、同じ OS ユーザーで動かします。
   ログ送信プロセスも root では動きません。
+- 通知プロセス（`notify`）と、その試験（`notify test`）も、同じ OS ユーザーで動かします。通知プロセスが書く状態のファイルを、管理プロセスが読むためです。
+  通知プロセスも root では動きません。
 
 ディレクトリとファイルの例を次に示します。
 
@@ -259,6 +263,8 @@ sudo -u tukuyomi scripts/fetch-crs.sh /var/lib/tukuyomi-core/crs-4.23.0
 | `/etc/tukuyomi-core/records-db.dsn` | `records.ship.db_dsn_file`（ログ送信プロセスを使う場合） | 所有者はサービスの OS ユーザーで、権限は 0600。設定ファイルと違い、root を所有者にしません（ログ送信プロセスが所有者と権限を検証します） |
 | `/var/lib/tukuyomi-core/admin` | `admin.store.dir`（管理データの保存先） | サービスの OS ユーザー。権限は 0700。中の `users/`・`tokens/`・`audit/` などは管理プロセスが作ります |
 | `/var/lib/tukuyomi-core/reputation` | `reputation_store.dir`（IP レピュテーションを使う場合） | サービスの OS ユーザー。権限はちょうど 0700。ストアだけに使います。プロキシは読むだけで、`reputation import` が、中に `current`、`lock`、リストを 0600 で作ります |
+| `/etc/tukuyomi-notifications/` | `notifications.webhook` のファイル。`url_file`（`webhook.url`）、`secret_file`（`webhook.key`。`signed_json` のときだけ）、`ca_file`（`roots.pem`）です（通知を使う場合） | ディレクトリの所有者は root で、サービスの OS ユーザーは変更できません。ほかのユニットからは読めないようにします（下の「通知のユニット」）。`webhook.url` と `webhook.key` はサービスの OS ユーザーが所有し、権限は 0600。`roots.pem` は、サービスの OS ユーザーが変更できないものにします |
+| `/var/lib/tukuyomi-notifications` | `notifications.dir`（通知を使う場合） | サービスの OS ユーザー。権限はちょうど 0700。通知プロセスだけに使います。通知プロセスが、中に `lock` と `notify.state` を作ります |
 | `/var/lib/tukuyomi-core/control` | `admin.control` を置くディレクトリ（例のソケットは `/var/lib/tukuyomi-core/control/proxy.sock`） | サービスの OS ユーザー。権限は 0700。ソケットはプロキシが 0600 で作ります。ソケットのパスは 107 バイトまで |
 | `/var/lib/tukuyomi-core/crs-4.23.0` | `admin.crs_dir`（管理 API で CRS をインポートする場合） | 「CRS の取得」で作ったディレクトリ。サービスの OS ユーザーが読める必要があります |
 | `/etc/tukuyomi-core/country.mmdb` | `geo.country_db` | root。サービスの OS ユーザーが読めて、書き換えられない形にします（0644）。プロキシは所有者と権限を検証しません |
@@ -273,10 +279,10 @@ sudo -u tukuyomi scripts/fetch-crs.sh /var/lib/tukuyomi-core/crs-4.23.0
   - managed ストアの中のものは、コマンド、管理プロセス、`acme renew`
   - 管理データの保存先の中身は、管理プロセス
   - ログファイルと制御ソケットは、プロキシ
-- ルールストア、ログのディレクトリ、管理データの保存先、制御ソケットを置くディレクトリ、managed ストア、`challenge_dir`、レピュテーションストアは、別々のディレクトリにします。
+- ルールストア、ログのディレクトリ、管理データの保存先、制御ソケットを置くディレクトリ、managed ストア、`challenge_dir`、レピュテーションストア、通知のディレクトリ（`notifications.dir`）は、別々のディレクトリにします。
   同じディレクトリにすることも、互いの中に置くこともできません（設定を受け付けません）。
-  レピュテーションストアは、`kernel.tmp_root` とも別にします（どちらも、もう一方の中には置けません）。
-  上の表の例は、どれも `/var/lib/tukuyomi-core` の下にある別々のディレクトリです。
+  レピュテーションストアと通知のディレクトリは、`kernel.tmp_root` とも別にします（どちらも、もう一方の中には置けません）。
+  上の表の例は、通知のディレクトリ（`/var/lib/tukuyomi-notifications`）を除いて、どれも `/var/lib/tukuyomi-core` の下にある別々のディレクトリです。通知のユニットは `/var/lib/tukuyomi-core` を隠すので、通知のディレクトリは、その下に置かないでください。
   重なりは書いたままのパスで比べます。シンボリックリンクは使わないでください。
 - 下の「systemd」にある例のユニットは、`ReadWritePaths=/var/lib/tukuyomi-core` で、この下のディレクトリに書き込めるようにしています。
   managed ストアもこの下に置けば、ユニットを変更する必要はありません。
@@ -303,6 +309,7 @@ sudo -u tukuyomi scripts/fetch-crs.sh /var/lib/tukuyomi-core/crs-4.23.0
     条件を満たさなければ、exit 1 で拒否します。
   - レピュテーションストアは、プロキシの起動、`config check`、`reputation import` で検証し、プロキシは動作中も 1 秒ごとに、ディレクトリと `current` を見直します。
     ここまでのものより厳しく、ディレクトリの権限はちょうど 0700 で、中のファイルはどれも、サービスの OS ユーザーの持ち物の通常のファイルで、権限は 0600、ほかのハードリンクは無い、という条件です（[運用リファレンス](../operations/operator-reference.ja.md) の「IP レピュテーション」）。
+  - 通知のディレクトリは、通知プロセスの起動時に検証します。条件は、本物のディレクトリで、プロセスの OS ユーザーが所有し、権限がちょうど 0700 であること、中の `lock` がそのユーザーの所有で権限 0600 であることです。満たさなければ、プロセスは起動しません（exit 1）。管理プロセスも、状態を読むとき（`GET /api/notifications`）にディレクトリと `notify.state` を検証し、満たさなければ 503 を返します（`lock` は検証しません）。`config check` が検証するのは、ほかの作業ディレクトリと重ならないことだけで、ディレクトリは開きません。
   - `config check` と `acme renew` は、作業ディレクトリを検証しません。
     `config check` は、ログのディレクトリ、制御ソケットを置くディレクトリ、管理データの保存先も検証しません。
 - 上のディレクトリの親ディレクトリは検証しません。
@@ -325,13 +332,13 @@ sudo -u tukuyomi scripts/fetch-crs.sh /var/lib/tukuyomi-core/crs-4.23.0
   プロキシは所有者と権限を検証せず、中身を `geo.sha256` で検証します。
   シンボリックリンクは受け付けません。
   サイズは 256 MiB までです。
-- 設定の全体を読むコマンド（プロキシの起動とリロード、`config check`、`acme renew`、`managed import`・`managed activate`）は、どれもサービスの OS ユーザーでこのファイルの全体を読みます。
+- 設定の全体を読むコマンド（プロキシの起動とリロード、`config check`、`acme renew`、`rules deactivate`、`managed import`・`managed activate`）は、どれもサービスの OS ユーザーでこのファイルの全体を読みます。
   このファイルを読めない OS ユーザーで実行したコマンドは、設定を読む段階で受け付けません。
-  `rules`、`reputation import`、`admin` のコマンド、管理プロセス、ログ送信プロセスは、このファイルを読みません。
+  `rules` のほかのコマンド、`reputation import`、`notify` の各コマンド、`admin` のコマンド、管理プロセス、ログ送信プロセスは、このファイルを読みません。
 - 国の指定があれば、プロキシは検証したファイルの全体をメモリに保持します。
   ファイルを読むコマンドは、読むたびに全体を検証するので、大きいファイルでは時間とメモリを使います。
 - ファイルの SHA-256 を求めて、設定の `geo.sha256` に書きます。
-  値が一致しないと、どのコマンドも設定を受け付けません。
+  値が一致しないと、このファイルを読むコマンドは、設定を受け付けません。
 
   ```bash
   sha256sum /etc/tukuyomi-core/country.mmdb
@@ -423,6 +430,7 @@ managed 設定を使うかどうかは、同じ文書の「managed 設定を使�
 9. IP レピュテーションを使う場合は、レピュテーションストアのディレクトリ（権限 0700。ストアだけに使います）を作り、設定に `reputation_store` を書き、`config check` を実行して、プロキシを再起動します。
    そのあとでリストをインポートし、インポートした後で初めて `reputation` を有効にします。
    手順と、拒否してはいけないアドレスについては、[運用リファレンス](../operations/operator-reference.ja.md) の「アクセス制御とレート制限」の「IP レピュテーション」を参照してください。
+10. 通知を使う場合は、[運用リファレンス](../operations/operator-reference.ja.md) の「監視」の「通知」の「始め方」を、そこにある順に行います。ディレクトリを 2 つ作って設定に `notifications` を書き、ユニットとほかのユニットに足す行を置いたら（下の「通知のユニット」）、サービスを再起動します。そのあとファイルを置き、ホストの送信の規則で止めるべき接続を止め、`notify test` で試験を送ってから、ユニットを起動します。通知が届くことは保証しません。
 
 ## systemd
 
@@ -505,7 +513,7 @@ WantedBy=multi-user.target
 - 設定を変更する手順: 新しい設定を別の名前のファイルに書いてから、1 回の置き換えで元のファイルと差し替えます。
   次に `systemctl reload tukuyomi-core.service` を実行し、ログの行で結果を確認します。
   動作中に変更できない設定キーを変えたときは、`systemctl restart` で再起動します。
-  管理プロセスとログ送信プロセスは設定をリロードしません。それらが読む設定キーを変えたら、そのプロセスを再起動します。
+  管理プロセス、ログ送信プロセス、通知プロセスは設定をリロードしません。それらが読む設定キーを変えたら、そのプロセスを再起動します。
 - 入れ替えの順序: SIGHUP を受けると停止していた以前のバージョンから入れ替えるときは、新しい実行ファイルを入れて再起動してから、ユニットの `ExecReload` を変更して `systemctl daemon-reload` を実行します。
   両方を変更してから再起動してもかまいません。
   前のバージョンのまま新しいユニットで `systemctl reload` を実行すると、前のバージョンは SIGHUP で停止します。
@@ -584,7 +592,7 @@ WantedBy=multi-user.target
   インポートの事前検証で起動する検査プロセスも、プロキシの場合と同じく、Landlock と seccomp のフィルターで自身の権限を制限します。
 - 管理プロセスは `admin.listen` のループバックアドレスで、平文の HTTP で待ち受けます。
   1024 以上のポートなら、`AmbientCapabilities` は不要です。
-- 管理プロセスは設定ファイルを起動時に 1 回だけ読み、プロキシと違って SIGHUP でリロードしません。
+- 管理プロセス自身の動作設定は、起動時の設定で決まり、プロキシと違って SIGHUP でリロードしません。`GET /api/config` と、managed 設定の検証や変更のときは、設定ファイルを読み直します。
   管理プロセスにとって、SIGHUP は停止のシグナルです。
   設定を変更したら、`config check` で検証してから `systemctl restart` で再起動します。`ExecReload` は置きません。
 - プロキシが動作していなくても管理プロセスは起動しますが、その間は、世代の切り替えも managed 設定の反映も依頼できません。
@@ -641,7 +649,7 @@ WantedBy=multi-user.target
   ログ送信プロセスにとって、SIGHUP は停止のシグナルです。
   変更したら、`systemctl restart` で再起動します。`ExecReload` は置きません。
 - ログ送信プロセスはプロキシと同じ設定ファイルを読み、未知の設定キーを含む設定ファイルは受け付けません。
-  設定に新しい設定キー（`managed`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation_store`、`reputation`、`kernel.default_engine`、アップストリームの `engine`・`balance`・`health`・`sticky`、リスナーの `proxy_protocol` など）を書く前に、ログ送信プロセスの実行ファイルをプロキシと同じビルドのものに入れ替えてください。
+  設定に新しい設定キー（`managed`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation_store`、`reputation`、`notifications`、`kernel.default_engine`、アップストリームの `engine`・`balance`・`health`・`sticky`、リスナーの `proxy_protocol` など）を書く前に、ログ送信プロセスの実行ファイルをプロキシと同じビルドのものに入れ替えてください。
   前のビルドのままだと、ログ送信プロセスは次の起動で設定を受け付けず、起動しません（[運用リファレンス](../operations/operator-reference.ja.md) の「ログ送信プロセスの起動」）。
 - プロキシが動作していなくても、ログ送信プロセスは起動し、ファイルにあるログを送ります。
   プロキシは `required` のルートへのリクエストを拒否して、ログ送信プロセスが動作していないこと（`ship.state` が 90 秒より古いこと）を示します。
@@ -700,6 +708,68 @@ WantedBy=timers.target
   systemd のタイマーは重なりませんが、cron などで実行する場合は、重ならないようにしてください。
 - ACME のサイトについて、ホストの組み合わせを変更したバージョンを managed 設定で反映したときは、タイマーを待たずに `systemctl start tukuyomi-core-acme.service` でこのサービスを実行してください（[運用リファレンス](../operations/operator-reference.ja.md) の「ACME のサイト」）。
 - 初回の発行の手順は、[運用リファレンス](../operations/operator-reference.ja.md) の「ACME」を参照してください。
+
+### 通知のユニット
+
+通知を使うときは、通知プロセスを、プロキシとは別のユニットで動かします。同じ実行ファイルの `notify` コマンドで、プロキシと同じ設定ファイルと OS ユーザーを使います。
+[運用リファレンス](../operations/operator-reference.ja.md) の「通知」の「始め方」にある順に進めてください。先にディレクトリを作り、このユニットとほかのユニットに足す行を置いて、サービスを再起動します。そのあとでファイルを置き、このユニットを起動します。試験を送る前に、ホストの送信の規則を確認してください（同じ節の「設置の条件」）。ユニットの例を次に示します。
+
+```ini
+# tukuyomi-core-notifications.service
+[Unit]
+Description=tukuyomi-core notifications
+After=network-online.target tukuyomi-core.service
+Wants=network-online.target
+
+[Service]
+Type=notify
+User=tukuyomi
+Group=tukuyomi
+ExecStart=/opt/tukuyomi-core/bin/tukuyomi-proxy notify /etc/tukuyomi-core/config.json
+KillSignal=SIGTERM
+TimeoutStartSec=30
+TimeoutStopSec=15
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/var/lib/tukuyomi-notifications
+InaccessiblePaths=-/var/lib/tukuyomi-core
+InaccessiblePaths=-/etc/tukuyomi-core/records-db.dsn
+InaccessiblePaths=-/etc/tukuyomi-core/country.mmdb
+
+[Install]
+WantedBy=multi-user.target
+```
+
+- `Type=notify` にします。通知プロセスは、最初の状態のファイルを書いた後に `READY=1` を、停止を始めるときに `STOPPING=1` を送ります。停止には長くても約 10 秒かかるので、`TimeoutStopSec=15` で足ります。
+- `After=` は、両方のサービスを起動するとき（ブートのときなど）の順序を決めます。プロキシの準備ができる前に、通知プロセスが `unreadable` を通知しないようにするためです。`Requires=` と `PartOf=` は付けません。プロキシが停止するとき、通知プロセスは、それを通知するために動き続ける必要があります。
+- `User=` は、プロキシと管理プロセスと同じ OS ユーザーにします。管理プロセスが状態のファイルを読み、ファイルの所有者を検証するためです。別のユーザーだと、`GET /api/notifications` が 503 になります。通知プロセスは root では動きません。
+- `ExecReload` は書きません。通知プロセスにとって SIGHUP は停止のシグナルで、設定もファイルも読み直しません。変更したら、`systemctl restart` で再起動します。
+- `Restart=on-failure` と `RestartSec=5` は、ログ送信プロセスのユニットと同じです。解消しないエラー（ディレクトリを使えない、別のプロセスがロックを持っている、ファイルを使えない、設定のエラー）があると、5 秒ごとに再起動し、そのたびに同じ行をジャーナルに書きます。原因はジャーナルで確認してください。
+- 書き込める場所は、`notifications.dir` のディレクトリだけです（`ReadWritePaths`）。ほかのサービスを再起動し、ユニットを起動する前に、そのディレクトリを作ります（所有者はサービスの OS ユーザー、権限は 0700）。ディレクトリが無いと、プロセスが動く前に、systemd が `ReadWritePaths` を用意できずに失敗することがあります。プロセスが動いてもディレクトリを使えないときは、`notifications: the notifications directory cannot be used` を出して exit 1 で終了します。
+- `InaccessiblePaths=` の行は、通知プロセスが読まない場所を隠します。プロキシのディレクトリ（`/var/lib/tukuyomi-core`）、DSN のファイル、国のデータベースです。`/etc/tukuyomi-core/config.json` は読むので、隠さないでください。行は、自分の配置に合わせて変えます。
+- `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6` は、プロセス自身が使うもの（`NOTIFY_SOCKET`、監視用のリスナー、送信先）です。
+- このユニットは、ホスト自身の公開アドレスへの接続を止めません。ホストの送信の規則を設定してください（[運用リファレンス](../operations/operator-reference.ja.md) の「通知」の「設置の条件」）。
+- ログはジャーナルに、1 行ずつの JSON で出ます。
+
+URL と鍵を、ほかのサービスから隠します。上の 4 つのユニットのうち使っているものの `[Service]` に、次の行を足します（証明書の更新は、タイマーではなく `tukuyomi-core-acme.service` に足します）。次に `sudo systemctl daemon-reload` を実行し、変更した動作中のサービスを再起動します。行は、ユニットの次の起動から有効になります。`tukuyomi-core-acme.service` は再起動の必要はありませんが、変更前に始まった実行は、そのままファイルを読めます。その実行が終わるのを待ってから、URL と鍵を置いてください。次の実行からは、足した行が有効です。
+
+| ユニット | 足す行 |
+|---|---|
+| `tukuyomi-core.service` | `InaccessiblePaths=-/etc/tukuyomi-notifications` と `InaccessiblePaths=-/var/lib/tukuyomi-notifications` |
+| `tukuyomi-core-admin.service` | `InaccessiblePaths=-/etc/tukuyomi-notifications` と `ReadOnlyPaths=-/var/lib/tukuyomi-notifications` |
+| `tukuyomi-core-records-ship.service` | `tukuyomi-core.service` と同じ |
+| `tukuyomi-core-acme.service` | `tukuyomi-core.service` と同じ |
+
+- 管理プロセスは状態のファイルを読むので、そのユニットでは、状態のディレクトリに `InaccessiblePaths` を使わないでください。API が 503 になります。`ReadOnlyPaths` は、読むだけであることを示す行です。`ProtectSystem=strict` でも読むことはできます。
+- 通知の CA のファイルを、ほかのユニット（アップストリームの CA や ACME の CA）と共有するときは、隠すディレクトリの外で、サービスのユーザーが読めて変更できない場所に置きます。
 
 ## 検査プロセスの権限の制限
 

@@ -13,6 +13,7 @@ use std::time::SystemTime;
 
 use tukuyomi_kernel::Engine;
 
+use super::delivery;
 use super::host;
 use super::reload::Fixed;
 use super::serve::run;
@@ -100,6 +101,16 @@ pub fn start(log: &Log) -> u8 {
             reputation::command::Exit::Done => EXIT_OK,
             reputation::command::Exit::Failed => EXIT_FAILED,
             reputation::command::Exit::Usage => EXIT_USAGE,
+        };
+    }
+    if args.peek().is_some_and(|arg| arg == "notify") {
+        args.next();
+        let args: Vec<OsString> = args.collect();
+        return match delivery::notifications::run(&args, &mut io::stdout(), &mut io::stderr(), log)
+        {
+            delivery::notifications::Exit::Done => EXIT_OK,
+            delivery::notifications::Exit::Failed => EXIT_FAILED,
+            delivery::notifications::Exit::Usage => EXIT_USAGE,
         };
     }
     let path = match (args.next(), args.next()) {

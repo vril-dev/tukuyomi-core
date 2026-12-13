@@ -48,6 +48,7 @@ mod inspector;
 mod keepalive;
 mod managed;
 mod modsecurity;
+mod notifications;
 mod policy;
 mod proxy_protocol;
 mod quic;

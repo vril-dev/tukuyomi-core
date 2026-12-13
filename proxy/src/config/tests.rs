@@ -8,7 +8,7 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::sync::atomic::{AtomicU32, Ordering};
 use tukuyomi_kernel::Engine;
 
-const BASE: &str = r#"{"proxy":{"listeners":[{"address":"127.0.0.1:8080"}],"max_conns":1024,"max_head_bytes":8192,"max_body":1048576,"inspect_body":1048576,"max_body_wire":2097152,"max_buffered_bytes":8388608,"upstream_max_headers":100,"upstream_max_head_bytes":16384,"upstream_head_wire":65536,"drive_slice_ms":50,"ready_wait_ms":10000,"head_read_ms":10000,"body_read_ms":30000,"inspect_wait_ms":30000,"upstream_connect_ms":5000,"upstream_header_ms":30000,"request_total_ms":60000,"response_idle_ms":60000,"conn_total_ms":120000,"stop_inspect_ms":5000,"stop_wait_ms":10000,"keepalive_timeout_ms":75000,"keepalive_requests":1000,"keepalive_time_ms":60000,"lingering_time_ms":30000,"lingering_timeout_ms":5000,"lingering_bytes":262144,"trusted_proxies":[],"upstream_keepalive":32,"upstream_keepalive_timeout_ms":60000,"upstream_keepalive_requests":1000},"forward":{"resolve_timeout_ms":30000,"upstreams":{"main":{"servers":[{"address":"127.0.0.1:9000","weight":1,"max_fails":1,"fail_timeout_ms":10000,"backup":false}]},"api":{"servers":[{"address":"127.0.0.1:9001","weight":3,"max_fails":2,"fail_timeout_ms":5000,"backup":false},{"address":"127.0.0.1:9002","weight":1,"max_fails":0,"fail_timeout_ms":5000,"backup":true}]}},"routes":[{"host":"api.example.test","path":"/v1/","upstream":"api"}],"default_upstream":"main"},"kernel":{"inspector":"/opt/tukuyomi/inspector","tmp_root":"/var/lib/tukuyomi/tmp","gomaxprocs":2,"gomemlimit":1073741824,"slots":4,"wait_queue":16,"records":20,"discard_limit":4,"tick_ms":100,"hello_wait_ms":5000,"frame_io_ms":1000,"verdict_wait_ms":2000,"wait_deadline_ms":3000,"closed_wait_ms":2000,"stop_after_ms":2000,"drain_wait_ms":1000,"exit_wait_ms":1000,"kill_grace_ms":1000,"restarts":3,"restart_window_ms":60000},"rules":{"store":{"kind":"file","dir":"/var/lib/tukuyomi/rules"}}}"#;
+pub(crate) const BASE: &str = r#"{"proxy":{"listeners":[{"address":"127.0.0.1:8080"}],"max_conns":1024,"max_head_bytes":8192,"max_body":1048576,"inspect_body":1048576,"max_body_wire":2097152,"max_buffered_bytes":8388608,"upstream_max_headers":100,"upstream_max_head_bytes":16384,"upstream_head_wire":65536,"drive_slice_ms":50,"ready_wait_ms":10000,"head_read_ms":10000,"body_read_ms":30000,"inspect_wait_ms":30000,"upstream_connect_ms":5000,"upstream_header_ms":30000,"request_total_ms":60000,"response_idle_ms":60000,"conn_total_ms":120000,"stop_inspect_ms":5000,"stop_wait_ms":10000,"keepalive_timeout_ms":75000,"keepalive_requests":1000,"keepalive_time_ms":60000,"lingering_time_ms":30000,"lingering_timeout_ms":5000,"lingering_bytes":262144,"trusted_proxies":[],"upstream_keepalive":32,"upstream_keepalive_timeout_ms":60000,"upstream_keepalive_requests":1000},"forward":{"resolve_timeout_ms":30000,"upstreams":{"main":{"servers":[{"address":"127.0.0.1:9000","weight":1,"max_fails":1,"fail_timeout_ms":10000,"backup":false}]},"api":{"servers":[{"address":"127.0.0.1:9001","weight":3,"max_fails":2,"fail_timeout_ms":5000,"backup":false},{"address":"127.0.0.1:9002","weight":1,"max_fails":0,"fail_timeout_ms":5000,"backup":true}]}},"routes":[{"host":"api.example.test","path":"/v1/","upstream":"api"}],"default_upstream":"main"},"kernel":{"inspector":"/opt/tukuyomi/inspector","tmp_root":"/var/lib/tukuyomi/tmp","gomaxprocs":2,"gomemlimit":1073741824,"slots":4,"wait_queue":16,"records":20,"discard_limit":4,"tick_ms":100,"hello_wait_ms":5000,"frame_io_ms":1000,"verdict_wait_ms":2000,"wait_deadline_ms":3000,"closed_wait_ms":2000,"stop_after_ms":2000,"drain_wait_ms":1000,"exit_wait_ms":1000,"kill_grace_ms":1000,"restarts":3,"restart_window_ms":60000},"rules":{"store":{"kind":"file","dir":"/var/lib/tukuyomi/rules"}}}"#;
 
 /// Marks a value that must never appear in an error sentence.
 const MARK: &str = "qqmark";
@@ -3459,4 +3459,410 @@ fn the_default_engine_is_coraza_or_the_engine_the_file_names_and_needs_an_inspec
     let wrong = "configuration has a value of the wrong type";
     refuse(&[k("default_engine", 1)], wrong);
     refuse(&[k("default_engine", Value::Null)], wrong);
+}
+
+// ---- notifications ----
+
+/// A `notifications` object for the form `signed_json`, which each test changes in one place.
+fn notifications_object() -> Value {
+    serde_json::json!({
+        "dir": "/var/lib/tukuyomi-notifications",
+        "active": 100,
+        "escalated": 500,
+        "webhook": {
+            "format": "signed_json",
+            "url_file": "/etc/tukuyomi-notifications/webhook.url",
+            "ca_file": "/etc/tukuyomi-notifications/roots.pem",
+            "secret_file": "/etc/tukuyomi-notifications/webhook.key",
+        },
+    })
+}
+
+fn slack_object() -> Value {
+    let mut object = notifications_object();
+    object["webhook"] = serde_json::json!({
+        "format": "slack",
+        "url_file": "/etc/tukuyomi-notifications/webhook.url",
+        "ca_file": "/etc/tukuyomi-notifications/roots.pem",
+    });
+    object
+}
+
+/// The edits for a file with `status` and the `notifications` that `change` made of the object.
+fn notes(change: impl FnOnce(&mut Value)) -> [Edit; 2] {
+    let mut object = notifications_object();
+    change(&mut object);
+    [status("127.0.0.1:9180"), ("", "notifications", object)]
+}
+
+fn notified(edits: &[Edit]) -> Result<Notifications, ConfigError> {
+    parse(&doc(edits)).map(|loaded| loaded.notifications.unwrap())
+}
+
+#[test]
+fn the_notifications_are_left_out_or_checked_and_leave_the_secrets_in_their_files() {
+    assert!(parse(BASE.as_bytes()).unwrap().notifications.is_none());
+    let loaded = notified(&notes(|_| {})).unwrap();
+    assert_eq!(
+        loaded,
+        Notifications {
+            dir: "/var/lib/tukuyomi-notifications".into(),
+            window: Duration::from_millis(60_000),
+            active: 100,
+            escalated: 500,
+            cooldown: Duration::from_millis(900_000),
+            webhook: Webhook {
+                url_file: "/etc/tukuyomi-notifications/webhook.url".into(),
+                ca_file: "/etc/tukuyomi-notifications/roots.pem".into(),
+                format: Format::SignedJson {
+                    secret_file: "/etc/tukuyomi-notifications/webhook.key".into(),
+                },
+            },
+        }
+    );
+    // The window and the cooldown that are written are the ones that are kept, in their own units.
+    let loaded = notified(&notes(|object| {
+        object["window_ms"] = 10_000.into();
+        object["cooldown_ms"] = 86_400_000.into();
+        object["webhook"] = slack_object()["webhook"].clone();
+    }))
+    .unwrap();
+    assert_eq!(loaded.window, Duration::from_secs(10));
+    assert_eq!(loaded.cooldown, Duration::from_secs(86_400));
+    assert_eq!(loaded.webhook.format, Format::Slack);
+}
+
+#[test]
+fn the_notifications_need_status_and_are_the_main_files_alone_with_or_without_managed() {
+    refuse(
+        &[("", "notifications", notifications_object())],
+        "notifications requires status",
+    );
+    // A file with `managed` keeps the object in the main file as well, and refuses nothing for it.
+    let mut value = base();
+    value["status"] = serde_json::json!({ "listen": "127.0.0.1:9180" });
+    value["notifications"] = notifications_object();
+    value["managed"] = serde_json::json!({ "dir": "/var/lib/tukuyomi-managed" });
+    value["forward"] = serde_json::json!({ "resolve_timeout_ms": 30000 });
+    let built = main_file(value.to_string().as_bytes()).unwrap();
+    assert!(built.main.notifications.is_some() && built.main.managed.is_some());
+}
+
+#[test]
+fn the_sentences_of_the_notifications_come_in_the_order_of_the_checks() {
+    let long = format!("/{}", "a".repeat(3839));
+    let toolong = format!("/{}", "a".repeat(3840));
+    let dir = "notifications dir is not an absolute clean path of at most 3840 bytes";
+    let window = "notifications window_ms is not a multiple of 10000 from 10000 to 3600000";
+    let active = "notifications active is not 1 to 1000000000";
+    let escalated = "notifications escalated is not 1 to 1000000000";
+    let greater = "notifications escalated is not greater than active";
+    let cooldown = "notifications cooldown_ms is not 10000 to 86400000";
+    let format = "notifications webhook format is not signed_json or slack";
+    let url = "notifications webhook url_file is not an absolute clean path of at most 3840 bytes";
+    let ca = "notifications webhook ca_file is not an absolute clean path of at most 3840 bytes";
+    let secret =
+        "notifications webhook secret_file is not an absolute clean path of at most 3840 bytes";
+    let set =
+        |key: &'static str, value: Value| move |object: &mut Value| object[key] = value.clone();
+    let hook = |key: &'static str, value: Value| {
+        move |object: &mut Value| object["webhook"][key] = value.clone()
+    };
+    type Change<'a> = Box<dyn Fn(&mut Value) + 'a>;
+    let cases: Vec<(Change<'_>, Option<&str>)> = vec![
+        // The directory.
+        (Box::new(set("dir", long.as_str().into())), None),
+        (Box::new(set("dir", toolong.as_str().into())), Some(dir)),
+        (Box::new(set("dir", "relative".into())), Some(dir)),
+        (Box::new(set("dir", "/a/../b".into())), Some(dir)),
+        (Box::new(set("dir", "/a/".into())), Some(dir)),
+        // The window: from 10 seconds to an hour, in tens of seconds.
+        (Box::new(set("window_ms", 10_000.into())), None),
+        (Box::new(set("window_ms", 3_600_000.into())), None),
+        (Box::new(set("window_ms", 9_990.into())), Some(window)),
+        (Box::new(set("window_ms", 10_001.into())), Some(window)),
+        (Box::new(set("window_ms", 3_610_000.into())), Some(window)),
+        (Box::new(set("window_ms", 0.into())), Some(window)),
+        // The thresholds: 1 to a thousand million, the second greater than the first.
+        (
+            Box::new(|object| {
+                object["active"] = 999_999_999.into();
+                object["escalated"] = 1_000_000_000.into();
+            }),
+            None,
+        ),
+        (Box::new(set("active", 0.into())), Some(active)),
+        (
+            Box::new(set("active", 1_000_000_001u64.into())),
+            Some(active),
+        ),
+        (Box::new(set("escalated", 0.into())), Some(escalated)),
+        (
+            Box::new(set("escalated", 1_000_000_001u64.into())),
+            Some(escalated),
+        ),
+        (Box::new(set("escalated", 100.into())), Some(greater)),
+        (Box::new(set("escalated", 99.into())), Some(greater)),
+        (
+            Box::new(|object| {
+                object["active"] = 1_000_000_000u64.into();
+                object["escalated"] = 1_000_000_000u64.into();
+            }),
+            Some(greater),
+        ),
+        // The cooldown: from 10 seconds to a day, in milliseconds.
+        (Box::new(set("cooldown_ms", 10_000.into())), None),
+        (Box::new(set("cooldown_ms", 9_999.into())), Some(cooldown)),
+        (
+            Box::new(set("cooldown_ms", 86_400_001u64.into())),
+            Some(cooldown),
+        ),
+        // The webhook: the form is written in full and decides what the key is.
+        (Box::new(hook("format", "Slack".into())), Some(format)),
+        (Box::new(hook("format", "".into())), Some(format)),
+        (
+            Box::new(|object| {
+                object["webhook"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("secret_file");
+            }),
+            Some("notifications webhook signed_json requires secret_file"),
+        ),
+        (
+            Box::new(|object| {
+                *object = slack_object();
+                object["webhook"]["secret_file"] = "".into();
+            }),
+            Some("notifications webhook slack does not take secret_file"),
+        ),
+        (Box::new(hook("url_file", "url".into())), Some(url)),
+        (Box::new(hook("ca_file", "/a/./b".into())), Some(ca)),
+        (Box::new(hook("secret_file", "key".into())), Some(secret)),
+        (
+            Box::new(|object| object["webhook"]["url_file"] = toolong.as_str().into()),
+            Some(url),
+        ),
+        // The first of two faults is the one that is said.
+        (
+            Box::new(|object| {
+                object["dir"] = "relative".into();
+                object["window_ms"] = 1.into();
+            }),
+            Some(dir),
+        ),
+        (
+            Box::new(|object| {
+                object["webhook"]["url_file"] = "u".into();
+                object["webhook"]["secret_file"] = "k".into();
+            }),
+            Some(url),
+        ),
+    ];
+    for (n, (change, sentence)) in cases.into_iter().enumerate() {
+        let edits = notes(|object| change(object));
+        match sentence {
+            None => assert!(
+                parse(&doc(&edits)).is_ok(),
+                "case {n}: {:?}",
+                parse(&doc(&edits)).err()
+            ),
+            Some(sentence) => refuse(&edits, sentence),
+        }
+    }
+}
+
+#[test]
+fn the_notifications_refuse_a_wrong_form_with_the_sentence_of_the_file_and_never_a_value() {
+    let wrong = "configuration has a value of the wrong type";
+    // A number is a number: not a string, not a negative one, not a fraction, not `null`.
+    for value in [
+        serde_json::json!("60000"),
+        serde_json::json!(-1),
+        serde_json::json!(1.5),
+        Value::Null,
+        serde_json::json!([60000]),
+    ] {
+        for key in ["window_ms", "cooldown_ms", "active", "escalated"] {
+            let edits = notes(|object| object[key] = value.clone());
+            refuse(&edits, wrong);
+        }
+    }
+    refuse(&notes(|object| *object = serde_json::json!([])), wrong);
+    refuse(
+        &notes(|object| object["webhook"] = serde_json::json!([])),
+        wrong,
+    );
+    for key in ["enabled", "url", "secret", "mail", "webhooks"] {
+        refuse(
+            &notes(|object| object[key] = true.into()),
+            "configuration has an unknown key",
+        );
+        refuse(
+            &notes(|object| object["webhook"][key] = "x".into()),
+            "configuration has an unknown key",
+        );
+    }
+    for key in ["dir", "active", "escalated", "webhook"] {
+        refuse(
+            &notes(|object| {
+                object.as_object_mut().unwrap().remove(key);
+            }),
+            "configuration has a missing key",
+        );
+    }
+    for key in ["format", "url_file", "ca_file"] {
+        refuse(
+            &notes(|object| {
+                object["webhook"].as_object_mut().unwrap().remove(key);
+            }),
+            "configuration has a missing key",
+        );
+    }
+    refuse_text(
+        r#"{"notifications":{"dir":"/a","dir":"/b"}}"#,
+        "configuration has a repeated key",
+    );
+    // A value that is wrong is not in the sentence.
+    let edits = notes(|object| object["webhook"]["url_file"] = format!("{MARK}/x").into());
+    assert!(!parse(&doc(&edits)).unwrap_err().0.contains(MARK));
+}
+
+#[test]
+fn the_places_of_the_notifications_are_apart_from_the_working_directories_and_from_each_other() {
+    let overlap = "the notifications dir overlaps another working directory";
+    let inside = "a notification file is inside a working directory";
+    let again = "a notification secret file is used more than once";
+    // The directory is not the rules store, the temporary directory of the kernel, or inside or around one.
+    for dir in [
+        "/var/lib/tukuyomi/rules",
+        "/var/lib/tukuyomi/rules/n",
+        "/var/lib/tukuyomi",
+        "/var/lib/tukuyomi/tmp",
+        "/var/lib/tukuyomi/tmp/n",
+        "/var",
+    ] {
+        refuse(&notes(|object| object["dir"] = dir.into()), overlap);
+    }
+    // A directory beside them is fine, also one whose name starts with the name of another.
+    for dir in ["/var/lib/tukuyomi/rules2", "/var/lib/tukuyomi-n"] {
+        assert!(
+            notified(&notes(|object| object["dir"] = dir.into())).is_ok(),
+            "{dir}"
+        );
+    }
+    // A file of the notifications is not in a working directory, and not in the directory of the notifications.
+    for (key, path) in [
+        ("url_file", "/var/lib/tukuyomi/rules/webhook.url"),
+        ("ca_file", "/var/lib/tukuyomi/tmp/roots.pem"),
+        ("secret_file", "/var/lib/tukuyomi-notifications/webhook.key"),
+        (
+            "url_file",
+            "/var/lib/tukuyomi-notifications/sub/webhook.url",
+        ),
+    ] {
+        refuse(
+            &notes(|object| object["webhook"][key] = path.into()),
+            inside,
+        );
+    }
+    // The file of the URL and the file of the key are two files, and no other file of the configuration.
+    for (a, b) in [
+        ("url_file", "secret_file"),
+        ("url_file", "ca_file"),
+        ("secret_file", "ca_file"),
+    ] {
+        refuse(
+            &notes(|object| {
+                let path = object["webhook"][a].clone();
+                object["webhook"][b] = path;
+            }),
+            again,
+        );
+    }
+    let tls = ("", "proxy", {
+        let mut proxy = base()["proxy"].clone();
+        proxy["listeners"] = tls_listeners("127.0.0.1:8443", &["a.example"]);
+        proxy
+    });
+    for key in ["url_file", "secret_file", "ca_file"] {
+        let mut all = vec![tls.clone()];
+        all.extend(notes(|object| {
+            object["webhook"][key] = "/etc/tukuyomi/tls/a.key".into()
+        }));
+        refuse(&all, again);
+    }
+    // The URL and the key are not in the directory of the CRS: an import takes the `.data` files of it into a
+    // generation, which an operator can read. The authorities, which are public, may be.
+    let crs = admin("crs_dir", "/var/lib/tukuyomi/crs");
+    for key in ["url_file", "secret_file"] {
+        let mut all = notes(|object| {
+            object["webhook"][key] = "/var/lib/tukuyomi/crs/rules/n.data".into();
+        })
+        .to_vec();
+        all.push(crs.clone());
+        refuse(&all, inside);
+    }
+    let mut all = notes(|object| {
+        object["webhook"]["ca_file"] = "/var/lib/tukuyomi/crs/roots.pem".into();
+    })
+    .to_vec();
+    all.push(crs.clone());
+    assert!(parse(&doc(&all)).is_ok(), "{:?}", parse(&doc(&all)).err());
+    // A directory that only starts with the name is not inside it, and with no CRS there is none to be inside.
+    let mut all = notes(|object| {
+        object["webhook"]["url_file"] = "/var/lib/tukuyomi/crs-other/n.data".into();
+    })
+    .to_vec();
+    all.push(crs);
+    assert!(parse(&doc(&all)).is_ok(), "{:?}", parse(&doc(&all)).err());
+    // The authorities may be those that an upstream is checked against, and a secret may not.
+    let group = |ca: &str| {
+        (
+            "/forward/upstreams/main",
+            "tls",
+            serde_json::json!({ "ca_file": ca }),
+        )
+    };
+    let mut all =
+        notes(|object| object["webhook"]["ca_file"] = "/etc/tukuyomi/ca.pem".into()).to_vec();
+    all.push(group("/etc/tukuyomi/ca.pem"));
+    assert!(parse(&doc(&all)).is_ok(), "{:?}", parse(&doc(&all)).err());
+    let mut all =
+        notes(|object| object["webhook"]["url_file"] = "/etc/tukuyomi/ca.pem".into()).to_vec();
+    all.push(group("/etc/tukuyomi/ca.pem"));
+    refuse(&all, again);
+    // A file of another part of the configuration is not in the directory of the notifications.
+    let mut all = notes(|object| object["dir"] = "/etc/tukuyomi/tls".into()).to_vec();
+    all.push(("", "proxy", tls.2.clone()));
+    refuse(&all, inside);
+}
+
+#[test]
+fn the_directory_of_the_reputation_store_is_a_working_directory_of_the_notifications_too() {
+    let overlap = "the notifications dir overlaps another working directory";
+    let inside = "a notification file is inside a working directory";
+    let store = reputation_store("/var/lib/tukuyomi-reputation", serde_json::json!({}));
+    // The directory of the notifications is not the store, and not inside it.
+    for dir in [
+        "/var/lib/tukuyomi-reputation",
+        "/var/lib/tukuyomi-reputation/n",
+    ] {
+        let mut all = notes(|object| object["dir"] = dir.into()).to_vec();
+        all.push(store.clone());
+        refuse(&all, overlap);
+    }
+    // A file of the notifications is not inside the store, whichever of the three it is.
+    for key in ["url_file", "ca_file", "secret_file"] {
+        let mut all = notes(|object| {
+            object["webhook"][key] = "/var/lib/tukuyomi-reputation/n.file".into();
+        })
+        .to_vec();
+        all.push(store.clone());
+        refuse(&all, inside);
+    }
+    // A directory that only starts with the name of the store is not inside it.
+    let mut all = notes(|object| object["dir"] = "/var/lib/tukuyomi-reputation2".into()).to_vec();
+    all.push(store);
+    assert!(parse(&doc(&all)).is_ok(), "{:?}", parse(&doc(&all)).err());
 }

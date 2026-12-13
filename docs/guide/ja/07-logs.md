@@ -9,7 +9,7 @@
 まず、ログがどこに残るのかを見ておきます。ログは次の 3 つの段階で残せます。
 
 - **標準エラー（systemd ではジャーナル）**: 1 行 1 件の JSON で、いつも出ます。
-- **ログファイル**: 設定に `records` があれば、同じ行をファイルにも書きます。
+- **ログファイル**: 設定に `records` があれば、プロキシは同じ行をファイルにも書きます。管理プロセス、ログ送信プロセス、通知プロセスのログは、このファイルには入りません。
   管理画面と管理 API でのログの検索は、管理プロセスがこのファイルを読んで行います（7.6）。
   ファイルはサイズと本数でローテーションするため、古いものから消えていきます。
   ただし、ログファイルを開く前に出る起動の最初の行は、標準エラーにだけ出ます。たとえば、`start: configuration accepted` や `start: rules …` の行です。
@@ -24,7 +24,7 @@
 `ts` は UTC の RFC 3339 形式で、ミリ秒まで入ります（例: `2026-10-27T03:53:27.123Z`）。
 値の無い項目は `null` にせず、項目ごと書きません。
 
-なお、短時間で終わるコマンド（`config check`・`rules`・`managed`・`reputation`・`acme`・`admin bootstrap`・`admin reset`）の出力はログではなく、人が読むための文の行です。
+なお、短時間で終わるコマンド（`config check`・`rules`・`managed`・`reputation`・`notify test`・`acme`・`admin bootstrap`・`admin reset`）の出力はログではなく、人が読むための文の行です。
 
 ## 7.2　リクエストのログとほかのログ
 
@@ -109,6 +109,7 @@ ID でログを探すときは、次の点に注意してください。
 - `driver:`: 検査プロセスの再起動と、停止の始まり
 - `notify:`: systemd への通知を送れなかった場合
 - `reputation:`: IP レピュテーションのリストの切り替え、古さの変化、保管場所の読み込みの失敗と回復
+- `notifications:`: 通知プロセスの起動と停止、通知を送れなかったこと、状態のファイルを書けないこと。通知プロセスのログは、標準エラーにだけ出ます。`start:` や `notify:` で始まる行も出します（9.10）
 - `conn <number>: internal fault: <reason>`: プロキシの内部の不整合
 
 すべての文の一覧は、付録A 運用リファレンスの「ほかのログ」を参照してください。
@@ -129,7 +130,7 @@ ID でログを探すときは、次の点に注意してください。
 
 ## 7.3　ログファイル（`records`）
 
-設定に `records` を書くと、指定したディレクトリのファイルにも、標準エラーに出すログを書きます。ただし、ログファイルを開く前に出る起動の最初の行は除きます（7.1）。
+設定に `records` を書くと、指定したディレクトリのファイルにも、プロキシが標準エラーに出すログを書きます。ただし、ログファイルを開く前に出る起動の最初の行は除きます（7.1）。
 `records` を省略した場合、ログは標準エラーにだけ出ます。
 
 ```json
@@ -309,7 +310,7 @@ tukuyomi-records-ship <config>
   無い場合は、`records-ship: configuration refused: there is no records.ship object` の行を出して終了します。
 - 読むのは設定ファイルだけで、managed ストアのバージョンと国のデータベースは読みません。
   未知の設定キーがある設定ファイルは受け付けません。
-  設定に新しい設定キー（`managed`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation_store`、`reputation`、`kernel.default_engine`、アップストリームの `engine` など）を書く前に、ログ送信プロセスをプロキシと同じビルドに入れ替えてください。
+  設定に新しい設定キー（`managed`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation_store`、`reputation`、`notifications`、`kernel.default_engine`、アップストリームの `engine` など）を書く前に、ログ送信プロセスをプロキシと同じビルドに入れ替えてください。
 - プロキシと同じ OS ユーザーで動かします。root では動きません。
 - ログのディレクトリを置くファイルシステムは、ファイルの作成時刻（`statx` の btime）を返す必要があります。動作を確認しているのは ext4 だけです。
   作成時刻を返さないファイルシステムでは、ログ送信プロセスは起動しません。

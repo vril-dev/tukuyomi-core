@@ -64,6 +64,7 @@ tukuyomi-proxy config check <config>
 - If `managed` is present, it loads and checks the selected version of the managed store (`current`) as start does, and writes a `config check: managed version <version>` line. If no version is selected, it writes a `config check: managed store refused: no managed version is chosen` line and exits 1 (see "Managed Configuration" below). While it is reading the version, that version cannot be deleted.
 - If `geo` is present, it also loads and checks the country database as start does (`geo` in "Access Control and Rate Limits").
 - If `reputation_store` is present, it also checks the reputation store and reads the list that it has chosen, as start does (see "IP Reputation" under "Access Control and Rate Limits" below). It only reads the store: it does not create the directory or a file in it.
+- If `notifications` is present, it checks its values and the places of its files, but it does not open the directory, the URL file, the key file, or the CA file (`config check` opens a CA file that is also the `ca_file` of an upstream, for the check of the upstream; `acme renew` opens one that is also `acme.ca_file`, when it connects to the CA). A file that is missing is found by `notify test` and by the start of the notification process (see "Notifications" under "Monitoring" below).
 - What it does not check:
   - SIGCHLD and file descriptors (the parts of step 1 above other than the root check)
   - The work directory (`kernel.tmp_root`). It is checked when an inspector process starts
@@ -224,6 +225,22 @@ This short-lived command puts a list for IP reputation into the reputation store
 
 The exit codes are as follows. 0 is success. 1 is any other end (a store that is refused, a list that cannot be read or is refused, a store that is in use, and running as root). 2 is an argument error, or a configuration file that was rejected (this includes a configuration file without `reputation_store`: `reputation import: configuration refused: there is no reputation_store object`).
 
+### `notify`
+
+```text
+tukuyomi-proxy notify <config>
+tukuyomi-proxy notify test <config>
+```
+
+`notify <config>` runs the notification process, which sends notifications to a webhook (see "Notifications" under "Monitoring" below). It runs until it receives SIGTERM, SIGINT, or SIGHUP. `notify test <config>` sends one test notification and ends. They are the same executable as the proxy, not a separate one. The configuration file must have `notifications` (and `status`).
+
+- `<config>` is the absolute path of the configuration file, written without `.`, `..`, an empty component, or a trailing `/`. With no argument, with more arguments, or with a path that is not clean, `notify` writes the log line `notifications: <reason>` followed by the two usage lines (each one a log line), and `notify test` writes `notify test: <reason>` followed by the two usage lines as text to standard error. Both exit 2.
+- Neither command runs as root. Run them as the OS user of the service (see "Notifications" below).
+- `notify <config>` is meant to run as a service (see "Notifications Unit" in the [build and deployment guide](../build/binary-deployment.md)). It checks the configuration, takes the lock of `notifications.dir`, reads the URL file, the key file, and the CA file, and writes the first state file. It then sends `READY=1` to systemd and writes a `notifications: ready` line. It sends no notification at start.
+- `notify test <config>` reads the configuration, the URL file, the key file (for `signed_json`), and the CA file in the same way, and sends one test notification to the real destination, once and without a retry (at most 10 seconds). What the destination does with it is real too, for example a message in a channel. It does not connect to `status`, does not take the lock, does not write the state file, and sends nothing to systemd, so you can run it while the notification process runs. It writes `sent` to standard output and exits 0 if the destination answers with 2xx. If the delivery fails, it writes `notify test: the test notification failed: <kind>` to standard error and exits 1 (see "Sending and Retrying" under "Notifications" below for the kinds; for a final response of 300 to 599, `http` is followed by the status code, and a status outside 200 to 599 is `invalid_response`). If a file cannot be used or the URL is not accepted, it writes a fixed sentence that names the part (`notify test: the webhook url_file cannot be used`, `notify test: the webhook secret_file cannot be used`, `notify test: the webhook ca_file cannot be used`, or `notify test: the webhook URL is invalid`) and exits 1. A configuration without `notifications` gives `notify test: there is no notifications object` and exit 2.
+- The exit codes are as follows. 0: the notification process stopped by a signal, or the test was sent. 1: it could not run (it was run as root, `notifications.dir` or a file cannot be used, another notification process holds the lock, the first state file could not be written), or the test could not be sent. 2: an argument error, a configuration file that was rejected, or a configuration file without `notifications`.
+- The URL, the key, and the contents of the files are not written in any message or log.
+
 ### `acme renew`
 
 ```text
@@ -296,8 +313,8 @@ Earlier versions stop when they receive SIGHUP. When upgrading from such a versi
   - The global `access` and `rate_limit`, `reputation`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, and `geo` (the country database is loaded). The list of IP reputation is not read by a reload: the proxy takes up a new list by itself (see "IP Reputation" under "Access Control and Rate Limits" below)
   - The admin route's certificate and `access`
   - `records.keep`
-- Setting keys that cannot change while running: `proxy.max_conns`, `max_buffered_bytes`, `drive_slice_ms`, `ready_wait_ms`, `stop_inspect_ms`, `stop_wait_ms`, `records` (everything except `keep`, and whether it is present), `status`, `admin`, `admin.route.host`, `rules.store`, `reputation_store` (everything, and whether it is present), `managed` (whether it is present, and `dir`), and `kernel` (everything, including `default_engine`). A configuration in which any of them differs from start is refused as a whole (`reload: configuration refused: <key> cannot change while running`). To change them, restart.
-  - The admin process and the records shipper also read `records`, `status`, `admin`, `rules.store`, `managed`, and `kernel` from the same file at start, so if only the proxy changed them, the values would no longer match. `admin.route.host` is used together with `admin.origin`, which the admin process reads at start, so it cannot change.
+- Setting keys that cannot change while running: `proxy.max_conns`, `max_buffered_bytes`, `drive_slice_ms`, `ready_wait_ms`, `stop_inspect_ms`, `stop_wait_ms`, `records` (everything except `keep`, and whether it is present), `status`, `admin`, `admin.route.host`, `rules.store`, `reputation_store` (everything, and whether it is present), `notifications` (everything, and whether it is present), `managed` (whether it is present, and `dir`), and `kernel` (everything, including `default_engine`). A configuration in which any of them differs from start is refused as a whole (`reload: configuration refused: <key> cannot change while running`). To change them, restart.
+  - The admin process and the records shipper also read `records`, `status`, `admin`, `rules.store`, `managed`, and `kernel` from the same file at start, and the notification process reads `status` and `notifications`, so if only the proxy changed them, the values would no longer match. `admin.route.host` is used together with `admin.origin`, which the admin process reads at start, so it cannot change.
 - Connections:
   - Connections accepted after the switch use the new configuration. Open connections keep using the configuration they were accepted with, and are closed as follows. Requests are not refused.
   - HTTP/1.1: a connection that is waiting for the next request after a response is closed at once. A connection in the middle of a response is closed with `Connection: close` added to that response. A connection that has just been accepted, or that is in the middle of receiving the header section of the next request, gets a response to that request and is then closed.
@@ -366,8 +383,8 @@ Earlier versions stop when they receive SIGHUP. When upgrading from such a versi
 
 The following are read at start and stay as they are until the proxy is restarted.
 
-- The setting keys that cannot change while running, listed under "SIGHUP (Configuration Reload)" above (the location and size of `records`, `status`, the control socket path of `admin`, `admin.route.host`, `rules.store`, `reputation_store`, `managed`, `kernel`, and so on)
-- The admin process and the records shipper do not reload the configuration (both stop on SIGHUP). After you change the configuration, restart them (see the [admin reference](admin-reference.md) and "Records Shipper" below).
+- The setting keys that cannot change while running, listed under "SIGHUP (Configuration Reload)" above (the location and size of `records`, `status`, the control socket path of `admin`, `admin.route.host`, `rules.store`, `reputation_store`, `notifications`, `managed`, `kernel`, and so on)
+- The admin process, the records shipper, and the notification process do not reload the configuration (all three stop on SIGHUP). After you change the configuration, restart them (see the [admin reference](admin-reference.md), "Records Shipper" below, and "Notifications" under "Monitoring" below).
 
 ## Stopping
 
@@ -393,10 +410,10 @@ At the end, a `stop: kernel ..., engine <engine>, bye ..., exit_confirmed ..., d
 This lists every top-level setting key. A configuration file that has `managed` cannot have `access`, `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, or `reputation` (see below).
 
 ```text
-{"proxy": {..}, "forward": {..}, "kernel": {..}, "rules": {"store": {..}}, "acme": {..}, "status": {..}, "records": {..}, "access": {..}, "rate_limit": {..}, "host_policies": [..], "expose_waf_debug_headers": true, "block_response": {..}, "upstream_error_response": {..}, "reputation_store": {..}, "reputation": true, "geo": {..}, "admin": {..}, "managed": {..}}
+{"proxy": {..}, "forward": {..}, "kernel": {..}, "rules": {"store": {..}}, "acme": {..}, "status": {..}, "records": {..}, "access": {..}, "rate_limit": {..}, "host_policies": [..], "expose_waf_debug_headers": true, "block_response": {..}, "upstream_error_response": {..}, "reputation_store": {..}, "reputation": true, "notifications": {..}, "geo": {..}, "admin": {..}, "managed": {..}}
 ```
 
-- `acme`, `status`, `records`, `access`, `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `reputation_store`, `reputation`, `geo`, `admin`, and `managed` can be omitted (see the sections below). For `reputation_store` and `reputation`, see "IP Reputation" under "Access Control and Rate Limits" below.
+- `acme`, `status`, `records`, `access`, `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `reputation_store`, `reputation`, `notifications`, `geo`, `admin`, and `managed` can be omitted (see the sections below). For `reputation_store` and `reputation`, see "IP Reputation" under "Access Control and Rate Limits" below. For `notifications`, see "Notifications" under "Monitoring" below; it is a setting key of the configuration file also with `managed`, and a version cannot have it.
 
 - The file is one JSON object in UTF-8, up to 256 KiB.
 - A setting key that is not described as optional has no default value, so write it. What happens when an optional setting key is omitted is described with that setting key.
@@ -1166,7 +1183,7 @@ Without `managed`, write it only when a certificate has `acme`. With `managed`, 
 
 - `account_key_file`, `ca_file`, and the `cert_file` and `key_file` of every certificate that has `acme` (including the admin route's certificate) must all be different files. The `cert_file` and `key_file` of certificates without `acme` must also differ from all of these.
 - Do not place these files, or the `cert_file` and `key_file` of other certificates, directly under `challenge_dir` (see "Placement Notes" below).
-- `challenge_dir` and the rules store, `records.dir`, the admin store (`admin.store.dir`), the control socket's directory, the managed store, and the reputation store (`reputation_store.dir`) cannot be the same directory, and none of them can be inside another. This also applies without `managed`. Overlaps are compared by the path as written, so do not use symbolic links (see "Relations Between Values" below).
+- `challenge_dir` and the rules store, `records.dir`, the admin store (`admin.store.dir`), the control socket's directory, the managed store, the reputation store (`reputation_store.dir`), and the directory of the notifications (`notifications.dir`) cannot be the same directory, and none of them can be inside another. This also applies without `managed`. Overlaps are compared by the path as written, so do not use symbolic links (see "Relations Between Values" below).
 - With `managed`, `account_key_file` and `ca_file` cannot be placed inside the managed store.
 - At least one normal listener or redirect listener is needed, because the CA fetches the challenge over plaintext HTTP.
 
@@ -1182,6 +1199,7 @@ Write it only when you want a monitoring listener (see "Monitoring" below). If o
 - It cannot overlap a listener (`proxy.listeners`) (the same rule as between listeners; `0.0.0.0` or `::` with the same port also overlaps).
 - An upstream server cannot have this address, whether as written or after name resolution. It is rejected, just as a listener's address is.
 - It is not counted in the number of listeners (1 to 8), nor in "at least one normal or TLS listener".
+- The notification process reads `GET /readyz` and `GET /metrics` of this listener every 10 seconds (see "Notifications" under "Monitoring" below). `notifications` cannot be written without `status`.
 
 ### `admin`
 
@@ -1388,7 +1406,9 @@ Besides the range of each value, start and `config check` check the following re
 | `rules.store.dir`, `records.dir`, `admin.store.dir`, and the directory of `admin.control` are not the same as one another, and none is inside another. `admin.control` itself is not inside any of the first three | Prevents rotating or rewriting one from replacing the contents of another |
 | `managed.dir` is not the same as any of the four directories above, is not inside any of them, and does not contain any of them | Same as above |
 | `acme.challenge_dir` is not the same as any of the five above (including `managed.dir`), is not inside any of them, and does not contain any of them. This also applies without `managed` | `acme renew` replaces and deletes the challenge files, and a challenge response must never return a file inside another directory |
-| `reputation_store.dir` is not the same as any of the other working directories (`rules.store.dir`, `records.dir`, `admin.store.dir`, the directory of `admin.control`, `managed.dir`, `acme.challenge_dir`, and `kernel.tmp_root`), is not inside any of them, and does not contain any of them. This also applies without `managed` | The proxy and the command check every file in the directory of the reputation store, and refuse a name that is not the store's own, so no other directory can be inside it, around it, or the same |
+| `reputation_store.dir` is not the same as any of the other working directories (`rules.store.dir`, `records.dir`, `admin.store.dir`, the directory of `admin.control`, `managed.dir`, `acme.challenge_dir`, `kernel.tmp_root`, and `notifications.dir`), is not inside any of them, and does not contain any of them. This also applies without `managed` | The proxy and the command check every file in the directory of the reputation store, and refuse a name that is not the store's own, so no other directory can be inside it, around it, or the same |
+| If `notifications` is present, `status` is present | The notification process reads the monitoring listener |
+| `notifications.dir` is not the same as any of the other working directories (`rules.store.dir`, `kernel.tmp_root`, `records.dir`, `admin.store.dir`, the directory of `admin.control`, `managed.dir`, `acme.challenge_dir`, and `reputation_store.dir`), is not inside any of them, and does not contain any of them. The URL file, the key file, and the CA file are not inside any of those directories or inside `notifications.dir`. The URL file and the key file are not inside `admin.crs_dir`, and are different from each other, from the CA file, and from the other files of the configuration (certificates and keys, the DSN file, the country database, the ACME account key, the CA files). Those other files are not inside `notifications.dir`. The CA file is none of the certificates, keys, DSN file, country database, and ACME account key, but it can be the same file as another CA file of the configuration (`acme.ca_file` or the CA file of an upstream) | The URL and the key are hidden from the other services: the notification process, and `notify test` run as the service user, read them, and the admin process reads the state file. No import may read or replace these files or the state directory |
 | If `reputation` is `true` in the configuration file, the version, or any host policy, `reputation_store` is present | The list that the check reads is kept in the reputation store |
 | With `managed`, `acme.account_key_file`, `acme.ca_file`, and the `cert_file` and `key_file` of `admin.route` are not inside `managed.dir` | Keeps `acme renew` from overwriting a name inside the managed store |
 | `admin.listen` does not overlap `proxy.listeners` and `status.listen` | The same port cannot be bound by two listeners |
@@ -1556,7 +1576,7 @@ Number of processes and memory estimates:
 - The number of inspector processes increases in the following cases.
   - During a generation switch, that engine has one more inspector process. Only one switch at a time can run in the whole proxy, so there is at most one extra. The inspector processes that are child processes of the proxy therefore number at most the number of started engines plus 1.
   - A trial (`rules import` and an import through the admin API) starts one inspector process.
-- The admin process and the records shipper are separate from these.
+- The admin process, the records shipper, and the notification process are separate from these.
 
 The memory estimate has three parts: the values measured for each inspector process, an estimate made by adding them, and a measurement with two engines started. The unit is MiB. The values change with the host and the content of the requests.
 
@@ -1708,7 +1728,7 @@ If you manage the configuration with the file only and do not change it from the
 The setting key `managed` has only `{"dir"}`. `dir` is the managed store directory, an absolute path of at most 3840 bytes.
 
 - The directory must not be a symbolic link, must be owned by the proxy's OS user, and must have no permissions for the group and other users (0700). Neither the proxy nor the commands create this directory, so create it first. It is checked every time it is opened, and a directory that does not meet the conditions is rejected.
-- It cannot be the same directory as the rules store, `records.dir`, the admin store directory (`admin.store.dir`), the directory for the control socket, `acme.challenge_dir`, or the reputation store (`reputation_store.dir`), and none of them can be inside another. `acme.account_key_file`, `acme.ca_file`, and the certificate and private key files used by the admin route cannot be placed inside the managed store (see "Relations Between Values" above).
+- It cannot be the same directory as the rules store, `records.dir`, the admin store directory (`admin.store.dir`), the directory for the control socket, `acme.challenge_dir`, the reputation store (`reputation_store.dir`), or the directory of the notifications (`notifications.dir`), and none of them can be inside another. `acme.account_key_file`, `acme.ca_file`, and the certificate and private key files used by the admin route cannot be placed inside the managed store (see "Relations Between Values" above).
 
 Contents of the managed store:
 
@@ -1861,7 +1881,7 @@ The settings move as follows.
 | The route for the host of the admin screens, among `forward.routes` | Remove it and copy its `access` to `admin.route.access` (`allow_cidrs` is required) |
 | Other routes and `default_upstream` | `routes` and `default_upstream` of the version |
 | Global `access` and `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, and `reputation` | The same setting keys of the version. Remove the host of the admin screens from the `hosts` of `host_policies`, and remove an entry that is left without a host (a `*.` host that covers it can stay) |
-| `forward.resolve_timeout_ms`, `acme`, `reputation_store`, and the other setting keys of `admin` (including `origin`) | Leave them as they are in the configuration file |
+| `forward.resolve_timeout_ms`, `acme`, `reputation_store`, `notifications`, and the other setting keys of `admin` (including `origin`) | Leave them as they are in the configuration file |
 
 - Set `admin.route.host` to the current host of the admin screens (the host of `admin.origin`).
 - The global settings do not apply to the admin route, so if you forget to copy the `access` of the current route, who can reach the admin screens changes.
@@ -2535,7 +2555,7 @@ Example (the `sha256` value is an example; write the value that `sha256sum` prin
   - With a database that has only IPv4 addresses (`ip_version` 4 in the metadata), all IPv6 clients become `UNKNOWN`.
 - Watch out for `UNKNOWN`. If you do not write `UNKNOWN` in `allow_countries`, clients with private addresses (such as monitoring on the same network) and IPv6 clients with an IPv4-only database are all refused. If you write `UNKNOWN` in `deny_countries`, they are refused.
 - Loading:
-  - The commands that read the whole configuration read and check the `geo` file. They are the proxy start, `config check`, a reload by SIGHUP or by `reload` on the control socket, `acme renew`, `managed import`, and `managed activate`. For all of them, the OS user of the service must be able to read the file. The commands that read only the configuration file (the `rules` commands, `managed list` and `managed remove`, `reputation import`, the `admin` commands and the admin process, and the records shipper) check only the form of the `geo` values and do not read the file.
+  - The commands that read the whole configuration read and check the `geo` file. They are the proxy start, `config check`, a reload by SIGHUP or by `reload` on the control socket, `acme renew`, `rules deactivate`, `managed import`, and `managed activate`. For all of them, the OS user of the service must be able to read the file. The commands that read only the configuration file (the other `rules` commands, `managed list` and `managed remove`, `reputation import`, the `notify` commands, the `admin` commands and the admin process, and the records shipper) check only the form of the `geo` values and do not read the file.
   - The proxy checks the following.
     - It is a regular file, not a symbolic link, and at most 256 MiB. It is read in full.
     - The SHA-256 matches `sha256`.
@@ -2548,7 +2568,7 @@ Example (the `sha256` value is an example; write the value that `sha256sum` prin
 
 ## Logs
 
-Logs are written to standard error, one JSON object per line (to the journal under systemd). If the configuration has `records`, the same lines are also written to files (except some of the first lines at start; see "Log Files (`records`)" below). If `records.ship` is also present, another process (the records shipper) sends the lines in the files to PostgreSQL or MySQL (see "Records Shipper" below). For each route, you can choose whether to let requests through or refuse them when logs cannot be kept (see "How Logs Are Kept (`keep` and the `records` of a Route)" below). The short-lived commands (`config check`, `rules`, `managed`, `reputation import`, `acme`, `admin bootstrap`, `admin reset`) still write plain text lines for people to read.
+Logs are written to standard error, one JSON object per line (to the journal under systemd). If the configuration has `records`, the proxy also writes the same lines to files (except some of the first lines at start; see "Log Files (`records`)" below). The notification process writes its log only to its own standard error, not to these files. If `records.ship` is also present, another process (the records shipper) sends the lines in the files to PostgreSQL or MySQL (see "Records Shipper" below). For each route, you can choose whether to let requests through or refuse them when logs cannot be kept (see "How Logs Are Kept (`keep` and the `records` of a Route)" below). The short-lived commands (`config check`, `rules`, `managed`, `reputation import`, `notify test`, `acme`, `admin bootstrap`, `admin reset`) still write plain text lines for people to read.
 
 Every log line starts with the following two fields. A field without a value is left out (it is not written as `null`).
 
@@ -2630,6 +2650,7 @@ The `line` messages are as follows.
 | `start: ...` | The startup steps (`start: managed version <version>`; for each engine that starts, `start: rules generation <fingerprint>`, `start: rules engine <name>`, `start: rules mode block` (or `detect`), and `start: rules routes <count>` (the default engine first); for each upstream that points to an engine whose chosen generation is detect-only, `start: upstream <name>: engine <engine>, mode detect`; `start: rules store refused: <reason>`, `start: rules generation refused: <reason>`, `start: tls certificate not issued yet (<place>)`, `start: the kernel is ready`, `start: listening`, `start: record file refused: <reason>`, `start: control socket refused: <reason>`, `start: reputation list <SHA-256>`, `start: reputation list is not chosen yet`, `start: reputation list is old`, `start: reputation store refused: <reason>`, and so on) |
 | `reload: ...` | Receipt of SIGHUP, SIGUSR1, SIGUSR2, and a `reload` request on the control socket (`reload: SIGHUP`, `reload: control reload <version>`, and so on). The stages and the result of a configuration reload (`reload: configuration replaced <sha256>`, `reload: configuration replaced <sha256> managed <version>` in a configuration with `managed`, `reload: configuration refused: <reason>`, `reload: tls certificate not issued yet (<place>)`, `reload: rate limit table started anew`, `reload: rate limit table of host policy <name> started anew`, `reload: upstream <name>: failure counts started anew, servers <number>` for each upstream that has servers that were in the old configuration and count from 0 at the reload, `reload: upstream <name>: drain and weight overrides dropped, servers <number>` for each upstream that had servers with a drain or a weight override that are not in the new configuration, `reload: upstream <name>: health state started anew, servers <number>` for each upstream that the new configuration has too and that had servers found unhealthy by its health check that do not stay so at the reload, `reload: upstream <name>: engine <engine>, mode detect` for each upstream that points to an engine whose chosen generation is detect-only, and so on; see "SIGHUP (Configuration Reload)" above). A switch (SIGUSR1 and the control socket; for each engine, `reload: starting generation <fingerprint>`, `reload: rules engine <name>`, `reload: rules mode block` (or `detect`), and `reload: rules routes <count>` when it starts, `reload: generation <fingerprint> is ready, switched` when it is ready, `reload: generation <fingerprint> retired, engine <engine>, clean true` (or `false`) when the previous generation was stopped, `reload: generation <fingerprint> is already running` for a generation that is already running, `reload: generation <fingerprint> failed to start: <reason>` when it failed to start, `reload: a switch is in progress, ignored` when a switch is in progress, and `reload: rules store refused: <reason>` when it was refused), and the result of a certificate replacement |
 | `reputation: ...` | The list of IP reputation while the proxy runs: `reputation: list <SHA-256>` when a new list is in use, `reputation: list is old` and `reputation: list is not old`, `reputation: <reason>` when the store or the chosen list cannot be taken up, and `reputation: the store is read again` after that (see "When the List Is Old or Broken" under "IP Reputation" above). `<SHA-256>` here is that of the list, not of the configuration file |
+| `notifications: ...` | The log of the notification process, which writes to its own standard error (see "The Notification Process" under "Notifications" below): `notifications: ready`, `notifications: stopped`, `notifications: a notice was not delivered: <kind>`, `notifications: the notification state cannot be written`, and the lines for a start that is refused. It does not write to the log files of the proxy |
 | `control: switch ...`, `control: reload ...`, `control: drain ...`, `control: weight ...`, `control: clear ...` | The responses to the switch, reload, drain, weight, and clear requests on the control socket (`control: reload <version>: <result> (<reason>)`, `control: drain upstream <name> server <index> <address>: on (<result>[ <reason>])` and so on; see "Control Socket" above) |
 | `driver: inspector incarnation changed, engine <engine>, inc <count>, restarts <count>` | The inspector process restarted |
 | `driver: stop, engine <engine>, records <count>, held <count>, waiting <count>` | One line for each running engine, written when a stop begins (see "Stopping" above) |
@@ -2653,7 +2674,7 @@ The `line` messages are as follows.
 
 ### Log Files (`records`)
 
-When you write `records` in the configuration, the lines written to standard error are also written to files in a directory. If it is omitted, logs go only to standard error. The first lines at start, before the log files are opened (such as the `start: configuration accepted` and `start: rules …` lines), go only to standard error. The admin process searches the logs by reading these files.
+When you write `records` in the configuration, the proxy also writes the lines that it writes to standard error to files in a directory. If it is omitted, logs go only to standard error. The first lines at start, before the log files are opened (such as the `start: configuration accepted` and `start: rules …` lines), go only to standard error. The admin process searches the logs by reading these files.
 
 ```text
 {"dir", "file_bytes", "files", "keep"?, "sync_ms"?, "ship"?}
@@ -2746,7 +2767,7 @@ tukuyomi-records-ship <config>
 ```
 
 - `<config>` is the same configuration file as the proxy's, written as an absolute path. It is read with the same checks as the proxy, and `records.ship` is required. If it is missing, the records shipper writes a `records-ship: configuration refused: there is no records.ship object` line and exits.
-- It reads only the configuration file, not the versions in the managed store or the country database. It rejects a configuration file with unknown setting keys, so before you write a new setting key (`managed`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `reputation_store`, `reputation`, `kernel.default_engine`, the `engine` of an upstream, `http3`, and so on) in the configuration, replace the records shipper with the same build as the proxy (see "Records Shipper Unit" in the [build and deployment guide](../build/binary-deployment.md)).
+- It reads only the configuration file, not the versions in the managed store or the country database. It rejects a configuration file with unknown setting keys, so before you write a new setting key (`managed`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `reputation_store`, `reputation`, `notifications`, `kernel.default_engine`, the `engine` of an upstream, `http3`, and so on) in the configuration, replace the records shipper with the same build as the proxy (see "Records Shipper Unit" in the [build and deployment guide](../build/binary-deployment.md)).
 - Run it as the same OS user as the proxy. It does not run as root (it does not start if any of its four user IDs is 0). Because it writes `ship.state` in the log directory, it also checks that the directory belongs to this OS user, is not a symbolic link, and has no permissions for the group and other users.
 - The file system of the log directory must return the creation time of files (the btime of `statx`). The records shipper identifies log files by their inode and creation time together (a file system reuses the inode number of a deleted file right away). With a file system that does not return it, the records shipper does not start, and the proxy treats the delay as "unknown" and refuses `required` requests.
 - At start, it handles the configuration, the log directory, the connection string file (below), signal handling, and `READY=1` (if there is `NOTIFY_SOCKET`), in this order. It connects to the DB in its first round of work. If the DB cannot be reached, the records shipper waits and retries, just as when the DB stops while it is running.
@@ -2862,12 +2883,13 @@ When you write `status` in the configuration, the proxy responds to the followin
 | Request | Response |
 |---|---|
 | `GET /healthz` | 200 `ok`. It shows only that the proxy can respond |
-| `GET /readyz` | 200 `ready` if the proxy is ready. Otherwise 503 and a word for the reason: `starting` (before the listeners are bound), `inspector down` (the inspector process of a started engine is not running, including during a restart), `stopping` (after a stop has begun) |
+| `GET /readyz` | 200 `ready` if the proxy is ready. Otherwise 503 and a word for the reason: `starting` (before the listeners are bound), `inspector down` (the inspection kernel of an engine that has started is not ready, for example while its inspector process restarts), `stopping` (after a stop has begun) |
 | `GET /metrics` | 200 and the metrics in the table below (Prometheus text format, `text/plain; version=0.0.4`) |
 
-- The proxy is ready when the inspector processes of all the engines that have started are running, all the listeners are bound, and a stop has not begun. During a generation switch, the old generation responds, so the proxy stays ready.
+- The proxy is ready when the inspection kernels of all the engines that have started are ready, all the listeners are bound, and a stop has not begun. During a generation switch, the old generation responds, so the proxy stays ready.
 - `HEAD` returns the same status code without a body. Other methods get 405, other request targets (including those with a query) get 404, and a request that is not HTTP/1.1 and a header section that does not fit in 4 KiB get 400.
 - It serves one request on each connection and closes the connection after responding. At most 8 connections are served at the same time, counted separately from the `max_conns` for forwarding. A connection beyond that is closed immediately after it is accepted. It waits at most 2 seconds for the header section and at most 2 seconds to write the response.
+- The notification process (see "Notifications" below) reads `/readyz` and then `/metrics` of this listener every 10 seconds, each on its own connection. Both together take at most 5 seconds: if no time is left after `/readyz`, it does not connect for `/metrics`.
 - Monitoring requests are neither inspected nor forwarded, and are not recorded in the logs. The global `access`, `rate_limit`, and `reputation` and the host policies do not apply to them either.
 - The monitoring listener is bound before the inspector processes and is closed after step 3 of the stop. Until then, `/healthz` returns 200.
 
@@ -2921,6 +2943,243 @@ The metric values are kept in the proxy's memory. The counters start again from 
 | `tukuyomi_start_time_seconds` | `gauge` | | The start time (Unix time in seconds) |
 
 - The five `tukuyomi_upstream_server_*` metrics have a line for each server of each upstream of the configuration, so with 64 upstreams of 64 servers each there are 64 × 64 × 5 lines. The upstream that the proxy makes for the admin route is not shown.
+
+### Notifications
+
+Notifications send a short message to a webhook when something needs an operator's attention: the number of refused requests in a time window reaches a threshold, the inspection becomes unavailable, the proxy is starting or stopping, or its status cannot be read (and when each of these recovers). A separate process of the same executable, the notification process (`tukuyomi-proxy notify <config>`; see "`notify`" under "Commands" above), reads `/readyz` and `/metrics` of the monitoring listener (`status`) every 10 seconds, and sends the message by HTTPS to the URL that you give. A signed JSON message has the kind, the state, the state before, an event ID, and a time, and, for the refusals, the count and the two thresholds. A Slack message is one English sentence. A message has no path, client address, host name, or rule ID. These are not the notifications to systemd that follow this section.
+
+**Delivery is not guaranteed, and the notification process is not a monitor of the proxy.** A message can be lost, can arrive more than once, and is not sent later if it happens while the notification process is not running (see "What Is Not Guaranteed" below). Do not rely on notifications alone to know that the proxy is down.
+
+**Before you start, read "Requirements" below.** The notification process sends to a URL, so the egress rules of the host must keep it from sending to your own public address and to the way into the admin screens. The whole URL can be a secret.
+
+#### What Is Notified
+
+| `kind` | States | Notified when |
+|---|---|---|
+| `refusals` | `quiet`, `active`, `escalated` | The number of refusals in the window (`window_ms`) reaches `active` or `escalated`, or falls back. It is also repeated while it stays high |
+| `status` | `normal`, `starting`, `stopping`, `unreadable` | `/readyz` returns `starting` or `stopping`, the status of the proxy cannot be read, or it can be read again. It is also repeated while the state is `starting`, `stopping`, or `unreadable` |
+| `inspector` | `up`, `down` | `/readyz` returns `inspector down` (the inspection kernel of one or more of the engines that have started is not ready), or the inspection is available again. It is also repeated while it stays down |
+
+- The refusals are the requests that a rule blocked (not those that a rule only detected in a generation in detect-only mode), the 403 of the access control (`access`, global and of the host policies), the 403 of IP reputation, and the 429 of the rate limit. The count is the sum, over the window, of the increases of `tukuyomi_waf_rule_hits_total{decision="block"}` and of the three `tukuyomi_policy_refusals_total` series (see "Metrics (`/metrics`)" above). The 403 of the `access` of a route and of `admin.route.access`, requests that could not be inspected, the other refusals (404, 413, 415, 421, and so on), the refusals of the PROXY protocol, and upstream failures are not counted.
+- `unreadable` does not mean that the proxy has stopped. An observation reads `/readyz` and then `/metrics`, on separate connections (if no time is left after `/readyz`, it does not connect for `/metrics`). It fails if the notification process cannot read both within 5 seconds in all, or if the two disagree about the inspection. One failed observation says nothing: after two in a row, the status is `unreadable`. The cause can be a proxy that has stopped, a connection that cannot be made, a response that is broken or late, or a wrong `status.listen`, and the notification process cannot tell them apart. `status` is `normal` when `/readyz` returns `ready` or `inspector down` and `/metrics` agrees with it about the inspection. `starting` and `stopping` also need a `/metrics` that can be read. The notification process itself decides `unreadable`. `stopping` means that the proxy has begun to stop: a notification does not tell that the stop has finished.
+- A test notification (`notify test`) has `kind` `test`.
+
+#### What Is Not Guaranteed
+
+- A notification that happens while the notification process is not running, or while it restarts, is not sent later. The notifications that are waiting are lost when it restarts (they are not kept in a file).
+- A notification is tried at most 3 times. If all of them fail, it is given up (see "Sending and Retrying" below).
+- Up to 32 notifications wait for their first try (the one that is being sent, or that waits for a retry, is not counted). When a state changes, the repeats of the same kind that are waiting are dropped first. If the queue is still full after the expired ones are removed, the oldest repeat (or, if there is none, the oldest notification) is dropped, and the new notification goes to the end. A new repeat is dropped when the queue is full. The one that is being sent, or that waits for a retry, is never pushed out. A notification that is still waiting 300 seconds after it was made, for its first try or for a retry, is dropped, and an attempt that is running ends at that time as well. If the destination is slow or down, a notification can take about 36 seconds to give up, and the ones behind it wait.
+- **The same notification can arrive more than once.** If the receiver has processed a request but the response does not reach the notification process in time, the notification process counts a failure and sends it again. The retry has the same body and the same `event_id` (only the time and the signature change). With `signed_json`, the receiver can recognize a retry by `event_id`. A notification with `event` `repeat` is not a retry: it is a new notification with a new `event_id` (see "The Webhook" below). The `slack` form has no ID, so a retry cannot be recognized.
+- The state is not kept over a restart of the notification process. After a restart, nothing is reported while all is well, and a problem that continues is reported again.
+
+#### Requirements
+
+- **Egress rules of the host.** The notification process refuses the addresses of the special-purpose ranges (see "The List" under "IP Reputation" above, and "The Destination Address" below), the IPv6 addresses outside `2000::/3` and in `2002::/16`, and a destination whose IP address and port 443 both match an entry of `proxy.listeners`, `status.listen`, or `admin.listen` in the configuration that it read at start. A listener on the same IP address at another port does not match. Restart the notification process after you change a listener address. It cannot know the public address of the host itself: if the proxy listens on all addresses (`0.0.0.0` or `::`) and the URL, or a name in it, resolves to a public address of this host, the notification process sends to the proxy itself. It does not refuse the host name of the admin screens (`admin.route`) either, so if that name is public, it can send to the admin screens. **Block, in the egress rules (the firewall) of the host, the connections to the public addresses of the host itself and to the admin screens on port 443, in a form that covers both `notify test` and the notification process.** If you write the rule for the OS user of the service, it also applies to the connections on port 443 that the proxy (the same user) makes to its upstreams and that `acme renew` makes to the certificate authority, when the destination matches the rule. The notification process connects only to `status.listen` (loopback), to the name servers (to resolve the name), to the destination on port 443, and to `NOTIFY_SOCKET`.
+- **The URL is a secret.** A Slack-compatible URL lets anyone who knows it post. The URL is kept in a file (`webhook.url_file`), not in the configuration, and the notification process does not write the URL or the key to any message or log. Do not write the URL on a command line, where it stays in the shell history: prepare it in a file that only root can read (see "Getting Started" below). The path of the URL can remain in the access logs of the receiver and of any relay. Make the file owned by the OS user of the service, with permissions 0600.
+- **Where the files go.** The URL file, the key file, and the CA file are not in the configuration: `notifications` has only their paths. Put them in a directory that the proxy, the admin process, and the other units cannot read (for example `/etc/tukuyomi-notifications`, with `InaccessiblePaths=-/etc/tukuyomi-notifications` in the other units; see "Notifications Unit" in the [build and deployment guide](../build/binary-deployment.md)). None of these files can be inside a working directory (the rules store, `kernel.tmp_root`, `records.dir`, the admin store, the directory of the control socket, `managed.dir`, `acme.challenge_dir`, and the reputation store), or inside `notifications.dir`. The URL file and the key file cannot be inside `admin.crs_dir` either: an import of the CRS puts the `.data` files in it into a generation, which the users of the admin screens can read. Keep the CA file out of `admin.crs_dir` too. The check of the configuration allows it, but the import of a CRS refuses a CRS directory that holds a file that is not part of the CRS (a `roots.pem`, for example). Certificates, private keys, the DSN file, the country database, the ACME account key, and the other CA files cannot be inside `notifications.dir`. The CA file can be the same file as a CA file that an upstream or ACME uses. In that case, put it where they can read it, not in the hidden directory.
+- **A directory of its own.** `notifications.dir` is only for the notification process. It keeps `lock`, `notify.state`, and `notify.state.new` only. It cannot be the same directory as a working directory, inside one, or contain one, and must not have another purpose. `config check` checks only this relation. The notification process checks the directory itself at start (a real directory, owned by its user, permissions 0700).
+- **The same OS user.** Run the notification process as the same OS user as the proxy and the admin process. It does not run as root. If the admin process runs as another user, `GET /api/notifications` gives 503.
+- **`status` is required.** `notifications` needs the monitoring listener (`status`). The notification process reads it, and nothing else of the proxy.
+- **One process for each `dir`.** A second notification process with the same `dir` does not start.
+
+#### Getting Started
+
+Follow the steps in this order. If the configuration already has `status`, the proxy restarts only once in this order. The order also keeps the files out of reach of the other services from the moment they exist.
+
+1. Check `status`. If the configuration already has `status`, use its `listen`. If it has none, add it (see "`status`" under "Configuration File" above) and restart the proxy. Then read `/metrics` at the usual times, and decide the thresholds (see "Choosing the Thresholds" below).
+2. Make two empty directories, as root. The example uses the OS user `tukuyomi`. The directory of the files belongs to root, and the state directory to the service user.
+
+   ```bash
+   sudo install -d -m 0755 /etc/tukuyomi-notifications
+   sudo install -d -m 0700 -o tukuyomi -g tukuyomi /var/lib/tukuyomi-notifications
+   ```
+
+   Make them before step 4. `InaccessiblePaths=-...` skips a path that does not exist when the service starts, so a directory that you make later is not hidden from a service that is already running.
+3. Write `notifications` in the configuration file (see "Setting Keys" below), and run `config check` as the OS user of the service. It checks the values and the places of the paths. The files need not exist yet.
+4. Save the example unit of the notification process as `/etc/systemd/system/tukuyomi-core-notifications.service` (as root), and add the lines that hide the files to each unit that you use, under `[Service]` (see "Notifications Unit" in the [build and deployment guide](../build/binary-deployment.md); for the certificate renewal, edit `tukuyomi-core-acme.service`, not the timer). Run `sudo systemctl daemon-reload`, and restart the proxy and, if you use them, the admin process and the records shipper. The restart is needed because a reload that adds `notifications` is refused as a whole (`notifications cannot change while running`). If a run of `tukuyomi-core-acme.service` that started before the change is still running, wait for it to finish before step 5. Do not start the notification unit yet.
+5. Put the files. Write the URL in `/root/webhook.url` with an editor, as root, so that it is not on a command line. For `signed_json`, make the key (32 random bytes written as 64 lowercase hexadecimal digits) once, with the `openssl` line below, and set the same key on the receiver in a safe way. For `slack`, skip the two key lines. Then put the URL file and the key file, and put the PEM file with the certificate authority (CA) of the destination in `/etc/tukuyomi-notifications/roots.pem`, owned by root, so that the service user cannot change it (see "The CA File" below).
+
+   ```bash
+   sudo install -m 0600 -o tukuyomi -g tukuyomi /root/webhook.url /etc/tukuyomi-notifications/webhook.url
+   sudo sh -c 'umask 077; openssl rand -hex 32 > /root/webhook.key'
+   sudo install -m 0600 -o tukuyomi -g tukuyomi /root/webhook.key /etc/tukuyomi-notifications/webhook.key
+   sudo install -m 0644 -o root -g root roots.pem /etc/tukuyomi-notifications/roots.pem
+   ```
+
+   The files in `/root` still hold the URL and the key. Keep them in a safe place as your own copy, or delete them: the backup does not include the URL and the key (see "Backup Before an Update" below).
+6. In the egress rules of the host, block the connections to the public addresses of the host itself and to the admin screens on port 443 (see "Requirements" above).
+7. Send a test notification to the real destination, as the OS user of the service, and check that it arrives.
+
+   ```bash
+   sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy notify test /etc/tukuyomi-core/config.json
+   ```
+
+8. Enable and start the unit of the notification process.
+
+   ```bash
+   sudo systemctl enable --now tukuyomi-core-notifications.service
+   ```
+
+   The log has `notifications: ready`. If you use the admin process, open `GET /api/notifications` (see the [admin reference](admin-reference.md)) or the "Notifications" card of the admin screen again after the first observation. `phase` is `running`. `status` is `normal` when `/readyz` and `/metrics` can be read and agree, and `inspector` shows the state of the inspection separately (it can be `down` while `status` is `normal`).
+
+#### Setting Keys
+
+```text
+{"notifications": {"dir", "window_ms"?, "active", "escalated", "cooldown_ms"?, "webhook": {"format", "url_file", "ca_file", "secret_file"?}}}
+```
+
+| Setting key | Range | Meaning |
+|---|---|---|
+| `dir` | Required. An absolute path of at most 3840 bytes, written as the other directories are | The directory of the notification process (see "A directory of its own" above) |
+| `window_ms` | 10000 to 3600000, a multiple of 10000. 60000 if omitted | The length of the window in which the refusals are counted |
+| `active` | Required. 1 to 1000000000 | The refusals in the window at which the alert becomes `active` |
+| `escalated` | Required. 1 to 1000000000, greater than `active` | The refusals in the window at which the alert becomes `escalated` |
+| `cooldown_ms` | 10000 to 86400000. 900000 (15 minutes) if omitted | How long to wait before the same state is sent again (see "When a Notification Is Sent" below) |
+| `webhook.format` | `"signed_json"` or `"slack"`, in lowercase | The form of the message (see "The Webhook" below) |
+| `webhook.url_file` | Required. An absolute path, as for `dir` | The file that has the URL of the destination, and nothing else |
+| `webhook.ca_file` | Required. An absolute path, as for `dir` | The file of the certificate authorities that the destination is checked against |
+| `webhook.secret_file` | Required for `signed_json`. An absolute path, as for `dir`. Not allowed for `slack` (not even `""`) | The file that has the key of the signature |
+
+- `notifications` is a setting key of the configuration file, with or without `managed`. A version cannot have it.
+- `notifications` needs `status` (`notifications requires status`). The other checks have their own fixed sentences (for example, `notifications escalated is not greater than active`). A sentence has no value of the file.
+- `config check` checks the values and the places (see "Requirements" above). It does not open `dir`, the URL file, the key file, or the CA file (a CA file that is also the `ca_file` of an upstream is opened for the check of the upstream). `notify test` and the start of the notification process check these files, and the start also checks `dir`.
+- The notification process reads the configuration and the files once, at start. To change them, restart the notification process.
+- Adding, changing, or removing `notifications` needs a restart of the proxy: a reload is refused as a whole (`notifications cannot change while running`), also from the admin screens. `config check` accepts the change, so it does not warn you. Restart the admin process too, if you use it. It takes the directory for `/api/notifications` at its start. If you change `status` at the same time, the refusal for `status` comes first. When you remove `notifications`, first stop and disable the notification service (`sudo systemctl disable --now tukuyomi-core-notifications.service`): without `notifications`, `notify` ends with exit 2.
+- `GET /api/config` shows `notifications`. The paths are shown as `true`, or `null` if they are not written.
+
+Example (the key is for `signed_json`; the configuration already has `status`):
+
+```json
+"notifications": {
+  "dir": "/var/lib/tukuyomi-notifications",
+  "window_ms": 60000,
+  "active": 100,
+  "escalated": 500,
+  "cooldown_ms": 900000,
+  "webhook": {
+    "format": "signed_json",
+    "url_file": "/etc/tukuyomi-notifications/webhook.url",
+    "ca_file": "/etc/tukuyomi-notifications/roots.pem",
+    "secret_file": "/etc/tukuyomi-notifications/webhook.key"
+  }
+}
+```
+
+For the Slack-compatible form, write `"format": "slack"` and leave out `secret_file`. The values 100 and 500 are only examples.
+
+#### Choosing the Format
+
+- `signed_json` is for a receiver that you write or run. The body is a JSON object with an ID and a time, and the request has a signature that the receiver checks (see "The Webhook" below). The receiver can recognize a retry by the ID.
+- `slack` is for a Slack-compatible incoming webhook. The body is `{"text": "..."}` with one English sentence. There is no signature and no ID: anyone with the URL can post, and the receiver cannot verify the sender or recognize a retry. Treat the whole URL as a secret.
+
+#### Choosing the Thresholds
+
+- `active` and `escalated` are numbers of refusals in one window (`window_ms`, 60 seconds by default). First look at your site in normal times: read `/metrics` and total the increase of `tukuyomi_waf_rule_hits_total{decision="block"}` and of `tukuyomi_policy_refusals_total` (the three `policy` values) over the length of the window, including the busiest times and the days when a scan runs. Set `active` above that, and `escalated` well above `active`. A threshold that is too low causes frequent alerts, and one that is too high may cause none.
+- The refusals include the 403 and 429 that your own settings make on purpose (the access control, IP reputation, the rate limit). If you change them, check the numbers again.
+- `cooldown_ms` is how often a state that lasts is repeated. A shorter time sends more messages.
+
+#### When a Notification Is Sent
+
+- The notification process looks at `/readyz` and `/metrics` every 10 seconds, and counts the increase from the look before. The count of the refusals is the sum of the increases of the last `window_ms / 10000` looks. The first look is only a base. The state of the refusals is decided when the window is whole (60 seconds after the base by default).
+- The refusals are `quiet` below `active`, `active` from `active` to below `escalated`, and `escalated` from `escalated`. A change between them queues a notification at once (`quiet` to `active`, `quiet` to `escalated`, `active` to `escalated`, `escalated` to `active`, and back to `quiet`). The same state is not sent again while it stays `quiet`.
+- A state that stays wrong (`active`, `escalated`, `starting`, `stopping`, `unreadable`, and `down`) is sent again at the first look that is at least `cooldown_ms` after the last notification of that kind was queued. The check is made every 10 seconds. A repeat is not queued while a notification of the same kind and state is waiting or being sent.
+- **When a state is first known, only a problem is reported.** If the first state is `normal`, `up`, and (when the window is whole) `quiet`, nothing is sent, but the state is remembered, and the next notification of that kind has it as `previous`. If it is `starting`, `stopping`, `unreadable`, or `down`, it is sent. The notification process sends nothing when it starts.
+- The window is thrown away, and a new base is taken, when the proxy has started again, a counter went back, a series of IP reputation has appeared or gone, a look failed or was missed (it came 10 seconds or more late, or the time of the next look came while the look before was still under way: the result of the look before is then thrown away, even if it has arrived), or the proxy is starting or stopping. The state of the alert before is kept, and compared when the window is whole again.
+- `inspector` and `refusals` are known only while `status` is `normal`.
+- Only the changes that the notification process observes are reported. A short restart of the proxy can end between two looks, with no notification at all. When a restart is observed, you can get, in order, `stopping`, `unreadable` (after two failed looks, once the listener is closed), `starting`, and `normal` ("readable again"), and some of them can be skipped. If the refusals were `active` before the restart, `quiet` is sent when the window is whole again and the refusals are low. If the notification process starts before the proxy (at boot, for example) and cannot read for two looks (about 10 seconds), it sends `unreadable`. The `After=` of the example unit orders the two services when both are started, which avoids this at boot (see the [build and deployment guide](../build/binary-deployment.md)).
+
+#### Sending and Retrying
+
+- Notifications wait in a queue (at most 32) and are sent one at a time, in order. A notification is tried at most 3 times: at once, 1 second after the first failure, and 5 seconds after the second. One try takes at most 10 seconds: the name lookup, the connection, the TLS handshake, and a read or write that makes no progress are each limited to 3 seconds. A notification expires 300 seconds after it was made: if it is still waiting then, it is dropped, and an attempt that is running ends at that time.
+- The failures that are tried again are `dns`, `connect`, `timeout`, and the HTTP statuses 408, 429, and 500 to 599. The others (`address`, `tls`, `invalid_response`, `local`, and the other HTTP statuses) end the notification at once. `Retry-After` is not read.
+- The kinds are as follows. `dns`: the name could not be resolved (if the previous lookup is still running, the next try ends at once with `dns`). `address`: the address is not allowed (see "The Destination Address" below). `connect`: the connection failed. `tls`: the certificate or the protocol is not accepted (the certificate must fit the name in the URL, and the authority must be in `ca_file`). `timeout`: it took too long. `http`: the destination answered with a status from 300 to 599 (3xx too: a redirect is not followed). `invalid_response`: the response is not a valid HTTP response, its status is outside 200 to 599, or it is too large (headers over 64 KiB or 64 fields, or more than 192 KiB read in all). `local`: the sending side failed, for example the time or the ID could not be obtained, or the body could not be made or is over 4096 bytes.
+- The response is judged by its status code only. A 2xx is the delivery; the body of the response is not read.
+- The notification process does not use an HTTP proxy, cookies, or credentials, and makes one connection for each try (HTTP/1.1, `Connection: close`). It trusts only the authorities in `ca_file` (not those of the OS). TLS is 1.2 or 1.3, and no client certificate is sent.
+- A delivery that fails for good during normal operation is logged as `notifications: a notice was not delivered: <kind>`, and `failed` is increased. This happens when the failure is not one that is retried, when all 3 tries fail, and when the next try cannot begin before the 300 seconds are over. `failed` also counts a notification whose body could not be made and one whose try was cut off while the process stopped, and these write no such line. `dropped` counts what was thrown away before its delivery ended: a notification that was still waiting 300 seconds after it was made, a repeat that a change of state made out of date, what a full queue pushed out, and the ones that waited when the process stopped. They start from 0 at each start of the notification process. For the numbers, see "The State File and the Admin API" below.
+
+#### The Webhook
+
+With `signed_json`, the body is one JSON object without spaces, at most 4096 bytes, with the keys in this order. It is sent with `POST`, `Content-Type: application/json`, and the two headers below.
+
+| Key | Content |
+|---|---|
+| `version` | `1` |
+| `event_id` | 32 lowercase hexadecimal digits. The same for the retries of a notification |
+| `occurred_at` | The UNIX time (seconds) at which the body was made |
+| `kind` | `refusals`, `status`, `inspector`, or `test` |
+| `event` | `transition` (the state changed), `repeat` (the same state again, as a new notification), or `test` |
+| `previous` | The state before. `null` if it is not known: when the first state of that kind that the notification process sees is already a problem (`status` and `inspector`), and for a test. For a `repeat`, it is the same as `state` |
+| `state` | The state now (`test` for a test) |
+| `window_ms`, `count`, `active`, `escalated` | Only for `refusals`: the window, the refusals in it, and the two thresholds of the configuration |
+
+```json
+{"version":1,"event_id":"0123456789abcdef0123456789abcdef","occurred_at":1800000000,"kind":"refusals","event":"transition","previous":"quiet","state":"active","window_ms":60000,"count":120,"active":100,"escalated":500}
+{"version":1,"event_id":"89abcdef0123456789abcdef01234567","occurred_at":1800000600,"kind":"status","event":"transition","previous":"normal","state":"stopping"}
+{"version":1,"event_id":"fedcba9876543210fedcba9876543210","occurred_at":1800000900,"kind":"inspector","event":"transition","previous":"up","state":"down"}
+```
+
+- The headers: `X-Tukuyomi-Timestamp` (the UNIX time in seconds of the try, in decimal digits) and `X-Tukuyomi-Signature` (`v1=` and 64 lowercase hexadecimal digits). The `slack` form does not have them. The request also has `Host`, `User-Agent: tukuyomi-proxy`, `Connection: close`, and `Content-Length`. Do not depend on the order of the headers.
+- The signature is the HMAC-SHA256 of `v1.`, the time, `.`, and the raw bytes of the body, in this order. The key is the 32 bytes that the 64 hexadecimal digits of the key file stand for (not the 64 characters themselves). The time and the signature are made again at each try, after the name is resolved. The body and `event_id` do not change. `occurred_at` is the time of the body, not of the delivery.
+
+**To check the signature, the receiver does the following.**
+
+1. Keep the body as the raw bytes, before you read it as JSON.
+2. Take `X-Tukuyomi-Timestamp` and `X-Tukuyomi-Signature` from the headers. Accept a request that has each of them exactly once, and reject one that has none or more than one (check this where you read the headers). The time is decimal digits, and the signature is `v1=` and 64 lowercase hexadecimal digits.
+3. Turn the 64 digits of the key into 32 bytes, and compute the HMAC-SHA256 of `v1.`, the time as it is written, `.`, and the body.
+4. Compare the computed value with the value that arrived, in constant time.
+5. Check that the time is not too far from the clock of the receiver. We recommend 300 seconds in either direction. The notification process does not check it for you. A retry carries a new time, so apply the same check to it.
+6. After the signature and the time are checked, remember `event_id`. If the same `event_id` comes again, answer with a success without processing it again. A `repeat` is a different notification with a new `event_id`.
+
+```python
+import hashlib, hmac, re
+
+def verify(key_hex, timestamp, body: bytes, signature_header, now, allowed=300):
+    if not re.fullmatch(r"[0-9]{1,20}", timestamp or ""):
+        return False
+    if not re.fullmatch(r"v1=[0-9a-f]{64}", signature_header or ""):
+        return False
+    message = b"v1." + timestamp.encode("ascii") + b"." + body
+    expect = hmac.new(bytes.fromhex(key_hex), message, hashlib.sha256).hexdigest()
+    return (hmac.compare_digest("v1=" + expect, signature_header)
+            and abs(now - int(timestamp)) <= allowed)
+```
+
+To check your own code, use the key `000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f`, the time `1800000000`, and the first body above (without a line break at its end), and set `now` to `1800000000`. The signature is `X-Tukuyomi-Signature: v1=0313af002a9cee77e65ec999bf4498a0603416bb3472061fb65c8e9121a2307f`. If you use the real clock as `now`, the time check refuses the time `1800000000`, because it is more than 300 seconds away from the real clock.
+
+With `slack`, the body is `{"text":"<one English sentence>"}` only, such as `{"text":"Tukuyomi recorded 120 refusals in 60 seconds and the alert is active."}`. The sentences are fixed (`{C}` is the refusals in the window and `{S}` is the window in seconds).
+
+- Refusals: `Tukuyomi recorded {C} refusals in {S} seconds and the alert is active.` (or `escalated`), `The Tukuyomi alert escalated with {C} refusals in {S} seconds.`, `The Tukuyomi alert eased to active with {C} refusals in {S} seconds.`, `The Tukuyomi refusal alert cleared with {C} refusals in {S} seconds.`, and `The Tukuyomi alert remains active with {C} refusals in {S} seconds.` (or `escalated`).
+- Status: `Tukuyomi proxy status is readable again.`, `The Tukuyomi proxy is starting.`, `The Tukuyomi proxy is stopping.`, `Tukuyomi proxy status cannot be read.`, and `The Tukuyomi proxy is still starting.` (or `stopping`; `Tukuyomi proxy status still cannot be read.`).
+- Inspection: `Tukuyomi inspection is unavailable.`, `Tukuyomi inspection is still unavailable.`, and `Tukuyomi inspection is available again.`
+- Test: `This is a Tukuyomi test notification.`
+
+#### The Destination Address
+
+- The URL starts with `https://` in lowercase. The port is not written, or is `:443`; the notification process always connects to port 443. A user name and password, a fragment (`#`), and `\` are refused. The URL has 1 to 2048 bytes, each from `0x21` to `0x7e`. The path and the query are used as they are (`%` must have two hexadecimal digits). `http://` and the other forms are refused with `the webhook URL is invalid`, which does not tell what is wrong.
+- A host name uses letters, digits, and `-` (an internationalized name in the `xn--` form). Letters in either case are accepted, and the name is changed to lowercase when it is used. A name has at most 253 bytes, each label between the dots has 1 to 63 bytes, and a name does not end with a `.`. An IPv4 address is written as four decimal numbers (`127.1` and `0x7f.0.0.1` are refused), and an IPv6 address is written in `[` `]` without a zone. An address that is the IPv4-mapped form of IPv6 is treated as that IPv4 address.
+- A name is resolved with the OS at each try (the answer is not kept), and the notification process connects to the first address of the answer. If any address in the answer is refused (see below), or there are more than 16 addresses, the try ends with `address` and is not tried again.
+- **Addresses that are never sent to:** the IPv4 ranges `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.0.0.0/24`, `192.0.2.0/24`, `192.88.99.0/24`, `192.168.0.0/16`, `198.18.0.0/15`, `198.51.100.0/24`, `203.0.113.0/24`, and `224.0.0.0/3`; the IPv6 ranges `::/127`, `64:ff9b:1::/48`, `100::/63`, `2001::/23`, `2001:db8::/32`, `3fff::/20`, `5f00::/16`, `fc00::/7`, `fe80::/10`, `fec0::/10`, and `ff00::/8`; all of IPv6 outside `2000::/3`, and `2002::/16`; and a destination whose IP address and port 443 both match an entry of `proxy.listeners`, `status.listen`, or `admin.listen` (as read when the notification process started). The addresses reserved for documentation (`192.0.2.0/24` and the others) are refused too, so an address from the examples of this document cannot be a destination. A URL that is an address in this list is refused at start.
+- A redirect is not followed.
+
+#### The CA File
+
+- `ca_file` is a PEM file with 1 to 100 certificates, at most 1 MiB. The destination is trusted only through these certificates: the certificates of the OS are not used. The certificate that the destination shows must fit the name in the URL (the address, for an IP address).
+- Do not give the bundle of the OS: a bundle with more than 100 certificates is refused. Give the root certificate authority (or the few) that the destination's chain needs. Which one it is depends on the destination, so check it with the destination. On Debian-based systems, `/usr/share/ca-certificates/mozilla/` has one file for each root.
+- The file is followed if it is a link, and its owner and permissions are not checked. Put the file, and the directory that holds it, where the service user cannot change them: if they can be changed, the check of the destination is no longer reliable. If the file cannot be used (it cannot be read, is too large, is not PEM, has none or more than 100 certificates), the message is `the webhook ca_file cannot be used`.
+- The URL file and the key file are read as follows: no link in the last component, a regular file with one name, owned by the user of the process (not root), permissions exactly 0600, at most 2048 bytes for the URL and exactly 64 lowercase hexadecimal digits for the key (a trailing line end is taken off once). Otherwise the message is `the webhook url_file cannot be used` or `the webhook secret_file cannot be used`, without the reason. Change a file by replacing it (`rename`), not by writing into it.
+
+#### The State File and the Admin API
+
+- The notification process writes `notify.state` in `dir` (one line of JSON, 0600) about every 10 seconds and when something changes, by writing `notify.state.new` and renaming it. Changes that come while a write is under way are combined into the next write. It does not read the file back, and does not keep the state over a restart.
+- `GET /api/notifications` of the admin process reads the file and shows `configured`, `phase` (`running`, `stopping`, `stopped`, `stale`, `unconfirmed`), `updated_at_ms`, `status`, `inspector`, `refusals`, `last_at_ms`, `last_result` (`success`, or a kind of failure), `waiting`, `failed`, and `dropped` (see the [admin reference](admin-reference.md)). `updated_at_ms` is the time at which the content of the state was prepared, and `last_at_ms` is the time at which the last delivery was settled, both in UNIX milliseconds. `stale` is shown when the file has not been updated for 30 seconds while `phase` is `running` or `stopping`; then only the time of the last update is shown, and not the observations and the counts. A `stopped` state is shown as it is, however old. `unconfirmed` is shown when there is no state file yet, or when its time is later than the time of the admin process. `waiting` is the number that wait, `failed` the number that could not be shown to have reached the destination, and `dropped` the number thrown away before their delivery ended (what waited for a retry included). `failed` and `dropped` start from 0 each time the notification process starts. The admin screens show this information on the "Notifications" card of the Overview screen.
+- The admin process checks the directory and `notify.state` when it reads them: the directory is real, owned by the user of the admin process, 0700; the file is a regular file (not a link) owned by that user, with permissions 0600 and one name, at most 8 KiB including the line break at its end, one line, and a form that the notification process could have written (a JSON object; a list of values is refused too). Otherwise the API gives 503, also for a file with another owner and for a file without the final line break. The notification process checks `lock` at its start.
+
+#### The Notification Process
+
+- At start, it checks that it does not run as root, reads the configuration, opens `dir` (a real directory, its own, permissions exactly 0700) and takes the lock, reads and checks the URL, the key, and the CA file, and writes the first state. If any of them fails, it exits with 1 (2 for the configuration). Then it sends `READY=1` and writes `notifications: ready`.
+- It stops on SIGTERM, SIGINT, or SIGHUP (SIGHUP does not reload anything), with exit code 0. It throws away the notifications that wait, sends `STOPPING=1` to systemd, and writes the state with `phase` `stopping`. It waits up to 5 seconds, at the same time, for that write and for the attempt that is being sent (it is not tried again). If the write has ended, it writes the state with `phase` `stopped`, which gets up to 5 seconds more. A write that has waited for its turn and has not begun when its time is over is not started. If a write has not ended in its time, the process does not begin another write and ends, and the line `notifications: the notification state cannot be written` is written (once, while the state cannot be written). The lock of `dir` is not given back until a write that is still running has ended (or the process has ended), so a new notification process cannot take `dir` in the middle of a write. It ends in about 10 seconds at most, and the unit gives it about 15 seconds.
+- It writes its log to standard error, one JSON line each, and most lines start with `notifications: `. Other lines can appear: `start: NOTIFY_SOCKET ...`, `notify: READY=1 not sent ...`, `notify: STOPPING=1 not sent ...`, and `panic: ...`. The two usage lines that follow an argument error of `notify <config>` (see "`notify`" above) do not start with `notifications: ` either. `notifications: the notification state cannot be written` is written once while the state file cannot be written.
+- It does not listen on a port, does not start another process, and does not need a capability. It reads the configuration file, the URL file, the CA file, the key file (for `signed_json`), and the files that the OS needs to resolve names; it writes only in `dir`.
 
 ### Notifications to systemd
 
@@ -2996,15 +3255,15 @@ Before an update, back up the following:
 - The admin store (`admin.store.dir`, when you use the admin process)
 - The reputation store (`reputation_store.dir`, when you use IP reputation). It holds only the list that is chosen, so if you lose it, you can import the list again
 
-While you take the backup, keep the admin process, the proxy, the records shipper, and the certificate renewal timer stopped. Keep the owners and permissions as they are (the rules store and the other stores are checked for them). Do not run `reputation import` during the backup, and wait for a running one to end. The backup also holds the admin store's password hashes and API tokens, the managed store's private keys, and so on, so put it in a directory that only root can read. The following commands back up the example directories and units from the [build and deployment guide](../build/binary-deployment.md). Leave out of the command any directory that you do not use.
+While you take the backup, keep the admin process, the proxy, and the records shipper stopped. Stop the certificate renewal timer, and wait for a running `tukuyomi-core-acme.service` to end. If you use notifications, stop the notification process before the proxy, or the stop of the proxy may be reported. Keep the owners and permissions as they are (the rules store and the other stores are checked for them). Do not run `reputation import` during the backup, and wait for a running one to end. The backup also holds the admin store's password hashes and API tokens, the managed store's private keys, and so on, so put it in a directory that only root can read. The following commands stop the example units and back up the configuration file and the stores of the example directories in the [build and deployment guide](../build/binary-deployment.md). Leave out of the commands any unit and any directory that you do not use.
 
 ```bash
-sudo systemctl stop tukuyomi-core-admin.service tukuyomi-core.service tukuyomi-core-records-ship.service tukuyomi-core-acme.timer
+sudo systemctl stop tukuyomi-core-notifications.service tukuyomi-core-admin.service tukuyomi-core.service tukuyomi-core-records-ship.service tukuyomi-core-acme.timer
 sudo install -d -m 0700 /var/backups/tukuyomi-core
 sudo tar -C / -cpf /var/backups/tukuyomi-core/before-update.tar etc/tukuyomi-core/config.json var/lib/tukuyomi-core/store var/lib/tukuyomi-core/managed var/lib/tukuyomi-core/admin var/lib/tukuyomi-core/reputation
 ```
 
-The log directory (`records.dir`), the certificates and keys, and the work directory (`kernel.tmp_root`) are not backed up.
+The log directory (`records.dir`) and the work directory (`kernel.tmp_root`) are not backed up. The certificates and private keys in the managed store are in the backup, but those outside it (the files that the listeners and the other settings name) are not: back them up separately. The files of the notifications (the URL file, the key file, the CA file, and `notifications.dir`) are not in the backup either: keep a copy of the URL, the key, and the CA file in a safe place (the state file need not be kept).
 
 ### Updating from 0.1.0
 
@@ -3037,16 +3296,17 @@ The log directory (`records.dir`), the certificates and keys, and the work direc
   - A generation that you go on using without importing it again is not tried again. The trial runs only at an import.
 - Use the same build for the proxy and the inspector process (`tukuyomi-inspector`). With the new proxy and the inspector process of 0.3.0, the XML request of the trial cannot be inspected, unless a rule blocks it first. Then `rules import` of a Coraza generation fails, even for a rule set that does not use XML (`rules import: the trial failed: POST / with an XML body: could not be inspected`, followed by the reason in parentheses), and `--accept-block` does not accept a failure to inspect. If a rule blocks the request first, passing the trial does not show that the builds match, and an XML body sent to the running proxy can get 503. With the old proxy and a new inspector process, the proxy still refuses XML with 415, but what the new inspector process does not accept in a rule (the rule ID, the variable name, a `setvar` without a value, and `%{JSON}` above) still applies.
 - IP reputation (`reputation_store` and `reputation`) is new and optional. If you do not use it, you need not change anything. Do not write these setting keys until the proxy, the admin process, and the records shipper are all replaced: an earlier build rejects them (`configuration has an unknown key`). To use it, see "IP Reputation" under "Access Control and Rate Limits" above. To go back to the earlier version after you have written them, see "Going Back to the Previous Version" below.
+- Notifications (`notifications`, and the notification process) are new and optional. If you do not use them, you need not change anything. Do not write `notifications` until the proxy, the admin process, and the records shipper are all replaced: an earlier build rejects it (`configuration has an unknown key`). The notification process is the same executable as the proxy. To use notifications, see "Notifications" under "Monitoring" above, and to go back after you have written `notifications`, see "Going Back to the Previous Version" below.
 
 ### Going Back to the Previous Version
 
 Restore the backup taken before the update, and start the executables of the previous version. The steps are the same for every version.
 
-1. Stop the admin process, the proxy, the records shipper, and the certificate renewal timer.
+1. If you use notifications, run `sudo systemctl disable --now tukuyomi-core-notifications.service` first: it stops the notification process, and keeps it from starting at the next boot with the executable of the previous version. Then stop the admin process, the proxy, the records shipper, and the certificate renewal timer (and wait for a running `tukuyomi-core-acme.service` to end).
 2. Move the current configuration file and the directories you backed up aside to other names (keep them; do not delete them).
 3. Restore the backup.
 4. Put back the executables of the previous version, and check that the previous version's `config check` writes `accepted`.
-5. Start the admin process, the proxy, and the records shipper in this order, and start the certificate renewal timer.
+5. Start the admin process, the proxy, and the records shipper in this order, and start the certificate renewal timer. Only if the restored executables and the restored configuration both support notifications, run `sudo systemctl enable --now tukuyomi-core-notifications.service` after the proxy.
 
 For the backup in the example in "Backup Before an Update" above, steps 2 and 3 are as follows. Leave out the lines for the directories that you did not back up, and do not run `reputation import` meanwhile.
 
@@ -3059,11 +3319,12 @@ sudo mv /var/lib/tukuyomi-core/reputation /var/lib/tukuyomi-core/reputation.afte
 sudo tar -C / -xpf /var/backups/tukuyomi-core/before-update.tar
 ```
 
-- What you changed after the update is lost: the generations you imported or chose, the list of IP reputation that you imported, the managed configuration versions and applies, the users, API tokens, and sessions you made, and the audit log lines in the admin store. The audit log lines were also written to standard error (the journal).
+- What you changed after the update is lost: the generations you imported or chose, the managed configuration versions and applies, the users, API tokens, and sessions you made, and the audit log lines in the admin store. The audit log lines were also written to standard error (the journal).
+- The selected list of IP reputation goes back to the list at the time of the backup only if you restore the reputation store too (the `reputation` lines in steps 2 and 3). The store before the restore stays under the name that you moved it to.
 - The log directory is not restored. Logs written after the update remain.
-- An earlier build rejects the setting keys `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `reputation_store`, and `reputation`, whatever their values (`false` and `{}` too). The backup taken before the update does not have the keys that you did not use then, so restoring it needs none of the following. To go back and keep the settings that you changed after the update, remove all these keys, and do the following instead of steps 2 and 3.
+- An earlier build rejects the setting keys `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `reputation_store`, `reputation`, and `notifications`, whatever their values (`false` and `{}` too). The backup taken before the update does not have the keys that you did not use then, so restoring it needs none of the following. To go back and keep the settings that you changed after the update, remove all these keys, and do the following instead of steps 2 and 3.
   1. With `managed`, use the executables of the new version to make a version that the earlier build can read. Delete the keys from the document, in the top level and in every host policy. Delete a host policy that is left with only `name` and `hosts`, and check how this changes the policies that apply to its hosts. Then `managed import` the document and `managed activate` the new version (or `managed activate` an existing version that has none of these keys). A saved version does not change, and the admin screens keep a top-level `false` that the version already has (`expose_waf_debug_headers`, `reputation`), so the admin screens cannot do this.
-  2. Delete these keys from the configuration file: `reputation_store`, and the others if you wrote them there (without `managed`, clean the host policies in the same way).
+  2. Delete these keys from the configuration file: `reputation_store`, `notifications`, and the others if you wrote them there (without `managed`, clean the host policies in the same way).
   3. Put back the executables of the previous version, and check that the previous version's `config check` writes `accepted`.
-  An earlier build does not read the reputation store, so you can leave the directory as it is. A list is not part of a version: going back does not bring back an earlier list, with or without the backup.
+  An earlier build does not read the reputation store, so you can leave the directory as it is. A list is not part of a version, so going back to another version does not change the list. If you restore the reputation store from the backup, the list returns to the one at the time of the backup. The earlier build does not have the notification process: the unit was disabled in step 1, and you can remove its file.
 - The ACME site certificates in `acme/` in the managed store go back to those at the time of the backup. The next `acme renew` renews them depending on how much validity they have left (see "ACME" above).

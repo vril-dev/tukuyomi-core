@@ -9,14 +9,14 @@ How much logging you set up depends on how you use the product, so read the chap
 First, look at where logs are kept. Logs can be kept in up to three places.
 
 - **Standard error (the journal under systemd)**: always written, one JSON object per line.
-- **Log files**: if the configuration has `records`, the same lines are also written to files. The admin process reads these files to answer log searches in the admin screens and the admin API (see section 7.6). The files rotate by size and count, so the oldest ones are removed first. The exception is the lines written at start before the log files are opened (such as the `start: configuration accepted` and `start: rules …` lines), which go only to standard error.
+- **Log files**: if the configuration has `records`, the proxy writes the same lines to files as well. The logs of the admin process, the records shipper, and the notification process do not go into these files. The admin process reads these files to answer log searches in the admin screens and the admin API (see section 7.6). The files rotate by size and count, so the oldest ones are removed first. The exception is the lines written at start before the log files are opened (such as the `start: configuration accepted` and `start: rules …` lines), which go only to standard error.
 - **Records shipper**: if the configuration has `records.ship`, a separate process sends the lines in the files to PostgreSQL or MySQL. `retention_days` sets how many days the DB keeps them (see section 7.7).
 
 If you omit `records`, logs go only to standard error, and you cannot search them in the admin screens or the admin API. Decide how many of these places to use.
 
 Each log has a `type` that shows its kind: one of `request`, `connection`, `tunnel`, `line`, `audit`, and `dropped`. Every log starts with `ts` (the time it was recorded) and `type`. `ts` is UTC in RFC 3339 format with milliseconds (example: `2026-10-27T03:53:27.123Z`). A field with no value is left out rather than set to `null`.
 
-The output of the short-lived commands (`config check`, `rules`, `managed`, `reputation`, `acme`, `admin bootstrap`, `admin reset`) is not a log; it is lines of text for people to read.
+The output of the short-lived commands (`config check`, `rules`, `managed`, `reputation`, `notify test`, `acme`, `admin bootstrap`, `admin reset`) is not a log; it is lines of text for people to read.
 
 ## 7.2 Request Logs and Other Logs
 
@@ -84,6 +84,7 @@ There are also the following messages.
 - `driver:`: restarts of the inspector process, and the start of a stop
 - `notify:`: a notification to systemd could not be sent
 - `reputation:`: switches of the IP reputation list, changes in its age, and failures to read the store and recovery from them
+- `notifications:`: the start and stop of the notification process, notifications that could not be sent, and a state file that could not be written. The logs of the notification process go only to standard error. It also writes lines that begin with `start:` or `notify:` (see section 9.10)
 - `conn <number>: internal fault: <reason>`: an inconsistency inside the proxy
 
 For the list of all messages, see "Other Log Lines" in Appendix A (Operator Reference).
@@ -100,7 +101,7 @@ When log writing falls behind or fails, the proxy behaves as follows.
 
 ## 7.3 Log Files (`records`)
 
-When you write `records` in the configuration, the logs written to standard error also go to files in the directory you name (except the start lines written before the log files are opened; see section 7.1). If `records` is omitted, logs go only to standard error.
+When you write `records` in the configuration, the logs that the proxy writes to standard error also go to files in the directory you name (except the start lines written before the log files are opened; see section 7.1). If `records` is omitted, logs go only to standard error.
 
 ```json
 "records": {
@@ -231,7 +232,7 @@ tukuyomi-records-ship <config>
 ```
 
 - For `<config>`, give the absolute path of the proxy's configuration file. It must have `records.ship`; if it does not, the records shipper writes a `records-ship: configuration refused: there is no records.ship object` line and exits.
-- It reads only the configuration file, not the versions in the managed store or the country database. It rejects a configuration file with unknown setting keys, so before you add a new setting key (`managed`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `reputation_store`, `reputation`, `kernel.default_engine`, the `engine` of an upstream, and so on) to the configuration, replace the records shipper with the same build as the proxy.
+- It reads only the configuration file, not the versions in the managed store or the country database. It rejects a configuration file with unknown setting keys, so before you add a new setting key (`managed`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `reputation_store`, `reputation`, `notifications`, `kernel.default_engine`, the `engine` of an upstream, and so on) to the configuration, replace the records shipper with the same build as the proxy.
 - Run it as the same OS user as the proxy. It will not run as root.
 - The file system that holds the log directory must report file creation times (the btime of `statx`). The records shipper has been tested on ext4 only. On a file system that does not report them, the records shipper does not start, and the proxy, unable to tell how far behind the records shipper is, refuses `required` requests.
 - The exit codes are 0 (stopped by SIGTERM, SIGINT, or SIGHUP), 1 (the connection string cannot be read, the DB refused the login, and so on), and 2 (an argument error, or the configuration was rejected).

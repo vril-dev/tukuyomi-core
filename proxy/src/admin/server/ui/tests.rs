@@ -36,6 +36,8 @@ fn each_file_answers_with_its_type_and_the_fields_of_the_page_and_needs_no_sessi
         (format!("/ui/{version}/waf/import.js"), js),
         (format!("/ui/{version}/waf/records.js"), js),
         (format!("/ui/{version}/waf/words.js"), js),
+        (format!("/ui/{version}/waf/notifications.js"), js),
+        (format!("/ui/{version}/waf/notification-words.js"), js),
         (format!("/ui/{version}/managed/managed.js"), js),
         (format!("/ui/{version}/managed/screen.js"), js),
         (format!("/ui/{version}/managed/job.js"), js),

@@ -16,6 +16,7 @@ Main features:
 - IP reputation, which refuses requests from IP addresses on a list that the operator provides (off when omitted; global and per host)
 - WAF detection headers, which show in the response headers the rule IDs that the WAF reports for a request that passed inspection (off when omitted; global and per host)
 - Bodies that you set for the response to a request that a rule blocked with a status code of 400 to 599, and for the 502 that the proxy returns when the upstream fails (no body when omitted; global and per host)
+- Notifications through a webhook of a surge of refusals, inspection that is unavailable, and the state of the proxy (starting, stopping, or cannot be read) (not used when omitted)
 - Certificate issuance and renewal with ACME (HTTP-01)
 - Admin API and admin screens (editing the managed configuration and applying it without stopping the proxy, operations on rule set generations, log search, and an audit log)
 - Log files, and log shipping to PostgreSQL / MySQL
@@ -33,6 +34,7 @@ tukuyomi core runs not as one process but as several processes, each with its ow
 | Inspector process (ModSecurity v3, `tukuyomi-inspector-modsecurity`) | Inspects requests with ModSecurity v3. Needed only when you use ModSecurity | Has no listening port |
 | Admin process (`tukuyomi-proxy admin`) | Provides the admin API and the admin screens, and works with rule set generations and the managed configuration | Listens on a loopback address. It is reached from outside through the proxy |
 | Records shipper (`tukuyomi-records-ship`) | Ships the lines of the proxy's log files to a PostgreSQL or MySQL table. Needed only when you ship logs to a DB | Has no listening port |
+| Notification process (`tukuyomi-proxy notify`) | Reads the state of the monitoring listener and sends notifications through a webhook. Needed only when you use notifications. It is a command of the same executable as the proxy, not a separate executable | Has no listening port. It connects to the monitoring listener, to DNS, and to the destination |
 
 ### Proxy
 
@@ -46,6 +48,7 @@ Besides the proxy, the same executable provides the following commands, which ar
 - The certificate command (`acme renew`)
 - The configuration check (`config check`)
 - The managed configuration commands (`managed`)
+- The notification command (`notify`)
 - The command for importing an IP reputation list (`reputation import`)
 - The admin process (`admin`)
 
@@ -75,7 +78,7 @@ The records shipper reads the log files that the proxy writes and ships their li
 
 All the processes run as the same OS user as the proxy, and none of them runs as root. The start and every command are refused if any of the user IDs is 0.
 
-Running the inspector processes and the records shipper as different OS users or as different services is not implemented in 0.3.0, so the processes are separate but share one OS user. Where each process keeps its files, and with what permissions, is decided on this basis (see Chapter 3).
+Running the processes as different OS users is not implemented in 0.3.0, so the processes are separate but share one OS user. Where each process keeps its files, and with what permissions, is decided on this basis (see Chapter 3).
 
 ## 1.3 How a Request Is Handled
 
@@ -96,20 +99,20 @@ Keep the following in mind when you run tukuyomi core:
 
 ## 1.4 The Configuration File and the Processes
 
-The proxy, the admin process, and the records shipper read the same configuration file. The file is one JSON object in UTF-8, up to 256 KiB. The top-level setting keys are as follows.
+The proxy, the admin process, the records shipper, and the notification process read the same configuration file. The file is one JSON object in UTF-8, up to 256 KiB. The top-level setting keys are as follows.
 
 ```text
-{"proxy": {..}, "forward": {..}, "kernel": {..}, "rules": {"store": {..}}, "acme": {..}, "status": {..}, "records": {..}, "access": {..}, "rate_limit": {..}, "reputation_store": {..}, "reputation": .., "host_policies": [..], "expose_waf_debug_headers": .., "block_response": {..}, "upstream_error_response": {..}, "geo": {..}, "admin": {..}, "managed": {..}}
+{"proxy": {..}, "forward": {..}, "kernel": {..}, "rules": {"store": {..}}, "acme": {..}, "status": {..}, "records": {..}, "access": {..}, "rate_limit": {..}, "reputation_store": {..}, "reputation": .., "host_policies": [..], "expose_waf_debug_headers": .., "block_response": {..}, "upstream_error_response": {..}, "geo": {..}, "admin": {..}, "managed": {..}, "notifications": {..}}
 ```
 
-Of these, `acme`, `status`, `records`, `access`, `rate_limit`, `reputation_store`, `reputation`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `geo`, `admin`, and `managed` are optional. Every setting key must be written unless it is defined as optional. The effect of omitting a setting key depends on the setting key and where it appears. Omitting the top-level `expose_waf_debug_headers` turns the headers off. Omitting it from a host policy inherits the global value. With `managed`, some settings belong in a version (see Chapter 5). The first configuration file is long because many setting keys must be written (see Chapter 2).
+Of these, `acme`, `status`, `records`, `access`, `rate_limit`, `reputation_store`, `reputation`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `geo`, `admin`, `managed`, and `notifications` are optional. Every setting key must be written unless it is defined as optional. The effect of omitting a setting key depends on the setting key and where it appears. Omitting the top-level `expose_waf_debug_headers` turns the headers off. Omitting it from a host policy inherits the global value. With `managed`, some settings belong in a version (see Chapter 5). The first configuration file is long because many setting keys must be written (see Chapter 2).
 
 Keep the following in mind about the configuration file:
 
 - An unknown setting key, a duplicate of the same setting key, and a value of the wrong type are rejected. The ranges of values and the relations between values are checked at start. The `config check` command runs the same checks before start.
-- The three processes read the same configuration file, and none of them accepts an unknown setting key, so write a new setting key only after replacing all the executables with the same build (see Chapter 9).
+- The proxy, the admin process, the records shipper, and the notification process read the same configuration file, and none of them accepts an unknown setting key, so write a new setting key only after replacing all the executables with the same build (see Chapter 9).
 - `admin` contains setting keys that the proxy uses (`listen`, `control`, `route`) and setting keys that the admin process uses. For the other setting keys, the proxy only checks the values.
-- The records shipper does not read the versions of the managed configuration.
+- The records shipper and the notification process do not read the versions of the managed configuration.
 
 For all the setting keys, see "Overall Structure" and "Example" under "Configuration File" in Appendix A (Operator Reference).
 
@@ -164,6 +167,7 @@ This section summarizes what 0.3.0 implements, following the items of "Current S
 | Managed configuration | Sites and certificates, upstreams, routes, and so on are saved as versions. They are changed from the admin screens and the admin API and applied without stopping the proxy |
 | Logs | One JSON object per line is written to standard error and, if configured, also to log files. The records shipper can ship the lines to PostgreSQL or MySQL. The admin API and the admin screens can search the log files |
 | Monitoring | `/healthz`, `/readyz`, and `/metrics` (Prometheus text format) on the monitoring listener, and notifications to systemd (`Type=notify`) |
+| Notifications | The notification process reads the state of the monitoring listener and tells you through a webhook (signed JSON or Slack-compatible) of a surge of refusals, inspection that is unavailable, and the state of the proxy (starting, stopping, or cannot be read). Delivery is not guaranteed. You choose whether to use it with `notifications` in the configuration file |
 | Certificates | Placed as files, or issued and renewed with `acme renew` (ACME HTTP-01). Reloaded with SIGUSR2 |
 | Admin process | Admin API and admin screens (Japanese and English). Users, roles, sessions, API tokens, MFA (TOTP), a limit on login attempts, and an audit log |
 | Privilege restriction on the OS | Does not run as root. At start, an inspector process restricts itself with Landlock and a seccomp filter and by dropping capabilities |
@@ -177,9 +181,10 @@ For the changes since 0.1.0, see Appendix C (Release Notes).
 - In HTTP/3: 0-RTT, datagrams, WebTransport, and server push
 - Inspection of the following bodies: XML bodies in ModSecurity generations, JSON types other than `application/json` and `application/<name>+json` (such as `text/json`), and bodies with a Content-Encoding other than `gzip`
 - Response inspection
+- Notifications by e-mail. Notifications go only through a webhook
 - Fetching and updating the reputation list automatically, and an admin screen that shows the state of the list. The operator provides the list and imports it with `reputation import`
 - Editing the configuration file itself through the admin API or the admin screens. What the admin screens can edit is the managed configuration; the configuration file is only displayed
-- The admin process and the records shipper changing the values of their own configuration while running
+- The admin process, the records shipper, and the notification process changing the values of their own configuration while running
 - Replacing the executables without dropping connections
 - Issuing the ACME certificate for a managed configuration version before that version is applied
 - Handling the TLS private key in a process separate from the proxy
@@ -187,7 +192,8 @@ For the changes since 0.1.0, see Appendix C (Release Notes).
 - Storing users, API tokens, and history anywhere other than files
 - Storing logs anywhere other than PostgreSQL and MySQL. Searching logs from the DB through the admin API and the admin screens
 - Built executables for environments other than Linux x86_64
-- Running the inspector processes and the records shipper as different OS users or as different services
+- Running the inspector processes as services independent of the proxy
+- Running each process as a different OS user
 
 ### Not Decided
 
@@ -208,6 +214,6 @@ Of the documentation in the repository, the documents in `docs/detailed-design/`
 
 ## 1.8 Bridge to the Next Chapter
 
-This chapter has given the overall picture of tukuyomi core. At its center is the proxy, which passes each request to an inspector process for inspection and forwards it to an upstream. The admin process and the records shipper are separate processes. Operations center on two mechanisms: rule set generations and the managed configuration.
+This chapter has given the overall picture of tukuyomi core. At its center is the proxy, which passes each request to an inspector process for inspection and forwards it to an upstream. The admin process, the records shipper, and the notification process are separate processes. Operations center on two mechanisms: rule set generations and the managed configuration.
 
 In Chapter 2, you start tukuyomi core by hand on a single Linux host before building any production setup, and use the logs to confirm that an ordinary request passes and that an SQL injection request is blocked. If you have not used tukuyomi core before, working through Chapter 2 before going on to Chapter 3 helps you understand what the setting keys mean.

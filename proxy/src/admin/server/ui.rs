@@ -74,7 +74,7 @@ static INDEX: File = File {
 };
 
 /// The other files, below `/ui/<version>/`.
-static FILES: [File; 46] = [
+static FILES: [File; 48] = [
     File {
         name: "app.css",
         kind: CSS,
@@ -139,6 +139,16 @@ static FILES: [File; 46] = [
         name: "waf/words.js",
         kind: JAVASCRIPT,
         bytes: include_bytes!("../../../admin-ui/js/waf/words.js"),
+    },
+    File {
+        name: "waf/notifications.js",
+        kind: JAVASCRIPT,
+        bytes: include_bytes!("../../../admin-ui/js/waf/notifications.js"),
+    },
+    File {
+        name: "waf/notification-words.js",
+        kind: JAVASCRIPT,
+        bytes: include_bytes!("../../../admin-ui/js/waf/notification-words.js"),
     },
     File {
         name: "waf/files.js",

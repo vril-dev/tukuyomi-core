@@ -6,16 +6,16 @@
 //! (everything but its `keep`, which each setup has of its own), `status`, `admin`, the `host` of `admin.route` (the
 //! admin process takes `admin.origin` once and is never told of another host; the certificate and the access list of
 //! the route may change), `rules.store`, `managed` (whether it is there, and its `dir`; the version it reads may
-//! change), `kernel` and `reputation_store` (whether it is there, its `dir`, `max_age_ms` and `exempt_cidrs`). A file
-//! that has another value for one of them is refused whole, and the refusal names the
-//! first of them, in this order, by its place in the file. It never shows a value. The listeners are not among them: a
+//! change), `kernel`, `reputation_store` (whether it is there, its `dir`, `max_age_ms` and `exempt_cidrs`) and
+//! `notifications` (the process that sends them reads the file once). A file that has another value for one of them is
+//! refused whole, and the refusal names the first of them, in this order, by its place in the file. It never shows a value. The listeners are not among them: a
 //! file may add, remove and reorder them (see `config`).
 
 use std::time::Duration;
 
 use crate::config::{
-    AdminConfig, Keep, KernelSettings, Loaded, ManagedConfig, Records, ReputationStore,
-    StatusConfig, StoreConfig,
+    AdminConfig, Keep, KernelSettings, Loaded, ManagedConfig, Notifications, Records,
+    ReputationStore, StatusConfig, StoreConfig,
 };
 
 /// The values of one configuration file that a reading of the file again may not change.
@@ -35,6 +35,7 @@ pub(in crate::run) struct Fixed {
     managed: Option<ManagedConfig>,
     kernel: KernelSettings,
     reputation_store: Option<ReputationStore>,
+    notifications: Option<Notifications>,
 }
 
 impl Fixed {
@@ -59,6 +60,7 @@ impl Fixed {
             managed: loaded.managed.clone(),
             kernel: loaded.kernel.clone(),
             reputation_store: loaded.reputation_store.clone(),
+            notifications: loaded.notifications.clone(),
         }
     }
 
@@ -91,6 +93,7 @@ impl Fixed {
                 "reputation_store",
                 self.reputation_store == other.reputation_store,
             ),
+            ("notifications", self.notifications == other.notifications),
         ]
         .into_iter()
         .find_map(|(key, same)| (!same).then_some(key))

@@ -228,6 +228,25 @@ static TOP: Shown = Object(&[
             ),
         ]),
     ),
+    (
+        "notifications",
+        Object(&[
+            ("dir", Path),
+            ("window_ms", Plain),
+            ("active", Plain),
+            ("escalated", Plain),
+            ("cooldown_ms", Plain),
+            (
+                "webhook",
+                Object(&[
+                    ("format", Plain),
+                    ("url_file", Path),
+                    ("ca_file", Path),
+                    ("secret_file", Path),
+                ]),
+            ),
+        ]),
+    ),
 ]);
 
 /// `value` shown as `how` says (see `Shown`). A path that `value` has is `true`; one that it leaves out is shown as

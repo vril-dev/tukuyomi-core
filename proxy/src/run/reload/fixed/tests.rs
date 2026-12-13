@@ -181,3 +181,80 @@ fn the_reputation_store_cannot_change_but_a_default_written_out_is_the_same() {
     assert_eq!(running.first_difference(&none), Some("reputation_store"));
     assert_eq!(none.first_difference(&running), Some("reputation_store"));
 }
+
+#[test]
+fn a_file_that_adds_drops_or_changes_the_notifications_is_refused_and_one_that_writes_a_default_is_not()
+ {
+    let dir = scratch();
+    let with = |change: Edit| {
+        move |c: &mut Value| {
+            c["status"] = json!({"listen": "127.0.0.1:9180"});
+            c["notifications"] = json!({
+                "dir": "/var/lib/tukuyomi-notifications",
+                "active": 100,
+                "escalated": 500,
+                "webhook": {
+                    "format": "signed_json",
+                    "url_file": "/etc/tukuyomi-notifications/webhook.url",
+                    "ca_file": "/etc/tukuyomi-notifications/roots.pem",
+                    "secret_file": "/etc/tukuyomi-notifications/webhook.key",
+                },
+            });
+            change(c);
+        }
+    };
+    let running = fixed_after(&dir, "running.json", with(|_| {}));
+    assert_eq!(
+        running.first_difference(&fixed_after(&dir, "same.json", with(|_| {}))),
+        None
+    );
+    // A default that is written is the value that was left out.
+    let written = fixed_after(
+        &dir,
+        "written.json",
+        with(|c| {
+            c["notifications"]["window_ms"] = json!(60_000);
+            c["notifications"]["cooldown_ms"] = json!(900_000);
+        }),
+    );
+    assert_eq!(running.first_difference(&written), None);
+    let cases: [(&str, Edit); 7] = [
+        ("dir", |c| {
+            c["notifications"]["dir"] = json!("/var/lib/other")
+        }),
+        ("window", |c| {
+            c["notifications"]["window_ms"] = json!(30_000)
+        }),
+        ("active", |c| c["notifications"]["active"] = json!(101)),
+        ("escalated", |c| {
+            c["notifications"]["escalated"] = json!(501)
+        }),
+        ("cooldown", |c| {
+            c["notifications"]["cooldown_ms"] = json!(60_000)
+        }),
+        ("url", |c| {
+            c["notifications"]["webhook"]["url_file"] = json!("/etc/n/other.url")
+        }),
+        ("format", |c| {
+            c["notifications"]["webhook"] = json!({
+                "format": "slack",
+                "url_file": "/etc/tukuyomi-notifications/webhook.url",
+                "ca_file": "/etc/tukuyomi-notifications/roots.pem",
+            });
+        }),
+    ];
+    for (n, (name, change)) in cases.into_iter().enumerate() {
+        let other = fixed_after(&dir, &format!("case{n}.json"), with(change));
+        assert_eq!(
+            running.first_difference(&other),
+            Some("notifications"),
+            "{name}"
+        );
+    }
+    // The object that is left out, and the one that is dropped, are a difference as well.
+    let none = fixed_after(&dir, "none.json", |c| {
+        c["status"] = json!({"listen": "127.0.0.1:9180"});
+    });
+    assert_eq!(running.first_difference(&none), Some("notifications"));
+    assert_eq!(none.first_difference(&running), Some("notifications"));
+}
