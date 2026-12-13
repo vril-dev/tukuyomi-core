@@ -17,11 +17,11 @@
 //! turned away is answered before its body is read and before the inspection is asked for.
 //!
 //! The addresses that the proxy turns away by a list (`reputation`) are kept in the reputation store, and are put in
-//! with the command `reputation import`; the list that is in use is the one that the store has chosen, which the proxy
-//! follows while it runs, and it is not part of the policy of a configuration (`reputation::Reputation`). A client
-//! that the list turns away is answered with 403 and no body, as one that `access` turns away is. The addresses that
-//! are not reachable from the Internet, which a list never turns away and which no notification goes to, are a fixed
-//! set (`special`).
+//! with the commands `reputation import` and `reputation fetch`; the list that is in use is the one that the store
+//! has chosen, which the proxy follows while it runs, and it is not part of the policy of a configuration
+//! (`reputation::Reputation`). A client that the list turns away is answered with 403 and no body, as one that
+//! `access` turns away is. The addresses that are not reachable from the Internet, which a list never turns away and
+//! which no notification goes to, are a fixed set (`special`).
 
 pub mod country;
 pub mod mmdb;

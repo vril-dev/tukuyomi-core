@@ -32,7 +32,12 @@
 //! the name of the managed version in force, or `null` for a file without `managed`), `resolve_timeout_ms` (the
 //! `forward.resolve_timeout_ms` of the configuration in force) and `config_reloads` (`{"replaced":..,"refused":..}`,
 //! the readings of the configuration file again by how they ended). The counts are those that `/metrics` shows; an
-//! answer without the figures is the answer of an older proxy.
+//! answer without the figures is the answer of an older proxy. A proxy whose configuration has a `reputation_store`
+//! adds `reputation` after them (`{"enabled":..,"applied":..,"age_ms":..,"stale":..}`): whether the configuration or
+//! some host policy has `reputation` on, the 64 digits of the SHA-256 of the list in use (`null` while none is in use),
+//! and the milliseconds since the store said that this list is the chosen one and whether that is `max_age_ms` or more
+//! (`null` and `null` when no list is in use or the clock is before that time); a proxy without a `reputation_store`
+//! leaves the key out.
 //! `{"op":"switch","engine"?:"<engine>","expect":"<64 digits>"}` reads the rules store for the engine (the default
 //! engine if the order names none), and if the generation it chooses is not `expect` it does nothing and answers
 //! `refused` (`current changed`). Otherwise it does what SIGUSR1 does for that engine, which starts the engine if it
@@ -177,7 +182,7 @@ mod answer;
 mod operate;
 mod order;
 
-pub(super) use self::answer::{Answer, Figures, Mark, Outcome, Reloaded};
+pub(super) use self::answer::{Answer, Figures, Mark, Outcome, Reloaded, ReputationFigures};
 pub(super) use self::operate::{OperateOrder, Operated};
 // For the tests of `reload`, which make orders by the name of a group and operations on its servers.
 #[cfg(test)]

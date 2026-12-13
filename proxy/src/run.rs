@@ -4,7 +4,7 @@
 //! runtime part: the driver, the wait for the kernel, the listeners and the accept side), `reload` (SIGHUP, SIGUSR1
 //! and SIGUSR2), `stop`, `signals` (what the process waits for, behind one poll), `status` (the listener that answers
 //! `/healthz`, `/readyz` and `/metrics`), `delivery` (what the processes that send to the outside share, and the short
-//! command `notify test`), `control` (the socket on which the admin process asks for the state, for a
+//! commands `notify test` and `reputation fetch`), `control` (the socket on which the admin process asks for the state, for a
 //! switch and for a reading of the configuration with a managed version), `notify` (the notices to the service
 //! manager, which the admin process sends as well) and `host` (the checks of the host process, which the admin process
 //! makes as well).

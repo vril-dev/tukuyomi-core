@@ -12,7 +12,7 @@ const TWO: &str = "21.0.0.0/8\n";
 impl Store {
     /// The two steps of a command in one, for the tests of what the files become.
     pub(crate) fn import(&self, bytes: &[u8]) -> Result<Imported, ListError> {
-        self.writer()?.import(bytes)
+        self.writer()?.import(bytes, None)
     }
 }
 
@@ -513,4 +513,83 @@ fn the_list_that_an_import_that_was_stopped_wrote_is_used_again_by_the_import_of
     );
     assert_eq!(chosen(&store).sha256, sha_of(TWO));
     assert_eq!(names(&dir), kept(TWO));
+}
+
+/// The time that the record `current` says, set back to `at`.
+fn set_record_time(dir: &TestDir, at: SystemTime) {
+    fs::OpenOptions::new()
+        .write(true)
+        .open(dir.0.join("current"))
+        .unwrap()
+        .set_modified(at)
+        .unwrap();
+}
+
+fn record_time(dir: &TestDir) -> SystemTime {
+    fs::metadata(dir.0.join("current"))
+        .unwrap()
+        .modified()
+        .unwrap()
+}
+
+#[test]
+fn a_list_that_is_given_the_counts_of_the_one_in_use_is_put_in_only_if_it_is_near_it() {
+    let dir = scratch();
+    let store = open(&dir);
+    // Six networks of the same size, and the lists of n of them.
+    let of = |n: usize| {
+        (0..n)
+            .map(|i| format!("{}.0.0.0/16\n", 20 + i))
+            .collect::<String>()
+    };
+    let six = of(6);
+    let first = store.import(six.as_bytes()).unwrap();
+    // What the choice says of the list is what the import said of it.
+    assert_eq!(chosen(&store).counts, first.counts);
+    let before = names(&dir);
+    let record = fs::read(dir.0.join("current")).unwrap();
+    let old = SystemTime::now() - Duration::from_secs(3600);
+    set_record_time(&dir, old);
+    // A list that is fetched is compared with the one that is chosen when it is put in, as the command reads it.
+    let put = |text: &str| {
+        let counts = chosen(&store).counts;
+        store
+            .writer()
+            .unwrap()
+            .import(text.as_bytes(), Some(&counts))
+    };
+    // Half, twice, and a family that was not there: refused, and the files, the record and its time are as they were.
+    let far = "the reputation list differs too much from the current list";
+    for text in [of(3), of(12), format!("{six}2a00::/16\n")] {
+        assert_eq!(refusal(put(&text)), far, "{text}");
+        assert_eq!(names(&dir), before);
+        assert_eq!(fs::read(dir.0.join("current")).unwrap(), record);
+        assert_eq!(record_time(&dir), old);
+        assert_eq!(chosen(&store).sha256, sha_of(&six));
+    }
+    // A list that is refused for its form is refused for it, whatever it is compared with.
+    assert_eq!(
+        refusal(put("not an address\n")),
+        "a reputation list entry is malformed"
+    );
+    // One over half is put in, and the next list is compared with it and not with the six: eleven are under twice the
+    // six and are twice the four.
+    let four = of(4);
+    assert_eq!(put(&four).unwrap().sha256, sha_of(&four));
+    assert_eq!(chosen(&store).sha256, sha_of(&four));
+    assert_eq!(names(&dir), kept(&four));
+    assert!(record_time(&dir) > old);
+    let eleven = of(11);
+    assert_eq!(refusal(put(&eleven)), far);
+    assert_eq!(chosen(&store).sha256, sha_of(&four));
+    // A list that is put in by hand is not compared, and is the one that the next is compared with: the eleven are
+    // near the six.
+    assert_eq!(store.import(six.as_bytes()).unwrap().sha256, sha_of(&six));
+    assert_eq!(put(&eleven).unwrap().sha256, sha_of(&eleven));
+    assert_eq!(chosen(&store).sha256, sha_of(&eleven));
+    assert_eq!(names(&dir), kept(&eleven));
+    // The same list again is put in again, which sets the time again.
+    set_record_time(&dir, old);
+    assert_eq!(put(&eleven).unwrap().placed, Placed::Existing);
+    assert!(record_time(&dir) > old);
 }

@@ -23,6 +23,7 @@ With the admin process, you can do the following.
 - Operations on rule generations (Chapter 4)
 - Searching the logs (Chapter 7)
 - Checking the state of the notifications (see section 9.10)
+- Checking the state of the reputation list (see section 6.12)
 - Managing users, API tokens, and the audit log
 - Editing and applying the managed configuration
 
@@ -152,7 +153,7 @@ If the admin host is inspected with the CRS, the PUT and DELETE methods and the 
 
 There are three roles, `viewer`, `operator`, and `owner`, and each can do more than the one before it.
 
-- **`viewer`**: can read the state of the proxy, of the upstream servers, and of the notifications (see section 9.10), the list of generations and the details of a generation (its list of files), the switch history, and the logs, as well as the state of the managed configuration, the list of versions, and the configuration history. A viewer can also manage their own password, two-factor authentication, and API tokens.
+- **`viewer`**: can read the state of the proxy, of the upstream servers, of the notifications, and of the reputation list (see sections 9.10 and 6.12), the list of generations and the details of a generation (its list of files), the switch history, and the logs, as well as the state of the managed configuration, the list of versions, and the configuration history. A viewer can also manage their own password, two-factor authentication, and API tokens.
 - **`operator`**: everything a viewer can do, plus reading the audit log and the content of the files of a generation, importing rules, making a new generation from a generation by editing its files or upgrading its CRS, choosing generations, rolling back, and removing generations. For the managed configuration, an operator can check, save and apply, apply by name, roll back, and remove versions.
 - **`owner`**: everything an operator can do, plus creating users and changing their roles and whether they are enabled. An owner can also reset other users' passwords and two-factor authentication, and view and remove everyone's API tokens.
 
@@ -261,7 +262,7 @@ A site in `sites` is written as `{"name", "hosts", "certificate"}`. `certificate
 The `managed` commands do not send requests to the running proxy.
 
 - `managed import <config> <document>` builds a version from a document and puts it in the managed store. It does not select the version.
-- `managed activate <config> <version>` runs the same checks as start, and selects the version only if they pass (it changes `current`).
+- `managed activate <config> <version>` runs the same checks as start, and selects the version only if they pass (it changes `current`). It does not check the reputation store and its list.
 - There are also `managed remove` and `managed list`.
 
 A document has the same form as a version, except that files are written as paths instead of SHA-256 (`chain_file`, `key_file`, `ca_file`). After the import, the files that the document points to are not used. See "`managed`" in Appendix A (Operator Reference).
@@ -336,7 +337,7 @@ The example has the following.
    sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy managed import /etc/tukuyomi-core/config.json /etc/tukuyomi-core/managed-import.json
    ```
 
-7. Select the version. The command runs the same checks as start and selects the version only if they pass. A `<version> current` line is written.
+7. Select the version. The command runs the same checks as start and selects the version only if they pass (it does not check the reputation store and its list). A `<version> current` line is written.
 
    ```bash
    sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy managed activate /etc/tukuyomi-core/config.json <version>
@@ -385,7 +386,7 @@ In each operation, the admin process sends a `reload` request over the control s
 
 ### Commands and SIGHUP
 
-`managed activate` runs the same checks as start and changes `current`. The command does not send a request to the proxy, so the running proxy reads the `current` version at the next SIGHUP (`systemctl reload`) or start (see Chapter 9).
+`managed activate` runs the same checks as start, except that it does not check the reputation store and its list, and changes `current`. The command does not send a request to the proxy, so the running proxy reads the `current` version at the next SIGHUP (`systemctl reload`) or start (see Chapter 9).
 
 If SIGHUP is refused, `current` stays at the version that the running proxy refused, and that version is used at the next start.
 
@@ -411,7 +412,7 @@ Which screens you can use depends on the role, and the menu shows only the scree
 
 | Menu | Screen (role) | Content |
 |---|---|---|
-| (no name) | Overview (viewer or above) | The numbers and state of the proxy, the state of the generations for each engine, and the SHA-256 of the configuration file. When the managed configuration is used, the selected and running versions. When notifications are configured, the card of their state (see section 9.10) |
+| (no name) | Overview (viewer or above) | The numbers and state of the proxy, the state of the generations for each engine, and the SHA-256 of the configuration file. When the managed configuration is used, the selected and running versions. When notifications are configured, the card of their state (see section 9.10). When the IP reputation store is configured, the card of the state of the reputation list (see section 6.12) |
 | WAF | Rule generations (viewer or above), Rule import (operator or above), Edit rules (operator or above), Switch history (viewer or above) | The list and detail of generations, import, choosing, switching the proxy, starting an engine, removal, and rollback (operator or above). An operator or above can also show the content of a file, edit the draft of a generation and save it as a new generation, and upgrade the CRS (see "Editing Rules on the Admin Screens" in section 4.2) |
 | Logs | Access log (viewer or above), Audit log (operator or above) | Searching the logs with conditions. The newest 200 lines of the audit log |
 | Proxy | Upstream status (viewer or above), Sites, Upstreams, Routes (operator or above) | The state of each upstream's servers in the running configuration (weights, usable, draining, unhealthy (a server that fails its health check), or excluded, failures, and requests in progress). An operator or above can also drain a server, override its weight, and clear its failure counts (see section 9.5). Editing the draft of the managed configuration |

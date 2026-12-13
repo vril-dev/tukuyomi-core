@@ -37,6 +37,11 @@
 //! window, the two counts, the directory of its state and the webhook, whose URL and key are in files of mode 0600). It
 //! needs `status`, is the main file's alone with or without `managed`, and cannot change while the proxy runs.
 //!
+//! `reputation_store` may have a `feed`, the two files that the command which fetches the list reads: the one that
+//! holds the URL, which is a secret, and the authorities. They are checked against the other places of the file like
+//! the files of `notifications` (see `places`), with or without `notifications`, and no part of the proxy opens them
+//! but that command.
+//!
 //! `managed` may be left out. When it is there it is `{"dir"}`, the directory of the managed store (see `managed`),
 //! an absolute clean path of at most 3840 bytes, and the file does not write how the proxy routes: `forward` has
 //! `resolve_timeout_ms` only, the `tls` of a listener has no `certificates`, and the file has no `access`, no
@@ -128,8 +133,8 @@ pub use listeners::{
 pub(crate) use listeners::{MAX_LISTENERS, RawCertificateAcme, certificate_acme, host_ok_for_tls};
 pub use places::ManagedConfig;
 pub use policy::{
-    ContentType, GeoConfig, HostPolicyConfig, HostRateLimit, HostResponse, ID_PLACE, MAX_BODY,
-    MAX_ID, PolicyConfig, RateLimitConfig, ReputationStore, ResponseConfig,
+    ContentType, Feed, GeoConfig, HostPolicyConfig, HostRateLimit, HostResponse, ID_PLACE,
+    MAX_BODY, MAX_ID, PolicyConfig, RateLimitConfig, ReputationStore, ResponseConfig,
 };
 pub(crate) use policy::{
     RawHostPolicy, RawRateLimit, RawResponse, countries_at, read_countries, reputation_at, routed,
@@ -545,6 +550,17 @@ pub fn clean_abs(p: &Path) -> bool {
         && b[1..]
             .split(|&c| c == b'/')
             .all(|s| !s.is_empty() && s != b"." && s != b"..")
+}
+
+/// A path of a file or of a directory that the file names: absolute and clean (see `clean_abs`), at most 3840 bytes.
+/// `bad` is the sentence of the refusal.
+fn path(text: String, bad: &'static str) -> Result<PathBuf, ConfigError> {
+    let path = PathBuf::from(text);
+    ensure(
+        clean_abs(&path) && path.as_os_str().as_bytes().len() <= MAX_STORE_DIR,
+        bad,
+    )?;
+    Ok(path)
 }
 
 #[cfg(test)]

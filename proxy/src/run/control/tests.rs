@@ -161,6 +161,7 @@ fn figures() -> Figures {
         resolve_timeout_ms: 30_000,
         config_replaced: 5,
         config_refused: 1,
+        reputation: None,
     }
 }
 
@@ -426,6 +427,142 @@ fn a_status_names_every_engine_that_runs_and_a_switch_is_for_one_engine_and_answ
         order.finish(Outcome::Unchanged, Some("already serving"), None, &log);
         client.await.unwrap();
     });
+}
+
+/// A status answer for the default engine alone, ready and not switching, with `figures`.
+fn status_answer(figures: Figures) -> Answer {
+    Answer::Status {
+        generation: fingerprint(b'a'),
+        mode: "block",
+        engine: "coraza",
+        phase: "ready",
+        switching: false,
+        reloading: false,
+        ready: true,
+        figures,
+        engines: vec![EngineLine {
+            engine: "coraza",
+            generation: fingerprint(b'a'),
+            mode: "block",
+            phase: "ready",
+        }],
+    }
+}
+
+#[test]
+fn a_status_has_the_list_of_the_reputation_store_for_a_proxy_that_has_a_store_and_no_key_for_one_that_has_not()
+ {
+    // No reputation store: the line is what it was, with no key.
+    let line = status_answer(figures()).line();
+    assert_eq!(line, status_line("ready", false, false, true));
+    assert!(!line.contains("reputation"));
+
+    let (sha256, digits) = ([0x11; 32], "11".repeat(32));
+    for (reputation, told) in [
+        // A list in use that is young and asked, and one that is old and that no policy asks.
+        (
+            ReputationFigures {
+                enabled: true,
+                applied: Some(sha256),
+                age_ms: Some(3_600_000),
+                stale: Some(false),
+            },
+            format!(
+                "{{\"enabled\":true,\"applied\":\"{digits}\",\"age_ms\":3600000,\"stale\":false}}"
+            ),
+        ),
+        (
+            ReputationFigures {
+                enabled: false,
+                applied: Some(sha256),
+                age_ms: Some(86_400_000),
+                stale: Some(true),
+            },
+            format!(
+                "{{\"enabled\":false,\"applied\":\"{digits}\",\"age_ms\":86400000,\"stale\":true}}"
+            ),
+        ),
+        // No list in use: nothing to tell the age of.
+        (
+            ReputationFigures {
+                enabled: true,
+                applied: None,
+                age_ms: None,
+                stale: None,
+            },
+            "{\"enabled\":true,\"applied\":null,\"age_ms\":null,\"stale\":null}".to_owned(),
+        ),
+        // A list in use whose age is not known, for the clock is before the time of its record.
+        (
+            ReputationFigures {
+                enabled: false,
+                applied: Some(sha256),
+                age_ms: None,
+                stale: None,
+            },
+            format!(
+                "{{\"enabled\":false,\"applied\":\"{digits}\",\"age_ms\":null,\"stale\":null}}"
+            ),
+        ),
+    ] {
+        let line = status_answer(Figures {
+            reputation: Some(reputation),
+            ..figures()
+        })
+        .line();
+        // The key comes after the figures and before the engines; the rest of the line is what it was.
+        assert_eq!(
+            line,
+            status_line("ready", false, false, true).replace(
+                ",\"engines\"",
+                &format!(",\"reputation\":{told},\"engines\"")
+            )
+        );
+        assert!(serde_json::from_str::<Value>(&line).is_ok(), "{line}");
+    }
+}
+
+#[test]
+fn a_status_with_every_field_at_its_greatest_value_is_no_longer_than_a_line_may_be() {
+    // The longest word of each field, the greatest of each number and a digest wherever one may be, with the longest
+    // engine name in the place of every engine.
+    let engine = || EngineLine {
+        engine: "modsecurity",
+        generation: fingerprint(b'f'),
+        mode: "detect",
+        phase: "stopping",
+    };
+    let line = Answer::Status {
+        generation: fingerprint(b'f'),
+        mode: "detect",
+        engine: "modsecurity",
+        phase: "stopping",
+        switching: false,
+        reloading: false,
+        ready: false,
+        figures: Figures {
+            uptime_ms: u64::MAX,
+            requests: u64::MAX,
+            blocked: u64::MAX,
+            policy_refused: u64::MAX,
+            upstream_failures: u64::MAX,
+            config: [0xff; 32],
+            managed: Some([0xff; 32]),
+            resolve_timeout_ms: u64::MAX,
+            config_replaced: u64::MAX,
+            config_refused: u64::MAX,
+            reputation: Some(ReputationFigures {
+                enabled: false,
+                applied: Some([0xff; 32]),
+                age_ms: Some(u64::MAX),
+                stale: Some(false),
+            }),
+        },
+        engines: vec![engine(), engine()],
+    }
+    .line();
+    assert!(line.len() <= LINE_MAX, "{} bytes", line.len());
+    assert_eq!(line.matches("\"modsecurity\"").count(), 3);
 }
 
 #[test]

@@ -244,9 +244,13 @@ pub(super) fn build(file: RawFile, sha256: [u8; 32]) -> Result<Built, ConfigErro
         reputation_store.as_ref(),
         &kernel,
     )?;
-    if let Some(notifications) = &notifications {
-        places::notifications(
-            notifications,
+    if notifications.is_some()
+        || reputation_store
+            .as_ref()
+            .is_some_and(|store| store.feed.is_some())
+    {
+        places::delivery(
+            notifications.as_ref(),
             &places::Others {
                 rules: &dir,
                 kernel: &kernel,

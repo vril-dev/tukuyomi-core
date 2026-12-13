@@ -34,10 +34,10 @@ During a generation switch, the old generation keeps answering, so the proxy sta
 
 ### Metrics
 
-The `/metrics` counters are held in the proxy's memory, so they start again from 0 after a restart. The age of the IP reputation list is counted from the time of the import, so it continues across a restart. Label values are only fixed words or names from the configuration; values that come from requests are not used as labels. The metrics fall into the following groups by what they watch.
+The `/metrics` counters are held in the proxy's memory, so they start again from 0 after a restart. The age of the IP reputation list is counted from the time of the import or the fetch, so it continues across a restart. Label values are only fixed words or names from the configuration; values that come from requests are not used as labels. The metrics fall into the following groups by what they watch.
 
 - **Request results**: `tukuyomi_requests_total` (the `class` label has the same 7 values as `class` in the request log), `tukuyomi_waf_rule_hits_total` (`decision` is `block` or `detect`; the counts do not match the number of responses that got the WAF detection headers), `tukuyomi_uninspectable_total` (requests that could not be inspected), `tukuyomi_policy_refusals_total` (requests refused by the access control, the rate limit, and IP reputation; the `policy` label is `access`, `rate_limit`, or `reputation`)
-- **IP reputation**: `tukuyomi_reputation_loaded` (1 if a list is in use, otherwise 0), `tukuyomi_reputation_age_seconds` (seconds since the list was imported), `tukuyomi_reputation_stale` (1 if the age is `max_age_ms` or more), and `tukuyomi_reputation_reload_errors_total` (how many times the list could not be read again while running). They appear only when `reputation_store` is written, and the age and stale values are not shown while no list is loaded (see section 6.12)
+- **IP reputation**: `tukuyomi_reputation_loaded` (1 if a list is in use, otherwise 0), `tukuyomi_reputation_age_seconds` (seconds since the list was imported or fetched), `tukuyomi_reputation_stale` (1 if the age is `max_age_ms` or more), and `tukuyomi_reputation_reload_errors_total` (how many times the list could not be read again while running). They appear only when `reputation_store` is written, and the age and stale values are not shown while no list is loaded (see section 6.12)
 - **Inspector processes and rule generations**: `tukuyomi_inspector_up` (1 if the inspection kernels of all started engines are ready, 0 otherwise), `tukuyomi_inspector_restarts_total`, `tukuyomi_inspector_engine_up` and `tukuyomi_inspector_engine_restarts_total` for each engine, and `tukuyomi_rules_generation_info`, which shows the generation that is receiving requests
 - **Results of operations (the `result` label)**: `tukuyomi_rules_switches_total` (generation switches by SIGUSR1 and by the control socket), `tukuyomi_certificate_reloads_total` (SIGUSR2), `tukuyomi_config_reloads_total` (SIGHUP and `reload` on the control socket)
 - **Logs**: `tukuyomi_records_dropped_total`, `tukuyomi_record_write_errors_total`, `tukuyomi_record_file_errors_total`, `tukuyomi_records_refused_total`, `tukuyomi_records_healthy`, `tukuyomi_records_admitting`, `tukuyomi_records_unshipped_bytes` (see Chapter 7)
@@ -126,7 +126,7 @@ A listener with `http3` also has a UDP socket. The proxy binds the new UDP addre
 - The key that signs the cookies of sticky sessions is made when the proxy starts and does not change on a reload, so the cookies that clients hold keep working for the same server (at the same address in the upstream of the same name), as long as its `cookie` stays the same. Restarting the proxy makes a new key, and the cookies that clients hold then stop working (see section 9.7).
 - The number of requests in progress for each upstream server, which the `least_conn` method uses, is carried over for the same server (at the same address in the upstream of the same name) whatever its other settings are. A request that started before the reload lowers the number after the reload when it ends. For the details, see `upstreams` under "`forward`" in Appendix A (Operator Reference).
 - The proxy creates the failure total of each upstream (`tukuyomi_upstream_failures_total`), the idle connections to the upstreams, and the TLS sessions of the listeners anew. It does this even when the file content and the version are the same as before, and it closes the idle connections.
-- The proxy keeps using the loaded IP reputation list and keeps watching its store across configuration reloads. The list changes only when you run `reputation import` (see section 6.12).
+- The proxy keeps using the loaded IP reputation list and keeps watching its store across configuration reloads. The list changes only when you run `reputation import` or `reputation fetch` (see section 6.12).
 - A reload leaves the rule generations alone: the running generation stays as it is, and the rules store is not read (SIGUSR1 is what switches generations). A reload does not start inspector processes either, so if an upstream in the new configuration uses an engine that is not running, the reload is refused (`reload: configuration refused: the engine of an upstream is not ready (upstream <name>)`). Start that engine with SIGUSR1 first (see Chapter 4).
 
 ### What Is Not Reloaded
@@ -180,17 +180,29 @@ For the details, see "Updating from 0.3.0" in Appendix A (Operator Reference).
 
 Before an update, back up the configuration file, the rules store (`rules.store.dir`), the managed store (`managed.dir`), and the admin store (`admin.store.dir`), leaving out any that you do not use.
 
-While you take the backup, keep the notification process (if you use it), the admin process, the proxy, the records shipper, and the certificate renewal timer stopped. Stop the notification process before the proxy; if you do not, the stop of the proxy may be notified. If a certificate renewal (`tukuyomi-core-acme.service`) is running, wait for it to finish. Keep the owners and permissions as they are. The backup also holds password hashes, API tokens, private keys, and so on, so put it in a directory that only root can read. With the example directories and units from Chapter 3, the commands are as follows.
+While you take the backup, stop the following. Skip what you do not use.
+
+- The notification process. Stop it before the proxy; if you do not, the stop of the proxy may be notified.
+- The admin process, the proxy, and the records shipper.
+- The certificate renewal timer, and the timer of the reputation list fetch (`tukuyomi-core-reputation.timer`).
+
+After you stop them, check that a running certificate renewal (`tukuyomi-core-acme.service`), reputation list fetch (`tukuyomi-core-reputation.service`), and manual `reputation import` have finished, and then take the backup. Keep the owners and permissions as they are. The backup also holds password hashes, API tokens, private keys, and so on, so put it in a directory that only root can read. With the example directories and units from Chapter 3, the commands are as follows. Remove the units and directories that you do not use from the arguments.
 
 ```bash
-sudo systemctl stop tukuyomi-core-notifications.service tukuyomi-core-admin.service tukuyomi-core.service tukuyomi-core-records-ship.service tukuyomi-core-acme.timer
-sudo install -d -m 0700 /var/backups/tukuyomi-core
-sudo tar -C / -cpf /var/backups/tukuyomi-core/before-update.tar etc/tukuyomi-core/config.json var/lib/tukuyomi-core/store var/lib/tukuyomi-core/managed var/lib/tukuyomi-core/admin
+sudo systemctl stop tukuyomi-core-notifications.service tukuyomi-core-admin.service tukuyomi-core.service tukuyomi-core-records-ship.service tukuyomi-core-acme.timer tukuyomi-core-reputation.timer
+systemctl is-active tukuyomi-core-acme.service tukuyomi-core-reputation.service
 ```
 
-The log directory (`records.dir`) and the work directory (`kernel.tmp_root`) are not included in the backup. The certificates and keys inside the managed store are included, but those that you keep outside the store (for example, `tls/` in Chapter 3) are not, so keep a separate copy of them. The backup also leaves out the URL, key, and CA files of the notifications and their state directory (`notifications.dir`). Keep a separate, protected copy of the URL, key, and CA files. The state files do not need to be kept.
+Check that neither result of `is-active` is `activating`. Wait for any that is.
 
-If you use IP reputation and also back up its store (`reputation_store.dir`), add `var/lib/tukuyomi-core/reputation` to the end of the `tar` command. Do not run `reputation import` while you take the backup and while you restore it, and wait for one that is running to finish. Before you extract the backup, move the current store aside with `sudo mv /var/lib/tukuyomi-core/reputation /var/lib/tukuyomi-core/reputation.after-update`. Only when you restore the store as well does the list in use go back to the one at the time of the backup. The store from before the restore stays where you moved it. If you do not use IP reputation, do not add it.
+```bash
+sudo install -d -m 0700 /var/backups/tukuyomi-core
+sudo tar -C / -cpf /var/backups/tukuyomi-core/before-update.tar etc/tukuyomi-core/config.json var/lib/tukuyomi-core/store var/lib/tukuyomi-core/managed var/lib/tukuyomi-core/admin var/lib/tukuyomi-reputation
+```
+
+The log directory (`records.dir`) and the work directory (`kernel.tmp_root`) are not included in the backup. The certificates and keys inside the managed store are included, but those that you keep outside the store (for example, `tls/` in Chapter 3) are not, so keep a separate copy of them. The backup also leaves out the URL, key, and CA files of the notifications and their state directory (`notifications.dir`), and the URL and CA files of the reputation list fetch. Keep a separate, protected copy of the URL, key, and CA files. The state files do not need to be kept.
+
+Include the reputation list store (`var/lib/tukuyomi-reputation`) when you use IP reputation. Do not run `reputation import` or `reputation fetch` while you take the backup and while you restore it. Only when you restore the store as well does the list in use go back to the one at the time of the backup. The store from before the restore stays where you moved it.
 
 ### Updating from 0.1.0
 
@@ -215,19 +227,20 @@ To go back to the previous version, restore the backup taken before the update a
    sudo systemctl disable --now tukuyomi-core-notifications.service
    ```
 
-   Then stop the admin process, the proxy, the records shipper, and the certificate renewal timer, and wait for a running `tukuyomi-core-acme.service` to finish, if there is one.
+   If you fetch the reputation list, do the same for its timer: stop and disable it with `sudo systemctl disable --now tukuyomi-core-reputation.timer`, and wait for a running `tukuyomi-core-reputation.service` to finish. Then stop the admin process, the proxy, the records shipper, and the certificate renewal timer, and wait for a running `tukuyomi-core-acme.service` to finish, if there is one.
 2. Move the current configuration file and the directories you backed up aside under other names (keep them; do not delete them).
 3. Restore the backup.
 4. Put back the executables of the previous version, and confirm that `config check` of the previous version writes `accepted`. When you go back to a build without notification support, also make sure that the restored configuration has no `notifications`.
-5. Start the admin process, the proxy, and the records shipper in this order, and start the certificate renewal timer. Only when both the restored build and the configuration support notifications, start the notification process after the proxy with `sudo systemctl enable --now tukuyomi-core-notifications.service`.
+5. Start the admin process, the proxy, and the records shipper in this order, and start the certificate renewal timer. Only when both the restored build and the configuration support notifications, start the notification process after the proxy with `sudo systemctl enable --now tukuyomi-core-notifications.service`. In the same way, start the timer of the reputation list fetch with `sudo systemctl enable --now tukuyomi-core-reputation.timer` only when both support it.
 
-For the backup taken in the example above, steps 2 and 3 are as follows.
+For the backup taken in the example above, steps 2 and 3 are as follows. Remove the lines of the directories that you did not back up.
 
 ```bash
 sudo mv /etc/tukuyomi-core/config.json /etc/tukuyomi-core/config.json.after-update
 sudo mv /var/lib/tukuyomi-core/store /var/lib/tukuyomi-core/store.after-update
 sudo mv /var/lib/tukuyomi-core/managed /var/lib/tukuyomi-core/managed.after-update
 sudo mv /var/lib/tukuyomi-core/admin /var/lib/tukuyomi-core/admin.after-update
+sudo mv /var/lib/tukuyomi-reputation /var/lib/tukuyomi-reputation.after-update
 sudo tar -C / -xpf /var/backups/tukuyomi-core/before-update.tar
 ```
 
@@ -421,7 +434,7 @@ The paths and the OS user name follow the examples in Chapter 3. In this order, 
    sudo systemctl restart tukuyomi-core-admin.service tukuyomi-core-records-ship.service
    ```
 
-   Run the last line only for the units that you use. The certificate renewal (`tukuyomi-core-acme.service`) takes the added lines the next time it runs. If a run of `tukuyomi-core-acme.service` is in progress, wait for it to finish before you go on to step 5. A configuration reload that adds `notifications` is refused as a whole, so restart the proxy (see "Changing Settings" below). The notification process is not started yet (step 8).
+   Run the last line only for the units that you use. The certificate renewal (`tukuyomi-core-acme.service`) takes the added lines the next time it runs. If a run of `tukuyomi-core-acme.service` is in progress, or a run of `tukuyomi-core-reputation.service` if you fetch the reputation list, wait for it to finish before you go on to step 5. A configuration reload that adds `notifications` is refused as a whole, so restart the proxy (see "Changing Settings" below). The notification process is not started yet (step 8).
 
 5. Place the URL, key, and CA files. Create the file that holds the URL with an editor, in a place that only root can read (for example, `/root/webhook.url`). Do not write the URL on a command line, because it stays in the shell history. Write only one URL, the destination, in the file. Put in the CA file (`roots.pem`) the PEM of the CA that verifies the certificate of the destination (1 to 100 certificates, up to 1 MiB). The certificate bundle of an OS often has more than 100 certificates, and then you cannot specify it.
 

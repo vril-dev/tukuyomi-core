@@ -13,7 +13,7 @@ The top-level `access`, `rate_limit`, `reputation`, `host_policies`, and `geo` o
 | `access` | The global access control. It refuses clients by network and by country |
 | `rate_limit` | The global rate limit. It sets the number of requests per second that one client may keep making |
 | `reputation` | IP reputation. It refuses requests from IP addresses on the reputation list (see section 6.12) |
-| `reputation_store` | The store for the reputation lists, and the networks that are excluded from the IP reputation check. Write it when you use IP reputation (see section 6.12) |
+| `reputation_store` | The store for the reputation lists, the networks that are excluded from the IP reputation check, and the place to fetch the list from (`feed`). Write it when you use IP reputation (see section 6.12) |
 | `host_policies` | The host policies. They apply to each host instead of the global settings |
 | `geo` | The country database. It determines the country of the client address when a country list is used |
 | `expose_waf_debug_headers` | The WAF detection headers. They add the rule IDs that the WAF reports to the response of the upstream |
@@ -347,7 +347,7 @@ For example (the value of `sha256` is an example; write the value that `sha256su
 - **Whether to write `UNKNOWN`**: if you do not write `UNKNOWN` in `allow_countries`, clients with private addresses (such as monitoring on the same network) and IPv6 clients with an IPv4-only database are all refused. If you write `UNKNOWN` in `deny_countries`, those clients are refused.
 - **Without `geo`**: a configuration with a country list (in the global `access`, the `access` of `host_policies`, or the `access` of a route) is rejected (`access has a list of countries while geo is left out`).
 
-The proxy checks and loads the whole file at start and at every reload. The commands that read the whole configuration (`config check`, `acme renew`, `managed import`, `managed activate`) do the same, so the OS user of the service must be able to read the file. The admin process does not read the database.
+The proxy checks and loads the whole file at start and at every reload. The commands that read the whole configuration (`config check`, `acme renew`, `managed import`, `managed activate`) and `rules deactivate` do the same, so the OS user of the service must be able to read the file. The admin process, `reputation import`, and `reputation fetch` do not read the database.
 
 Replace the database with these steps.
 
@@ -372,7 +372,7 @@ From the top, the screen has the following.
 4. The panel for editing the host policy that is open
 
 The panel for the WAF detection headers has the check box "Add WAF detection headers to upstream responses".
-The panel for IP reputation has the check box "Refuse requests from IP addresses on the reputation list". On this screen you can change only whether IP reputation is used. You cannot import the list, change `exempt_cidrs`, or change `reputation_store` here. If the configuration file has no `reputation_store`, the panel says so.
+The panel for IP reputation has the check box "Refuse requests from IP addresses on the reputation list". On this screen you can change only whether IP reputation is used. You cannot import or fetch the list, change `exempt_cidrs`, or change `reputation_store`, which decides the store and the place to fetch from, here. If the configuration file has no `reputation_store`, the panel says so. When you write it, restart both the proxy and the admin process.
 
 For a global response body, select "Return a body when a rule blocks a request" or "Return a body when the upstream fails". For a host policy, choose "Settings for this host". In the fields that appear, choose the content type (HTML, plain text, or JSON) and enter the body. The number of bytes is shown under the field, and if you include `::REQUEST_ID::`, also the size with the longest request ID substituted. The screen shows the body only as text and does not render it as HTML.
 
@@ -408,30 +408,30 @@ Here are the points to watch when you manage access control and rate limits.
 
 ## 6.12 IP Reputation (`reputation`)
 
-IP reputation refuses requests from IP addresses that are on a reputation list, with 403. A reputation list is a text file with one IP address or network per line, for the addresses that you want to refuse. You can use a public list of IP addresses that are used for attacks, for example. The proxy reads the usual form of such lists, including a note at the end of a line, but it cannot import a list that does not fit the format or the limits.
+IP reputation refuses requests from IP addresses that are on a reputation list, with 403. A reputation list is a text file with one IP address or network per line, for the addresses that you want to refuse. You can use a public list of IP addresses that are used for attacks, for example. The proxy reads the usual form of such lists, including a note at the end of a line, but it cannot import or fetch a list that does not fit the format or the limits.
 
-You provide the list yourself. The product does not include a list and does not fetch one automatically. To update the list, import a new file again with `tukuyomi-proxy reputation import`. When you use a public list, check the terms of use of that list yourself.
+You provide the list yourself. No list is included. There are two ways to put a list in: import a file with `tukuyomi-proxy reputation import`, or fetch a list that is published over HTTPS with `tukuyomi-proxy reputation fetch`. The fetch is run by a command, for example from a systemd timer. The proxy never goes to fetch a list by itself. When you use a public list, check the terms of use of that list and how often you may fetch it.
 
 The check comes after the access control and before the rate limit, and before the route is chosen (see section 6.2). It also applies to requests to bypass routes and to upstreams that use a detect-only generation. There is no mode that only records a request without refusing it. It does not apply to the admin route, to ACME challenges, or to the monitoring listener.
 
-Before you start, install the same build of the proxy, the inspector processes, the admin process, and the records shipper (if you use it), and make sure that the build supports IP reputation (see section 9.4). To start, follow these steps. The paths and the OS user name follow the examples in Chapter 3.
+Before you start, install the same build of the proxy, the inspector processes, the admin process, and the records shipper (if you use it), and make sure that the build supports IP reputation (see section 9.4). The paths and the OS user name follow the examples in Chapter 3. If you fetch the list, go straight to the steps of "Fetching the List". To import a file, follow these steps.
 
 1. Create the directory that holds the list (the store). Make the OS user of the service its owner, and set the permissions to exactly 0700. Use it only for the store, and do not put other files in it.
 
    ```bash
-   sudo install -d -m 0700 -o tukuyomi -g tukuyomi /var/lib/tukuyomi-core/reputation
+   sudo install -d -m 0700 -o tukuyomi -g tukuyomi /var/lib/tukuyomi-reputation
    ```
 
 2. Write `reputation_store` in the configuration file. Write the directory from step 1 in `dir`, and write the networks that must not be refused in `exempt_cidrs`: the CDNs and load balancers in front of the proxy, the addresses that you use for monitoring and administration, and the fixed IP addresses of your own company. Write a single IP address with `/32` for IPv4 or `/128` for IPv6. The networks in `exempt_cidrs` are excluded from the IP reputation check. Refusals by `access` and the like still apply.
 
    ```json
    "reputation_store": {
-     "dir": "/var/lib/tukuyomi-core/reputation",
+     "dir": "/var/lib/tukuyomi-reputation",
      "exempt_cidrs": ["198.51.100.40/32"]
    }
    ```
 
-   You can also write `max_age_ms`, the time after which the proxy warns that the list is old (24 hours when omitted). Do not write `reputation` yet. Check the file with `config check` (see section 3.6), and then restart the proxy. A change to `reputation_store` needs a restart, and so does adding to `exempt_cidrs`. The start log has the line `start: reputation list is not chosen yet`, which means that no list has been imported yet.
+   You can also write `max_age_ms`, the time after which the proxy warns that the list is old (24 hours when omitted). Do not write `reputation` yet. Check the file with `config check` (see section 3.6), and then restart the proxy and, if you use it, the admin process. A change to `reputation_store` needs a restart, and so does adding to `exempt_cidrs`. The start log has the line `start: reputation list is not chosen yet`, which means that no list has been imported yet.
 
 3. Import the list. Run the command as the OS user of the service (it does not run as root). Use a regular file of at most 8 MiB that this user can read; a symbolic link cannot be used. The directory `/var/lib/tukuyomi-core/import/` in the example is not in the table of Chapter 3, so create it beforehand, or replace the path with the path of your file.
 
@@ -443,15 +443,90 @@ Before you start, install the same build of the proxy, the inspector processes, 
 
 4. Check in the proxy log that the list was loaded. The running proxy looks at the store about once a second, so it needs neither a restart nor SIGHUP. When it switches to a list with a different SHA-256, the log gets a line `reputation: list <SHA-256>`. Check that the SHA-256 is the same as in the output of the command. If you import a list that has the same SHA-256, this line does not appear.
 
-5. Set `reputation` to `true` and reload. Without `managed`, write it at the top level of the configuration file. With `managed`, write it at the top level of the version and apply the version (see sections 5.13 and 6.10). To set it to `true` globally, or only for one host, `reputation_store` is needed.
+5. Set `reputation` to `true` and reload. Without `managed`, write it at the top level of the configuration file. With `managed`, write it at the top level of the version and apply the version (see sections 5.13 and 6.10); when you apply it on the admin screens, no further reload is needed. To set it to `true` globally, or only for one host, `reputation_store` is needed.
 
    ```json
    "reputation": true
    ```
 
-   With the unit in Chapter 3, run `sudo systemctl reload tukuyomi-core.service` and check for `reload: configuration replaced <sha256>` in the log.
+   Without `managed`, or when you chose the version with the `managed activate` command, run `sudo systemctl reload tukuyomi-core.service` with the unit in Chapter 3, and check for `reload: configuration replaced <sha256>` (followed by `managed <version>` with `managed`) in the log.
 
 6. Check that it works. If `status` is configured, `tukuyomi_reputation_loaded` in `/metrics` is 1. This value shows only that a list is loaded; check separately whether IP reputation is on in the settings. After you turn it on, look for requests whose `reason` in the log is `denied by reputation`, and for `policy="reputation"` in `tukuyomi_policy_refusals_total`. Test the refusal itself on a separate test proxy that has its own store. Do not replace the list of a running production proxy with a test list.
+
+### Fetching the List
+
+`reputation fetch` fetches the list once over HTTPS from the URL that is written in the file that `feed.url_file` in the configuration points to. It chooses the fetched list only when the list passes the same checks as an import; there is no separate step to choose it. It runs even when the proxy is not running, and a running proxy loads the list in about a second, as it does after an import. Usually you run it from a systemd timer, once a day or so (see section 3.5).
+
+To start, follow these steps. In this order, the proxy is restarted only once.
+
+1. Check the terms of use of the provider and how often you may fetch the list. Decide the interval of the timer from this.
+2. Create two directories. `/var/lib/tukuyomi-reputation` is the store, and `/etc/tukuyomi-reputation` is where the URL and CA files go. If the store already exists, use it as it is; do not empty it. The lines of `InaccessiblePaths=-…` in step 4 skip a path that does not exist when the service starts, so create both before you restart any service.
+
+   ```bash
+   sudo install -d -m 0700 -o tukuyomi -g tukuyomi /var/lib/tukuyomi-reputation
+   sudo install -d -m 0755 /etc/tukuyomi-reputation
+   ```
+
+3. Write `feed` in `reputation_store`, and check it with `config check` (see section 3.6).
+
+   ```json
+   "reputation_store": {
+     "dir": "/var/lib/tukuyomi-reputation",
+     "max_age_ms": 172800000,
+     "exempt_cidrs": ["198.51.100.40/32"],
+     "feed": {
+       "url_file": "/etc/tukuyomi-reputation/feed.url",
+       "ca_file": "/etc/tukuyomi-reputation/roots.pem"
+     }
+   }
+   ```
+
+   Do not write the URL in the configuration; write only the path of the file. The 48 hours of `max_age_ms` is an example that suits a fetch once a day. Do not write `reputation` yet (step 9). For `feed`, `config check` does not open the URL or CA file, and it does not fetch anything. A CA file that you share with an upstream is opened by the check of the upstream, so prepare it before `config check`, in a place that every service that shares it can read. A configuration reload that adds, removes, or changes `feed` is refused as a whole (`reputation_store cannot change while running`), so the restart in the next step applies it.
+4. Save the service and the timer of the fetch as `/etc/systemd/system/tukuyomi-core-reputation.service` and `/etc/systemd/system/tukuyomi-core-reputation.timer` as root, and add lines to the existing units that you use (see section 3.5). Then run `sudo systemctl daemon-reload` and restart the proxy and, if you use them, the admin process, the records shipper, and the notification process. If a run of `tukuyomi-core-acme.service` is in progress, wait for it to finish before you go on to step 5. Do not enable the timer of the fetch yet (step 8).
+5. Place the URL and CA files. Create the file that holds the URL with an editor, in a place that only root can read (for example, `/root/feed.url`). Do not write the URL on a command line, because it stays in the shell history. Write only one URL in the file. It starts with `https://`, and the only port is 443. A URL with user information (`user:pass@`) cannot be used, and no `Authorization` header is sent. A token in the path or the query of the URL is sent to the provider. Put in the CA file (`roots.pem`) the PEM of the CA that verifies the certificate of the provider (1 to 100 certificates, up to 1 MiB).
+
+   ```bash
+   sudo install -m 0600 -o tukuyomi -g tukuyomi /root/feed.url /etc/tukuyomi-reputation/feed.url
+   sudo install -m 0644 -o root -g root roots.pem /etc/tukuyomi-reputation/roots.pem
+   ```
+
+   Keep the original files in `/root` as a copy in a protected place, or delete them. The backup before an update does not include the URL and CA files (see section 9.4). The whole URL is a secret. Do not put it where the users of the admin screens can read it.
+6. Use the outbound rules of the host (the firewall) to limit the connections of the fetch to name resolution and to port 443 of the provider. Do not allow your own public IP address, internal routes, the admin screens, or the metadata address of a cloud. When the proxy listens on all addresses, the fetch command cannot tell your own public IP address; the details are the same as in "Conditions for the Installation" of section 9.10. The fetch runs as the same OS user as the proxy, so a rule for that OS user alone also affects the connections that the proxy makes to upstreams.
+7. Run the fetch once and check the result.
+
+   ```bash
+   sudo systemctl start tukuyomi-core-reputation.service
+   sudo journalctl -u tukuyomi-core-reputation.service
+   ```
+
+   If it succeeded, the journal has a line with the SHA-256 of the list and `created` (`existing` if the store already had the same list), followed by a line with the counts of the entries. The proxy log has the line `reputation: list <SHA-256>` only when the SHA-256 differs from the list that the proxy has loaded (see step 4 of the steps to import a file). If it is the same, check on the card that the time of the last confirmation is new.
+8. Enable the timer, and check the time of the next run.
+
+   ```bash
+   sudo systemctl enable --now tukuyomi-core-reputation.timer
+   systemctl list-timers tukuyomi-core-reputation.timer
+   ```
+
+9. Set `reputation` to `true` and reload (see step 5 of the steps to import a file).
+
+When a fetch fails, the command makes one attempt and ends without retrying. The next fetch is the work of the timer. When the fetch, the check of the list, or the check of the difference fails, the selected list and the time it was last confirmed do not change, and the proxy keeps using the previous list. When it fails while writing, the selection may already have changed even though the exit value is 1; check the selected list and the time it was confirmed. If no fetch succeeds until `max_age_ms` has passed, the proxy warns that the list is old. It keeps refusing. The reason is in the journal of the fetch service, in lines that begin with `reputation fetch:`. They do not show the URL or the name of the provider.
+
+- `reputation fetch: the fetch failed: <kind>`: `<kind>` is one of `dns`, `address`, `connect`, `tls`, `timeout`, `invalid_response`, and `local`. When the final status is 201 to 599, a number follows, such as `http 403`.
+- `the reputation list differs too much from the current list`: the check of the difference below refused it.
+
+When the URL file or the CA file cannot be used, a line that names one of them appears. The exit value is 0 for success, 1 for a failure, and 2 for a wrong argument or a configuration file that cannot be read or checked, including one without `reputation_store` or `feed`. For the list of the lines, see "IP Reputation" in Appendix A (Operator Reference).
+
+A fetched list is compared with the selected list. For IPv4 and for IPv6 each, it is refused when the number of ranges or the number of addresses is half or less, or twice or more, of the selected list. It is also refused when a family that had none now has some. This keeps a change in the format of the provider, or a list that was cut short, from replacing the list in use with a very different one. It does not check whether the addresses themselves are the same. When the change of the provider is right, check the content of the list and then put it in with `reputation import`. An import has no such check. The first fetch, when no list is selected yet, is not checked this way. When the selected list is broken, the fetch fails without connecting.
+
+Choose the provider by these conditions.
+
+- The answer must be 200 and must not be compressed. Redirects are not followed.
+- The length of the body (`Content-Length`) must be known, or the body must be chunked and arrive to its end. The body can be at most 8 MiB.
+- The certificate must match the name in the URL and be verified by the CA in `ca_file`.
+
+A body that is cut off or does not match its length is not used.
+
+### The Format of the List and Other Behavior
 
 Write the list in ASCII characters only. Its form is as follows.
 
@@ -469,7 +544,7 @@ Write the list in ASCII characters only. Its form is as follows.
 !203.0.113.0/24
 ```
 
-This example illustrates the format. A list that contains only documentation addresses cannot be imported. A line that has only special-purpose addresses (private addresses, loopback, documentation addresses, and so on) is not used. A client with a special-purpose address is not refused even if the list has it. The size of the file, the number of lines, the number of entries, and the width of the networks have limits, and a list over a limit cannot be imported.
+This example illustrates the format. A list that contains only documentation addresses cannot be imported. A line that has only special-purpose addresses (private addresses, loopback, documentation addresses, and so on) is not used. A client with a special-purpose address is not refused even if the list has it. The size of the file, the number of lines, the number of entries, and the width of the networks have limits, and a list over a limit cannot be imported or fetched.
 
 The networks in `trusted_proxies`, in `allow_cidrs` of `access`, in `exempt_cidrs` of `rate_limit`, and in `trusted_cidrs` of `proxy_protocol` are not excluded from the IP reputation check automatically. When you put a CDN or a load balancer in front of the proxy, check `client` in the log for each path before you turn IP reputation on (see section 6.3). If several clients are recorded with the same address and that address is on the list, all the clients on that path are refused together.
 
@@ -485,16 +560,21 @@ The rest of the behavior is as follows.
 
 - **Client address**: the proxy uses the same address as in section 6.3. A client with an IPv4-mapped IPv6 address is matched as an IPv4 address.
 - **Response and log**: the response is a 403 with an empty body. Neither the body of `block_response` nor the WAF detection headers are added. In the log, `class` is `rejected`, `reason` is `denied by reputation`, and `client` is the address that was checked. The refusal is counted in `tukuyomi_policy_refusals_total` with `policy="reputation"`. It is not counted as a block by a rule, and it does not enter the rate limit table.
-- **When the list is old**: when `max_age_ms` or more has passed since the import, `tukuyomi_reputation_stale` becomes 1. The log gets `start: reputation list is old` at start, or `reputation: list is old` while the proxy is running. The proxy keeps refusing even when the list is old. Importing the same file again starts counting the age again.
-- **When the list is broken**: if the list in use or the store is broken at start, the proxy does not start and writes a line that begins with `start: reputation store refused:`. `config check` does the same. It never chooses another, older list by itself. If the running proxy cannot load a new list, it continues using the last list it loaded. When it finds the same failure in two checks in a row, it writes the problem to the log and counts it in `tukuyomi_reputation_reload_errors_total`, and it does not record the same failure again for 30 seconds. While you do not replace the list, the proxy does not read the list file again, so if only that file is broken, you do not notice it while the proxy runs. The next `config check` or start finds it. While no list has ever been imported, or no list is usable, nobody is refused.
+- **When the list is old**: when `max_age_ms` or more has passed since the import or the fetch, `tukuyomi_reputation_stale` becomes 1. The log gets `start: reputation list is old` at start, or `reputation: list is old` while the proxy is running. The proxy keeps refusing even when the list is old. Importing or fetching the same list again starts counting the age again.
+- **When the list is broken**: if the list in use or the store is broken at start, the proxy does not start and writes a line that begins with `start: reputation store refused:`. `config check` writes a line that begins with `config check: reputation store refused:`. It never chooses another, older list by itself. If the running proxy cannot load a new list, it continues using the last list it loaded. When it finds the same failure in two checks in a row, it writes the problem to the log and counts it in `tukuyomi_reputation_reload_errors_total`, and it does not record the same failure again for 30 seconds. A running proxy does not read the list file again while its SHA-256 is the same, so if only that file is broken, you do not notice it while the proxy runs; the state API reads it again and returns 503. The next `config check` or start finds it too. While no list has ever been imported or fetched, or no list is usable, nobody is refused.
 - **When many clients are refused by mistake**: do the following, in the order of urgency.
   1. Set `reputation` to `false` and reload. Do this globally and in every host policy that has `true`. With `managed`, correct the version and apply it.
-  2. If you imported a wrong list, import the right list file again. The previous list is not kept, so import an earlier list from the original file that you saved.
-  3. To add an exemption, write it in `exempt_cidrs` and restart.
+  2. If you use the fetch, stop and disable the timer with `sudo systemctl disable --now tukuyomi-core-reputation.timer`, also when the wrong list was put in by hand, and wait for a running `tukuyomi-core-reputation.service` to finish. If you do not, the next run may fetch the wrong list again.
+  3. If you put in a wrong list, import the right list file again. The previous list is not kept, so import an earlier list from the original file that you saved.
+  4. To add an exemption, write it in `exempt_cidrs` and restart.
 
-  Deleting the list file does not stop the refusals of a running proxy. If something in the store, such as the owner, the permissions, or a file name, is wrong, the import is refused, and with the unit in Chapter 3, `systemctl reload` stops at `config check` and does not send SIGHUP. Correct the store first.
+  Deleting the list file does not stop the refusals of a running proxy. If something in the store, such as the owner, the permissions, or a file name, is wrong, the import and the fetch are refused, and with the unit in Chapter 3, `systemctl reload` stops at `config check` and does not send SIGHUP. In that case, apply from the admin screens (see section 5.13) or send SIGHUP yourself (see section 3.7).
 - **The list and versions**: the list is not part of a `managed` version. Going back to an earlier version does not bring back the list. Keep the original file of the list.
-- **Changing settings**: you change `reputation_store` by restarting the proxy, `reputation` by a configuration reload, and the list only by `reputation import`.
-- **The store**: do not put it on a network file system. It cannot be the same directory as one of the directories in section 3.4 or as `kernel.tmp_root`, or inside one.
+- **Changing settings**: you change `reputation_store` (including `feed`) by restarting the proxy and, if you use it, the admin process, `reputation` by a configuration reload, and the list only by `reputation import` and `reputation fetch`. To stop the fetch, stop and disable the timer, and then remove `feed` and restart the proxy.
+- **The store**: do not put it on a network file system. It cannot be the same as, inside, or around any of the other directories in section 3.4 or `kernel.tmp_root`.
 
-For the detailed rules of the list format, the limits, the list of special-purpose addresses, the output and exit values of `reputation import`, and how to fix a broken store, see "IP Reputation" and the "`reputation`" subsection of "Commands" in Appendix A (Operator Reference). To go back to an earlier version, see section 9.4.
+### Checking the State of the List
+
+Check the state of the list with `GET /api/reputation` of the admin API (viewer or above; an API token also works) and with the "IP reputation" card on the Overview screen. The list that the store has selected (selected) and the list that the proxy has loaded (loaded) are shown separately. For about a second after an import or a fetch, the two may differ until the proxy loads the list. If they stay different, check the proxy log. The card shows whether the check is on, the SHA-256 of the two lists (the first 12 digits and `…`, with a button to copy all of it), the numbers of IPv4 and IPv6 ranges, the time of confirmation and how long ago, and whether the list is old. "Enabled" means that the check is on globally or for some hosts. The time of the last confirmation is the time of the import or the fetch, not the time that the provider updated the list. The time of the last attempt to fetch and a failed fetch are not shown; check the journal of the fetch service. When the store cannot be read, the API returns 503 and the card says "Cannot be read". There is no button to fetch or import. For the details, see "IP Reputation" in Appendix A (Operator Reference) and "IP Reputation" and "Admin Screens" in Appendix B (Admin Reference).
+
+For the detailed rules of the list format, the limits, the list of special-purpose addresses, the output and exit values of `reputation import` and `reputation fetch`, and how to fix a broken store, see "IP Reputation" and the "`reputation`" subsection of "Commands" in Appendix A (Operator Reference). To go back to an earlier version, see section 9.4.

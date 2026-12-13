@@ -3192,8 +3192,12 @@ fn the_reputation_store_is_a_clean_dir_an_age_and_a_few_networks_that_the_list_l
         "configuration has a missing key",
     );
     refuse(
-        &[reputation_store("/r", serde_json::json!({"feed": "x"}))],
+        &[reputation_store("/r", serde_json::json!({"fetch": "x"}))],
         "configuration has an unknown key",
+    );
+    refuse(
+        &[reputation_store("/r", serde_json::json!({"feed": "x"}))],
+        wrong,
     );
     refuse(&[("", "reputation_store", Value::Null)], wrong);
     refuse(&[("", "reputation_store", serde_json::json!([]))], wrong);
@@ -3865,4 +3869,340 @@ fn the_directory_of_the_reputation_store_is_a_working_directory_of_the_notificat
     let mut all = notes(|object| object["dir"] = "/var/lib/tukuyomi-reputation2".into()).to_vec();
     all.push(store);
     assert!(parse(&doc(&all)).is_ok(), "{:?}", parse(&doc(&all)).err());
+}
+
+// ---- the feed of the reputation store ----
+
+const FEED_URL: &str = "/etc/tukuyomi-reputation/feed.url";
+const FEED_CA: &str = "/etc/tukuyomi-reputation/roots.pem";
+
+/// The `reputation_store` with a `feed` of the two files, and `change` made of the object.
+fn fed(change: impl FnOnce(&mut Value)) -> Edit {
+    let mut object = serde_json::json!({
+        "dir": "/var/lib/tukuyomi-reputation",
+        "feed": {"url_file": FEED_URL, "ca_file": FEED_CA},
+    });
+    change(&mut object);
+    ("", "reputation_store", object)
+}
+
+#[test]
+fn the_feed_is_two_files_that_may_be_left_out_and_never_the_url_itself() {
+    let dir = "/var/lib/tukuyomi-reputation";
+    let store = parse(&doc(&[reputation_store(dir, serde_json::json!({}))]))
+        .unwrap()
+        .reputation_store
+        .unwrap();
+    assert_eq!(store.feed, None);
+    let store = parse(&doc(&[fed(|_| {})]))
+        .unwrap()
+        .reputation_store
+        .unwrap();
+    assert_eq!(
+        store.feed,
+        Some(Feed {
+            url_file: FEED_URL.into(),
+            ca_file: FEED_CA.into(),
+        })
+    );
+    // It needs no `reputation` and no `status`, and `reputation` may be `true` with it.
+    pass(&[fed(|_| {}), ("", "reputation", true.into())]);
+    // An object with the two paths and no other key, and no `null`.
+    let wrong = "configuration has a value of the wrong type";
+    for bad in [
+        Value::Null,
+        "x".into(),
+        1.into(),
+        serde_json::json!([]),
+        serde_json::json!([FEED_URL, FEED_CA]),
+    ] {
+        refuse(&[fed(|object| object["feed"] = bad)], wrong);
+    }
+    let missing = "configuration has a missing key";
+    refuse(
+        &[fed(|object| object["feed"] = serde_json::json!({}))],
+        missing,
+    );
+    for key in ["url_file", "ca_file"] {
+        refuse(
+            &[fed(|object| {
+                object["feed"].as_object_mut().unwrap().remove(key);
+            })],
+            missing,
+        );
+        refuse(&[fed(|object| object["feed"][key] = Value::Null)], wrong);
+        refuse(&[fed(|object| object["feed"][key] = 1.into())], wrong);
+    }
+    // The URL is not a key: the file that holds it is.
+    for key in ["url", "interval_ms"] {
+        refuse(
+            &[fed(|object| object["feed"][key] = "x".into())],
+            "configuration has an unknown key",
+        );
+    }
+    refuse_text(
+        r#"{"reputation_store":{"dir":"/a","feed":{"url_file":"/b","url_file":"/c","ca_file":"/d"}}}"#,
+        "configuration has a repeated key",
+    );
+    // A value that is wrong is not in the sentence.
+    let edit = fed(|object| object["feed"]["url_file"] = format!("{MARK}/x").into());
+    assert!(!parse(&doc(&[edit])).unwrap_err().0.contains(MARK));
+}
+
+#[test]
+fn the_paths_of_the_feed_are_written_as_the_dir_is_and_are_checked_after_the_rest_of_the_object() {
+    let url = "reputation_store feed url_file is not an absolute clean path of at most 3840 bytes";
+    let ca = "reputation_store feed ca_file is not an absolute clean path of at most 3840 bytes";
+    let long = |n: usize| format!("/{}", "a".repeat(n - 1));
+    for (key, sentence) in [("url_file", url), ("ca_file", ca)] {
+        let with = |path: &str| fed(|object| object["feed"][key] = path.into());
+        pass(&[with(&long(3840))]);
+        refuse(&[with(&long(3841))], sentence);
+        for bad in [
+            "",
+            "/",
+            "feed.url",
+            "/etc/../feed.url",
+            "/etc/feed.url/",
+            "/etc//feed.url",
+            "/etc/./feed.url",
+        ] {
+            refuse(&[with(bad)], sentence);
+        }
+    }
+    // The URL file is looked at first, and the dir, the age and the networks come before both.
+    let both = |object: &mut Value| {
+        object["feed"]["url_file"] = "x".into();
+        object["feed"]["ca_file"] = "y".into();
+    };
+    refuse(&[fed(both)], url);
+    refuse(
+        &[fed(|object| {
+            both(object);
+            object["dir"] = "x".into();
+        })],
+        "reputation_store dir is not an absolute clean path of at most 3840 bytes",
+    );
+    refuse(
+        &[fed(|object| {
+            both(object);
+            object["max_age_ms"] = 0.into();
+        })],
+        "reputation_store max_age_ms is not 60000 to 2592000000",
+    );
+    refuse(
+        &[fed(|object| {
+            both(object);
+            object["exempt_cidrs"] = serde_json::json!(vec!["10.0.0.0/24"; 257]);
+        })],
+        "reputation_store exempt_cidrs has more than 256 entries",
+    );
+    refuse(
+        &[fed(|object| {
+            both(object);
+            object["exempt_cidrs"] = serde_json::json!(["x"]);
+        })],
+        "reputation_store exempt_cidrs has an entry that is not a network",
+    );
+    refuse(
+        &[fed(|object| {
+            both(object);
+            object["exempt_cidrs"] = serde_json::json!(["0.0.0.0/0"]);
+        })],
+        "reputation_store exempt_cidrs has a /0 network",
+    );
+}
+
+#[test]
+fn the_files_of_the_feed_are_in_no_working_directory_with_or_without_notifications() {
+    let inside = "a reputation file is inside a working directory";
+    // Not in a working directory of the file (the directory of the store is one), and not around one either, for a
+    // file is no directory.
+    for (key, path) in [
+        ("url_file", "/var/lib/tukuyomi/rules/feed.url"),
+        ("ca_file", "/var/lib/tukuyomi/tmp/roots.pem"),
+        ("url_file", "/var/lib/tukuyomi-reputation/feed.url"),
+        ("ca_file", "/var/lib/tukuyomi-reputation/sub/roots.pem"),
+        ("ca_file", "/var/lib/tukuyomi-reputation"),
+    ] {
+        refuse(&[fed(|object| object["feed"][key] = path.into())], inside);
+    }
+    for path in [
+        "/var/lib/tukuyomi-reputation2/feed.url",
+        "/var/lib/tukuyomi/rules2/feed.url",
+    ] {
+        pass(&[fed(|object| object["feed"]["url_file"] = path.into())]);
+    }
+    let records = records("dir", "/var/lib/tukuyomi/records");
+    refuse(
+        &[
+            records,
+            fed(|object| object["feed"]["ca_file"] = "/var/lib/tukuyomi/records/roots.pem".into()),
+        ],
+        inside,
+    );
+    // The file of the URL is not in the directory of the CRS, which an import takes the `.data` files of into a
+    // generation. The authorities, which are public, may be.
+    let crs = admin("crs_dir", "/var/lib/tukuyomi/crs");
+    refuse(
+        &[
+            crs.clone(),
+            fed(|object| object["feed"]["url_file"] = "/var/lib/tukuyomi/crs/rules/f.data".into()),
+        ],
+        inside,
+    );
+    pass(&[
+        crs.clone(),
+        fed(|object| object["feed"]["ca_file"] = "/var/lib/tukuyomi/crs/roots.pem".into()),
+    ]);
+    pass(&[
+        crs,
+        fed(|object| object["feed"]["url_file"] = "/var/lib/tukuyomi/crs-other/f.data".into()),
+    ]);
+    // With notifications, the directory of the notifications is one more place that they are not in; and the files
+    // of the notifications, which the notifications check on their own, are refused with their own sentence first.
+    let with_notes = |change: &dyn Fn(&mut Value), feed: Edit| {
+        let mut all = notes(|object| change(object)).to_vec();
+        all.push(feed);
+        all
+    };
+    for (key, path) in [
+        ("url_file", "/var/lib/tukuyomi-notifications/feed.url"),
+        ("ca_file", "/var/lib/tukuyomi-notifications/sub/roots.pem"),
+    ] {
+        refuse(
+            &with_notes(&|_| {}, fed(|object| object["feed"][key] = path.into())),
+            inside,
+        );
+    }
+    refuse(
+        &with_notes(
+            &|object| object["webhook"]["url_file"] = "/var/lib/tukuyomi-reputation/n.url".into(),
+            fed(|object| object["feed"]["url_file"] = "/var/lib/tukuyomi/rules/feed.url".into()),
+        ),
+        "a notification file is inside a working directory",
+    );
+    assert!(
+        parse(&doc(&with_notes(&|_| {}, fed(|_| {})))).is_ok(),
+        "{:?}",
+        parse(&doc(&with_notes(&|_| {}, fed(|_| {})))).err()
+    );
+}
+
+#[test]
+fn a_file_of_another_part_is_not_inside_the_directory_of_the_store_that_has_a_feed() {
+    let inside = "a reputation file is inside a working directory";
+    // The command that fetches the list writes in the directory: a key, a certificate or authorities of another part
+    // is not there, but a store without a feed has no such writer, and is as it always was.
+    let tls = ("", "proxy", {
+        let mut proxy = base()["proxy"].clone();
+        proxy["listeners"] = tls_listeners("127.0.0.1:8443", &["a.example"]);
+        proxy
+    });
+    let store = |feed: bool| {
+        let mut edit = fed(|object| object["dir"] = "/etc/tukuyomi/tls".into());
+        if !feed {
+            edit.2.as_object_mut().unwrap().remove("feed");
+        }
+        edit
+    };
+    refuse(&[tls.clone(), store(true)], inside);
+    pass(&[tls, store(false)]);
+    let group = |ca: &str| {
+        (
+            "/forward/upstreams/main",
+            "tls",
+            serde_json::json!({ "ca_file": ca }),
+        )
+    };
+    let edit = fed(|object| object["dir"] = "/etc/tukuyomi/upstream".into());
+    refuse(&[group("/etc/tukuyomi/upstream/ca.pem"), edit], inside);
+}
+
+#[test]
+fn the_url_file_of_the_feed_is_no_other_secret_and_the_authorities_may_be_the_authorities_of_another_part()
+ {
+    let again = "a reputation secret file is used more than once";
+    // The URL and the authorities are two files.
+    refuse(
+        &[fed(|object| object["feed"]["ca_file"] = FEED_URL.into())],
+        again,
+    );
+    // The URL is no key, no certificate, and no authorities of another part, and the authorities are no key and no
+    // certificate.
+    let tls = ("", "proxy", {
+        let mut proxy = base()["proxy"].clone();
+        proxy["listeners"] = tls_listeners("127.0.0.1:8443", &["a.example"]);
+        proxy
+    });
+    for key in ["url_file", "ca_file"] {
+        for path in ["/etc/tukuyomi/tls/a.key", "/etc/tukuyomi/tls/a.pem"] {
+            refuse(
+                &[tls.clone(), fed(|object| object["feed"][key] = path.into())],
+                again,
+            );
+        }
+    }
+    let group = |ca: &str| {
+        (
+            "/forward/upstreams/main",
+            "tls",
+            serde_json::json!({ "ca_file": ca }),
+        )
+    };
+    refuse(
+        &[
+            group("/etc/tukuyomi/ca.pem"),
+            fed(|object| object["feed"]["url_file"] = "/etc/tukuyomi/ca.pem".into()),
+        ],
+        again,
+    );
+    pass(&[
+        group("/etc/tukuyomi/ca.pem"),
+        fed(|object| object["feed"]["ca_file"] = "/etc/tukuyomi/ca.pem".into()),
+    ]);
+    // With notifications: the URL and the key of the webhook are secrets and its authorities are authorities.
+    let both = |change: &dyn Fn(&mut Value), feed: Edit| {
+        let mut all = notes(|object| change(object)).to_vec();
+        all.push(feed);
+        all
+    };
+    let webhook = "/etc/tukuyomi-notifications";
+    for secret in ["webhook.url", "webhook.key"] {
+        for key in ["url_file", "ca_file"] {
+            refuse(
+                &both(
+                    &|_| {},
+                    fed(|object| object["feed"][key] = format!("{webhook}/{secret}").into()),
+                ),
+                again,
+            );
+        }
+    }
+    refuse(
+        &both(
+            &|_| {},
+            fed(|object| object["feed"]["url_file"] = format!("{webhook}/roots.pem").into()),
+        ),
+        again,
+    );
+    let shared = both(
+        &|_| {},
+        fed(|object| object["feed"]["ca_file"] = format!("{webhook}/roots.pem").into()),
+    );
+    assert!(
+        parse(&doc(&shared)).is_ok(),
+        "{:?}",
+        parse(&doc(&shared)).err()
+    );
+    // The sentences of the notifications come first.
+    refuse(
+        &both(
+            &|object| {
+                object["webhook"]["ca_file"] = "/etc/tukuyomi-notifications/webhook.url".into()
+            },
+            fed(|object| object["feed"]["ca_file"] = FEED_URL.into()),
+        ),
+        "a notification secret file is used more than once",
+    );
 }

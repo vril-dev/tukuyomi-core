@@ -13,7 +13,7 @@ Main features:
 - Receiving HTTP/1.1 requests, and HTTP/2 and HTTP/3 requests over TLS, and forwarding them to upstreams
 - Request inspection with Coraza or ModSecurity v3 (managing rule set generations, and a detect-only mode)
 - Access control by IP address and country, and rate limiting (global and per host)
-- IP reputation, which refuses requests from IP addresses on a list that the operator provides (off when omitted; global and per host)
+- IP reputation, which refuses requests from IP addresses on a list that the operator provides (off when omitted; global and per host; the list is put in by import or by a fetch over HTTPS)
 - WAF detection headers, which show in the response headers the rule IDs that the WAF reports for a request that passed inspection (off when omitted; global and per host)
 - Bodies that you set for the response to a request that a rule blocked with a status code of 400 to 599, and for the 502 that the proxy returns when the upstream fails (no body when omitted; global and per host)
 - Notifications through a webhook of a surge of refusals, inspection that is unavailable, and the state of the proxy (starting, stopping, or cannot be read) (not used when omitted)
@@ -49,7 +49,7 @@ Besides the proxy, the same executable provides the following commands, which ar
 - The configuration check (`config check`)
 - The managed configuration commands (`managed`)
 - The notification command (`notify`)
-- The command for importing an IP reputation list (`reputation import`)
+- The commands for importing an IP reputation list (`reputation import`) and for fetching it over HTTPS (`reputation fetch`)
 - The admin process (`admin`)
 
 ### Inspector Processes
@@ -133,7 +133,7 @@ The CRS is not bundled. It is fetched with a script that pins the version and th
 
 ### Managed Configuration
 
-The managed configuration moves part of the configuration out of the configuration file, so that it can be changed from the admin screens and the admin API. It covers sites and certificates, upstreams, routes, the default upstream, the global access control, rate limits, WAF detection headers, response bodies, and whether to use IP reputation, and host policies. For IP reputation, a version stores only the setting for whether to use it. The list and `exempt_cidrs` are not part of a version. These are saved as versions in the managed store (the directory set in `managed.dir` in the configuration).
+The managed configuration moves part of the configuration out of the configuration file, so that it can be changed from the admin screens and the admin API. It covers sites and certificates, upstreams, routes, the default upstream, the global access control, rate limits, WAF detection headers, response bodies, and whether to use IP reputation, and host policies. For IP reputation, a version stores only the setting for whether to use it. The list, `exempt_cidrs`, and the place to fetch from (`feed`) are not part of a version. These are saved as versions in the managed store (the directory set in `managed.dir` in the configuration).
 
 - The name of a version is the SHA-256 of its content, and the content of a saved version does not change. A version is not the same thing as a rule set generation.
 - From the admin screens and the admin API, you can check and save a version and apply it to the running proxy without stopping it. Saved versions remain, so you can go back to a previous version.
@@ -162,7 +162,7 @@ This section summarizes what 0.3.0 implements, following the items of "Current S
 | HTTP/HTTPS receiving and forwarding | Listeners for plain HTTP, TLS, and redirect to https. A TLS listener can also receive HTTP/2 and HTTP/3 (HTTP/3 over QUIC, on a UDP socket at the address and port of the listener), and the responses of a listener that receives HTTP/3 carry an `Alt-Svc` header that names the port of HTTP/3. A listener can also be one that a TCP load balancer sends its connections to with the PROXY protocol (`proxy_protocol`), and it takes the client address from the header. TLS connections to each upstream, server selection by weight, marking failing servers as failed, and forwarding of WebSocket (opened with `Upgrade` on HTTP/1.1, and on HTTP/2 and HTTP/3 with an extended CONNECT, which the proxy always tells clients that it accepts; frames are not inspected). An upstream can choose how a server is picked (`balance`: `round_robin`, `least_conn`, or `hash`), keep a client on one server (`sticky`), and check its servers (`health`), and an operator can drain a server and override its weight while the proxy runs. A route can match the path with a regular expression (`path_regex`) and can have a `priority` |
 | Access control and rate limits | Global allow and deny by IP address and country, and per-client rate limits. Both can be set differently for each host with host policies. The country database is not bundled; the operator provides it |
 | Response bodies | The proxy adds a body that you set to the response to a request that a rule blocked (with a status code of 400 to 599), and to the 502 that it returns because the upstream failed (HTML, plain text, or JSON). There is no body when they are omitted, and they are switched with the global settings and the host policies. Anyone can see the body |
-| IP reputation | The operator imports a reputation list with `reputation import`, and the proxy refuses requests from the IP addresses on it with 403. You can set networks that are excluded from the IP reputation check, and switch IP reputation on or off with the global settings and the host policies. The list is not bundled and is not fetched automatically |
+| IP reputation | The operator puts in a reputation list with `reputation import` or fetches it over HTTPS with `reputation fetch`, and the proxy refuses requests from the IP addresses on it with 403. You can set networks that are excluded from the IP reputation check, and switch IP reputation on or off with the global settings and the host policies. The list is not bundled. The fetch is a command that you run, for example from a systemd timer. The admin API and the Overview screen show the state of the list |
 | WAF detection headers | The proxy adds the headers `X-WAF-Hit` and `X-WAF-RuleIDs` to the response of the upstream, with the rule IDs that the WAF reports for a request that passed inspection. They are off when omitted, and are switched with the global settings and the host policies. Clients can see the rule IDs |
 | Managed configuration | Sites and certificates, upstreams, routes, and so on are saved as versions. They are changed from the admin screens and the admin API and applied without stopping the proxy |
 | Logs | One JSON object per line is written to standard error and, if configured, also to log files. The records shipper can ship the lines to PostgreSQL or MySQL. The admin API and the admin screens can search the log files |
@@ -182,7 +182,7 @@ For the changes since 0.1.0, see Appendix C (Release Notes).
 - Inspection of the following bodies: XML bodies in ModSecurity generations, JSON types other than `application/json` and `application/<name>+json` (such as `text/json`), and bodies with a Content-Encoding other than `gzip`
 - Response inspection
 - Notifications by e-mail. Notifications go only through a webhook
-- Fetching and updating the reputation list automatically, and an admin screen that shows the state of the list. The operator provides the list and imports it with `reputation import`
+- Fetching or importing the reputation list from the admin screens or the admin API. The list is put in with the `reputation fetch` or `reputation import` command, and the admin screens only show its state
 - Editing the configuration file itself through the admin API or the admin screens. What the admin screens can edit is the managed configuration; the configuration file is only displayed
 - The admin process, the records shipper, and the notification process changing the values of their own configuration while running
 - Replacing the executables without dropping connections

@@ -200,6 +200,7 @@ static TOP: Shown = Object(&[
             ("dir", Path),
             ("max_age_ms", Plain),
             ("exempt_cidrs", Plain),
+            ("feed", Object(&[("url_file", Path), ("ca_file", Path)])),
         ]),
     ),
     ("geo", Object(&[("country_db", Path), ("sha256", Plain)])),

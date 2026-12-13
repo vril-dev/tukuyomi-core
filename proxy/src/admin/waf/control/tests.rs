@@ -84,6 +84,7 @@ fn a_status_and_the_answers_to_a_switch_are_read_from_the_lines_of_the_proxy() {
             managed: None,
             resolve_timeout_ms: None,
             config_reloads: None,
+            reputation: None,
         }
     );
     for key in [
@@ -219,6 +220,122 @@ fn the_engines_of_a_status_are_read_by_engine_and_a_line_with_a_wrong_entry_is_n
         assert_eq!(control(&path).status(), Seen::Unreachable, "{bad:?}");
         thread.join().unwrap();
         fs::remove_file(&path).unwrap();
+    }
+}
+
+/// The line of a proxy that sends the list of its reputation store, `reputation`, as well.
+fn reputation_line(reputation: &str) -> String {
+    status_line("block").replace(
+        "\"ready\":true",
+        &format!("\"ready\":true,\"reputation\":{reputation}"),
+    )
+}
+
+#[test]
+fn the_list_of_the_reputation_store_is_read_whole_and_a_line_with_a_wrong_one_is_not_the_proxys() {
+    let digits = fp(7).hex();
+    let read = |reputation: &str| status_of(reputation_line(reputation).as_bytes());
+    let told = |reputation: &str| read(reputation).unwrap().reputation;
+    // A proxy of an older version and one with no reputation store leave the key out.
+    assert_eq!(
+        status_of(status_line("block").as_bytes())
+            .unwrap()
+            .reputation,
+        None
+    );
+    // A list in use whose age is known, and whether it is old: one that is not, and the greatest age that is.
+    assert_eq!(
+        told(&format!(
+            "{{\"enabled\":true,\"applied\":\"{digits}\",\"age_ms\":59999,\"stale\":false}}"
+        )),
+        Some(ReputationStatus {
+            enabled: true,
+            applied: Some(fp(7).bytes()),
+            age_ms: Some(59_999),
+            stale: Some(false),
+        })
+    );
+    assert_eq!(
+        told(&format!(
+            "{{\"enabled\":false,\"applied\":\"{digits}\",\"age_ms\":18446744073709551615,\"stale\":true}}"
+        ))
+        .map(|status| (status.enabled, status.age_ms, status.stale)),
+        Some((false, Some(u64::MAX), Some(true)))
+    );
+    // No list in use; and a list in use whose age is not known, for the clock is before the time of its record.
+    assert_eq!(
+        told("{\"enabled\":true,\"applied\":null,\"age_ms\":null,\"stale\":null}"),
+        Some(ReputationStatus {
+            enabled: true,
+            applied: None,
+            age_ms: None,
+            stale: None,
+        })
+    );
+    assert_eq!(
+        told(&format!(
+            "{{\"enabled\":true,\"applied\":\"{digits}\",\"age_ms\":null,\"stale\":null}}"
+        ))
+        .map(|status| (status.applied, status.age_ms, status.stale)),
+        Some((Some(fp(7).bytes()), None, None))
+    );
+    // It is not part of `GET /api/status`.
+    let status = read(&format!(
+        "{{\"enabled\":true,\"applied\":\"{digits}\",\"age_ms\":1,\"stale\":false}}"
+    ))
+    .unwrap();
+    assert!(status.json().get("reputation").is_none());
+
+    let ok = |applied: &str, age: &str, stale: &str| {
+        format!("{{\"enabled\":true,\"applied\":{applied},\"age_ms\":{age},\"stale\":{stale}}}")
+    };
+    let applied = format!("\"{digits}\"");
+    for bad in [
+        // The digest: short, and upper case.
+        ok("\"abc\"", "1", "false"),
+        ok(&format!("\"{}\"", digits.to_uppercase()), "1", "false"),
+        // A key that is left out is not the same as `null`.
+        "{\"enabled\":true,\"age_ms\":1,\"stale\":false}".to_owned(),
+        format!("{{\"enabled\":true,\"applied\":{applied},\"age_ms\":1}}"),
+        // A key that is not what it should be.
+        ok(&applied, "-1", "false"),
+        ok(&applied, "\"1\"", "false"),
+        ok(&applied, "1", "1"),
+        format!("{{\"enabled\":\"true\",\"applied\":{applied},\"age_ms\":1,\"stale\":false}}"),
+        // The age and the oldness are both there or both `null`, and there only for a list in use.
+        ok(&applied, "1", "null"),
+        ok(&applied, "null", "false"),
+        ok("null", "1", "false"),
+        // A key that the proxy does not send, and a list that is not an object.
+        format!("{{\"enabled\":true,\"applied\":{applied},\"age_ms\":1,\"stale\":false,\"x\":1}}"),
+        "1".to_owned(),
+        // An explicit `null`, and an array of the values in the order of the keys, are no object.
+        "null".to_owned(),
+        format!("[true,\"{digits}\",1000,false]"),
+    ] {
+        assert_eq!(read(&bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn a_status_line_of_4096_bytes_with_its_line_feed_is_read_and_one_byte_more_is_not_the_proxys() {
+    let dir = scratch();
+    let line = reputation_line(&format!(
+        "{{\"enabled\":true,\"applied\":\"{}\",\"age_ms\":1,\"stale\":false}}",
+        fp(7).hex()
+    ));
+    // The spaces before the line feed are the padding.
+    let padded = |bytes: usize| {
+        let line = line.trim_end();
+        format!("{line}{}\n", " ".repeat(bytes - line.len() - 1))
+    };
+    for (bytes, read) in [(LINE_MAX, true), (LINE_MAX + 1, false)] {
+        let (path, thread) = serve(dir.path(), Some(padded(bytes)), Duration::ZERO);
+        let seen = control(&path).status();
+        thread.join().unwrap();
+        fs::remove_file(&path).unwrap();
+        assert_eq!(matches!(seen, Seen::State(_)), read, "{bytes} bytes");
+        assert_eq!(seen == Seen::Unreachable, !read, "{bytes} bytes");
     }
 }
 

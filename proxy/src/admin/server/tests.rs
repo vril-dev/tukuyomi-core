@@ -907,6 +907,7 @@ fn the_routes_of_the_rules_are_in_the_table_with_the_roles_it_gives_them() {
         ("GET", "/api/history"),
         ("GET", "/api/records"),
         ("GET", "/api/notifications"),
+        ("GET", "/api/reputation"),
     ];
     let (vera, ola) = (rig.login("vera"), rig.login("ola"));
     let ola_cookie = format!("{COOKIE_NAME}={}", ola.id);
@@ -961,6 +962,7 @@ fn the_routes_of_the_rules_are_in_the_table_with_the_roles_it_gives_them() {
         ("PUT", one.as_str(), "GET, HEAD, DELETE"),
         ("DELETE", file.as_str(), "GET, HEAD"),
         ("POST", "/api/status", "GET, HEAD"),
+        ("POST", "/api/reputation", "GET, HEAD"),
     ] {
         let answer = rig.send(method, path, &[], "");
         assert_eq!(

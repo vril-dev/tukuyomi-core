@@ -8,13 +8,12 @@
 //! `format` is written, and never read from the other keys: `signed_json` signs the body with the key of
 //! `secret_file` and has to name one, `slack` sends a body that holds a text only and has no key.
 
-use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::Deserialize;
 
-use crate::config::{ConfigError, MAX_STORE_DIR, Object, clean_abs, ensure, present};
+use crate::config::{ConfigError, Object, ensure, path, present};
 
 /// The window and the cooldown when the file leaves them out.
 const WINDOW_MS: u64 = 60_000;
@@ -79,16 +78,6 @@ pub enum Format {
     SignedJson { secret_file: PathBuf },
     /// A JSON body with one text. No signature, no key: the URL is the secret.
     Slack,
-}
-
-/// A path of a file or of the directory: absolute and clean, at most 3840 bytes. `bad` is the sentence of the refusal.
-fn path(text: String, bad: &'static str) -> Result<PathBuf, ConfigError> {
-    let path = PathBuf::from(text);
-    ensure(
-        clean_abs(&path) && path.as_os_str().as_bytes().len() <= MAX_STORE_DIR,
-        bad,
-    )?;
-    Ok(path)
 }
 
 /// `value` as a count from 1 to a thousand million.

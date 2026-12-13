@@ -4,8 +4,8 @@
 //! the short command that issues and renews the certificates that have `acme` (`acme::command`), when it is
 //! `config` it is the short command `config check <config>`, when it is `managed` it is a short command on the
 //! managed store (`managed::command`), and when it is `reputation` it is the short command that puts a list of
-//! addresses to turn away into the reputation store (`policy::reputation::command`); nothing of the proxy starts in
-//! any of them. When it is `admin` the process is
+//! addresses to turn away into the reputation store, from a file (`import`) or from its address (`fetch`;
+//! `policy::reputation::command`); nothing of the proxy starts in any of them. When it is `admin` the process is
 //! the admin process (`admin <config>`, see `admin`) or one of the short commands `admin bootstrap <config> <name>`
 //! and `admin reset <config> <name>`, and when it is `notify` it is the notification process (`notify <config>`, which
 //! runs all the time) or the short command `notify test <config>`, which sends one test notice

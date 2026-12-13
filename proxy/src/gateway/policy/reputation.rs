@@ -107,16 +107,23 @@ impl Reputation {
 
     /// What `/metrics` shows, with `now` as the time.
     pub fn standing(&self, now: SystemTime) -> Standing {
+        self.applied_standing(now).1
+    }
+
+    /// The SHA-256 of the list in use and what `/metrics` shows, with `now` as the time, both read under the one
+    /// lock, so that they tell of the same list.
+    pub(crate) fn applied_standing(&self, now: SystemTime) -> (Option<[u8; 32]>, Standing) {
         let applied = self.applied.read().unwrap_or_else(PoisonError::into_inner);
         let age = applied
             .as_ref()
             .and_then(|applied| now.duration_since(applied.checked).ok());
-        Standing {
+        let standing = Standing {
             loaded: applied.is_some(),
             age,
             stale: age.map(|age| age >= self.max_age),
             reload_errors: self.reload_errors.get(),
-        }
+        };
+        (applied.as_ref().map(|applied| applied.sha256), standing)
     }
 
     /// The SHA-256 of the list in use.

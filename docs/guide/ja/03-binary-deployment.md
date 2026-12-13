@@ -7,7 +7,7 @@
 
 - 必要な環境と、実行ファイルの置き場
 - OS ユーザーとディレクトリ
-- 5 種類のユニット（プロキシ、管理プロセス、ログ送信プロセス、証明書の更新のタイマー、通知プロセス）
+- 6 種類のユニット（プロキシ、管理プロセス、ログ送信プロセス、証明書の更新のタイマー、通知プロセス、レピュテーションリストの取得のタイマー）
 - 起動前の検証
 - `systemctl reload` とシグナルの送り方
 - 検査プロセスの権限の制限
@@ -31,6 +31,7 @@ systemd では、プロキシ、管理プロセス、ログ送信プロセス、
 - プロキシ、管理プロセス、ログ送信プロセス、通知プロセスは、同じ設定ファイル（JSON のファイル 1 つ）を読みます。
   どのプロセスも同じ OS ユーザーで動かし、検査プロセスもプロキシと同じ OS ユーザーで動きます。
 - 管理プロセスと通知プロセスの実行ファイルは、プロキシと同じ `tukuyomi-proxy` です。
+- レピュテーションリストを取得するときは、同じ設定ファイルと OS ユーザーで `tukuyomi-proxy reputation fetch <config>` を実行する、短く終わるサービスも使います（3.5）。
 - 構成要素の役割は、第1章を参照してください。
 
 ## 3.2　必要な環境
@@ -111,7 +112,9 @@ CRS（OWASP Core Rule Set）は同梱していないので、第2章の 2.6 の�
 | `/var/lib/tukuyomi-core/store` | `rules.store.dir` | サービスの OS ユーザー。0700 |
 | `/var/lib/tukuyomi-core/tmp` | `kernel.tmp_root` | サービスの OS ユーザー。0700。setgid は付けません |
 | `/var/lib/tukuyomi-core/managed` | `managed.dir`（managed 設定を使う場合） | サービスの OS ユーザー。0700 |
-| `/var/lib/tukuyomi-core/reputation` | `reputation_store.dir`（IP レピュテーションを使う場合） | サービスの OS ユーザー。0700。レピュテーションリストの保管場所専用 |
+| `/var/lib/tukuyomi-reputation` | `reputation_store.dir`（IP レピュテーションを使う場合） | サービスの OS ユーザー。0700。レピュテーションリストの保管場所専用 |
+| `/etc/tukuyomi-reputation/feed.url` | `reputation_store.feed.url_file`（リストを取得する場合） | サービスの OS ユーザー。0600。置くディレクトリは root が管理し、サービスの OS ユーザーが変更できないこと |
+| `/etc/tukuyomi-reputation/roots.pem` | `reputation_store.feed.ca_file` | サービスの OS ユーザーが書き換えられないこと（例: root。0644） |
 | `/var/lib/tukuyomi-notifications` | `notifications.dir`（通知を使う場合） | サービスの OS ユーザー。0700。通知プロセスの状態のファイルとロックの置き場 |
 | `/etc/tukuyomi-notifications/webhook.url`・`webhook.key` | `notifications.webhook.url_file`・`secret_file` | サービスの OS ユーザー。0600。置くディレクトリは root が管理し、サービスの OS ユーザーが変更できないこと |
 | `/etc/tukuyomi-notifications/roots.pem` | `notifications.webhook.ca_file` | サービスの OS ユーザーが書き換えられないこと（例: root。0644） |
@@ -133,11 +136,12 @@ CRS（OWASP Core Rule Set）は同梱していないので、第2章の 2.6 の�
   - ルールストアの中の `generations/`・`staging/`・`using/` など: コマンドとプロキシ
   - ログファイルと制御ソケット: プロキシ
   - 管理データの保存先の中身: 管理プロセス
-  - レピュテーションリストの保管場所の中身: `reputation import` コマンド
+  - レピュテーションリストの保管場所の中身: `reputation import` と `reputation fetch` のコマンド
   - 通知の `dir` の中身: 通知プロセス
 - ルールストア、ログのディレクトリ、管理データの保存先、制御ソケットを置くディレクトリ、managed ストア、レピュテーションリストの保管場所、通知の `dir`、`challenge_dir` は、別々のディレクトリにします。
   レピュテーションリストの保管場所と通知の `dir` は、作業ディレクトリ（`kernel.tmp_root`）とも別にします。
   同じディレクトリにした設定も、互いの中に置いた設定も受け付けません。
+  `feed` の URL と CA のファイルも、これらのディレクトリの中には置けません。URL のファイルは、`admin.crs_dir` の中にも置けません。
   重なりは書いたままのパスで比べます。シンボリックリンクは使わないでください。
 - ルールストア、作業ディレクトリ、ログのディレクトリ、管理データの保存先、制御ソケットを置くディレクトリ、managed ストア、レピュテーションリストの保管場所、通知の `dir` については、次の条件を検証します。
   - シンボリックリンクではないこと
@@ -169,8 +173,9 @@ MaxMind DB 形式（バージョン 2）のファイルを運用者が用意し�
 ログを DB へ送る場合は、DB のユーザーと DB を用意し、接続文字列のファイルを置きます。
 設定に `records.ship` を書いてから、ログ送信プロセスのユニットを起動します（第7章）。
 通知を使う場合は、9.10 の順に進めます。先にディレクトリを作り、設定に `notifications` を書いてユニットを置きます。そのあとで秘密のファイルを置き、通知プロセスのユニットを起動します。
+レピュテーションリストを取得する場合は、6.12 の順に進めます。
 
-ユニットの例は、プロキシ、管理プロセス、ログ送信プロセス、証明書の更新のタイマー、通知プロセスの順に示します。
+ユニットの例は、プロキシ、管理プロセス、ログ送信プロセス、証明書の更新のタイマー、通知プロセス、レピュテーションリストの取得のタイマーの順に示します。
 以降の説明では、プロキシのユニットの名前を `tukuyomi-core.service` とします。
 
 ### プロキシのユニット
@@ -233,8 +238,9 @@ WantedBy=multi-user.target
   ambient ケーパビリティは検査プロセスにも引き継がれますが、検査プロセスは起動時にすべてのケーパビリティを破棄します。
 - `LimitNOFILE` は、受け付ける接続の数（`max_conns`）とアップストリームへの接続の数の合計より大きくします。
   接続ごとにファイルディスクリプターを使うためです。
-- ログのディレクトリ、制御ソケットを置くディレクトリ、管理データの保存先、managed ストア、レピュテーションリストの保管場所は、`ReadWritePaths` の中に置きます（上の例では `/var/lib/tukuyomi-core` の下）。
+- ログのディレクトリ、制御ソケットを置くディレクトリ、管理データの保存先、managed ストアは、`ReadWritePaths` の中に置きます（上の例では `/var/lib/tukuyomi-core` の下）。
   別の場所に置く場合は、`ReadWritePaths` に追加してください。
+  レピュテーションリストの保管場所は、プロキシが読むだけなので、書き込みの許可は要りません。
 - 設定のエラーなどで起動が拒否されると、`Restart=on-failure` によって `RestartSec` ごとに再起動します。
 
 ### 管理プロセスのユニット
@@ -426,6 +432,8 @@ ReadWritePaths=/var/lib/tukuyomi-notifications
 InaccessiblePaths=-/var/lib/tukuyomi-core
 InaccessiblePaths=-/etc/tukuyomi-core/records-db.dsn
 InaccessiblePaths=-/etc/tukuyomi-core/country.mmdb
+InaccessiblePaths=-/etc/tukuyomi-reputation
+InaccessiblePaths=-/var/lib/tukuyomi-reputation
 
 [Install]
 WantedBy=multi-user.target
@@ -438,7 +446,7 @@ WantedBy=multi-user.target
 - `ReadWritePaths` に書くのは、通知の `dir` だけです。通知プロセスが書くのは、この場所だけです。
   ディレクトリは起動の前に作っておきます（0700、サービスの OS ユーザーが所有）。無いと、systemd が通知プロセスを起動する前に失敗することがあります。直接起動したときは、`notifications: the notifications directory cannot be used` の行を出して exit 1 で終了します。
 - 通知プロセスは、特別な権限を使いません。待ち受けるポートも持たないので、`CapabilityBoundingSet=` と `AmbientCapabilities=` は空にします。
-- `InaccessiblePaths=` の 3 行は、通知プロセスが読まない場所を隠す例です。配置に合わせて決めてください。
+- `InaccessiblePaths=` の 5 行は、通知プロセスが読まない場所を隠す例です。配置に合わせて決めてください。後ろの 2 行は、レピュテーションリストの取得を使うときのためです。使っていなくても、先頭の `-` があるので害はありません。取得や通知を後から足すときは、そのユニットにも、使っている機能のファイルを隠す行を入れます。
   通知プロセスが読むのは、設定ファイル、URL・鍵・CA のファイル、自分の `dir` だけです。DB の接続文字列、TLS の鍵、ACME のアカウント鍵、管理データの保存先、制御ソケットは、読みません。
 - 停止の合図は、TERM、INT、HUP のどれでも同じです。HUP は設定の読み直しではなく、停止です。`ExecReload` は置きません。
   止まるまでに、最大でおよそ 10 秒かかります。待っている通知は捨てます。
@@ -448,7 +456,7 @@ WantedBy=multi-user.target
 - 通知プロセスを起動する前に、`notify test` が通ることを確認してください（9.10）。
 
 通知を使うときは、使っている既存のユニット（プロキシ、管理プロセス、ログ送信プロセス、証明書の更新）の `[Service]` にも、次の行を足します。証明書の更新は、タイマーではなく `tukuyomi-core-acme.service` に足します。
-足したら、`sudo systemctl daemon-reload` を実行して、プロキシと、使っている管理プロセス・ログ送信プロセスを再起動します。再起動するまで、動いているサービスには足した行が効きません。証明書の更新は、実行中の `tukuyomi-core-acme.service` があれば、終わるのを待ちます（9.10）。
+足したら、`sudo systemctl daemon-reload` を実行して、プロキシと、使っている管理プロセス・ログ送信プロセスを再起動します。再起動するまで、動いているサービスには足した行が効きません。証明書の更新（`tukuyomi-core-acme.service`）と取得（`tukuyomi-core-reputation.service`）は、実行中のものがあれば、終わるのを待ちます（9.10）。
 
 - 使っているユニットすべてに `InaccessiblePaths=-/etc/tukuyomi-notifications` を足します。URL と鍵のファイルを、通知プロセス以外から見えなくするためです。
   ほかのプロセスは、設定の `notifications` のパスを読むだけでファイルは開かないので、見えなくしても動きます。URL と鍵のファイルを読めるのは、通知プロセスと、サービスの OS ユーザーで実行する `notify test` です。
@@ -456,6 +464,72 @@ WantedBy=multi-user.target
 - プロキシ、ログ送信プロセス、証明書の更新には、さらに `InaccessiblePaths=-/var/lib/tukuyomi-notifications` を足します。状態のファイルを読む必要が無いためです。
 - 管理プロセスには、`ReadOnlyPaths=-/var/lib/tukuyomi-notifications` を足します。管理プロセスは、状態のファイルを読むだけです。`InaccessiblePaths` にしてはいけません。状態を読めなくなり、`/api/notifications` が 503 になります。
 - 管理プロセスと通知プロセスは、同じ OS ユーザーで動かします。違うと、所有者の検証で `/api/notifications` が 503 になります。
+
+### レピュテーションリストの取得のユニットとタイマー
+
+レピュテーションリストを取得するときは、`tukuyomi-proxy reputation fetch` を、短く終わるユニットで動かし、timer から起動します（6.12）。
+実行ファイル、設定ファイル、OS ユーザーはプロキシと同じです。
+
+```ini
+# tukuyomi-core-reputation.service
+[Unit]
+Description=tukuyomi-core reputation list update
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=tukuyomi
+Group=tukuyomi
+ExecStart=/opt/tukuyomi-core/bin/tukuyomi-proxy reputation fetch /etc/tukuyomi-core/config.json
+TimeoutStartSec=60
+TimeoutStopSec=10
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/var/lib/tukuyomi-reputation
+InaccessiblePaths=-/var/lib/tukuyomi-core
+InaccessiblePaths=-/etc/tukuyomi-core/records-db.dsn
+InaccessiblePaths=-/etc/tukuyomi-core/country.mmdb
+InaccessiblePaths=-/etc/tukuyomi-notifications
+InaccessiblePaths=-/var/lib/tukuyomi-notifications
+```
+
+```ini
+# tukuyomi-core-reputation.timer
+[Unit]
+Description=Daily tukuyomi-core reputation list update
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+- `Type=oneshot` にします。`Restart=` と `ExecReload=` は置きません。失敗したときは、次の timer の実行を待ちます。
+- プロキシが動いていなくても取得できます。`Requires=` と `PartOf=` は付けません。取得のあとにプロキシへ知らせる処理はなく、動作中のプロキシが、保管場所を約 1 秒ごとに見ます。
+- `ReadWritePaths` は、`ProtectSystem=strict` による書き込みの制限の例外です。書くのは、保管場所だけです。ディレクトリは起動の前に作っておきます（0700、サービスの OS ユーザーが所有）。
+- `InaccessiblePaths=` の 5 行は、取得が読まない場所を隠す例です。配置に合わせて決めてください。取得が読むのは、設定ファイル、URL と CA のファイル、保管場所だけです。
+- `ProtectSystem=strict` は書き込みの制限で、読み取りの制限ではありません。上の配置以外に秘密を置いたときは、その場所も隠してください。`RestrictAddressFamilies=` は、接続先を制限しません。接続先は、ホストのファイアウォールで絞ります（6.12）。
+- timer の `OnCalendar=daily` は、1 日 1 回の例です。`RandomizedDelaySec=1h` で時刻をずらし、`Persistent=true` で、止まっていた間の実行を起動後に行います。そのため、この例は 24 時間の最小の間隔を保証しません。配布元に最小の間隔の指定があれば、余裕のある設定にしてください。
+- 設定の `max_age_ms` は、この間隔に合わせます。デフォルトの 24 時間のままだと、毎回成功しても、古いという警告が一時的に出ることがあります。例は 48 時間です。
+- timer を有効にする前に、`systemctl start` で 1 回実行して、結果を確認します（6.12）。
+
+取得を使うときは、使っている既存のユニットの `[Service]` にも、次の行を足します。足したら、`sudo systemctl daemon-reload` を実行して再起動します（6.12）。
+
+- 使っているユニットすべて（プロキシ、管理プロセス、ログ送信プロセス、証明書の更新）に、`InaccessiblePaths=-/etc/tukuyomi-reputation` を足します。URL を、取得以外から見えなくするためです。通知プロセスのユニットの例には、すでに入っています。
+  CA のファイルを、アップストリームや ACME の CA と共有するときは、このディレクトリに置かず、それらのサービスから読める場所に置きます。
+- プロキシと管理プロセスには、`ReadOnlyPaths=-/var/lib/tukuyomi-reputation` を足します。そのユニットの中で、保管場所が読み取り専用になります。`ReadOnlyPaths` も `ReadWritePaths` も、所有者やファイルの権限は変えません。`InaccessiblePaths` にしてはいけません。リストを読めなくなります。
+- ログ送信プロセスと証明書の更新には、`InaccessiblePaths=-/var/lib/tukuyomi-reputation` を足します。保管場所を読む必要が無いためです。
+- 管理プロセスは、保管場所の所有者と同じ OS ユーザーで動かします。違うと、所有者の検証で `/api/reputation` が 503 になります。
 
 ### HTTP/3 を受け付けるとき（UDP のポート）
 
@@ -498,6 +572,7 @@ sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy config check /etc/tukuyom
 - `notifications` を書いてあれば、その値と置き場の組み合わせも確かめます。通知の検証では、URL・鍵・CA のファイルと `dir` を開きません。`notify test` と通知プロセスの起動時に、URL と鍵のファイルは中身・所有者・権限を、CA のファイルは中身を検証します（9.10）。
 - `reputation_store` を書いてあれば、レピュテーションリストの保管場所とリストも読んで確かめます。
   保管場所には、ディレクトリもファイルも作りません。使うリストが壊れているときは、exit 1 で拒否します（6.12）。
+  `feed` の検証では、URL と CA のファイルは開かず、リストも取得しません。アップストリームと共有する CA のファイルは、その検証で開くので、先に用意します。
 - `config check` は検査プロセスを起動しないので、作業ディレクトリ、検査プロセスの実行ファイル、Landlock、seccomp は検証しません。
   これらの問題は起動のときに分かります。
 - ユニットの `ExecReload` も、この `config check` を使います。
@@ -702,4 +777,5 @@ TCP のロードバランサー（AWS の Network Load Balancer など）の後�
 - **ロードバランサーの後ろに置くとき**: `trusted_cidrs` に書くのはロードバランサーのネットワークだけにし、AWS の Network Load Balancer では client IP preservation を off にします。
   配置したら、ロードバランサーのヘルスチェックが通ることを確認してください（3.9）。
 - **IP レピュテーションを使うとき**: ロードバランサーや CDN のネットワークを、`reputation_store.exempt_cidrs` にも書きます（6.12）。
+- **リストを取得するとき**: ホストのファイアウォールで、取得から出る接続を、名前解決と配布元への 443 だけに絞ります（6.12）。
 - **通知を使うとき**: ホストのファイアウォールで、通知プロセスと `notify test` から自分の公開 IP アドレスと管理画面のルートへの 443 の接続を止めます。`notify test` は、止めてから実行します（9.10）。

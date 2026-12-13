@@ -21,6 +21,9 @@
 //!
 //! The networks of each family are sorted, and those that overlap or meet are made one, so that the table is a list
 //! of ranges that do not touch and is searched by bisection. Nothing is kept of a line but its range.
+//!
+//! A list that is fetched replaces the one in use only when it is near it (`Counts::replaces`): the ranges and the
+//! addresses of each family are more than half and less than twice of those of the list in use.
 
 use std::fmt;
 use std::net::IpAddr;
@@ -57,6 +60,7 @@ const MALFORMED: &str = "a reputation list entry is malformed";
 const TOO_WIDE: &str = "a reputation list network is too wide";
 const TOO_MANY_ADDRESSES: &str = "the reputation list covers too many addresses";
 const EMPTY: &str = "the reputation list has no blocked address";
+const TOO_DIFFERENT: &str = "the reputation list differs too much from the current list";
 
 impl fmt::Display for ListError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -80,6 +84,34 @@ pub struct Counts {
     pub v6_ranges: usize,
     pub v4_addresses: u128,
     pub v6_addresses: u128,
+}
+
+impl Counts {
+    /// Whether a list that has these counts may take the place of the one that had `old`, when it is fetched: for the
+    /// ranges and for the addresses of each family, it has more than half of what `old` had and less than twice of
+    /// it. Where both have none, nothing is compared; where one side has none, it is too different. The counts are
+    /// those of the table, so lines that are blank, repeated or inside another line change nothing.
+    pub(super) fn replaces(&self, old: &Counts) -> Result<(), ListError> {
+        let wide = |count: usize| u128::try_from(count).unwrap_or(u128::MAX);
+        let counts = [
+            (wide(old.v4_ranges), wide(self.v4_ranges)),
+            (old.v4_addresses, self.v4_addresses),
+            (wide(old.v6_ranges), wide(self.v6_ranges)),
+            (old.v6_addresses, self.v6_addresses),
+        ];
+        // A count is at most 2^112, so twice it is no overflow; the saturation is for a count that is not.
+        let near = |(old, new): (u128, u128)| {
+            (old == 0 && new == 0) || (new.saturating_mul(2) > old && new < old.saturating_mul(2))
+        };
+        if counts.into_iter().all(near) {
+            Ok(())
+        } else {
+            Err(ListError {
+                why: TOO_DIFFERENT,
+                line: None,
+            })
+        }
+    }
 }
 
 /// The addresses that a list turns away, as ranges (first and last address, both included) that do not touch, in

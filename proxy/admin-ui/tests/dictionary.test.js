@@ -108,12 +108,16 @@ test('the sentences that the API gives for the IP reputation have their words in
   const sentences = [
     'the configuration has reputation while it has managed',
     'reputation_store dir is not an absolute clean path of at most 3840 bytes',
+    'reputation_store feed url_file is not an absolute clean path of at most 3840 bytes',
+    'reputation_store feed ca_file is not an absolute clean path of at most 3840 bytes',
     'reputation_store max_age_ms is not 60000 to 2592000000',
     'reputation_store exempt_cidrs has more than 256 entries',
     'reputation_store exempt_cidrs has an entry that is not a network',
     'reputation_store exempt_cidrs has a /0 network',
     'reputation is enabled while reputation_store is left out',
     'the reputation_store dir overlaps another working directory',
+    'a reputation file is inside a working directory',
+    'a reputation secret file is used more than once',
     'reputation_store cannot change while running',
   ];
   for (const text of sentences) {

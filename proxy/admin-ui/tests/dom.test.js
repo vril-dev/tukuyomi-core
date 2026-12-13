@@ -8,6 +8,7 @@ import { ENGINE_IDS, outcomeView } from '../js/parts.js';
 import { draftFromVersion, forgetDraft, heldDraft } from '../js/managed/edit/draft.js';
 import { screens as generationScreens } from '../js/waf/generations.js';
 import { stateOf as notificationStateOf } from '../js/waf/notifications.js';
+import { stateOf as reputationStateOf } from '../js/waf/reputation/reputation.js';
 import { screens as wafScreens } from '../js/waf/waf.js';
 import { screens as importScreens } from '../js/waf/import.js';
 import { jobResult } from '../js/managed/job.js';
@@ -337,6 +338,8 @@ function notificationOverview(answers) {
   const asked = [];
   const api = {
     async call(method, path) {
+      // The card of the IP reputation is not what these tests look at: its store is not configured.
+      if (path === '/api/reputation') return { configured: false };
       if (path !== '/api/notifications') return { managed: false };
       asked.push(method);
       const answer = answers[Math.min(asked.length, answers.length) - 1];
@@ -437,6 +440,157 @@ test('the card of the notifications is read when the overview is opened and when
   left.mounted.stop();
   await wait();
   assert.equal(left.root.textContent.includes('Notifications'), false);
+});
+
+/** The overview with a fake API: `answers` give what `GET /api/reputation` answers, in turn (a function answers by its result, a thrown error is a refusal), and `asked` counts the reads. The state of the proxy could not be read. */
+function reputationOverview(answers) {
+  const asked = [];
+  const api = {
+    async call(method, path) {
+      if (path !== '/api/reputation') return { managed: false };
+      asked.push(method);
+      const answer = answers[Math.min(asked.length, answers.length) - 1];
+      if (answer instanceof Error) throw answer;
+      return typeof answer === 'function' ? answer() : answer;
+    },
+  };
+  const root = document.createElement('main');
+  document.body.append(root);
+  const status = () => ({ data: null, error: new Error('no status'), at: null, busy: false });
+  const mounted = wafScreens[0].mount({ status, onStatus: () => () => {}, refreshStatus() {}, describe: String, api }, root);
+  return { root, asked, mounted };
+}
+
+const SELECTED = { sha256: FP, checked_at_ms: 1_800_000_000_000, age_ms: 3_600_000, stale: false, ipv4_ranges: 3421, ipv6_ranges: 18, allowed: 2 };
+const LOADED = { enabled: true, applied: FP, age_ms: 3_600_000, stale: false };
+const REPUTATION = { configured: true, current: SELECTED, proxy: LOADED };
+
+test('the card of the IP reputation tells the list that is selected and the list that the proxy has loaded apart, warns of each way that the check refuses nothing, and is one line when the store is not configured', async () => {
+  setLanguage('en');
+  const shown = async (answer) => {
+    const { root, mounted } = reputationOverview([answer]);
+    await wait();
+    await wait();
+    mounted.stop();
+    return root;
+  };
+  const panels = (root) => root.querySelectorAll('section').filter((item) => item.querySelector('h2')?.textContent === 'IP reputation');
+  const textOf = async (answer) => (await shown(answer)).textContent;
+  const has = (text, parts) => parts.map((part) => text.includes(part));
+  // The list that is selected is the one that the proxy has loaded, and nothing is wrong: no warning, and the numbers of the list, the time and how long ago.
+  const same = await shown(REPUTATION);
+  assert.equal(panels(same).length, 1);
+  assert.deepEqual(has(same.textContent, ['IP reputationEnabled', 'Selected list (SHA-256)', 'Loaded list (SHA-256)', 'Same as the selected list', '3,421', 'Selection last confirmed', '1 h 0 min ago', 'enables IP reputation globally or for at least one host', 'not the time the provider updated it']), [true, true, true, true, true, true, true, true, true]);
+  // The last confirmation of the loaded list is told whenever a list is loaded, as the proxy and the store tell it at two moments: the same list, the same flag and another age is shown as it is.
+  assert.equal(same.textContent.includes('Loaded list last confirmed'), true);
+  const lateSame = await textOf({ ...REPUTATION, proxy: { ...LOADED, age_ms: 43_200_000 } });
+  assert.deepEqual(has(lateSame, ['Loaded list last confirmed', '12 h 0 min ago', '1 h 0 min ago', 'Same as the selected list', 'Out of date', 'out of date']), [true, true, true, true, false, false]);
+  assert.deepEqual(has(same.textContent, ['refuse any request', 'not been loaded', 'are different', 'no selected list', 'out of date', 'Out of date', 'cannot be confirmed']), [false, false, false, false, false, false, false]);
+  // No list is selected or loaded: with the check on, nothing is refused and the card says so; with it off, it is only off.
+  const empty = { configured: true, current: null, proxy: { enabled: true, applied: null, age_ms: null, stale: null } };
+  assert.deepEqual(has(await textOf(empty), ['no reputation list is loaded', 'None selected', 'Not loaded']), [true, true, true]);
+  const off = await textOf({ ...empty, proxy: { ...empty.proxy, enabled: false } });
+  assert.deepEqual(has(off, ['IP reputationDisabled', 'IP reputation is disabled', 'no reputation list is loaded']), [true, true, false]);
+  // A list that is selected and not loaded, a list that was loaded and is no longer selected, and a list other than the loaded one.
+  const unloaded = await textOf({ ...REPUTATION, proxy: { enabled: true, applied: null, age_ms: null, stale: null } });
+  assert.deepEqual(has(unloaded, ['no reputation list is loaded', 'has not been loaded yet', 'Not loaded', 'Same as the selected list']), [true, true, true, false]);
+  const unloadedOff = await textOf({ ...REPUTATION, proxy: { enabled: false, applied: null, age_ms: null, stale: null } });
+  assert.deepEqual(has(unloadedOff, ['no reputation list is loaded', 'has not been loaded yet', 'IP reputation is disabled']), [false, true, true]);
+  const removed = await textOf({ configured: true, current: null, proxy: LOADED });
+  assert.deepEqual(has(removed, ['has no selected list', 'The proxy still has a list loaded.', 'None selected', 'aaaaaaaaaaaa']), [true, true, true, true]);
+  const differ = await textOf({ ...REPUTATION, proxy: { ...LOADED, applied: OTHER, age_ms: 9_000 } });
+  assert.deepEqual(has(differ, ['are different', 'aaaaaaaaaaaa', 'bbbbbbbbbbbb', 'Loaded list last confirmed', '9 s ago', 'Same as the selected list']), [true, true, true, true, true, false]);
+  // Old: the loaded list is told old in a notice and at its row, and the selected one at its row.
+  const old = await textOf({ ...REPUTATION, current: { ...SELECTED, age_ms: 200_000_000, stale: true }, proxy: { ...LOADED, age_ms: 200_000_000, stale: true } });
+  assert.deepEqual([old.includes('The loaded reputation list is out of date'), old.split('Out of date').length - 1], [true, 2]);
+  const lagging = await textOf({ ...REPUTATION, proxy: { ...LOADED, age_ms: 200_000_000, stale: true } });
+  assert.deepEqual([lagging.includes('The loaded reputation list is out of date'), lagging.split('Out of date').length - 1, lagging.includes('Loaded list last confirmed')], [true, 1, true]);
+  // An age that is not known is told as not known, and the list is not called old.
+  const ageless = await textOf({ ...REPUTATION, current: { ...SELECTED, age_ms: null, stale: null }, proxy: { ...LOADED, age_ms: null, stale: null } });
+  assert.deepEqual([ageless.split('Age unknown').length - 1, ageless.includes('Loaded list last confirmed'), ageless.includes('Out of date'), ageless.includes('out of date')], [2, true, false, false]);
+  // The proxy did not say: nothing is told of the check or of what it loaded, and the list that is selected is shown as the store has it.
+  const unknown = await textOf({ ...REPUTATION, proxy: null });
+  assert.deepEqual(has(unknown, ['IP reputationStatus unknown', 'cannot be confirmed', 'Selected list (SHA-256)', 'Same as the selected list', 'IP reputationEnabled', 'enables IP reputation globally or for at least one host']), [true, true, true, false, false, false]);
+  // Not configured is a line of words: no panel and no badge.
+  const none = await shown({ configured: false });
+  assert.deepEqual([panels(none).length, none.textContent.includes('was not configured when the admin process started'), none.textContent.includes('restart the proxy and the admin process')], [0, true, true]);
+  // What cannot be read is told as such, and nothing of an earlier answer stays: a refusal, a failure, and an answer that is not the one of the API (the one that would make the card say what is not so).
+  const odd = [
+    new ApiError('unavailable', 503, 'unavailable', {}),
+    new Error('closed'),
+    { managed: false },
+    { configured: 'yes' },
+    [],
+    null,
+    { configured: true, current: null },
+    { configured: true, proxy: LOADED },
+    { ...REPUTATION, current: { ...SELECTED, sha256: 'x' } },
+    { ...REPUTATION, current: { ...SELECTED, stale: null } },
+    { ...REPUTATION, proxy: { ...LOADED, enabled: 'yes' } },
+    { ...REPUTATION, proxy: { ...LOADED, applied: 'x' } },
+    { ...REPUTATION, proxy: { ...LOADED, age_ms: -1 } },
+    { ...REPUTATION, proxy: { ...LOADED, stale: null } },
+    { ...REPUTATION, proxy: { enabled: true, applied: null, age_ms: 5, stale: false } },
+  ];
+  for (const answer of odd) {
+    const root = await shown(answer);
+    // The card of the notifications cannot be read either (this API answers it with nothing that it knows), so the words are looked for in the panel of this card.
+    assert.deepEqual([panels(root).length, ...has(panels(root)[0].textContent, ['Cannot be read', 'Selected list', 'Enabled', 'could not be read'])], [1, true, false, false, true], String(answer?.message ?? JSON.stringify(answer)));
+  }
+  // A count that is none, and a time that is none, are dashes; the rest of the list is told.
+  const dashes = reputationStateOf({ ...REPUTATION, current: { ...SELECTED, ipv4_ranges: -1, allowed: 1.5, checked_at_ms: 'x' } });
+  assert.deepEqual([dashes.selected.ipv4, dashes.selected.ipv6, dashes.selected.allowed, dashes.selected.at, dashes.selected.sha256], [null, null, null, null, FP]);
+  // The ranges are 1 to 100000 together and each of them 0 to 100000; the allow lines 0 to 100000.
+  const ranges = (v4, v6, allowed) => reputationStateOf({ ...REPUTATION, current: { ...SELECTED, ipv4_ranges: v4, ipv6_ranges: v6, allowed } }).selected;
+  assert.deepEqual([ranges(100_000, 0, 100_000).ipv4, ranges(0, 1, 0).ipv6, ranges(100_000, 1, 0).ipv4, ranges(0, 0, 0).ipv4, ranges(1, 0, 100_001).allowed], [100_000, 1, null, null, null]);
+  // In Japanese the card says what it says in English.
+  setLanguage('ja');
+  const japanese = (await shown(REPUTATION)).textContent;
+  for (const word of ['IP レピュテーション', '有効', '選択中のリスト（SHA-256）', '読み込み済みのリスト（SHA-256）', '選択中のリストと同じ', 'IPv4 の範囲数', '許可行数', '選択の最終確認', '1 時間 0 分前', '全体または一部のホストが有効になっているという意味です']) assert.equal(japanese.includes(word), true, word);
+  const japaneseAgeless = (await shown({ ...REPUTATION, current: { ...SELECTED, age_ms: null, stale: null } })).textContent;
+  assert.equal(japaneseAgeless.includes('経過時間は不明'), true);
+  assert.equal((await shown({ configured: false })).textContent.includes('管理プロセスの起動時には'), true);
+  const japaneseEmpty = (await shown(empty)).textContent;
+  for (const word of ['リストによる拒否は行われません', '未選択', '読み込まれていません']) assert.equal(japaneseEmpty.includes(word), true, word);
+  setLanguage('en');
+});
+
+test('the card of the IP reputation is read when the overview is opened and when it is read again, and an answer that came late is not shown', async () => {
+  setLanguage('en');
+  const ranges = (count) => ({ ...REPUTATION, current: { ...SELECTED, ipv4_ranges: count } });
+  let release;
+  const slow = () => new Promise((resolve) => {
+    release = () => resolve(ranges(33));
+  });
+  const { root, asked, mounted } = reputationOverview([ranges(11), slow, ranges(22)]);
+  await wait();
+  assert.equal(asked.length, 1);
+  const rangesOf = () => root.textContent.match(/IPv4 ranges(\d+)/)?.[1];
+  assert.equal(rangesOf(), '11');
+  // Read again twice: the answer of the first of the two comes after the second, and does not replace it.
+  press(root.querySelectorAll('button').find((item) => item.textContent === 'Reload'));
+  press(root.querySelectorAll('button').find((item) => item.textContent === 'Reload'));
+  await wait();
+  assert.equal(asked.length, 3);
+  assert.equal(rangesOf(), '22');
+  release();
+  await wait();
+  assert.equal(rangesOf(), '22');
+  // A read that fails takes the list that an earlier read showed away with it.
+  const failing = reputationOverview([ranges(11), new ApiError('unavailable', 503, 'unavailable', {})]);
+  await wait();
+  assert.equal(failing.root.textContent.includes('Selected list'), true);
+  press(failing.root.querySelectorAll('button').find((item) => item.textContent === 'Reload'));
+  await wait();
+  const failed = failing.root.querySelectorAll('section').filter((item) => item.querySelector('h2')?.textContent === 'IP reputation');
+  assert.deepEqual([failing.root.textContent.includes('Selected list'), failed.length, failed[0]?.textContent.includes('Cannot be read')], [false, 1, true]);
+  failing.mounted.stop();
+  // A screen that was left shows nothing more.
+  mounted.stop();
+  const left = reputationOverview([ranges(9)]);
+  left.mounted.stop();
+  await wait();
+  assert.equal(left.root.textContent.includes('IP reputation'), false);
 });
 
 test('the list of generations is a table, and the address of one generation opens its detail and closes it again', async () => {

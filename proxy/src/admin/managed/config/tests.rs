@@ -165,3 +165,27 @@ fn the_notifications_are_shown_by_their_numbers_and_the_form_and_a_path_of_their
     let text = answer.body.to_string();
     assert!(!text.contains("tukuyomi-notifications"));
 }
+
+#[test]
+fn the_feed_of_the_reputation_store_is_shown_with_its_paths_as_true_and_left_out_it_is_not_shown() {
+    let rig = rig(false);
+    let path = rig.fixture.root().join("config.json");
+    let mut file: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    file["reputation_store"] = json!({"dir": "/var/lib/tukuyomi-reputation"});
+    fs::write(&path, file.to_string()).unwrap();
+    let answer = rig.get(Op::Config, "/api/config");
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    assert_eq!(answer.body["reputation_store"], json!({"dir": true}));
+    file["reputation_store"]["feed"] = json!({
+        "url_file": "/etc/tukuyomi-reputation/feed.url",
+        "ca_file": "/etc/tukuyomi-reputation/roots.pem",
+    });
+    fs::write(&path, file.to_string()).unwrap();
+    let answer = rig.get(Op::Config, "/api/config");
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    assert_eq!(
+        answer.body["reputation_store"],
+        json!({"dir": true, "feed": {"url_file": true, "ca_file": true}})
+    );
+    assert!(!answer.body.to_string().contains("tukuyomi-reputation"));
+}

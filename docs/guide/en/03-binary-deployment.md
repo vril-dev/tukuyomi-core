@@ -6,7 +6,7 @@ This chapter covers the following:
 
 - The requirements, and where to place the executables
 - The OS user and the directories
-- The five kinds of units (the proxy, the admin process, the records shipper, the certificate renewal timer, and the notification process)
+- The six kinds of units (the proxy, the admin process, the records shipper, the certificate renewal timer, the notification process, and the reputation list fetch timer)
 - The checks before start
 - `systemctl reload`, and how to send signals
 - How the inspector process restricts its own privileges
@@ -27,6 +27,7 @@ tukuyomi core runs as several processes with different roles. Under systemd, the
 
 - The proxy, the admin process, the records shipper, and the notification process read the same configuration file (a single JSON file). Run all four as the same OS user. The inspector processes also run as the same OS user as the proxy.
 - The admin process and the notification process use the same executable as the proxy, `tukuyomi-proxy`.
+- When you fetch a reputation list, a service that ends quickly also runs `tukuyomi-proxy reputation fetch <config>` with the same configuration file and OS user (see section 3.5).
 - For the role of each component, see Chapter 1.
 
 ## 3.2 Requirements
@@ -78,7 +79,9 @@ The following table shows example directories and files. The paths and the OS us
 | `/var/lib/tukuyomi-core/store` | `rules.store.dir` | The OS user of the service. Permissions 0700 |
 | `/var/lib/tukuyomi-core/tmp` | `kernel.tmp_root` | The OS user of the service. Permissions 0700. Do not set setgid |
 | `/var/lib/tukuyomi-core/managed` | `managed.dir` (when you use the managed configuration) | The OS user of the service. Permissions 0700 |
-| `/var/lib/tukuyomi-core/reputation` | `reputation_store.dir` (when you use IP reputation) | The OS user of the service. Permissions 0700. Only for the reputation list store |
+| `/var/lib/tukuyomi-reputation` | `reputation_store.dir` (when you use IP reputation) | The OS user of the service. Permissions 0700. Only for the reputation list store |
+| `/etc/tukuyomi-reputation/feed.url` | `reputation_store.feed.url_file` (when you fetch the list) | The OS user of the service. Permissions 0600. Root manages the directory that holds it, and the OS user of the service cannot change it |
+| `/etc/tukuyomi-reputation/roots.pem` | `reputation_store.feed.ca_file` | The OS user of the service cannot change it (for example, root, 0644) |
 | `/var/lib/tukuyomi-notifications` | `notifications.dir` (when you use notifications) | The OS user of the service. Permissions 0700. Holds the state file and the lock of the notification process |
 | `/etc/tukuyomi-notifications/webhook.url` and `webhook.key` | `notifications.webhook.url_file` and `secret_file` | The OS user of the service. Permissions 0600. Root manages the directory that holds them, and the OS user of the service cannot change it |
 | `/etc/tukuyomi-notifications/roots.pem` | `notifications.webhook.ca_file` | The OS user of the service cannot change it (for example, root, 0644) |
@@ -96,9 +99,9 @@ The following table shows example directories and files. The paths and the OS us
   - `generations/`, `staging/`, `using/`, and so on inside the rules store: the commands and the proxy
   - The log files and the control socket: the proxy
   - What is inside the admin store: the admin process
-  - What is inside the reputation list store: the `reputation import` command
+  - What is inside the reputation list store: the `reputation import` and `reputation fetch` commands
   - What is inside the `dir` of the notifications: the notification process
-- Use separate directories for the rules store, the log directory, the admin store, the directory for the control socket, the managed store, the reputation list store, the `dir` of the notifications, and `challenge_dir`. A configuration that makes any two of them the same directory, or places one inside another, is rejected. The reputation list store and the `dir` of the notifications must also be kept apart from the work directory (`kernel.tmp_root`). Overlap is judged by comparing the paths as written, so do not use symbolic links.
+- Use separate directories for the rules store, the log directory, the admin store, the directory for the control socket, the managed store, the reputation list store, the `dir` of the notifications, and `challenge_dir`. A configuration that makes any two of them the same directory, or places one inside another, is rejected. The reputation list store and the `dir` of the notifications must also be kept apart from the work directory (`kernel.tmp_root`). The URL and CA files of `feed` cannot be inside these directories either, and the URL file cannot be inside `admin.crs_dir`. Overlap is judged by comparing the paths as written, so do not use symbolic links.
 - Each of the rules store, the work directory, the log directory, the admin store, the directory for the control socket, the managed store, the reputation list store, and the `dir` of the notifications is checked: it must not be a symbolic link, must be owned by the OS user of the process, and must have no permissions for the group and other users. The checks are made at different times for each directory, and what happens when a condition is not met also differs (some refuse the proxy start, some keep the inspector process from starting, and so on). For details, see "OS User and Directories" in Build and Deployment.
 - The parent directories of these directories are not checked. It is the operator's responsibility to keep other OS users from creating or replacing names inside them.
 - If setgid is set on the work directory, the directories created inside it inherit that attribute and fail the permission check, so the inspector process cannot start.
@@ -112,9 +115,9 @@ You need the country database only when you use country lists (`deny_countries` 
 
 At the first start, you write the configuration file, fetch the CRS, import a rule set and choose its generation, check with `config check`, and then start the service (see Chapter 2).
 
-This section shows the units for running as a service. If you use the admin process, also start its unit and create the first user (see Chapter 5). If you ship logs to a DB, prepare the DB user and the DB, place the connection string file, write `records.ship` in the configuration, and then start the records shipper unit (see Chapter 7). If you use notifications, follow section 9.10: create the directories, write `notifications` in the configuration, and install the units, and then place the secret files and start the notification process unit.
+This section shows the units for running as a service. If you use the admin process, also start its unit and create the first user (see Chapter 5). If you ship logs to a DB, prepare the DB user and the DB, place the connection string file, write `records.ship` in the configuration, and then start the records shipper unit (see Chapter 7). If you use notifications, follow section 9.10: create the directories, write `notifications` in the configuration, and install the units, and then place the secret files and start the notification process unit. If you fetch a reputation list, follow section 6.12.
 
-The unit examples are in this order: the proxy, the admin process, the records shipper, the certificate renewal timer, and the notification process. In the rest of this chapter, the proxy unit is named `tukuyomi-core.service`.
+The unit examples are in this order: the proxy, the admin process, the records shipper, the certificate renewal timer, the notification process, and the reputation list fetch timer. In the rest of this chapter, the proxy unit is named `tukuyomi-core.service`.
 
 ### Proxy Unit
 
@@ -158,7 +161,7 @@ WantedBy=multi-user.target
 - Logs go to the journal. If the configuration has `records`, the same logs are also written to files. The retention period and size are set in the journald configuration (`SystemMaxUse`, `MaxRetentionSec`, and so on in `/etc/systemd/journald.conf`). The logs contain client addresses and paths, so keep the number of OS users in the groups that can read the journal (`adm` and `systemd-journal` on Ubuntu) to a minimum. For the log format, see Chapter 7.
 - Listening on ports 80 and 443 (and on UDP port 443, with `http3`) requires `CAP_NET_BIND_SERVICE`. The ambient capability is inherited by the inspector processes too, but an inspector process discards all capabilities at start.
 - Make `LimitNOFILE` larger than the sum of the accepted connections (`max_conns`) and the connections to upstreams, because each connection uses a file descriptor.
-- Place the log directory, the directory for the control socket, the admin store, the managed store, and the reputation list store inside `ReadWritePaths` (under `/var/lib/tukuyomi-core` in the example above). If you place them elsewhere, add them to `ReadWritePaths`.
+- Place the log directory, the directory for the control socket, the admin store, and the managed store inside `ReadWritePaths` (under `/var/lib/tukuyomi-core` in the example above). If you place them elsewhere, add them to `ReadWritePaths`. The proxy only reads the reputation list store, so it needs no permission to write there.
 - When the start is refused because of a configuration error or the like, `Restart=on-failure` restarts the proxy every `RestartSec`.
 
 ### Admin Process Unit
@@ -318,6 +321,8 @@ ReadWritePaths=/var/lib/tukuyomi-notifications
 InaccessiblePaths=-/var/lib/tukuyomi-core
 InaccessiblePaths=-/etc/tukuyomi-core/records-db.dsn
 InaccessiblePaths=-/etc/tukuyomi-core/country.mmdb
+InaccessiblePaths=-/etc/tukuyomi-reputation
+InaccessiblePaths=-/var/lib/tukuyomi-reputation
 
 [Install]
 WantedBy=multi-user.target
@@ -327,18 +332,82 @@ WantedBy=multi-user.target
 - `tukuyomi-core.service` in `After=` is only for the order. Do not add `Requires=` or `PartOf=`. If the notification process starts before the proxy is ready and still cannot read the state, it sends the notification that the proxy state cannot be read after about 10 seconds.
 - Write only the `dir` of the notifications in `ReadWritePaths`. This is the only place that the notification process writes to. Create the directory before the start (0700, owned by the OS user of the service). If it is missing, systemd may fail to start the notification process at all. When you run the process directly, it writes the line `notifications: the notifications directory cannot be used` and ends with exit 1.
 - The notification process uses no special privileges and has no listening port, so `CapabilityBoundingSet=` and `AmbientCapabilities=` are empty.
-- The three `InaccessiblePaths=` lines are an example that hides the places the notification process does not read. Decide them to suit your layout. The notification process reads only the configuration file, the URL, key, and CA files, and its own `dir`. It does not read the DB connection string, the TLS keys, the ACME account key, the admin store, or the control socket.
+- The five `InaccessiblePaths=` lines are an example that hides the places the notification process does not read. Decide them to suit your layout. The last two lines are for when you fetch a reputation list; with the `-` at the start, they do no harm when you do not. When you add the fetch or the notifications later, also put lines that hide the files of the features you use in that unit. The notification process reads only the configuration file, the URL, key, and CA files, and its own `dir`. It does not read the DB connection string, the TLS keys, the ACME account key, the admin store, or the control socket.
 - The signals TERM, INT, and HUP all stop it in the same way. HUP does not reload the configuration; it stops the process. Do not set `ExecReload`. It takes up to about 10 seconds to stop, and the notifications that are waiting are dropped.
 - `Restart=on-failure` is the same as in the unit of the records shipper. If there is an error that does not go away, such as a configuration error or a `dir` or secret file that cannot be used, the process restarts every `RestartSec`, and the same line keeps appearing in the log.
 - The configuration and the secret files are read only once, at start. After you change them, restart with `systemctl restart`.
 - Before you start the notification process, check that `notify test` succeeds (see section 9.10).
 
-When you use notifications, also add the following lines under `[Service]` in each existing unit that you use (the proxy, the admin process, the records shipper, and the certificate renewal). For the certificate renewal, add them to `tukuyomi-core-acme.service`, not to the timer (`.timer`). Then run `sudo systemctl daemon-reload` and restart the proxy and, if you use them, the admin process and the records shipper. Until you restart, the added lines do not take effect for a running service. For the certificate renewal, wait for a running `tukuyomi-core-acme.service` to finish (see section 9.10).
+When you use notifications, also add the following lines under `[Service]` in each existing unit that you use (the proxy, the admin process, the records shipper, and the certificate renewal). For the certificate renewal, add them to `tukuyomi-core-acme.service`, not to the timer (`.timer`). Then run `sudo systemctl daemon-reload` and restart the proxy and, if you use them, the admin process and the records shipper. Until you restart, the added lines do not take effect for a running service. For the certificate renewal and the reputation list fetch, wait for a running `tukuyomi-core-acme.service` or `tukuyomi-core-reputation.service` to finish (see section 9.10).
 
 - Add `InaccessiblePaths=-/etc/tukuyomi-notifications` to every unit that you use, so that the URL and key files cannot be seen by anything but the notification process. The other processes only read the paths of `notifications` in the configuration and do not open the files, so they work even when the files cannot be seen. The URL and key files can be read by the notification process and by `notify test`, which you run as the OS user of the service. If you share the CA file with the CA of an upstream or of ACME, do not put it in this directory; put it where those services can read it.
 - Add `InaccessiblePaths=-/var/lib/tukuyomi-notifications` to the proxy, the records shipper, and the certificate renewal, because they have no need to read the state file.
 - Add `ReadOnlyPaths=-/var/lib/tukuyomi-notifications` to the admin process, which only reads the state file. Do not use `InaccessiblePaths` for it: the process could not read the state, and `/api/notifications` would return 503.
 - Run the admin process and the notification process as the same OS user. If you do not, the check of the owner makes `/api/notifications` return 503.
+
+### Reputation List Fetch Unit and Timer
+
+To fetch a reputation list, run `tukuyomi-proxy reputation fetch` in a unit that ends quickly, and start it from a timer (see section 6.12). The executable, the configuration file, and the OS user are the same as for the proxy.
+
+```ini
+# tukuyomi-core-reputation.service
+[Unit]
+Description=tukuyomi-core reputation list update
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=tukuyomi
+Group=tukuyomi
+ExecStart=/opt/tukuyomi-core/bin/tukuyomi-proxy reputation fetch /etc/tukuyomi-core/config.json
+TimeoutStartSec=60
+TimeoutStopSec=10
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/var/lib/tukuyomi-reputation
+InaccessiblePaths=-/var/lib/tukuyomi-core
+InaccessiblePaths=-/etc/tukuyomi-core/records-db.dsn
+InaccessiblePaths=-/etc/tukuyomi-core/country.mmdb
+InaccessiblePaths=-/etc/tukuyomi-notifications
+InaccessiblePaths=-/var/lib/tukuyomi-notifications
+```
+
+```ini
+# tukuyomi-core-reputation.timer
+[Unit]
+Description=Daily tukuyomi-core reputation list update
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+- Use `Type=oneshot`. Do not set `Restart=` or `ExecReload=`. After a failure, it waits for the next run of the timer.
+- The fetch works even when the proxy is not running. Do not add `Requires=` or `PartOf=`. Nothing tells the proxy after a fetch; the running proxy looks at the store about once a second.
+- `ReadWritePaths` is an exception to the restriction on writing by `ProtectSystem=strict`. Write only the store in it. Create the directory before the start (0700, owned by the OS user of the service).
+- The five `InaccessiblePaths=` lines are an example that hides the places the fetch does not read. Decide them to suit your layout. The fetch reads only the configuration file, the URL and CA files, and the store.
+- `ProtectSystem=strict` restricts writing, not reading. If you keep secrets anywhere other than in the layout above, hide those places too. `RestrictAddressFamilies=` does not limit the destination. Limit the destination with the firewall of the host (see section 6.12).
+- `OnCalendar=daily` of the timer is an example of once a day. `RandomizedDelaySec=1h` spreads the time, and `Persistent=true` runs a missed run after the host starts. So this example does not guarantee a minimum interval of 24 hours. If the provider asks for a minimum interval, set a longer one.
+- Match `max_age_ms` in the configuration to this interval. With the default of 24 hours, a warning that the list is old can appear for a while even if every fetch succeeds. The example uses 48 hours.
+- Before you enable the timer, run the fetch once with `systemctl start` and check the result (see section 6.12).
+
+When you use the fetch, also add the following lines under `[Service]` in each existing unit that you use. Then run `sudo systemctl daemon-reload` and restart them (see section 6.12).
+
+- Add `InaccessiblePaths=-/etc/tukuyomi-reputation` to every unit that you use (the proxy, the admin process, the records shipper, and the certificate renewal), so that the URL cannot be seen by anything but the fetch. The example of the notification unit already has it. If you share the CA file with the CA of an upstream or of ACME, do not put it in this directory; put it where those services can read it.
+- Add `ReadOnlyPaths=-/var/lib/tukuyomi-reputation` to the proxy and the admin process. It makes the store read-only inside that unit. Neither `ReadOnlyPaths` nor `ReadWritePaths` changes the owner or the permissions of a file. Do not use `InaccessiblePaths` for them: they could not read the list.
+- Add `InaccessiblePaths=-/var/lib/tukuyomi-reputation` to the records shipper and the certificate renewal, because they have no need to read the store.
+- Run the admin process as the same OS user as the owner of the store. If you do not, the check of the owner makes `/api/reputation` return 503.
 
 ### Receiving HTTP/3 (the UDP Port)
 
@@ -366,7 +435,7 @@ sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy config check /etc/tukuyom
 - If you run it before choosing a generation for the default engine, it is refused with `rules store refused: no generation is chosen` (exit 1). It is refused with the same message when an upstream engine has no chosen generation. An error in the configuration file itself gives exit 2.
 - It also checks the upstream server names and the TLS certificate and key files. A rejection there also ends with exit 1. You can tell which check refused by the beginning of the line (`upstream refused`, `tls refused`).
 - If `notifications` is written, it also checks its values and where its files are placed. The checks of the notifications do not open the URL, key, or CA file or `dir`. When `notify test` and the notification process start, they check the contents, owner, and permissions of the URL and key files, and the contents of the CA file (see section 9.10).
-- If `reputation_store` is written, it also reads the reputation list store and the list. It creates no directory or file in the store. If the list in use is broken, it refuses with exit 1 (see section 6.12).
+- If `reputation_store` is written, it also reads the reputation list store and the list. It creates no directory or file in the store. If the list in use is broken, it refuses with exit 1 (see section 6.12). For `feed`, it does not open the URL or CA file, and it does not fetch the list. A CA file that you share with an upstream is opened by the check of the upstream, so prepare it first.
 - `config check` does not start an inspector process, so it does not check the work directory, the inspector executable, Landlock, or seccomp. Problems with these show up at start.
 - The `ExecReload` of the unit also uses this `config check`.
 
@@ -497,4 +566,5 @@ To close the chapter, here are the points to watch when you deploy and run the p
 - **HTTP/3 connections**: with `http3`, a restart or a stop of the proxy ends the QUIC connections, because the UDP sockets are not handed over to a new process.
 - **Behind a load balancer**: write only the networks of the load balancers in `trusted_cidrs`, and with an AWS Network Load Balancer, turn client IP preservation off. After you deploy, check that the health check of the load balancer passes (see section 3.9).
 - **When you use IP reputation**: also write the networks of the load balancers and CDNs in `reputation_store.exempt_cidrs` (see section 6.12).
+- **When you fetch the reputation list**: use the outbound rules of the host to limit the connections of the fetch to name resolution and to port 443 of the provider (see section 6.12).
 - **When you use notifications**: use the outbound rules of the host to block `notify test` and the notification process from connecting to your own public IP address and to the admin route on port 443, and run `notify test` after you block it (see section 9.10).

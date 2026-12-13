@@ -30,6 +30,8 @@ struct Script {
     silent: bool,
     /// It does not even answer the handshake.
     stall: bool,
+    /// It writes the reply in pieces of this many bytes, with this long a pause after each.
+    drip: Option<(usize, Duration)>,
 }
 
 impl Script {
@@ -39,6 +41,7 @@ impl Script {
             flood: false,
             silent: false,
             stall: false,
+            drip: None,
         }
     }
 
@@ -59,6 +62,14 @@ struct Receiver {
     seen: Arc<Mutex<Vec<Seen>>>,
     /// Closed when the connection is gone: the number of connections that ended with the other end's close.
     ended: Arc<Mutex<usize>>,
+    /// The task that accepts the connections, which holds the script and is ended with the receiver.
+    accepting: tokio::task::AbortHandle,
+}
+
+impl Drop for Receiver {
+    fn drop(&mut self) {
+        self.accepting.abort();
+    }
 }
 
 fn server_config(pair: &Pair) -> Arc<ServerConfig> {
@@ -135,8 +146,21 @@ async fn receive(
         tokio::time::sleep(Duration::from_secs(60)).await;
         return;
     }
-    if tls.write_all(&script.reply).await.is_err() {
-        return;
+    match script.drip {
+        None => {
+            if tls.write_all(&script.reply).await.is_err() {
+                return;
+            }
+        }
+        Some((size, pause)) => {
+            for piece in script.reply.chunks(size) {
+                if tls.write_all(piece).await.is_err() {
+                    return;
+                }
+                let _ = tls.flush().await;
+                tokio::time::sleep(pause).await;
+            }
+        }
     }
     let _ = tls.flush().await;
     if script.flood {
@@ -156,7 +180,7 @@ async fn receiver(pki: &Pki, sans: &[&str], script: Script) -> Receiver {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let ended = Arc::new(Mutex::new(0));
     let (s, e) = (seen.clone(), ended.clone());
-    tokio::spawn(async move {
+    let accepting = tokio::spawn(async move {
         loop {
             let Ok((stream, _)) = listener.accept().await else {
                 return;
@@ -174,6 +198,7 @@ async fn receiver(pki: &Pki, sans: &[&str], script: Script) -> Receiver {
         address,
         seen,
         ended,
+        accepting: accepting.abort_handle(),
     }
 }
 
@@ -619,4 +644,450 @@ fn a_fault_has_the_word_of_its_kind_and_the_judge_knows_the_statuses() {
     ] {
         assert_eq!(judge(status), want, "{status}");
     }
+}
+
+/// Gets `/list?x=1` from `address` as the host `name`, taking at most `most` bytes of the body.
+async fn fetch(
+    pki: &Pki,
+    address: SocketAddr,
+    most: usize,
+    deadline: Instant,
+) -> Result<Vec<u8>, Fault> {
+    let connector = connector(&pki.ca()).unwrap();
+    let name = named("lists.example");
+    get(
+        &connector,
+        &Destination {
+            address,
+            name: &name,
+            authority: "lists.example",
+            target: "/list?x=1",
+        },
+        most,
+        deadline,
+    )
+    .await
+}
+
+/// The answer to a GET, from the receiver that says `reply`.
+async fn got(pki: &Pki, reply: &str, most: usize) -> Result<Vec<u8>, Fault> {
+    let server = receiver(pki, &["DNS:lists.example"], Script::said(reply)).await;
+    fetch(pki, server.address, most, soon()).await
+}
+
+#[test]
+fn a_get_gives_the_whole_body_of_a_200_with_a_length_or_in_chunks_and_asks_for_nothing_else() {
+    runtime().block_on(async {
+        let pki = Pki::new();
+        for reply in [
+            "HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n1.2.3.0/24\n",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\n1.2.3\r\n6;x=y\r\n.0/24\n\r\n0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\ntransfer-encoding: CHUNKED\r\n\r\nb\r\n1.2.3.0/24\n\r\n0\r\n\r\n",
+        ] {
+            let server = receiver(&pki, &["DNS:lists.example"], Script::said(reply)).await;
+            let body = fetch(&pki, server.address, 1000, soon()).await;
+            assert_eq!(body.as_deref(), Ok(&b"1.2.3.0/24\n"[..]), "{reply:.60}");
+            let seen = server.seen.lock().unwrap();
+            assert_eq!(seen.len(), 1);
+            let head = seen[0].head.to_ascii_lowercase();
+            assert!(head.starts_with("get /list?x=1 http/1.1\r\n"), "{head}");
+            for line in [
+                "host: lists.example",
+                "user-agent: tukuyomi-proxy",
+                "accept-encoding: identity",
+                "connection: close",
+            ] {
+                assert!(head.contains(&format!("\r\n{line}\r\n")), "{line} in {head}");
+            }
+            // Nothing that was not asked for: no body, no cookie, no credential, no range, no condition.
+            for absent in ["content-length", "cookie", "authorization", "range", "if-", "proxy-"] {
+                assert!(!head.contains(absent), "{absent}");
+            }
+        }
+        // A list whose last line has no line end is as whole as one that has it: the end of the body is told by the
+        // head, and the reader of lists takes the line.
+        assert_eq!(
+            got(
+                &pki,
+                "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n1.2.3.0/24",
+                1000
+            )
+            .await,
+            Ok(b"1.2.3.0/24".to_vec())
+        );
+        // An empty body is a body (the list that is made of it is refused by the reader of lists), and the bytes
+        // that come in pieces are put together.
+        let empty = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+        assert_eq!(got(&pki, empty, 1000).await, Ok(Vec::new()));
+        let mut script =
+            Script::said("HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n1.2.3.0/24\n");
+        script.drip = Some((3, Duration::from_millis(2)));
+        let server = receiver(&pki, &["DNS:lists.example"], script).await;
+        assert_eq!(
+            fetch(&pki, server.address, 1000, soon()).await,
+            Ok(b"1.2.3.0/24\n".to_vec())
+        );
+    });
+}
+
+#[test]
+fn a_get_takes_at_most_the_most_that_is_given_whichever_way_the_body_is_framed() {
+    runtime().block_on(async {
+        let pki = Pki::new();
+        let body = |n: usize| "a".repeat(n);
+        let sized = |n: usize| format!("HTTP/1.1 200 OK\r\nContent-Length: {n}\r\n\r\n{}", body(n));
+        let chunked = |n: usize| {
+            format!(
+                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{n:x}\r\n{}\r\n0\r\n\r\n",
+                body(n)
+            )
+        };
+        // The most is taken, and one more is not: a length that says so is refused before the body is read.
+        let framed: [&dyn Fn(usize) -> String; 2] = [&sized, &chunked];
+        for reply in framed {
+            assert_eq!(
+                got(&pki, &reply(1000), 1000).await.map(|b| b.len()),
+                Ok(1000)
+            );
+            assert_eq!(
+                got(&pki, &reply(1001), 1000).await,
+                Err(Fault::InvalidResponse)
+            );
+        }
+        // The last chunk is part of the body: the most that is read and then a close is a body that is cut off.
+        let open = format!(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3e8\r\n{}\r\n",
+            body(1000)
+        );
+        assert_eq!(got(&pki, &open, 1000).await, Err(Fault::InvalidResponse));
+        // The real most of a list, 8 MiB: it is taken, and one byte more is not.
+        let most = 8 << 20;
+        assert_eq!(
+            got(&pki, &sized(most), most).await.map(|b| b.len()),
+            Ok(most)
+        );
+        assert_eq!(
+            got(&pki, &sized(most + 1), most).await,
+            Err(Fault::InvalidResponse)
+        );
+        assert_eq!(
+            got(&pki, &chunked(most), most).await.map(|b| b.len()),
+            Ok(most)
+        );
+        assert_eq!(
+            got(&pki, &chunked(most + 1), most).await,
+            Err(Fault::InvalidResponse)
+        );
+    });
+}
+
+/// The reply that has the head and the body of a 200 with the length of the body and, before them, answers of the
+/// kind that come before the last one, so that all the bytes of the reply are `total`.
+fn padded(total: usize, body: &str) -> String {
+    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+    let frame = "HTTP/1.1 102 Processing\r\nX-Pad: \r\n\r\n".len();
+    let pad = total - head.len() - body.len();
+    // Each of them has a head of at most 64 KiB; the sizes differ by one at most.
+    let count = pad.div_ceil(60 * 1024);
+    let mut reply = String::new();
+    for i in 0..count {
+        let size = pad / count + usize::from(i < pad % count);
+        reply.push_str(&format!(
+            "HTTP/1.1 102 Processing\r\nX-Pad: {}\r\n\r\n",
+            "a".repeat(size - frame)
+        ));
+    }
+    reply + &head + body
+}
+
+#[test]
+fn a_get_reads_at_most_the_most_and_one_mib_from_the_stream_answers_before_the_last_included() {
+    runtime().block_on(async {
+        let pki = Pki::new();
+        let body = "1.2.3.0/24\n";
+        // The most of a list is 8 MiB, and what comes over the stream is at most 9 MiB.
+        let most = 8 << 20;
+        let cap = most + (1 << 20);
+        assert_eq!(padded(cap, body).len(), cap);
+        assert_eq!(
+            got(&pki, &padded(cap, body), most).await,
+            Ok(body.as_bytes().to_vec())
+        );
+        assert_eq!(
+            got(&pki, &padded(cap + 1, body), most).await,
+            Err(Fault::InvalidResponse)
+        );
+    });
+}
+
+#[test]
+fn a_get_that_is_not_a_200_of_http_1_1_with_a_body_that_ends_in_a_way_that_is_told_is_refused() {
+    runtime().block_on(async {
+        let pki = Pki::new();
+        let five = "Content-Length: 5\r\n";
+        let chunks = "5\r\nhello\r\n0\r\n\r\n";
+        let invalid = Fault::InvalidResponse;
+        for (status, fields, body, want) in [
+            // Another status is its status, the ones that are not an answer apart, and nothing is followed.
+            (
+                "HTTP/1.1 206 Partial Content",
+                five,
+                "hello",
+                Fault::Http(206),
+            ),
+            ("HTTP/1.1 204 No Content", "", "", Fault::Http(204)),
+            ("HTTP/1.1 304 Not Modified", "", "", Fault::Http(304)),
+            (
+                "HTTP/1.1 301 Moved",
+                "Location: https://elsewhere.example/\r\nContent-Length: 0\r\n",
+                "",
+                Fault::Http(301),
+            ),
+            ("HTTP/1.1 404 Not Found", five, "hello", Fault::Http(404)),
+            ("HTTP/1.1 503 Busy", five, "hello", Fault::Http(503)),
+            ("HTTP/1.1 600 Odd", five, "hello", invalid),
+            // HTTP/1.1 only; no coding, range or trailer.
+            ("HTTP/1.0 200 OK", five, "hello", invalid),
+            (
+                "HTTP/1.1 200 OK",
+                "Content-Length: 5\r\nContent-Encoding: gzip\r\n",
+                "hello",
+                invalid,
+            ),
+            (
+                "HTTP/1.1 200 OK",
+                "Content-Length: 5\r\nContent-Encoding: identity\r\n",
+                "hello",
+                invalid,
+            ),
+            (
+                "HTTP/1.1 200 OK",
+                "Content-Length: 5\r\nContent-Range: bytes 0-4/5\r\n",
+                "hello",
+                invalid,
+            ),
+            (
+                "HTTP/1.1 200 OK",
+                "Transfer-Encoding: chunked\r\nTrailer: X-A\r\n",
+                "5\r\nhello\r\n0\r\nX-A: 1\r\n\r\n",
+                invalid,
+            ),
+            (
+                "HTTP/1.1 200 OK",
+                "Transfer-Encoding: chunked\r\n",
+                "5\r\nhello\r\n0\r\nX-A: 1\r\n\r\n",
+                invalid,
+            ),
+            // The way the body ends: one length that is digits, or `chunked` and nothing else; never both, and
+            // never the end of the connection, which a body that is cut off has as well.
+            (
+                "HTTP/1.1 200 OK",
+                "Content-Length: 5\r\nTransfer-Encoding: chunked\r\n",
+                chunks,
+                invalid,
+            ),
+            ("HTTP/1.1 200 OK", "", "hello", invalid),
+            (
+                "HTTP/1.1 200 OK",
+                "Content-Length: 5\r\nContent-Length: 5\r\n",
+                "hello",
+                invalid,
+            ),
+            (
+                "HTTP/1.1 200 OK",
+                "Content-Length: 5, 5\r\n",
+                "hello",
+                invalid,
+            ),
+            (
+                "HTTP/1.1 200 OK",
+                "Content-Length: +5\r\n",
+                "hello",
+                invalid,
+            ),
+            (
+                "HTTP/1.1 200 OK",
+                "Content-Length: 18446744073709551616\r\n",
+                "hello",
+                invalid,
+            ),
+            (
+                "HTTP/1.1 200 OK",
+                "Transfer-Encoding: gzip, chunked\r\n",
+                chunks,
+                invalid,
+            ),
+            (
+                "HTTP/1.1 200 OK",
+                "Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n",
+                chunks,
+                invalid,
+            ),
+            (
+                "HTTP/1.1 200 OK",
+                "Transfer-Encoding: chunked, chunked\r\n",
+                chunks,
+                invalid,
+            ),
+        ] {
+            let reply = format!("{status}\r\n{fields}\r\n{body}");
+            assert_eq!(
+                got(&pki, &reply, 1000).await,
+                Err(want),
+                "{status} {fields:?}"
+            );
+        }
+    });
+}
+
+#[test]
+fn a_get_whose_body_is_cut_off_is_no_answer_however_whole_what_came_looks() {
+    runtime().block_on(async {
+        let pki = Pki::new();
+        let sized = "HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\n";
+        let chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+        for reply in [
+            // A line that is whole but is not all of the body that the head says.
+            format!("{sized}1.2.3.0/24\n"),
+            sized.to_owned(),
+            // The last chunk is not there, or is cut off, or a chunk is.
+            format!("{chunked}b\r\n1.2.3.0/24\n\r\n"),
+            format!("{chunked}b\r\n1.2.3.0/24\n\r\n0\r\n"),
+            format!("{chunked}b\r\n1.2.3.0/"),
+            format!("{chunked}b\r\n1.2.3.0/24\n\r\n0\r"),
+            format!("{chunked}b\r\n1.2.3.0/24\n"),
+            // A size that is not a number, and one that does not fit (which hyper gives as `InvalidData`, as it
+            // gives the failure of a TLS: it is no failure of the TLS).
+            format!("{chunked}zz\r\n1.2.3.0/24\n\r\n0\r\n\r\n"),
+            format!("{chunked}ffffffffffffffffff\r\n1.2.3.0/24\n\r\n0\r\n\r\n"),
+        ] {
+            assert_eq!(
+                got(&pki, &reply, 1000).await,
+                Err(Fault::InvalidResponse),
+                "{reply:?}"
+            );
+        }
+    });
+}
+
+#[test]
+fn the_time_of_the_attempt_ends_a_get_whose_answer_is_given_a_little_at_a_time() {
+    runtime().block_on(async {
+        let pki = Pki::new();
+        // A byte now and then keeps the stream moving, so only the time of the attempt can end it, and it is not given
+        // again for each of the pieces.
+        let mut script = Script::said("HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n1.2.3.0/24\n");
+        script.drip = Some((1, Duration::from_millis(50)));
+        let server = receiver(&pki, &["DNS:lists.example"], script).await;
+        let end = Instant::now() + Duration::from_millis(400);
+        let begun = std::time::Instant::now();
+        assert_eq!(
+            fetch(&pki, server.address, 1000, end).await,
+            Err(Fault::Timeout)
+        );
+        assert!(begun.elapsed() < Duration::from_secs(3));
+        let mut script = Script::ok();
+        script.silent = true;
+        let server = receiver(&pki, &["DNS:lists.example"], script).await;
+        let end = Instant::now() + Duration::from_millis(300);
+        assert_eq!(
+            fetch(&pki, server.address, 1000, end).await,
+            Err(Fault::Timeout)
+        );
+        let mut script = Script::ok();
+        script.stall = true;
+        let server = receiver(&pki, &["DNS:lists.example"], script).await;
+        let end = Instant::now() + Duration::from_millis(300);
+        assert_eq!(
+            fetch(&pki, server.address, 1000, end).await,
+            Err(Fault::Timeout)
+        );
+    });
+}
+
+#[test]
+fn a_get_that_is_refused_closes_the_connection_and_the_certificate_has_to_fit_as_for_a_post() {
+    runtime().block_on(async {
+        let pki = Pki::new();
+        let mut script = Script::said("HTTP/1.1 200 OK\r\nContent-Length: 1073741824\r\n\r\n");
+        script.flood = true;
+        let server = receiver(&pki, &["DNS:lists.example"], script).await;
+        let begun = std::time::Instant::now();
+        assert_eq!(
+            fetch(&pki, server.address, 1000, soon()).await,
+            Err(Fault::InvalidResponse)
+        );
+        assert!(begun.elapsed() < Duration::from_secs(5));
+        // The receiver finds the connection closed: its writes fail.
+        let mut closed = false;
+        for _ in 0..300 {
+            if *server.ended.lock().unwrap() == 1 {
+                closed = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(closed, "the connection was not closed");
+        // The name that the certificate is checked for is that of the URL, and a port with nothing is a connection
+        // that failed.
+        let connector = connector(&pki.ca()).unwrap();
+        let name = named("other.example");
+        let to = Destination {
+            address: server.address,
+            name: &name,
+            authority: "other.example",
+            target: "/",
+        };
+        assert_eq!(get(&connector, &to, 1000, soon()).await, Err(Fault::Tls));
+        let none = {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            listener.local_addr().unwrap()
+        };
+        assert_eq!(fetch(&pki, none, 1000, soon()).await, Err(Fault::Connect));
+    });
+}
+
+#[test]
+fn a_stream_that_makes_no_progress_ends_a_get_with_the_time_of_a_read_and_not_the_time_of_the_attempt()
+ {
+    runtime().block_on(async {
+        let pki = Pki::new();
+        let connector = connector(&pki.ca()).unwrap();
+        let name = named("lists.example");
+        let head = "HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n";
+        // The head and the first bytes of the body, and then nothing, with the connection open; and a receiver that
+        // does not answer at all.
+        let mut half = Script::said(&format!("{head}1.2.3.0/24\n"));
+        half.drip = Some((head.len() + 3, Duration::from_secs(30)));
+        let mut silent = Script::ok();
+        silent.silent = true;
+        for script in [half, silent] {
+            let server = receiver(&pki, &["DNS:lists.example"], script).await;
+            let to = Destination {
+                address: server.address,
+                name: &name,
+                authority: "lists.example",
+                target: "/list",
+            };
+            // The time of the attempt is long and the time without progress is short.
+            let (mut sender, _driver) = connect(
+                &connector,
+                &to,
+                Instant::now() + Duration::from_secs(20),
+                Duration::from_millis(200),
+                1 << 20,
+            )
+            .await
+            .unwrap();
+            let request = Request::builder()
+                .method(Method::GET)
+                .uri("/list")
+                .header(HOST, "lists.example")
+                .body(Full::new(Bytes::new()))
+                .unwrap();
+            let begun = std::time::Instant::now();
+            assert_eq!(whole(&mut sender, request, 1000).await, Err(Fault::Timeout));
+            assert!(begun.elapsed() < Duration::from_secs(5));
+        }
+    });
 }

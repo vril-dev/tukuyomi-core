@@ -14,12 +14,13 @@
 
 | 構成要素 | 内容 |
 |---|---|
-| `tukuyomi-proxy`（Rust、`proxy/`） | HTTP/HTTPS のリクエストを受信して転送します。検査カーネル（`kernel/`、Rust のライブラリ）を組み込み、検査プロセスの起動・停止・再起動を受け持ちます。同じ実行ファイルに、ルールストアのコマンド（`rules`）、managed 設定のコマンド（`managed`）、IP レピュテーションのリストのコマンド（`reputation import`）、通知プロセスとその試験（`notify`）、証明書のコマンド（`acme renew`）、設定の検証（`config check`）、管理プロセス（`admin`）も入っています |
+| `tukuyomi-proxy`（Rust、`proxy/`） | HTTP/HTTPS のリクエストを受信して転送します。検査カーネル（`kernel/`、Rust のライブラリ）を組み込み、検査プロセスの起動・停止・再起動を受け持ちます。同じ実行ファイルに、ルールストアのコマンド（`rules`）、managed 設定のコマンド（`managed`）、IP レピュテーションのリストのコマンド（`reputation import` と `reputation fetch`）、通知プロセスとその試験（`notify`）、証明書のコマンド（`acme renew`）、設定の検証（`config check`）、管理プロセス（`admin`）も入っています |
 | `tukuyomi-inspector`（Go、`inspector/`） | Coraza でリクエストを検査します。プロキシが子プロセスとして起動し、引き継いだ Unix ドメインソケットのペアで通信します。待ち受けるポートは持ちません。設定の `kernel.inspector` に指定します |
 | `tukuyomi-inspector-modsecurity`（Rust と C++、`inspector-modsecurity/`） | ModSecurity v3（libmodsecurity 3.0.17）でリクエストを検査します。必要になるのは、ModSecurity の世代（`rules import --engine modsecurity`）を使う場合と、デフォルトのエンジンかアップストリームのエンジンに `modsecurity` を指定する場合だけです。使わないホストでは省略できます。プロキシが子プロセスとして起動し、引き継いだ Unix ドメインソケットのペアで通信します。待ち受けるポートは持ちません。設定の `kernel.engines.modsecurity.inspector` に指定します |
 | `tukuyomi-records-ship`（Rust、`records-ship/`） | ログ送信プロセスで、プロキシのログファイルの行を PostgreSQL か MySQL のテーブルへ送ります。ログを DB へ送る場合だけ必要で、送らないホストでは省略できます。プロキシとは別のユニットで動き、同じ設定ファイルを読みます。待ち受けるポートは持ちません |
 | 管理プロセス | 同じ実行ファイルの `tukuyomi-proxy admin <config>` です。プロキシとは別のユニットで動かします。ループバックアドレスで待ち受け、管理 API と管理画面（実行ファイルに組み込み済み）を提供します。ルールの世代を操作し、制御ソケットを通じてプロキシに切り替えを依頼します |
 | 通知プロセス | 同じ実行ファイルの `tukuyomi-proxy notify <config>` です。プロキシとは別のユニットで動かします。プロキシの監視用のリスナー（`status`）を読んで、通知を webhook へ送ります。通知を使うときだけ必要です（[運用リファレンス](../operations/operator-reference.ja.md) の「通知」）。通知が届くことは、保証しません |
+| レピュテーションリストの更新 | 同じ実行ファイルの `tukuyomi-proxy reputation fetch <config>` です。timer が、プロキシとは別のユニットで実行する短時間のコマンドです。IP レピュテーションのリストを 1 つの HTTPS のアドレス（`reputation_store.feed`）から取って選択します。リストを取得するときだけ必要です（[運用リファレンス](../operations/operator-reference.ja.md) の「IP レピュテーション」） |
 | 設定ファイル | 1 つの JSON ファイルです。省略できると決まっている設定キー（`acme`、`records`、`access`、`rate_limit`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation_store`、`reputation`、`geo`、`admin` など）以外には、デフォルト値がないので、すべて書きます。プロキシ、管理プロセス、ログ送信プロセス、通知プロセスが同じファイルを読みます |
 | ルールストア | ルールの世代を置くディレクトリです（設定の `rules.store.dir`）。`rules import` が世代を作り、`rules activate` が使う世代をエンジン（Coraza か ModSecurity）ごとに選択します。管理プロセスも同じ操作をします |
 | 検査プロセスの作業ディレクトリ | 起動ごとの一時ディレクトリを作る親ディレクトリです（設定の `kernel.tmp_root`） |
@@ -29,7 +30,7 @@
 | 管理データの保存先 | 管理プロセスが、ユーザー、API トークン、監査ログ、切り替えの履歴を置くディレクトリです（設定の `admin.store.dir`） |
 | 制御ソケット | プロキシが管理プロセスからの依頼を受ける Unix ドメインソケットです（設定の `admin.control`） |
 | 通知のファイル | webhook の URL のファイル、鍵のファイル、CA のファイル（設定の `notifications.webhook`）と、通知プロセスのディレクトリ（`notifications.dir`）です。秘密と、通知プロセスの状態が入ります |
-| レピュテーションストア | IP レピュテーションのリストを置くディレクトリです（設定の `reputation_store.dir`）。IP レピュテーションを使うときだけ必要です。`reputation import` がリストを置き、プロキシが読みます。リストは運用者が用意し、製品には含まれません |
+| レピュテーションストア | IP レピュテーションのリストを置くディレクトリです（設定の `reputation_store.dir`）。IP レピュテーションを使うときだけ必要です。`reputation import` と `reputation fetch` がリストを置き、プロキシが読みます。リストは運用者が用意するか、配布元を選びます。リストはプロキシに同梱していません |
 | 国のデータベース | アクセス制御（`access`）の国の指定に使う、MaxMind DB 形式のファイルです（設定の `geo.country_db`）。運用者が用意します |
 
 検査プロセス、管理プロセス、ログ送信プロセス、通知プロセスは、プロキシと同じ OS ユーザーで動きます。
@@ -262,7 +263,8 @@ sudo -u tukuyomi scripts/fetch-crs.sh /var/lib/tukuyomi-core/crs-4.23.0
 | `/var/lib/tukuyomi-core/records` | `records.dir` | サービスの OS ユーザー。権限は 0700。中の `records.log` などはプロキシが、`ship.state` はログ送信プロセスが、0600 で作ります |
 | `/etc/tukuyomi-core/records-db.dsn` | `records.ship.db_dsn_file`（ログ送信プロセスを使う場合） | 所有者はサービスの OS ユーザーで、権限は 0600。設定ファイルと違い、root を所有者にしません（ログ送信プロセスが所有者と権限を検証します） |
 | `/var/lib/tukuyomi-core/admin` | `admin.store.dir`（管理データの保存先） | サービスの OS ユーザー。権限は 0700。中の `users/`・`tokens/`・`audit/` などは管理プロセスが作ります |
-| `/var/lib/tukuyomi-core/reputation` | `reputation_store.dir`（IP レピュテーションを使う場合） | サービスの OS ユーザー。権限はちょうど 0700。ストアだけに使います。プロキシは読むだけで、`reputation import` が、中に `current`、`lock`、リストを 0600 で作ります |
+| `/var/lib/tukuyomi-reputation` | `reputation_store.dir`（IP レピュテーションを使う場合） | サービスの OS ユーザー。権限はちょうど 0700。ストアだけに使います。プロキシと管理プロセスは読むだけで、`reputation import` と `reputation fetch` が、中に `current`、`lock`、リストを 0600 で作ります |
+| `/etc/tukuyomi-reputation/` | `reputation_store.feed` のファイル。`url_file`（`feed.url`）と `ca_file`（`roots.pem`）です（リストを取得する場合） | ディレクトリの所有者は root で、サービスの OS ユーザーは変更できません。ほかのユニットから隠します（下の「レピュテーションリストの更新のタイマー」）。`feed.url` はサービスの OS ユーザーが所有し、権限は 0600。`roots.pem` は、サービスの OS ユーザーが変更できないものにします |
 | `/etc/tukuyomi-notifications/` | `notifications.webhook` のファイル。`url_file`（`webhook.url`）、`secret_file`（`webhook.key`。`signed_json` のときだけ）、`ca_file`（`roots.pem`）です（通知を使う場合） | ディレクトリの所有者は root で、サービスの OS ユーザーは変更できません。ほかのユニットからは読めないようにします（下の「通知のユニット」）。`webhook.url` と `webhook.key` はサービスの OS ユーザーが所有し、権限は 0600。`roots.pem` は、サービスの OS ユーザーが変更できないものにします |
 | `/var/lib/tukuyomi-notifications` | `notifications.dir`（通知を使う場合） | サービスの OS ユーザー。権限はちょうど 0700。通知プロセスだけに使います。通知プロセスが、中に `lock` と `notify.state` を作ります |
 | `/var/lib/tukuyomi-core/control` | `admin.control` を置くディレクトリ（例のソケットは `/var/lib/tukuyomi-core/control/proxy.sock`） | サービスの OS ユーザー。権限は 0700。ソケットはプロキシが 0600 で作ります。ソケットのパスは 107 バイトまで |
@@ -282,12 +284,12 @@ sudo -u tukuyomi scripts/fetch-crs.sh /var/lib/tukuyomi-core/crs-4.23.0
 - ルールストア、ログのディレクトリ、管理データの保存先、制御ソケットを置くディレクトリ、managed ストア、`challenge_dir`、レピュテーションストア、通知のディレクトリ（`notifications.dir`）は、別々のディレクトリにします。
   同じディレクトリにすることも、互いの中に置くこともできません（設定を受け付けません）。
   レピュテーションストアと通知のディレクトリは、`kernel.tmp_root` とも別にします（どちらも、もう一方の中には置けません）。
-  上の表の例は、通知のディレクトリ（`/var/lib/tukuyomi-notifications`）を除いて、どれも `/var/lib/tukuyomi-core` の下にある別々のディレクトリです。通知のユニットは `/var/lib/tukuyomi-core` を隠すので、通知のディレクトリは、その下に置かないでください。
+  上の表の例は、通知のディレクトリ（`/var/lib/tukuyomi-notifications`）とレピュテーションストア（`/var/lib/tukuyomi-reputation`）を除いて、どれも `/var/lib/tukuyomi-core` の下にある別々のディレクトリです。通知のユニットとレピュテーションリストの更新のユニットは `/var/lib/tukuyomi-core` を隠すので、この 2 つのディレクトリは、その下に置かないでください。
   重なりは書いたままのパスで比べます。シンボリックリンクは使わないでください。
 - 下の「systemd」にある例のユニットは、`ReadWritePaths=/var/lib/tukuyomi-core` で、この下のディレクトリに書き込めるようにしています。
   managed ストアもこの下に置けば、ユニットを変更する必要はありません。
   別の場所に置く場合は、`ReadWritePaths` に追加してください。
-  プロキシはレピュテーションストアを読むだけなので、`ReadWritePaths` に入れる必要はありません。`reputation import` は、サービスの OS ユーザーで、ストアに書き込める場所から実行してください。
+  プロキシと管理プロセスはレピュテーションストアを読むだけなので、`ReadWritePaths` に入れる必要はありません（例では `/var/lib/tukuyomi-core` の外にあり、書き込むのはレピュテーションリストの更新のユニットです。下の「レピュテーションリストの更新のタイマー」）。`reputation import` は、サービスの OS ユーザーで、ストアに書き込める場所から実行してください。
 - ルールストア、作業ディレクトリ、ログのディレクトリ、管理データの保存先、制御ソケットを置くディレクトリ、managed ストアについては、次の条件を検証します。
   - シンボリックリンクではないディレクトリであること
   - 所有者がプロセスの OS ユーザーであること
@@ -307,7 +309,7 @@ sudo -u tukuyomi scripts/fetch-crs.sh /var/lib/tukuyomi-core/crs-4.23.0
     条件を満たさなければ、プロキシは起動しません（exit 1）。
   - 管理データの保存先は、管理プロセスの起動と、`admin bootstrap`・`admin reset` で検証します。
     条件を満たさなければ、exit 1 で拒否します。
-  - レピュテーションストアは、プロキシの起動、`config check`、`reputation import` で検証し、プロキシは動作中も 1 秒ごとに、ディレクトリと `current` を見直します。
+  - レピュテーションストアは、プロキシの起動、`config check`、`reputation import`、`reputation fetch` で検証し、プロキシは動作中も 1 秒ごとに、ディレクトリと `current` を見直します。
     ここまでのものより厳しく、ディレクトリの権限はちょうど 0700 で、中のファイルはどれも、サービスの OS ユーザーの持ち物の通常のファイルで、権限は 0600、ほかのハードリンクは無い、という条件です（[運用リファレンス](../operations/operator-reference.ja.md) の「IP レピュテーション」）。
   - 通知のディレクトリは、通知プロセスの起動時に検証します。条件は、本物のディレクトリで、プロセスの OS ユーザーが所有し、権限がちょうど 0700 であること、中の `lock` がそのユーザーの所有で権限 0600 であることです。満たさなければ、プロセスは起動しません（exit 1）。管理プロセスも、状態を読むとき（`GET /api/notifications`）にディレクトリと `notify.state` を検証し、満たさなければ 503 を返します（`lock` は検証しません）。`config check` が検証するのは、ほかの作業ディレクトリと重ならないことだけで、ディレクトリは開きません。
   - `config check` と `acme renew` は、作業ディレクトリを検証しません。
@@ -334,7 +336,7 @@ sudo -u tukuyomi scripts/fetch-crs.sh /var/lib/tukuyomi-core/crs-4.23.0
   サイズは 256 MiB までです。
 - 設定の全体を読むコマンド（プロキシの起動とリロード、`config check`、`acme renew`、`rules deactivate`、`managed import`・`managed activate`）は、どれもサービスの OS ユーザーでこのファイルの全体を読みます。
   このファイルを読めない OS ユーザーで実行したコマンドは、設定を読む段階で受け付けません。
-  `rules` のほかのコマンド、`reputation import`、`notify` の各コマンド、`admin` のコマンド、管理プロセス、ログ送信プロセスは、このファイルを読みません。
+  `rules` のほかのコマンド、`reputation import`、`reputation fetch`、`notify` の各コマンド、`admin` のコマンド、管理プロセス、ログ送信プロセスは、このファイルを読みません。
 - 国の指定があれば、プロキシは検証したファイルの全体をメモリに保持します。
   ファイルを読むコマンドは、読むたびに全体を検証するので、大きいファイルでは時間とメモリを使います。
 - ファイルの SHA-256 を求めて、設定の `geo.sha256` に書きます。
@@ -427,10 +429,12 @@ managed 設定を使うかどうかは、同じ文書の「managed 設定を使�
    設定に `records.ship` を書いて、ログ送信プロセスのユニットを起動します（下の「ログ送信プロセスのユニット」）。
    テーブルは、ログ送信プロセスが最初に接続したときに作成します。
    テーブルの権限と接続文字列の形式は、[運用リファレンス](../operations/operator-reference.ja.md) の「ログ送信プロセス」を参照してください。
-9. IP レピュテーションを使う場合は、レピュテーションストアのディレクトリ（権限 0700。ストアだけに使います）を作り、設定に `reputation_store` を書き、`config check` を実行して、プロキシを再起動します。
-   そのあとでリストをインポートし、インポートした後で初めて `reputation` を有効にします。
+9. IP レピュテーションを使う場合は、レピュテーションストアのディレクトリ（権限 0700。ストアだけに使います。例は `/var/lib/tukuyomi-reputation`）を作り、リストの入れ方を選びます。
+   取得するときは、運用リファレンスの「IP レピュテーション」の「リストの取得」の手順 1 に進みます（下の「レピュテーションリストの更新のタイマー」も参照）。その順に進めれば、プロキシの再起動は 1 回で済みます。
+   手で入れるときは、設定に `reputation_store` を書き、`config check` を実行して、プロキシと、使っていれば管理プロセスを再起動してから、リストをインポートします。
+   `reputation` は、リストが入った後で初めて有効にします。
    手順と、拒否してはいけないアドレスについては、[運用リファレンス](../operations/operator-reference.ja.md) の「アクセス制御とレート制限」の「IP レピュテーション」を参照してください。
-10. 通知を使う場合は、[運用リファレンス](../operations/operator-reference.ja.md) の「監視」の「通知」の「始め方」を、そこにある順に行います。ディレクトリを 2 つ作って設定に `notifications` を書き、ユニットとほかのユニットに足す行を置いたら（下の「通知のユニット」）、サービスを再起動します。そのあとファイルを置き、ホストの送信の規則で止めるべき接続を止め、`notify test` で試験を送ってから、ユニットを起動します。通知が届くことは保証しません。
+10. 通知を使う場合は、[運用リファレンス](../operations/operator-reference.ja.md) の「監視」の「通知」の「始め方」を、そこにある順に行います。ディレクトリを 2 つ作って設定に `notifications` を書き、ユニットとほかのユニットに足す行を置いたら（下の「通知のユニット」）、サービスを再起動します。そのあとファイルを置き、ホストの送信の規則で止めるべき接続を止め、`notify test` で試験を送ってから、ユニットを起動します。あとから足すユニットも、すでに使っている機能のファイルを隠します。ユニットの例には、レピュテーションリストの更新の 2 行が入っています。通知が届くことは保証しません。
 
 ## systemd
 
@@ -743,6 +747,8 @@ ReadWritePaths=/var/lib/tukuyomi-notifications
 InaccessiblePaths=-/var/lib/tukuyomi-core
 InaccessiblePaths=-/etc/tukuyomi-core/records-db.dsn
 InaccessiblePaths=-/etc/tukuyomi-core/country.mmdb
+InaccessiblePaths=-/etc/tukuyomi-reputation
+InaccessiblePaths=-/var/lib/tukuyomi-reputation
 
 [Install]
 WantedBy=multi-user.target
@@ -754,7 +760,7 @@ WantedBy=multi-user.target
 - `ExecReload` は書きません。通知プロセスにとって SIGHUP は停止のシグナルで、設定もファイルも読み直しません。変更したら、`systemctl restart` で再起動します。
 - `Restart=on-failure` と `RestartSec=5` は、ログ送信プロセスのユニットと同じです。解消しないエラー（ディレクトリを使えない、別のプロセスがロックを持っている、ファイルを使えない、設定のエラー）があると、5 秒ごとに再起動し、そのたびに同じ行をジャーナルに書きます。原因はジャーナルで確認してください。
 - 書き込める場所は、`notifications.dir` のディレクトリだけです（`ReadWritePaths`）。ほかのサービスを再起動し、ユニットを起動する前に、そのディレクトリを作ります（所有者はサービスの OS ユーザー、権限は 0700）。ディレクトリが無いと、プロセスが動く前に、systemd が `ReadWritePaths` を用意できずに失敗することがあります。プロセスが動いてもディレクトリを使えないときは、`notifications: the notifications directory cannot be used` を出して exit 1 で終了します。
-- `InaccessiblePaths=` の行は、通知プロセスが読まない場所を隠します。プロキシのディレクトリ（`/var/lib/tukuyomi-core`）、DSN のファイル、国のデータベースです。`/etc/tukuyomi-core/config.json` は読むので、隠さないでください。行は、自分の配置に合わせて変えます。
+- `InaccessiblePaths=` の行は、通知プロセスが読まない場所を隠します。プロキシのディレクトリ（`/var/lib/tukuyomi-core`）、DSN のファイル、国のデータベース、レピュテーションリストの更新のファイルとストア（`/etc/tukuyomi-reputation` と `/var/lib/tukuyomi-reputation`。リストを取得しなくても、害はありません）です。このユニットを、リストの更新より後に足すとき、この 2 行が、リストの URL を守ります。`/etc/tukuyomi-core/config.json` は読むので、隠さないでください。行は、自分の配置に合わせて変えます。
 - `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6` は、プロセス自身が使うもの（`NOTIFY_SOCKET`、監視用のリスナー、送信先）です。
 - このユニットは、ホスト自身の公開アドレスへの接続を止めません。ホストの送信の規則を設定してください（[運用リファレンス](../operations/operator-reference.ja.md) の「通知」の「設置の条件」）。
 - ログはジャーナルに、1 行ずつの JSON で出ます。
@@ -768,8 +774,81 @@ URL と鍵を、ほかのサービスから隠します。上の 4 つのユニ�
 | `tukuyomi-core-records-ship.service` | `tukuyomi-core.service` と同じ |
 | `tukuyomi-core-acme.service` | `tukuyomi-core.service` と同じ |
 
-- 管理プロセスは状態のファイルを読むので、そのユニットでは、状態のディレクトリに `InaccessiblePaths` を使わないでください。API が 503 になります。`ReadOnlyPaths` は、読むだけであることを示す行です。`ProtectSystem=strict` でも読むことはできます。
+- 管理プロセスは状態のファイルを読むので、そのユニットでは、状態のディレクトリに `InaccessiblePaths` を使わないでください。API が 503 になります。`ReadOnlyPaths` は、そのユニットの中で対象を読み取り専用にします。`ProtectSystem=strict` でも読むことはできます。
 - 通知の CA のファイルを、ほかのユニット（アップストリームの CA や ACME の CA）と共有するときは、隠すディレクトリの外で、サービスのユーザーが読めて変更できない場所に置きます。
+
+### レピュテーションリストの更新のタイマー
+
+IP レピュテーションのリストを配布元から取るとき（`reputation_store.feed`）は、`reputation fetch` を timer から実行します。サービスは、同じ実行ファイルの短時間のコマンドで、プロキシと同じ設定ファイルと OS ユーザーを使います。
+[運用リファレンス](../operations/operator-reference.ja.md) の「IP レピュテーション」の「リストの取得」を、そこにある順に進めてください。
+timer を有効にする前に、配布元の利用条件、更新頻度、取得回数の制限を確認し、最小の間隔を守ってください。1 日 1 回実行する例を次に示します。
+
+```ini
+# tukuyomi-core-reputation.service
+[Unit]
+Description=tukuyomi-core reputation list update
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=tukuyomi
+Group=tukuyomi
+ExecStart=/opt/tukuyomi-core/bin/tukuyomi-proxy reputation fetch /etc/tukuyomi-core/config.json
+TimeoutStartSec=60
+TimeoutStopSec=10
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/var/lib/tukuyomi-reputation
+InaccessiblePaths=-/var/lib/tukuyomi-core
+InaccessiblePaths=-/etc/tukuyomi-core/records-db.dsn
+InaccessiblePaths=-/etc/tukuyomi-core/country.mmdb
+InaccessiblePaths=-/etc/tukuyomi-notifications
+InaccessiblePaths=-/var/lib/tukuyomi-notifications
+```
+
+```ini
+# tukuyomi-core-reputation.timer
+[Unit]
+Description=Daily tukuyomi-core reputation list update
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+- `Type=oneshot` にします。サービスには、`Restart=`、`ExecReload=`、`ExecStopPost=`、`RemainAfterExit=` を付けません。コマンドは 1 回だけ試し、次の試行は timer の次の実行です。プロキシにシグナルを送らず、プロキシが動いている必要もありません。新しいリストは、プロキシが 1 秒ほどで自分で取り込みます。
+- `ReadWritePaths` は、ストア（`reputation_store.dir`）を、`ProtectSystem=strict` の書き込みの制限の例外にします。コマンドは、そこに書き込めます。ディレクトリの所有者と権限は変えません。最初の実行の前に、そのディレクトリを作ります（所有者はサービスの OS ユーザー、権限は 0700）。ディレクトリが無いと、コマンドが動く前に、systemd が `ReadWritePaths` を用意できずに失敗することがあります。
+- `InaccessiblePaths=` の行は、コマンドが読まない場所を隠します。`/var/lib/tukuyomi-core`（ルール、ログ、管理データ、TLS の鍵、制御ソケット）、DSN のファイル、国のデータベース、通知のファイルと状態です。コマンドは `/etc/tukuyomi-core/config.json` と `feed` の 2 つのファイルを読むので、隠さないでください。行は、自分の配置に合わせて変えます。ストアは、例のように `/var/lib/tukuyomi-core` の外に置いてください。このユニットは、そのディレクトリを隠すためです。
+- `ProtectSystem=strict` が制限するのは書き込みで、読み取りではありません。ほかの場所に別の秘密を置いているときは、その場所も隠してください。`RestrictAddressFamilies` は、アドレスもポートも制限しません。ホストの送信の規則を設定してください（[運用リファレンス](../operations/operator-reference.ja.md) の「IP レピュテーション」の「リストの取得」）。`AF_UNIX` は、システムの名前解決がローカルのソケットを使うことがあるので、例では残してあります。ホストに必要なものを確認してください。
+- 例の timer は 1 日 1 回です。停止の後の実行（`Persistent=true`）、ランダムな遅れ、手動の実行があるので、24 時間を最小の間隔として守るものではありません。配布元が最小の間隔を指定しているときは、それより長い間隔にします。
+- `max_age_ms` の既定は 24 時間なので、1 日 1 回取得するリストは、次の実行の前に、しばらく古いとみなされることがあります。例では 48 時間にしています。配布元の更新頻度と、許せる古さから決めてください。
+- 最初の取得は `sudo systemctl start tukuyomi-core-reputation.service` で行い、結果を確認してから、timer を有効にします（`sudo systemctl enable --now tukuyomi-core-reputation.timer`）。
+- `feed`、URL のファイル、CA のファイル、ユニットを変えるときは、timer を止め（`sudo systemctl disable --now tukuyomi-core-reputation.timer`）、実行中のサービスが終わるのを待ちます。`reputation_store` の変更には、プロキシと管理プロセスの再起動が必要です（リロードは拒否されます）。
+- ログは journal に出ます。結果の 2 行と、失敗したときの `reputation fetch:` で始まる 1 行です。
+
+URL のファイルとストアを、ほかのサービスから隠します。下のユニットのうち使っているものの `[Service]` に、次の行を足します。あとから足すユニットも、すでに使っている機能のファイルを、同じように隠します。通知のユニットの例には、下の表の `tukuyomi-core-notifications.service` の 2 行が入っています（上の「通知のユニット」）。取得を使わなくても、害はありません。`sudo systemctl daemon-reload` を実行し、変更した動作中のサービス（通知プロセスも）を再起動します。変更前に始まった `tukuyomi-core-acme.service` の実行は、そのままファイルを読めるので、終わるのを待ってから、URL のファイルを置いてください。
+
+| ユニット | 足す行 |
+|---|---|
+| `tukuyomi-core.service` | `InaccessiblePaths=-/etc/tukuyomi-reputation` と `ReadOnlyPaths=-/var/lib/tukuyomi-reputation` |
+| `tukuyomi-core-admin.service` | `tukuyomi-core.service` と同じ |
+| `tukuyomi-core-records-ship.service` | `InaccessiblePaths=-/etc/tukuyomi-reputation` と `InaccessiblePaths=-/var/lib/tukuyomi-reputation` |
+| `tukuyomi-core-acme.service` | `tukuyomi-core-records-ship.service` と同じ |
+| `tukuyomi-core-notifications.service` | `tukuyomi-core-records-ship.service` と同じ（「通知のユニット」の例には、すでに入っています。前に作ったユニットには足してください） |
+
+- プロキシはストアを読み、管理プロセスはリストの状態を出すために読みます。`ReadOnlyPaths` は、そのユニットの中で対象を読み取り専用にします。ファイルの所有者と権限は変えません。`ProtectSystem=strict` でも読むことはでき、2 つとも、そこには何も書きません。この 2 つのユニットでは、ストアを `InaccessiblePaths` で隠さないでください。どちらも、ストアを読む必要があります。ファイルの権限だけでは、同じ OS ユーザーで動くほかのサービスから URL のファイルを守れません。設定のパスの検査も、別のプロセスが読むのを防げません。隠すのは、表の行です。
+- `feed` の CA のファイルを、ほかのユニット（アップストリームの CA、ACME の CA、通知の CA）と共有するときは、隠すディレクトリの外で、サービスのユーザーが読めて変更できない場所に置きます。
 
 ## 検査プロセスの権限の制限
 

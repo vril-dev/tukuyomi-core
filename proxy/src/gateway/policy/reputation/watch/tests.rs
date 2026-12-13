@@ -16,6 +16,7 @@ fn settings(dir: &TestDir) -> ReputationStore {
         dir: dir.0.clone(),
         max_age: Duration::from_secs(3600),
         exempt_cidrs: Vec::new(),
+        feed: None,
     }
 }
 

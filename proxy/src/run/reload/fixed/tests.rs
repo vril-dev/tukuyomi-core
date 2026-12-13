@@ -180,6 +180,34 @@ fn the_reputation_store_cannot_change_but_a_default_written_out_is_the_same() {
     let none = store("none.json", None);
     assert_eq!(running.first_difference(&none), Some("reputation_store"));
     assert_eq!(none.first_difference(&running), Some("reputation_store"));
+    // A feed that is added or dropped, and either of its two paths changed, are another store; the same feed is not.
+    let mut fed = first.clone();
+    fed["feed"] = json!({
+        "url_file": "/etc/tukuyomi-reputation/feed.url",
+        "ca_file": "/etc/tukuyomi-reputation/roots.pem",
+    });
+    let with_feed = store("fed.json", Some(fed.clone()));
+    assert_eq!(
+        running.first_difference(&with_feed),
+        Some("reputation_store")
+    );
+    assert_eq!(
+        with_feed.first_difference(&running),
+        Some("reputation_store")
+    );
+    for key in ["url_file", "ca_file"] {
+        let mut changed = fed.clone();
+        changed["feed"][key] = json!("/etc/tukuyomi-reputation/other");
+        assert_eq!(
+            with_feed.first_difference(&store("changed.json", Some(changed))),
+            Some("reputation_store"),
+            "{key}"
+        );
+    }
+    assert_eq!(
+        with_feed.first_difference(&store("same.json", Some(fed))),
+        None
+    );
 }
 
 #[test]

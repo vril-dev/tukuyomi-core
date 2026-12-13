@@ -1,6 +1,13 @@
 //! The list of the reputation store in a real process: `reputation import`, the start and `config check` with a store,
 //! a request of a client that the list turns away on the listeners that forward and on the one that redirects to
-//! https, and the list that replaces the one in use while the proxy runs.
+//! https, the list that replaces the one in use while the proxy runs, and `reputation fetch`.
+//!
+//! The URL of the fetch is at `https://localhost/...`. The name leads to the loopback address of the host, which the
+//! command does not send to, so every fetch of these tests ends with the kind `address` before any connection is made:
+//! what they see is the exit code, that the choice is as it was, and that no word of the URL is said. (A fetch that
+//! reaches a server is tried in the unit tests of `run::delivery::https`, which is given the address of a server of its
+//! own, and the whole way, from the command to a server on a public address, in a network namespace of the host that
+//! is made for it.)
 //!
 //! The clients are not on the loopback address (the addresses that are not reachable from the Internet are never
 //! turned away): the test is a trusted proxy, and the client of a request is the address that its `X-Forwarded-For`
@@ -535,4 +542,156 @@ fn a_request_of_h3_from_a_client_of_the_list_gets_the_same_403_as_one_of_h1() {
     });
     client.close();
     proxy.finish(1);
+}
+
+/// The URL of the fetches of these tests, with a word in its path that no line of the command may hold.
+const FEED_URL: &str = "https://localhost/secret-path-of-the-list";
+
+/// The files of the feed in the directory of an authority that the test made (a directory of its own next to the test
+/// root): the file of the URL, of the mode 0600, and the file of authorities.
+fn feed_files(pki: &Pki) -> (PathBuf, PathBuf) {
+    let url_file = pki.path("feed.url");
+    fs::write(&url_file, format!("{FEED_URL}\n")).expect("write the URL");
+    fs::set_permissions(&url_file, fs::Permissions::from_mode(0o600)).expect("set the mode");
+    (url_file, pki.path("ca.pem"))
+}
+
+/// `reputation fetch` on the configuration at `config`.
+fn fetch(config: &Path) -> Done {
+    let output = Command::new(env!("CARGO_BIN_EXE_tukuyomi-proxy"))
+        .args(["reputation", "fetch"])
+        .arg(config)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run the command");
+    Done {
+        code: output.status.code(),
+        out: String::from_utf8_lossy(&output.stdout).into_owned(),
+        err: String::from_utf8_lossy(&output.stderr).into_owned(),
+    }
+}
+
+/// What the store holds: each file with its bytes and its time, in the order of the names.
+fn held(store: &StoreDir) -> Vec<(String, Vec<u8>, std::time::SystemTime)> {
+    let mut files: Vec<_> = fs::read_dir(&store.0)
+        .expect("read the store")
+        .map(|entry| {
+            let entry = entry.expect("an entry");
+            let path = entry.path();
+            (
+                entry.file_name().to_string_lossy().into_owned(),
+                fs::read(&path).expect("read a file of the store"),
+                fs::metadata(&path)
+                    .and_then(|m| m.modified())
+                    .expect("the time"),
+            )
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// The command says nothing of the URL: not the name, not the path.
+fn assert_no_url(done: &Done) {
+    for said in [&done.out, &done.err] {
+        assert!(
+            !said.contains("localhost") && !said.contains("secret-path"),
+            "{said}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
+fn a_fetch_to_an_address_that_is_not_sent_to_ends_with_1_changes_nothing_and_says_nothing_of_the_url()
+ {
+    let store = StoreDir::new("reputation_fetch");
+    let pki = Pki::new("reputation_fetch");
+    let (url_file, ca_file) = feed_files(&pki);
+    let idle = Idle::new("reputation_fetch", &Knobs::quick(), |root| {
+        add_object(
+            root,
+            "reputation_store",
+            json!({"dir": store.0, "feed": {"url_file": url_file, "ca_file": ca_file}}),
+        );
+    });
+    let config = idle.root().join("config.json");
+    // Nothing is chosen: the command ends with the kind of the failure, and chooses nothing.
+    let done = fetch(&config);
+    assert_eq!(done.code, Some(1), "{}", done.err);
+    assert_eq!(done.out, "");
+    assert_eq!(done.err, "reputation fetch: the fetch failed: address\n");
+    assert_no_url(&done);
+    assert!(!store.path("current").exists());
+    // A list is put in by hand; a fetch that fails changes nothing of the store, the bytes and the time included.
+    put_in(&config, LIST);
+    let chosen = held(&store);
+    let done = fetch(&config);
+    assert_eq!(done.code, Some(1), "{}", done.err);
+    assert_eq!(done.out, "");
+    assert_eq!(done.err, "reputation fetch: the fetch failed: address\n");
+    assert_no_url(&done);
+    assert_eq!(held(&store), chosen);
+    // The same for a file of the URL that is open to others: the command ends before it looks at the name.
+    fs::set_permissions(&url_file, fs::Permissions::from_mode(0o644)).expect("open the file");
+    let done = fetch(&config);
+    assert_eq!(done.code, Some(1), "{}", done.err);
+    assert_eq!(done.out, "");
+    assert_eq!(
+        done.err,
+        "reputation fetch: the reputation url_file cannot be used\n"
+    );
+    assert_no_url(&done);
+    assert_eq!(held(&store), chosen);
+    // A file without the feed is a wrong configuration for the command: 2.
+    add_object(idle.root(), "reputation_store", json!({"dir": store.0}));
+    let done = fetch(&config);
+    assert_eq!(done.code, Some(2), "{}", done.err);
+    assert_eq!(done.out, "");
+    assert_eq!(
+        done.err,
+        "reputation fetch: configuration refused: there is no reputation_store feed object\n"
+    );
+    assert_eq!(held(&store), chosen);
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
+fn the_files_of_the_feed_are_opened_by_the_fetch_alone_and_not_by_config_check_or_import() {
+    let store = StoreDir::new("reputation_feed_files");
+    let idle = Idle::new("reputation_feed_files", &Knobs::quick(), |root| {
+        add_object(
+            root,
+            "reputation_store",
+            json!({"dir": store.0, "feed": {
+                "url_file": "/nonexistent/feed.url",
+                "ca_file": "/nonexistent/roots.pem",
+            }}),
+        );
+    });
+    let config = idle.root().join("config.json");
+    // The files are not there: the configuration is accepted, and a list is put in by hand and read by the check.
+    let ran = config_check(&idle);
+    assert_eq!(ran.code, Some(0), "{}", ran.err);
+    assert_eq!(ran.out, "accepted\n");
+    put_in(&config, LIST);
+    let ran = config_check(&idle);
+    assert_eq!(ran.code, Some(0), "{}", ran.err);
+    assert!(
+        ran.err.contains(&format!(
+            "config check: reputation list {}\n",
+            name_of(LIST)
+        )),
+        "{}",
+        ran.err
+    );
+    // Only the fetch wants them, and it ends with 1 and leaves the list that is chosen.
+    let chosen = held(&store);
+    let done = fetch(&config);
+    assert_eq!(done.code, Some(1), "{}", done.err);
+    assert_eq!(
+        done.err,
+        "reputation fetch: the reputation url_file cannot be used\n"
+    );
+    assert_eq!(held(&store), chosen);
 }

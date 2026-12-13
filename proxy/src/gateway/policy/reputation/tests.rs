@@ -10,11 +10,12 @@ pub(crate) fn reputation_of(
     max_age: Duration,
     checked: SystemTime,
 ) -> Reputation {
-    let (table, _) = Table::parse(text.as_bytes()).unwrap();
+    let (table, counts) = Table::parse(text.as_bytes()).unwrap();
     let settings = ReputationStore {
         dir: PathBuf::from("/nonexistent"),
         max_age,
         exempt_cidrs: exempt.iter().map(|net| Cidr::parse(net).unwrap()).collect(),
+        feed: None,
     };
     Reputation::new(
         &settings,
@@ -22,6 +23,7 @@ pub(crate) fn reputation_of(
             sha256: sha256(text.as_bytes()),
             checked,
             table,
+            counts,
         }),
     )
 }
@@ -59,10 +61,12 @@ fn an_address_in_the_list_is_turned_away_unless_it_is_an_exception_or_not_reacha
             dir: PathBuf::from("/nonexistent"),
             max_age: DAY,
             exempt_cidrs: Vec::new(),
+            feed: None,
         },
         Selection::Unchosen,
     );
     assert!(!blocks(&none, "20.2.3.4"));
+    assert_eq!(none.applied_standing(SystemTime::now()).0, None);
     assert_eq!(
         none.standing(SystemTime::now()),
         Standing {
@@ -114,4 +118,28 @@ fn a_list_that_replaces_the_one_in_use_is_seen_whole_and_a_check_of_another_list
     assert_eq!(reputation.standing(later).age, Some(Duration::ZERO));
     reputation.confirm(sha256(b"21.0.0.0/8\n"), later + Duration::from_secs(100));
     assert_eq!(reputation.standing(later).age, None);
+}
+
+#[test]
+fn the_digest_of_the_list_in_use_is_read_with_its_standing_and_follows_the_list_that_replaces_it() {
+    let checked = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+    let limit = Duration::from_secs(60);
+    let reputation = reputation_of("20.0.0.0/8\n", &[], limit, checked);
+    // The age is told at the time asked for, as `standing` tells it, and is old from the limit on.
+    let just_before = checked + limit - Duration::from_millis(1);
+    let (sha256_in_use, standing) = reputation.applied_standing(just_before);
+    assert_eq!(sha256_in_use, Some(sha256(b"20.0.0.0/8\n")));
+    assert_eq!(standing, reputation.standing(just_before));
+    assert_eq!(standing.stale, Some(false));
+    assert_eq!(
+        reputation.applied_standing(checked + limit).1.stale,
+        Some(true)
+    );
+    // A list that replaces it is the digest at once, and the age is that of the new one.
+    let (table, _) = Table::parse(b"21.0.0.0/8\n").unwrap();
+    let later = checked + Duration::from_secs(1_000);
+    reputation.replace(sha256(b"21.0.0.0/8\n"), table, later);
+    let (digest, standing) = reputation.applied_standing(later);
+    assert_eq!(digest, Some(sha256(b"21.0.0.0/8\n")));
+    assert_eq!(standing.age, Some(Duration::ZERO));
 }

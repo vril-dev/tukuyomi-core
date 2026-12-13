@@ -52,10 +52,10 @@ use tokio::time::Instant;
 use tokio_rustls::TlsConnector;
 
 use super::Fault;
-use super::endpoint::{Endpoint, Lookup, MAX_URL, refused};
+use super::endpoint::{Endpoint, Lookup, MAX_URL, own_addresses, refused};
 use super::files::{KEY_DIGITS, read_secret};
-use super::https::{DNS_TIME, Destination, Post, connector, post, within};
-use crate::config::{self, Format, MainFile, Notifications, addresses};
+use super::https::{Destination, Post, STEP_TIME, connector, post, within};
+use crate::config::{self, Format, MainFile, Notifications};
 use crate::log::Log;
 use crate::run::host;
 use crate::run::notify::Notify as ServiceNotify;
@@ -233,7 +233,7 @@ impl Hook {
     async fn send(&self, lookup: &Lookup, body: Bytes, deadline: Instant) -> Result<u16, Fault> {
         let address = self
             .endpoint
-            .address(lookup, &self.own, within(deadline, DNS_TIME))
+            .address(lookup, &self.own, within(deadline, STEP_TIME))
             .await?;
         let at = now().ok_or(Fault::Local)?;
         let fields = self.form.fields(&body, at);
@@ -258,14 +258,6 @@ impl Hook {
         )
         .await
     }
-}
-
-/// The addresses that the proxy listens on, those of the status listener and of the admin process.
-fn own_addresses(main: &MainFile) -> Vec<SocketAddr> {
-    let mut own = addresses(&main.proxy.listeners);
-    own.extend(main.status.map(|status| status.listen));
-    own.extend(main.admin.as_ref().map(|admin| admin.listen));
-    own
 }
 
 /// The process that runs all the time, over the configuration `config`. Every refusal is a line of the log.

@@ -24,18 +24,23 @@
 //! `engines` of a status, the state of each engine that the proxy runs, is not needed either: a proxy of an older
 //! version, which runs one engine for everything, does not send it, and then it is `None` (the routes that switch
 //! refuse such a proxy, see `activate`); when it is there each of its entries has an engine (at most once), a
-//! generation, a mode and a phase in the words of the proxy, or the line is not the proxy's. The answer to a
-//! switch order always has its `generation`: 64 digits, or `null` for an engine that the proxy does not run. The
-//! figures of a status (`reloading`, `uptime_ms`, `requests`, `blocked`, `policy_refused`, `upstream_failures`,
-//! `config`, `managed`, `resolve_timeout_ms` and `config_reloads`) are not needed for that: a proxy of an older version
-//! does not send them, and each one that is missing is `None`, as `managed` is when it is `null`. One that is there and
-//! is not what it should be (a boolean or a number; for `config` and `managed`, 64 lowercase digits; for
-//! `resolve_timeout_ms`, 1 ms to 3600 s, the range that the configuration allows) makes the line one that is not the
-//! proxy's. The answer to a reload order is taken only if its `result` is one of `replaced`, `refused`, `busy` and
-//! `error`, its `reason` one of the words of that result (none for `replaced`), `config` 64 lowercase digits for
-//! `replaced` and nothing else, `managed` 64 lowercase digits or `null` (none for `error`), and `detail`, for `refused`
-//! only, 1 to 512 bytes from 0x20 to 0x7e. The answer of a proxy that does not know the order (`error`, `unknown op`)
-//! is such a line.
+//! generation, a mode and a phase in the words of the proxy, or the line is not the proxy's. The answer to a switch
+//! order always has its `generation`: 64 digits, or `null` for an engine that the proxy does not run. The figures of a
+//! status (`reloading`, `uptime_ms`, `requests`, `blocked`, `policy_refused`, `upstream_failures`, `config`, `managed`,
+//! `resolve_timeout_ms` and `config_reloads`) are not needed for that: a proxy of an older version does not send them,
+//! and each one that is missing is `None`, as `managed` is when it is `null`. One that is there and is not what it
+//! should be (a boolean or a number; for `config` and `managed`, 64 lowercase digits; for `resolve_timeout_ms`, 1 ms to
+//! 3600 s, the range that the configuration allows) makes the line one that is not the proxy's. `reputation`, the list
+//! of the reputation store, is one more of them: a proxy of an older version and one whose configuration has no
+//! reputation store leave the key out, and then it is `None`; when the key is there it is an object (not `null`, not
+//! an array) of exactly `enabled` (a boolean), `applied` (64 lowercase digits, or `null` while no list is in use),
+//! `age_ms` (a whole number or `null`) and `stale` (a boolean or `null`), every key present, and `age_ms` and `stale`
+//! are both `null` or both there, and there only with an `applied`, or the line is not the proxy's. It is not part of
+//! `GET /api/status`. The answer to a reload order is taken only if its `result` is one of `replaced`, `refused`,
+//! `busy` and `error`, its `reason` one of the words of that result (none for `replaced`), `config` 64 lowercase digits
+//! for `replaced` and nothing else, `managed` 64 lowercase digits or `null` (none for `error`), and `detail`, for
+//! `refused` only, 1 to 512 bytes from 0x20 to 0x7e. The answer of a proxy that does not know the order (`error`,
+//! `unknown op`) is such a line.
 //!
 //! The questions about the upstream groups of the proxy, `upstreams` and `servers`, are asked and read in `upstreams`,
 //! which puts them in `Control` as well; they are asked as a status is, and what they tell of a proxy that is not
@@ -56,6 +61,7 @@ use tokio::runtime::Builder;
 use tokio::time::timeout;
 use tukuyomi_kernel::Engine;
 
+use crate::config::{Object, present};
 use crate::managed::apply::{self, Answered, Look};
 use crate::rules::bundle::{Fingerprint, hex};
 use crate::rules::store::{ENGINES, index};
@@ -169,6 +175,9 @@ pub struct Status {
     pub resolve_timeout_ms: Option<u64>,
     /// The readings of the configuration file again, by how they ended.
     pub config_reloads: Option<Reloads>,
+    /// The list of the reputation store; none for a proxy that does not send it, which is a proxy of an older version
+    /// or one whose configuration has no reputation store. It is not in `json`.
+    pub reputation: Option<ReputationStatus>,
 }
 
 /// The readings of the configuration file again, by how they ended.
@@ -176,6 +185,19 @@ pub struct Status {
 pub struct Reloads {
     pub replaced: u64,
     pub refused: u64,
+}
+
+/// What the proxy says of the list of its reputation store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReputationStatus {
+    /// The configuration in force or some host policy of it has `reputation` on.
+    pub enabled: bool,
+    /// The SHA-256 of the list in use; none while no list is in use.
+    pub applied: Option<[u8; 32]>,
+    /// The milliseconds since the store said that the list in use is the chosen one, and whether that is as old as
+    /// `max_age_ms` or older; both none when no list is in use or the clock is before that time.
+    pub age_ms: Option<u64>,
+    pub stale: Option<bool>,
 }
 
 impl Status {
@@ -306,6 +328,23 @@ struct StatusLine {
     managed: Option<String>,
     resolve_timeout_ms: Option<u64>,
     config_reloads: Option<Reloads>,
+    /// The key is left out or an object: `null` and an array are not read as a list that is not there.
+    #[serde(default, deserialize_with = "present")]
+    reputation: Option<Object<ReputationLine>>,
+}
+
+/// The list of the reputation store in the line of a status. Every key is there, `null` for none (see
+/// `ReputationStatus`).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReputationLine {
+    enabled: bool,
+    #[serde(deserialize_with = "Option::deserialize")]
+    applied: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    age_ms: Option<u64>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    stale: Option<bool>,
 }
 
 /// The state of one engine in the line of a status.
@@ -410,6 +449,26 @@ fn status_of(line: &[u8]) -> Option<Status> {
             ms => ms,
         },
         config_reloads: line.config_reloads,
+        reputation: match line.reputation {
+            Some(Object(line)) => Some(reputation_of(line)?),
+            None => None,
+        },
+    })
+}
+
+/// The list of the reputation store that `line` holds: the digest of the list in use is 64 lowercase digits or `null`,
+/// and the age and the oldness are both there for a list in use whose age is known, and both `null` otherwise.
+fn reputation_of(line: ReputationLine) -> Option<ReputationStatus> {
+    let applied = digits(line.applied.as_deref())?;
+    let aged = line.age_ms.is_some();
+    if aged != line.stale.is_some() || (aged && applied.is_none()) {
+        return None;
+    }
+    Some(ReputationStatus {
+        enabled: line.enabled,
+        applied,
+        age_ms: line.age_ms,
+        stale: line.stale,
     })
 }
 

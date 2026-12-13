@@ -15,19 +15,25 @@
 //! store: a command that writes refuses it, and a reader refuses it when nothing is chosen yet. The commands and the
 //! proxy do not make the directory.
 //!
-//! A command that puts a list in (`Store::writer`, then `Writer::import`) takes the lock first and looks at every file
-//! of the directory (the names, the kinds, the owner, the permission and the number of names) before it changes
-//! anything: one that is not as it is to be, a file of another user that the directory lets it remove included, is
-//! never removed or replaced, and the command ends with nothing changed. Only the content of a file may be broken:
-//! that is mended. The command then checks the list whole, and makes the files in this order, each made durable before
-//! the next: it removes the lists but the chosen one and the one it is given (one list is left even when the choice is
-//! lost, so that the directory never looks as if nothing was put in), writes the `.list` (or leaves one that has the
-//! length and the digest of the list), replaces `current`, and removes the lists but the new one. There are never more
-//! than two lists, so a command that was stopped at any step leaves the directory so that the next one puts a list
-//! in, and one that was stopped after it wrote the `.list` finds it again. What is chosen is what `current` says, and `current` is replaced
-//! whole, so a reader sees the old choice or the new one. If the command is stopped before `current` is replaced, the
-//! old list is the chosen one, or, at the first import, no list is (a `.list` that is there and a `current` that is not
-//! is a store whose record of the choice is lost, which a reader refuses and a new import mends).
+//! A command that puts a list in (`reputation import` and `reputation fetch`: `Store::writer`, then `Writer::import`)
+//! takes the lock first and looks at every file of the directory (the names, the kinds, the owner, the permission and
+//! the number of names) before it changes anything: one that is not as it is to be, a file of another user that the
+//! directory lets it remove included, is never removed or replaced, and the command ends with nothing changed. Only the
+//! content of a file may be broken: that is mended. The command then checks the list whole, and makes the files in this
+//! order, each made durable before the next: it removes the lists but the chosen one and the one it is given (one list
+//! is left even when the choice is lost, so that the directory never looks as if nothing was put in), writes the
+//! `.list` (or leaves one that has the length and the digest of the list), replaces `current`, and removes the lists
+//! but the new one. There are never more than two lists, so a command that was stopped at any step leaves the directory
+//! so that the next one puts a list in, and one that was stopped after it wrote the `.list` finds it again. What is
+//! chosen is what `current` says, and `current` is replaced whole, so a reader sees the old choice or the new one. If
+//! the command is stopped before `current` is replaced, the old list is the chosen one, or, at the first import, no
+//! list is (a `.list` that is there and a `current` that is not is a store whose record of the choice is lost, which a
+//! reader refuses and a new import mends).
+//!
+//! The command that fetches reads the chosen list (`attempt`) once it holds the lock, before it fetches, and gives the
+//! counts of that list (`Chosen::counts`) to `Writer::import`, which refuses a list that is not near them. A store whose
+//! choice cannot be read is not fetched into: the list that was in use is not given up for a list that cannot be
+//! compared with it. A store with nothing chosen yet has nothing to be near, and takes the first list that is whole.
 //!
 //! A reader (`selection`, which the start and `config check` use) reads `current` and the list that it names and checks
 //! the list by its digest and its form. When that fails, a writer may have been between two of its steps, so it looks
@@ -105,6 +111,8 @@ pub struct Chosen {
     /// When the list was last put in (the time that `current` was written).
     pub checked: SystemTime,
     pub table: Table,
+    /// What the list held, as `import` says it.
+    pub counts: Counts,
 }
 
 /// How the list that `import` was given is in the store.
@@ -178,11 +186,12 @@ impl Store {
             self.nothing_chosen()?;
             return Ok(Selection::Unchosen);
         };
-        let (table, _) = self.list(record.sha256)?;
+        let (table, counts) = self.list(record.sha256)?;
         Ok(Selection::Chosen(Chosen {
             sha256: record.sha256,
             checked: record.written,
             table,
+            counts,
         }))
     }
 
@@ -395,10 +404,18 @@ impl Store {
 }
 
 impl Writer<'_> {
-    /// Puts `bytes` in as the chosen list (see the module documentation). A list that is refused changes nothing.
-    pub(crate) fn import(&self, bytes: &[u8]) -> Result<Imported, ListError> {
+    /// Puts `bytes` in as the chosen list (see the module documentation). A list that is refused changes nothing. With
+    /// the counts of the list in use as `previous`, a list that is not near it (`Counts::replaces`) is refused too.
+    pub(crate) fn import(
+        &self,
+        bytes: &[u8],
+        previous: Option<&Counts>,
+    ) -> Result<Imported, ListError> {
         let store = self.store;
         let (_, counts) = Table::parse(bytes)?;
+        if let Some(previous) = previous {
+            counts.replaces(previous)?;
+        }
         let sha = sha256(bytes);
         let name = list_name(&sha);
         store.tidy()?;

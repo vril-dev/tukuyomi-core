@@ -9,9 +9,9 @@
 //! route), `generations` (the list of the generations, one generation, a file of one and the removal) and `activate`
 //! (the switch to a generation and the way back).
 //!
-//! The routes (a viewer may use the status, the generations, the history and the records, an operator the reading of a
-//! file of a generation, the import, the switch, the rollback and the removal as well; a body is JSON of at most 64
-//! KiB, the one of the import 12 MiB; the answers are JSON, and `error` is a fixed sentence):
+//! The routes (a viewer may use the status, the generations, the history, the records and the reputation list, an
+//! operator the reading of a file of a generation, the import, the switch, the rollback and the removal as well; a body
+//! is JSON of at most 64 KiB, the one of the import 12 MiB; the answers are JSON, and `error` is a fixed sentence):
 //! - `GET /api/status`: `{"current", "reachable", "proxy", "rollback_to", "default_engine", "engines", "crs"}`: the
 //!   generation the rules store chooses for the default engine, the state of the proxy from its control socket (`proxy`
 //!   is `null` when the state could not be read, and `reachable` is false when the proxy cannot be reached; a proxy
@@ -39,6 +39,8 @@
 //!   rollback of its engine, and one that a proxy uses (the store refuses it); else it is removed.
 //! - `GET /api/history`: the newest 200 requests to switch (see `history`).
 //! - `GET /api/records`: the lines of the record files (see `records`), 404 when the configuration has no `records`.
+//! - `GET /api/reputation`: the list of the reputation store, the one that its record chooses and the one that the
+//!   proxy uses (see `reputation`).
 //!
 //! The changes of the rules store (import, activate, rollback, remove) come one at a time in this process, and
 //! never wait: another one in the same process, and a command or another process that holds the lock of the rules
@@ -85,6 +87,7 @@ pub mod status;
 mod activate;
 mod generations;
 mod notifications;
+mod reputation;
 
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -134,6 +137,7 @@ pub enum Op {
     History,
     Records,
     Notifications,
+    Reputation,
 }
 
 impl Op {
@@ -151,6 +155,7 @@ impl Op {
             Op::History => "history",
             Op::Records => "records",
             Op::Notifications => "notifications",
+            Op::Reputation => "reputation",
         }
     }
 }
@@ -168,7 +173,7 @@ const fn route(method: Method, path: &'static str, least: Role, op: Op) -> Route
 }
 
 /// The routes of the rules. A `*` at the end of a path stands for the rest of the path of a request.
-pub(super) static ROUTES: [Route; 11] = [
+pub(super) static ROUTES: [Route; 12] = [
     route(Method::GET, "/api/status", Role::Viewer, Op::Status),
     route(
         Method::GET,
@@ -205,6 +210,7 @@ pub(super) static ROUTES: [Route; 11] = [
         Role::Viewer,
         Op::Notifications,
     ),
+    route(Method::GET, "/api/reputation", Role::Viewer, Op::Reputation),
 ];
 
 /// The path as the table has it: a path below `/api/generations/` is `/api/generations/*`, or, with `file` after the
@@ -269,6 +275,9 @@ pub struct Config<'a> {
     pub default_engine: Engine,
     /// The directory of the state of the notification process, if the configuration has `notifications`.
     pub notifications: Option<&'a Path>,
+    /// The directory of the reputation store and the age from which a list in it is old (`max_age_ms`), if the
+    /// configuration has `reputation_store`.
+    pub reputation: Option<(&'a Path, Duration)>,
 }
 
 /// Who asked, for the audit log.
@@ -324,6 +333,7 @@ pub struct Waf {
     waits: Waits,
     default_engine: Engine,
     notifications: Option<PathBuf>,
+    reputation: Option<(PathBuf, Duration)>,
     store: Arc<dyn AdminStore>,
     audit: Arc<AuditLog>,
     trial: Box<dyn Trial>,
@@ -331,6 +341,9 @@ pub struct Waf {
     changing: Mutex<()>,
     /// The process is stopping: a trial that runs ends, as a failure.
     stopping: AtomicBool,
+    /// The reading of the reputation list, which is a file of up to 8 MiB made into a table, is done by one request at
+    /// a time.
+    reading: Mutex<()>,
 }
 
 impl Waf {
@@ -349,11 +362,15 @@ impl Waf {
             waits: config.waits,
             default_engine: config.default_engine,
             notifications: config.notifications.map(Path::to_path_buf),
+            reputation: config
+                .reputation
+                .map(|(dir, max_age)| (dir.to_path_buf(), max_age)),
             store,
             audit,
             trial,
             changing: Mutex::new(()),
             stopping: AtomicBool::new(false),
+            reading: Mutex::new(()),
         }
     }
 
@@ -381,6 +398,10 @@ impl Waf {
                 .notifications
                 .as_ref()
                 .map(|notifications| notifications.dir.as_path()),
+            reputation: loaded
+                .reputation_store
+                .as_ref()
+                .map(|store| (store.dir.as_path(), store.max_age)),
         };
         let trial = Box::new(Inspector::new(loaded.kernel.clone(), waits));
         Waf::new(config, store, audit, trial)
@@ -417,6 +438,7 @@ impl Waf {
             Op::History => self.history(),
             Op::Records => self.records(&req.query),
             Op::Notifications => self.notifications(),
+            Op::Reputation => self.reputation(),
         }
     }
 
@@ -430,6 +452,16 @@ impl Waf {
             Ok(guard) => Ok(guard),
             Err(TryLockError::Poisoned(poisoned)) => Ok(poisoned.into_inner()),
             Err(TryLockError::WouldBlock) => Err(conflict("a change of the rules is under way")),
+        }
+    }
+
+    /// The right to read the reputation list in this process, which one request has at a time; a request that finds it
+    /// taken is told that the answer is not available, and does not wait.
+    fn reading(&self) -> Result<MutexGuard<'_, ()>, Answer> {
+        match self.reading.try_lock() {
+            Ok(guard) => Ok(guard),
+            Err(TryLockError::Poisoned(poisoned)) => Ok(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => Err(Answer::unavailable()),
         }
     }
 

@@ -34,7 +34,7 @@ use tokio::sync::Semaphore;
 use tokio::time::{Instant, timeout_at};
 
 use super::Fault;
-use crate::config::{host_ok_for_tls, same};
+use crate::config::{MainFile, addresses, host_ok_for_tls, same};
 use crate::forward::tls::dns_name;
 use crate::policy::special::is_special_purpose;
 
@@ -150,6 +150,14 @@ impl Endpoint {
         }
         Ok(SocketAddr::new(first, PORT))
     }
+}
+
+/// The addresses that the proxy listens on, those of the status listener and of the admin process.
+pub(super) fn own_addresses(main: &MainFile) -> Vec<SocketAddr> {
+    let mut own = addresses(&main.proxy.listeners);
+    own.extend(main.status.map(|status| status.listen));
+    own.extend(main.admin.as_ref().map(|admin| admin.listen));
+    own
 }
 
 /// Whether an address is one that is not sent to.

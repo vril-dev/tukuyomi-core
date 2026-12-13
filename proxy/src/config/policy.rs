@@ -99,8 +99,8 @@ mod reputation;
 mod response;
 
 pub(super) use reputation::RawReputationStore;
-pub use reputation::ReputationStore;
 pub(super) use reputation::check as reputation_store;
+pub use reputation::{Feed, ReputationStore};
 pub use response::{ContentType, HostResponse, ID_PLACE, MAX_BODY, MAX_ID, ResponseConfig};
 pub(crate) use response::{RawHostResponse, RawResponse};
 

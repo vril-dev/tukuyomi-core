@@ -20,7 +20,9 @@
 //! kernel, in the same way: the list and the record of its choice are kept there and nothing else may write there.
 //!
 //! The directory and the files of `notifications` are checked against all of these as well, and against the directory
-//! of `reputation_store`, whether the file has `managed` or not (see `notifications`).
+//! of `reputation_store`, whether the file has `managed` or not (see `delivery`). So are the files of the `feed` of
+//! `reputation_store`, with or without `notifications`: the command that fetches the list reads them, and it writes in
+//! the directory of `reputation_store`.
 //!
 //! The `managed` object itself, `{"dir"}`, is read here too: its directory is written as the rules store `dir` is.
 
@@ -135,8 +137,8 @@ pub(super) fn separate(
     Ok(())
 }
 
-/// What the places of `notifications` are checked against: the places of the file, each of which is a part of the
-/// configuration that is checked already.
+/// What the places of `notifications` and of the `feed` of `reputation_store` are checked against: the places of the
+/// file, each of which is a part of the configuration that is checked already.
 pub(super) struct Others<'a> {
     pub rules: &'a Path,
     pub kernel: &'a KernelSettings,
@@ -152,14 +154,19 @@ pub(super) struct Others<'a> {
     pub reputation: Option<&'a ReputationStore>,
 }
 
-/// The directory of `notifications` is none of the working directories of the file (the directory of `reputation_store`
-/// among them) and not inside or around one, and
-/// no file of `notifications` (the file of the URL, the file of the key and the authorities) is inside a working
-/// directory or in the directory of `notifications`; the file of the URL and the file of the key are not any other
-/// file of the configuration, and the authorities are no file of a certificate, a key, an account, a connection string
-/// or a database, but may be authorities that another part of the configuration reads too. And no file of the
-/// configuration that is a secret, a certificate or the like is inside the directory of `notifications`.
-pub(super) fn notifications(n: &Notifications, others: &Others<'_>) -> Result<(), ConfigError> {
+/// What the files of the senders are checked against, found once from `Others`.
+struct Held<'a> {
+    /// The working directories of the file, the directory of `reputation_store` among them.
+    dirs: Vec<&'a Path>,
+    /// The files that other parts of the configuration read: secrets, certificates, keys, a database.
+    kept: Vec<&'a Path>,
+    /// The authorities that a part checks a server against.
+    authorities: Vec<&'a Path>,
+    /// The directory of the CRS of the admin process.
+    crs: Option<&'a Path>,
+}
+
+fn held<'a>(others: &Others<'a>) -> Held<'a> {
     let mut dirs: Vec<&Path> = vec![others.rules, &others.kernel.0.tmp_root];
     dirs.extend(others.records.map(|records| records.dir.as_path()));
     if let Some(admin) = others.admin {
@@ -170,18 +177,6 @@ pub(super) fn notifications(n: &Notifications, others: &Others<'_>) -> Result<()
     dirs.extend(others.managed.map(|managed| managed.dir.as_path()));
     dirs.extend(others.acme.map(|acme| acme.challenge_dir.as_path()));
     dirs.extend(others.reputation.map(|reputation| reputation.dir.as_path()));
-    ensure(
-        dirs.iter().all(|place| !overlap(&n.dir, place)),
-        "the notifications dir overlaps another working directory",
-    )?;
-    let url = n.webhook.url_file.as_path();
-    let ca = n.webhook.ca_file.as_path();
-    let secret = match &n.webhook.format {
-        crate::config::Format::SignedJson { secret_file } => Some(secret_file.as_path()),
-        crate::config::Format::Slack => None,
-    };
-    let mut files: Vec<&Path> = vec![url, ca];
-    files.extend(secret);
     // The files that other parts of the configuration read: secrets, certificates, keys, a database; and, apart, the
     // authorities that a part checks a server against.
     let mut kept: Vec<&Path> = Vec::new();
@@ -208,9 +203,58 @@ pub(super) fn notifications(n: &Notifications, others: &Others<'_>) -> Result<()
             }
         }
     }
+    Held {
+        dirs,
+        kept,
+        authorities,
+        crs: others.admin.and_then(|admin| admin.crs_dir.as_deref()),
+    }
+}
+
+/// The places of the files that the senders read: `notifications` and the `feed` of `reputation_store`, whichever of
+/// them the file has. The sentences of `notifications` come first, and are those of a file that has no `feed`.
+pub(super) fn delivery(
+    notifications: Option<&Notifications>,
+    others: &Others<'_>,
+) -> Result<(), ConfigError> {
+    let held = held(others);
+    if let Some(n) = notifications {
+        self::notifications(n, &held)?;
+    }
+    if let Some(reputation) = others.reputation {
+        feed(reputation, notifications, &held)?;
+    }
+    Ok(())
+}
+
+/// The directory of `notifications` is none of the working directories of the file (the directory of `reputation_store`
+/// among them) and not inside or around one, and
+/// no file of `notifications` (the file of the URL, the file of the key and the authorities) is inside a working
+/// directory or in the directory of `notifications`; the file of the URL and the file of the key are not any other
+/// file of the configuration, and the authorities are no file of a certificate, a key, an account, a connection string
+/// or a database, but may be authorities that another part of the configuration reads too. And no file of the
+/// configuration that is a secret, a certificate or the like is inside the directory of `notifications`.
+fn notifications(n: &Notifications, held: &Held<'_>) -> Result<(), ConfigError> {
+    let Held {
+        dirs,
+        kept,
+        authorities,
+        crs,
+    } = held;
+    ensure(
+        dirs.iter().all(|place| !overlap(&n.dir, place)),
+        "the notifications dir overlaps another working directory",
+    )?;
+    let url = n.webhook.url_file.as_path();
+    let ca = n.webhook.ca_file.as_path();
+    let secret = match &n.webhook.format {
+        crate::config::Format::SignedJson { secret_file } => Some(secret_file.as_path()),
+        crate::config::Format::Slack => None,
+    };
+    let mut files: Vec<&Path> = vec![url, ca];
+    files.extend(secret);
     // The files of the URL and of the key are not in the directory of the CRS either: an import takes the `.data` files
     // of it into a generation, which an operator of the admin process can read.
-    let crs = others.admin.and_then(|admin| admin.crs_dir.as_deref());
     ensure(
         [Some(url), secret]
             .into_iter()
@@ -221,7 +265,7 @@ pub(super) fn notifications(n: &Notifications, others: &Others<'_>) -> Result<()
             })
             && kept
                 .iter()
-                .chain(&authorities)
+                .chain(authorities)
                 .all(|file| !file.starts_with(&n.dir)),
         "a notification file is inside a working directory",
     )?;
@@ -234,5 +278,69 @@ pub(super) fn notifications(n: &Notifications, others: &Others<'_>) -> Result<()
                 && *file != ca
         }) && !kept.contains(&ca),
         "a notification secret file is used more than once",
+    )
+}
+
+/// The files of the `feed` of `reputation_store`, if it has one, are checked as those of `notifications` are. The file
+/// of the URL and the file of the authorities are inside no working directory (the directory of `reputation_store`,
+/// where the command that fetches the list writes, is one) and not inside the directory of `notifications`, and the
+/// file of the URL is not inside the directory of the CRS. No file of the configuration that is a secret, a
+/// certificate or the like, or authorities, is inside the directory of `reputation_store`. The file of the URL is no
+/// other secret (the URL and the key of `notifications` included), no other file that is kept and none of the
+/// authorities (those of `notifications` included); the authorities of the feed are none of those secrets or kept
+/// files, but may be authorities that another part of the configuration reads too.
+fn feed(
+    reputation: &ReputationStore,
+    notifications: Option<&Notifications>,
+    held: &Held<'_>,
+) -> Result<(), ConfigError> {
+    let Some(feed) = &reputation.feed else {
+        return Ok(());
+    };
+    let Held {
+        dirs,
+        kept,
+        authorities,
+        crs,
+    } = held;
+    let url = feed.url_file.as_path();
+    let ca = feed.ca_file.as_path();
+    let notified = notifications.map(|n| n.dir.as_path());
+    ensure(
+        crs.is_none_or(|crs| !url.starts_with(crs))
+            && [url, ca].iter().all(|file| {
+                !dirs
+                    .iter()
+                    .chain(&notified)
+                    .any(|place| file.starts_with(place))
+            })
+            && kept
+                .iter()
+                .chain(authorities)
+                .all(|file| !file.starts_with(&reputation.dir)),
+        "a reputation file is inside a working directory",
+    )?;
+    // The URL and the key of `notifications` are secrets too, and its authorities are authorities.
+    let secrets: Vec<&Path> = notifications
+        .into_iter()
+        .flat_map(|n| {
+            let key = match &n.webhook.format {
+                crate::config::Format::SignedJson { secret_file } => Some(secret_file.as_path()),
+                crate::config::Format::Slack => None,
+            };
+            [Some(n.webhook.url_file.as_path()), key]
+        })
+        .flatten()
+        .collect();
+    let notified_ca = notifications.map(|n| n.webhook.ca_file.as_path());
+    ensure(
+        url != ca
+            && !secrets.contains(&url)
+            && !secrets.contains(&ca)
+            && !kept.contains(&url)
+            && !kept.contains(&ca)
+            && !authorities.contains(&url)
+            && notified_ca != Some(url),
+        "a reputation secret file is used more than once",
     )
 }

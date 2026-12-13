@@ -70,6 +70,7 @@ fn settings(dir: &TestDir) -> ReputationStore {
         dir: dir.0.clone(),
         max_age: std::time::Duration::from_secs(60),
         exempt_cidrs: Vec::new(),
+        feed: None,
     }
 }
 

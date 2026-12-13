@@ -1,6 +1,6 @@
 //! The `reputation_store` object at the top of the main file: where the list of addresses to turn away is kept (see
 //! `policy::reputation`), how old the list may get before it is called old, and the networks whose requests the list
-//! does not turn away. It is `{"dir", "max_age_ms"?, "exempt_cidrs"?}`.
+//! does not turn away, and where the list is fetched from. It is `{"dir", "max_age_ms"?, "exempt_cidrs"?, "feed"?}`.
 //!
 //! `dir` is an absolute clean path of at most 3840 bytes, as the `dir` of the rules store is written; the operator
 //! makes the directory, which is for the store alone: no other file may be in it, a configuration file or a key
@@ -11,13 +11,21 @@
 //! those of `trusted_proxies`, none of them `/0`, and left out it is empty: the list does not turn away a request
 //! from these addresses (the client, as `forward::client_ip` finds it). A single address is written with `/32` or
 //! `/128`.
+//!
+//! `feed` may be left out, and then the list is put in by hand only. It is `{"url_file", "ca_file"}`, two paths written
+//! as `dir` is: `url_file` is the file that holds the one URL of the list, a file of mode 0600 (the URL is a secret
+//! and is never in this file), and `ca_file` is the file of the authorities that the server of the list is checked
+//! against. They are read by the command that fetches the list, and by no other part. The object has no key but
+//! these two.
 
 use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::Deserialize;
 
-use crate::config::{ConfigError, MAX_STORE_DIR, clean_abs, ensure, networks, present};
+use crate::config::{
+    ConfigError, MAX_STORE_DIR, Object, clean_abs, ensure, networks, path, present,
+};
 use crate::forward::client_ip::Cidr;
 
 /// The shortest and the longest `max_age_ms`, and the one that a file that leaves it out has.
@@ -32,6 +40,17 @@ pub struct ReputationStore {
     pub max_age: Duration,
     /// The networks that the list does not turn away, in the order they are written.
     pub exempt_cidrs: Vec<Cidr>,
+    /// Where the list is fetched from; none when it is put in by hand only.
+    pub feed: Option<Feed>,
+}
+
+/// The `feed` object, checked: the two files of the fetch, and never the URL that one of them holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Feed {
+    /// The file of mode 0600 that holds the URL of the list.
+    pub url_file: PathBuf,
+    /// The file of the authorities that the server of the list is checked against.
+    pub ca_file: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -42,9 +61,18 @@ pub(in crate::config) struct RawReputationStore {
     max_age_ms: Option<u64>,
     #[serde(default)]
     exempt_cidrs: Vec<String>,
+    #[serde(default, deserialize_with = "present")]
+    feed: Option<Object<RawFeed>>,
 }
 
-/// Checks the object in the order `dir`, `max_age_ms`, `exempt_cidrs`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawFeed {
+    url_file: String,
+    ca_file: String,
+}
+
+/// Checks the object in the order `dir`, `max_age_ms`, `exempt_cidrs`, `feed` (`url_file`, `ca_file`).
 pub(in crate::config) fn check(raw: RawReputationStore) -> Result<ReputationStore, ConfigError> {
     let dir = PathBuf::from(raw.dir);
     ensure(
@@ -65,9 +93,25 @@ pub(in crate::config) fn check(raw: RawReputationStore) -> Result<ReputationStor
         !exempt_cidrs.iter().any(Cidr::is_everything),
         "reputation_store exempt_cidrs has a /0 network",
     )?;
+    let feed = raw
+        .feed
+        .map(|Object(feed)| {
+            Ok(Feed {
+                url_file: path(
+                    feed.url_file,
+                    "reputation_store feed url_file is not an absolute clean path of at most 3840 bytes",
+                )?,
+                ca_file: path(
+                    feed.ca_file,
+                    "reputation_store feed ca_file is not an absolute clean path of at most 3840 bytes",
+                )?,
+            })
+        })
+        .transpose()?;
     Ok(ReputationStore {
         dir,
         max_age: Duration::from_millis(age),
         exempt_cidrs,
+        feed,
     })
 }

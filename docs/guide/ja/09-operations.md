@@ -43,12 +43,12 @@
 
 ### メトリクス
 
-`/metrics` のカウンターはプロキシのメモリの中にあるため、再起動すると 0 から数え直します。IP レピュテーションのリストの経過時間は、インポートした時刻から数えるので、再起動しても続きます。
+`/metrics` のカウンターはプロキシのメモリの中にあるため、再起動すると 0 から数え直します。IP レピュテーションのリストの経過時間は、インポートか取得した時刻から数えるので、再起動しても続きます。
 ラベルの値は決まった語か設定の名前だけで、リクエストから来る値はラベルにしません。
 メトリクスは見る対象ごとに次のようにまとまっています。
 
 - **リクエストの結果**: `tukuyomi_requests_total`（`class` ラベルは、リクエストのログの `class` と同じ 7 つ）、`tukuyomi_waf_rule_hits_total`（`decision` が `block` か `detect`。WAF 検出ヘッダーを付けた応答の数とは一致しません）、`tukuyomi_uninspectable_total`（検査できなかったリクエスト）、`tukuyomi_policy_refusals_total`（アクセス制御、レート制限、IP レピュテーションで拒否したリクエスト。`policy` ラベルは `access`・`rate_limit`・`reputation`）
-- **IP レピュテーション**: `reputation_store` を書いたときだけ出る `tukuyomi_reputation_loaded`（リストを使っていれば 1、そうでなければ 0）、`tukuyomi_reputation_age_seconds`（リストをインポートしてからの秒数）、`tukuyomi_reputation_stale`（経過時間が `max_age_ms` 以上なら 1）、`tukuyomi_reputation_reload_errors_total`（動作中にリストを読み直せなかった数）。リストが無いときは、経過時間と古さの値は出ません（6.12）
+- **IP レピュテーション**: `reputation_store` を書いたときだけ出る `tukuyomi_reputation_loaded`（リストを使っていれば 1、そうでなければ 0）、`tukuyomi_reputation_age_seconds`（リストをインポートか取得してからの秒数）、`tukuyomi_reputation_stale`（経過時間が `max_age_ms` 以上なら 1）、`tukuyomi_reputation_reload_errors_total`（動作中にリストを読み直せなかった数）。リストが無いときは、経過時間と古さの値は出ません（6.12）
 - **検査プロセスとルールの世代**: `tukuyomi_inspector_up`（起動しているエンジンの検査カーネルがすべて準備できていれば 1、そうでなければ 0）、`tukuyomi_inspector_restarts_total`、エンジンごとの `tukuyomi_inspector_engine_up` と `tukuyomi_inspector_engine_restarts_total`、リクエストを受けている世代を示す `tukuyomi_rules_generation_info`
 - **操作の結果（`result` ラベル）**: `tukuyomi_rules_switches_total`（SIGUSR1 と制御ソケットによる世代の切り替え）、`tukuyomi_certificate_reloads_total`（SIGUSR2）、`tukuyomi_config_reloads_total`（SIGHUP と制御ソケットの `reload`）
 - **ログ**: `tukuyomi_records_dropped_total`、`tukuyomi_record_write_errors_total`、`tukuyomi_record_file_errors_total`、`tukuyomi_records_refused_total`、`tukuyomi_records_healthy`、`tukuyomi_records_admitting`、`tukuyomi_records_unshipped_bytes`（第7章）
@@ -185,7 +185,7 @@ UDP のアドレスも切り替える前にバインドし、バインドでき�
 - アップストリームごとの失敗の合計（`tukuyomi_upstream_failures_total`）、アップストリームへの待機中の接続、リスナーの TLS のセッションは作り直します。
   ファイルの内容とバージョンが前と同じでも作り直し、待機中の接続を閉じます。
 - 設定をリロードしても、使っている IP レピュテーションのリストと、保管場所の監視は、そのまま続きます。
-  リストが変わるのは `reputation import` をしたときです（6.12）。
+  リストが変わるのは `reputation import` か `reputation fetch` をしたときです（6.12）。
 - ルールの世代には触れません。
   稼働中の世代はそのままで、ルールストアも読み込みません。世代を切り替えるのは SIGUSR1 です。
   リロードは検査プロセスを起動しないため、新しい設定のアップストリームが使うエンジンが稼働していなければ、リロードを拒否します（`reload: configuration refused: the engine of an upstream is not ready (upstream <name>)`）。
@@ -269,28 +269,37 @@ UDP のアドレスも切り替える前にバインドし、バインドでき�
 
 更新の前に、設定ファイル、ルールストア（`rules.store.dir`）、managed ストア（`managed.dir`）、管理データの保存先（`admin.store.dir`）のうち、使っているもののバックアップを取ります。
 
-バックアップを取る間は、通知プロセス（使っているとき）、管理プロセス、プロキシ、ログ送信プロセスと、証明書の更新のタイマーを止めておきます。
-通知プロセスはプロキシより先に止めます。止めないと、プロキシの停止が通知されることがあります。
-証明書の更新（`tukuyomi-core-acme.service`）が実行中のときは、終わるのを待ちます。
+バックアップを取る間は、次のものを止めておきます。使っていないものは、読み飛ばしてください。
+
+- 通知プロセス。プロキシより先に止めます。止めないと、プロキシの停止が通知されることがあります。
+- 管理プロセス、プロキシ、ログ送信プロセス。
+- 証明書の更新の timer と、リストの取得の timer（`tukuyomi-core-reputation.timer`）。
+
+止めたあと、実行中の証明書の更新（`tukuyomi-core-acme.service`）、リストの取得（`tukuyomi-core-reputation.service`）、手動の `reputation import` が終わったことを確認してから、バックアップを取ります。
 所有者と権限は元のまま保ちます。
 バックアップには、パスワードのハッシュ、API トークン、秘密鍵なども入ります。
 root だけが読めるディレクトリに置いてください。
-第3章のディレクトリとユニットの例では、次のようになります。
+第3章のディレクトリとユニットの例では、次のようになります。使っていないユニットとディレクトリは、引数から外してください。
 
 ```bash
-sudo systemctl stop tukuyomi-core-notifications.service tukuyomi-core-admin.service tukuyomi-core.service tukuyomi-core-records-ship.service tukuyomi-core-acme.timer
+sudo systemctl stop tukuyomi-core-notifications.service tukuyomi-core-admin.service tukuyomi-core.service tukuyomi-core-records-ship.service tukuyomi-core-acme.timer tukuyomi-core-reputation.timer
+systemctl is-active tukuyomi-core-acme.service tukuyomi-core-reputation.service
+```
+
+`is-active` の結果が、どちらも `activating` でないことを確認します。`activating` のものは、終わるまで待ちます。
+
+```bash
 sudo install -d -m 0700 /var/backups/tukuyomi-core
-sudo tar -C / -cpf /var/backups/tukuyomi-core/before-update.tar etc/tukuyomi-core/config.json var/lib/tukuyomi-core/store var/lib/tukuyomi-core/managed var/lib/tukuyomi-core/admin
+sudo tar -C / -cpf /var/backups/tukuyomi-core/before-update.tar etc/tukuyomi-core/config.json var/lib/tukuyomi-core/store var/lib/tukuyomi-core/managed var/lib/tukuyomi-core/admin var/lib/tukuyomi-reputation
 ```
 
 ログのディレクトリ（`records.dir`）と作業ディレクトリ（`kernel.tmp_root`）は、バックアップに含めません。
 managed ストアの中にある証明書と鍵はバックアップに入りますが、ストアの外に置いた証明書と鍵（第3章の `tls/` など）は入らないので、別に保管してください。
-通知の URL・鍵・CA のファイルと、通知の状態のディレクトリ（`notifications.dir`）も含めません。URL・鍵・CA のファイルは、安全な場所に控えを別に保管してください。状態のファイルは、残さなくて構いません。
+通知の URL・鍵・CA のファイルと、通知の状態のディレクトリ（`notifications.dir`）、リストの取得の URL と CA のファイルも含めません。URL・鍵・CA のファイルは、安全な場所に控えを別に保管してください。状態のファイルは、残さなくて構いません。
 
-IP レピュテーションを使っていて、保管場所（`reputation_store.dir`）も取るときは、`tar` の最後に `var/lib/tukuyomi-core/reputation` を足します（使っていなければ足しません）。
-バックアップを取る間と戻す間は、`reputation import` を実行しません。実行中のものがあれば、終了を待ちます。
-戻すときは、展開の前に、今の保管場所を `sudo mv /var/lib/tukuyomi-core/reputation /var/lib/tukuyomi-core/reputation.after-update` で退避します。
-保管場所も戻したときだけ、選択中のリストがバックアップ時点のものに戻ります。戻す前の保管場所は退避先に残ります。
+レピュテーションリストの保管場所（`var/lib/tukuyomi-reputation`）は、IP レピュテーションを使っているときに含めます。
+バックアップを取る間と戻す間は、`reputation import` と `reputation fetch` を実行しません。
+保管場所も戻したときだけ、選択中のリストがバックアップ時点のものに戻ります。戻す前の保管場所は、退避先に残ります。
 
 ### 0.1.0 からの更新
 
@@ -327,6 +336,7 @@ IP レピュテーションを使っていて、保管場所（`reputation_store
    sudo systemctl disable --now tukuyomi-core-notifications.service
    ```
 
+   レピュテーションリストの取得を使っているときは、同じように、`sudo systemctl disable --now tukuyomi-core-reputation.timer` で timer を止めて無効にし、実行中の `tukuyomi-core-reputation.service` があれば、終わるのを待ちます。
    そのあと、管理プロセス、プロキシ、ログ送信プロセスと、証明書の更新のタイマーを止め、実行中の `tukuyomi-core-acme.service` があれば、終わるのを待ちます。
 2. 今の設定ファイルと、バックアップを取ったディレクトリは、削除せずに別の名前に変えて退避します。
 3. バックアップを戻します。
@@ -334,14 +344,16 @@ IP レピュテーションを使っていて、保管場所（`reputation_store
    通知に対応していない版へ戻すときは、戻した設定に `notifications` が無いことも確認します。
 5. 管理プロセス、プロキシ、ログ送信プロセスの順に起動し、証明書の更新のタイマーを起動します。
    戻した版と設定の両方が通知に対応しているときだけ、プロキシの後に `sudo systemctl enable --now tukuyomi-core-notifications.service` で通知プロセスを起動します。
+   リストの取得も、戻した版と設定の両方が対応しているときだけ、`sudo systemctl enable --now tukuyomi-core-reputation.timer` で timer を起動します。
 
-上の例で取ったバックアップの場合、2 と 3 は次のとおりです。
+上の例で取ったバックアップの場合、2 と 3 は次のとおりです。取っていないディレクトリの行は外してください。
 
 ```bash
 sudo mv /etc/tukuyomi-core/config.json /etc/tukuyomi-core/config.json.after-update
 sudo mv /var/lib/tukuyomi-core/store /var/lib/tukuyomi-core/store.after-update
 sudo mv /var/lib/tukuyomi-core/managed /var/lib/tukuyomi-core/managed.after-update
 sudo mv /var/lib/tukuyomi-core/admin /var/lib/tukuyomi-core/admin.after-update
+sudo mv /var/lib/tukuyomi-reputation /var/lib/tukuyomi-reputation.after-update
 sudo tar -C / -xpf /var/backups/tukuyomi-core/before-update.tar
 ```
 
@@ -630,7 +642,7 @@ managed 設定を使っているときは、アップストリームの画面で
    sudo systemctl restart tukuyomi-core-admin.service tukuyomi-core-records-ship.service
    ```
 
-   最後の行は、使っているユニットだけにします。証明書の更新（`tukuyomi-core-acme.service`）は、次の実行から足した行が有効になります。実行中の `tukuyomi-core-acme.service` があれば、終わるのを待ってから手順 5 に進みます。
+   最後の行は、使っているユニットだけにします。証明書の更新（`tukuyomi-core-acme.service`）は、次の実行から足した行が有効になります。実行中の `tukuyomi-core-acme.service` と、取得を使っているときの `tukuyomi-core-reputation.service` があれば、終わるのを待ってから手順 5 に進みます。
    `notifications` を足すリロードは設定全体が拒否されるので、プロキシは再起動します（下の「設定を変えるとき」）。
    通知プロセスは、まだ起動しません（手順 8）。
 

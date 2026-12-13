@@ -309,3 +309,146 @@ fn a_list_that_keeps_no_network_is_refused() {
         assert_eq!(refused(text), (EMPTY, None), "{text:?}");
     }
 }
+
+#[test]
+fn a_list_replaces_another_only_if_each_count_is_over_half_and_under_twice_of_it_and_none_comes_from_nothing()
+ {
+    let old = Counts {
+        v4_ranges: 10,
+        v4_addresses: 1000,
+        v6_ranges: 4,
+        v6_addresses: 400,
+        ..Counts::default()
+    };
+    let near = |new: Counts| new.replaces(&old).is_ok();
+    assert!(near(old));
+    // Half is too few and one more is not; one under twice is not too many and twice is: each of the four counts.
+    assert!(
+        !near(Counts {
+            v4_ranges: 5,
+            ..old
+        }) && near(Counts {
+            v4_ranges: 6,
+            ..old
+        })
+    );
+    assert!(
+        near(Counts {
+            v4_ranges: 19,
+            ..old
+        }) && !near(Counts {
+            v4_ranges: 20,
+            ..old
+        })
+    );
+    assert!(
+        !near(Counts {
+            v4_addresses: 500,
+            ..old
+        }) && near(Counts {
+            v4_addresses: 501,
+            ..old
+        })
+    );
+    assert!(
+        near(Counts {
+            v4_addresses: 1999,
+            ..old
+        }) && !near(Counts {
+            v4_addresses: 2000,
+            ..old
+        })
+    );
+    assert!(
+        !near(Counts {
+            v6_ranges: 2,
+            ..old
+        }) && near(Counts {
+            v6_ranges: 3,
+            ..old
+        })
+    );
+    assert!(
+        near(Counts {
+            v6_ranges: 7,
+            ..old
+        }) && !near(Counts {
+            v6_ranges: 8,
+            ..old
+        })
+    );
+    assert!(
+        !near(Counts {
+            v6_addresses: 200,
+            ..old
+        }) && near(Counts {
+            v6_addresses: 201,
+            ..old
+        })
+    );
+    assert!(
+        near(Counts {
+            v6_addresses: 799,
+            ..old
+        }) && !near(Counts {
+            v6_addresses: 800,
+            ..old
+        })
+    );
+    let refusal = Counts {
+        v4_ranges: 20,
+        ..old
+    }
+    .replaces(&old)
+    .unwrap_err();
+    assert_eq!(
+        (refusal.why, refusal.line),
+        (
+            "the reputation list differs too much from the current list",
+            None
+        )
+    );
+    // A family that had none and has none is not compared, and one that comes from nothing or goes to nothing is
+    // too different, whatever the other family does.
+    let v4 = Counts {
+        v6_ranges: 0,
+        v6_addresses: 0,
+        ..old
+    };
+    assert!(v4.replaces(&v4).is_ok());
+    assert!(v4.replaces(&old).is_err() && old.replaces(&v4).is_err());
+    // The most that a count is, which is twice no overflow, and half of it.
+    let most = Counts {
+        v6_ranges: 1,
+        v6_addresses: 1 << 112,
+        ..old
+    };
+    assert!(
+        Counts {
+            v6_addresses: (1 << 111) + 1,
+            ..most
+        }
+        .replaces(&most)
+        .is_ok()
+    );
+    assert!(
+        Counts {
+            v6_addresses: 1 << 111,
+            ..most
+        }
+        .replaces(&most)
+        .is_err()
+    );
+    assert!(
+        most.replaces(&Counts {
+            v6_addresses: 1 << 111,
+            ..most
+        })
+        .is_err()
+    );
+    // What the counts are of is the table: lines that are repeated, inside another or only blank are no more ranges.
+    let (_, one) = read("20.0.0.0/8\n").unwrap();
+    let (_, padded) = read("20.0.0.0/8\n\n20.0.0.0/8\n20.1.0.0/16\n; x\n").unwrap();
+    assert_ne!(one.entries, padded.entries);
+    assert!(padded.replaces(&one).is_ok());
+}
