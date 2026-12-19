@@ -114,7 +114,7 @@ export const ja = {
   'edit.engine.unstarted': '{engine} はプロキシで稼働していません。ルールの世代の画面で起動してから保存してください。',
   'edit.engine.starting': '{engine} は起動中です。完了してから保存してください。',
   'edit.engine.no_inspector': 'ModSecurity の検査プロセスが、設定ファイルの kernel.engines にありません。',
-  'edit.detect': '{n} 件のアップストリーム（{names}）は、検知のみの世代のエンジンで検査されます。ルールに一致したリクエストも遮断されません。',
+  'edit.detect': '{n} 件のアップストリーム（{names}）は、検知のみの世代のエンジンで検査されます。ルールに一致したリクエストもブロックされません。',
   'edit.group.unnamed': '（名前なし）',
   'edit.group.servers': 'サーバー',
   'edit.group.remove': 'このアップストリームを削除する',

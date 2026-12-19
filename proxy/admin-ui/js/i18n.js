@@ -67,7 +67,7 @@ const ja = {
   'status.serving': '稼働中の世代',
   'status.none': 'なし',
   'status.unknown': '不明',
-  'mode.block': '遮断',
+  'mode.block': 'ブロック',
   'mode.detect': '検知のみ',
   'engine.coraza': 'Coraza',
   'engine.modsecurity': 'ModSecurity',

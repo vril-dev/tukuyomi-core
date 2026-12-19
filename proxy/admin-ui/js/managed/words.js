@@ -489,7 +489,7 @@ export const en = {
   'edit.reputation.column': 'IP reputation',
   'edit.reputation.where': 'Import the list with tukuyomi-proxy reputation import, or fetch it from its provider with tukuyomi-proxy reputation fetch. The paths of the file that holds the URL to fetch the list from and of the CA file (feed in reputation_store), the IP addresses that are let through even when the list has them (exempt_cidrs) and the place that keeps the lists (reputation_store) are written in the configuration file. On this screen you can only choose whether to use IP reputation.',
   'edit.reputation.use': 'Refuse requests from IP addresses on the reputation list',
-  'edit.reputation.hint': 'When the IP address of a request is on the imported list, the proxy refuses it with 403. It is checked after the access control and before the rate limit. Enabling this refuses nothing until a list is loaded. Check the state on the Overview screen.',
+  'edit.reputation.hint': 'When the IP address of a request is on the loaded list, the proxy refuses it with 403. It is checked after the access control and before the rate limit. Enabling this refuses nothing until a list is loaded. Check the state on the Overview screen.',
   'edit.reputation.no_store': 'The configuration file has no reputation_store, so IP reputation cannot be used. To use it, add reputation_store to the configuration file and restart the proxy and the admin process.',
   'edit.host.reputation_hint': 'Choose "Inherit" to use the global setting. If you choose "Enabled" or "Disabled", changes to the global setting do not affect this host. Enabling this refuses nothing until a list is loaded. Check the state on the Overview screen.',
   'managed.detail.title': 'Version contents',
