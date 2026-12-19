@@ -326,7 +326,7 @@ class App {
     // A draft of either kind that held what was not saved is told once.
     const draftDropped = [forgetDraft(), forgetRuleDraft()].some(Boolean);
     this.user = null;
-    this.api.csrf = null;
+    this.api.forget();
     this.status = { data: null, error: null, at: null, busy: false };
     const epoch = this.epoch;
     const messages = el('div', { class: 'tc-stack', 'aria-live': 'polite' }, why ? notice('info', why) : null, draftDropped ? notice('warn', w('login.draft_dropped')) : null);

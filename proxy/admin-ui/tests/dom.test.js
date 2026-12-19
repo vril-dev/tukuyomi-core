@@ -1121,6 +1121,93 @@ test('the import form tells a missing rule file at the field, a line of routes w
   screen.stop();
 });
 
+test('the block of a trial is offered to be accepted only for the draft as it was sent, and is sent again only if it still is', async () => {
+  setLanguage('en');
+  const { Teller } = await import('../js/waf/edit/save.js');
+  const { forgetRuleDraft, holdRuleDraft } = await import('../js/waf/edit/draft.js');
+  const draft = { revision: 1, changed: false };
+  holdRuleDraft(draft);
+  const sent = [];
+  const ctx = { api: { call: async (method, path, body) => sent.push(body) }, describe: String, refreshStatus() {} };
+  const [results, offer, layer] = [document.createElement('div'), document.createElement('div'), document.createElement('div')];
+  document.body.append(results, offer, layer);
+  const teller = new Teller(ctx, { results, offer, layer, alive: () => true });
+  const trial = { passed: false, failure: 'probe: blocked by rule 1 in phase 2, status 403', accepted: [] };
+  const refused = (kind, revision) => ({ body: null, error: new ApiError('refused', 422, 'the trial failed', { trial }), request: { base: 'x' }, kind, draft: kind === 'edit' ? draft : null, revision, kept: false });
+  // What `tell` does with the end of a saving that waits (the end is not put in `saved`, which a screen that was left may still watch).
+  const told = async (end) => {
+    teller.withdraw();
+    await teller.refused(end);
+    return offer.querySelectorAll('button');
+  };
+  const yes = async () => {
+    press(layer.querySelector('dialog').querySelectorAll('button').find((item) => item.textContent === 'Accept the block and save'));
+    await wait();
+    await wait();
+  };
+
+  // The draft is as it was sent: the block may be accepted, and the same request is sent with it accepted.
+  press((await told(refused('edit', 1)))[0]);
+  await wait();
+  await yes();
+  assert.deepEqual(sent, [{ base: 'x', accept_block: true }]);
+  // The saving was made, so the draft was given up; the rest is for a draft that is held again.
+  holdRuleDraft(draft);
+  // The draft was changed while the request went, so the block was found for another draft: the refusal is told, the user is told to try again, and the block is not offered.
+  const changed = 'The draft changed after the trial started';
+  draft.revision = 2;
+  assert.equal((await told(refused('edit', 1))).length, 0);
+  assert.deepEqual([results.textContent.includes('the trial failed'), offer.textContent.includes(changed)], [true, true]);
+  // The draft was changed while the question was asked: nothing is sent.
+  press((await told(refused('edit', 2)))[0]);
+  await wait();
+  draft.revision = 3;
+  await yes();
+  assert.deepEqual([sent.length, offer.querySelectorAll('button').length, offer.textContent.includes(changed)], [1, 0, true]);
+  // Another draft took its place.
+  forgetRuleDraft();
+  assert.equal((await told(refused('edit', 3))).length, 0);
+  // An upgrade has no draft, and is offered as it was.
+  assert.equal((await told(refused('upgrade', null))).length, 1);
+  teller.stop();
+});
+
+test('the page forgets the user of a session that ended without a 401, so that whoever signs in next is the user of the new session', async () => {
+  setLanguage('en');
+  const json = (status, body) => ({ status, headers: { get: (name) => (name === 'content-type' ? 'application/json' : null) }, json: async () => body });
+  globalThis.fetch = async (path) => {
+    // A password that must be changed, and a session that the API could not make again (its token is null).
+    if (path === '/api/session') return json(200, { name: 'ann', role: 'operator', state: 'must_change', csrf: 'token-ann', mfa: false, must_change: true });
+    if (path === '/api/account/password') return json(200, { csrf: null });
+    if (path === '/api/login') return json(200, { name: 'bob', role: 'operator', csrf: 'token-bob', mfa: 'off', must_change: false });
+    if (path === '/api/managed') return json(200, { managed: false });
+    return json(200, { reachable: true, generations: [], entries: [], records: [], next: null });
+  };
+  globalThis.location = { hash: '' };
+  globalThis.history = { replaceState: (state, title, value) => (globalThis.location.hash = value) };
+  globalThis.addEventListener = () => {};
+  globalThis.removeEventListener = () => {};
+  const app = document.createElement('div');
+  document.body.append(app);
+  document.getElementById = () => app;
+  start(app);
+  await wait();
+  await wait();
+  const [current, next, again] = app.querySelectorAll('input').filter((input) => input.getAttribute('type') === 'password');
+  [current.value, next.value, again.value] = ['an old password', 'a new password 1', 'a new password 1'];
+  app.querySelector('form').dispatch('submit');
+  await wait();
+  await wait();
+  assert.equal(app.querySelector('main').querySelector('h1').textContent, 'Log in');
+  const [name, password] = app.querySelector('form').querySelectorAll('input');
+  [name.value, password.value] = ['bob', 'secret secret'];
+  app.querySelector('form').dispatch('submit');
+  await wait();
+  await wait();
+  assert.equal(app.querySelectorAll('button').some((item) => item.textContent === 'Log out'), true);
+  assert.equal(app.textContent.includes('Your session has ended'), false);
+});
+
 test('the screen of the upstream groups makes a draft from the selected version, and a refusal of a check is told at its field', async () => {
   setLanguage('en');
   // A draft with changes makes the page ask before it goes away, and these are what the fake page has for that.
