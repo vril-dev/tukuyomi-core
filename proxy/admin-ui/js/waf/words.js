@@ -163,6 +163,7 @@ export const ja = {
   'import.accept.what': '事前検証で次のブロックがありました。ルールがテストリクエストをブロックしますが、この世代をインポートします。',
   'import.accept.after': 'インポートしても、世代は選択されません。選択する前に、このルールが何をブロックするかを確認してください。',
   'import.accept.confirm': 'インポートする',
+  'import.accept.stale': '事前検証の間にフォームの内容が変更されたため、ブロックを受け入れてインポートすることはできません。もう一度「インポートする」を押してください。',
   'import.newest': '最新の世代',
   'import.open_list': 'ルールの世代の画面を開く',
 
@@ -542,6 +543,7 @@ export const en = {
   'import.accept.what': 'The trial reported the block below. A rule blocks a trial request, but the generation will be imported anyway.',
   'import.accept.after': 'Importing does not choose the generation. Before you choose it, check what this rule blocks.',
   'import.accept.confirm': 'Import',
+  'import.accept.stale': 'The form changed after the import started, so the block cannot be accepted. Press "Import" again.',
   'import.newest': 'Newest generations',
   'import.open_list': 'Open the Rule generations screen',
 

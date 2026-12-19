@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { ApiError } from '../js/api.js';
 import { bindAttribute, el, mount, retranslate, safeUrl, setText } from '../js/dom.js';
 import { lazy, setLanguage, w } from '../js/i18n.js';
-import { ENGINE_IDS, outcomeView, working } from '../js/parts.js';
+import { ENGINE_IDS, forgetWorking, outcomeView, perform, working } from '../js/parts.js';
 import { draftFromVersion, forgetDraft, heldDraft } from '../js/managed/edit/draft.js';
 import { screens as generationScreens } from '../js/waf/generations.js';
 import { screens as candidateScreens } from '../js/waf/edit/candidate-screen.js';
@@ -838,6 +838,22 @@ test('what is added is the file that was shown: the choices are off while it is 
   forgetRuleDraft();
 });
 
+test('a change that the last sign-in started no longer holds back the changes of the next one, and its end does not end theirs', async () => {
+  const ends = [];
+  const call = () => new Promise((resolve) => ends.push(resolve));
+  const before = perform('activate', call);
+  assert.equal((await perform('import', call)).skipped, true);
+  forgetWorking();
+  assert.equal(working.name, null);
+  const after = perform('import', call);
+  ends[0]({});
+  await before;
+  assert.equal(working.name, 'import');
+  ends[1]({});
+  assert.equal((await after).skipped, false);
+  assert.equal(working.name, null);
+});
+
 test('while a change of the rules runs nothing is added to the draft, and the button is back when it ends', async () => {
   const page = await candidateScreen({ records: [fpRecord({ id: 'a-6' })] });
   press(page.buttons('Create an exclusion')[0]);
@@ -1538,6 +1554,80 @@ test('the import form tells a missing rule file at the field, a line of routes w
   screen.stop();
 });
 
+test('the block of the trial of an import is offered to be accepted only while the form is as it was sent, or as it was drawn for an import of an earlier screen', async () => {
+  setLanguage('en');
+  // `whileRead` is called once, when a file is being read.
+  let whileRead = null;
+  globalThis.FileReader = class {
+    readAsArrayBuffer(file) {
+      whileRead?.();
+      whileRead = null;
+      this.result = file.bytes;
+      this.onload();
+    }
+  };
+  const trial = { passed: false, failure: 'probe: blocked by rule 1 in phase 2, status 403', accepted: [] };
+  const sent = [];
+  const ctx = {
+    user: { name: 'ann', role: 'operator' },
+    api: {
+      call: (method, path, body) => (method === 'POST' ? new Promise((resolve, reject) => sent.push({ body, refuse: () => reject(new ApiError('refused', 422, 'the trial failed', { trial })) })) : Promise.resolve({ crs: { available: false, files: [] } })),
+    },
+    describe: String,
+    refreshStatus() {},
+  };
+  const opened = async () => {
+    const root = document.createElement('main');
+    document.body.append(root);
+    const screen = importScreens[0].mount(ctx, root, { id: null, query: {} });
+    await wait();
+    const buttons = (label) => root.querySelectorAll('button').filter((item) => item.textContent === label);
+    const send = async () => {
+      root.querySelector('form').dispatch('submit');
+      await wait();
+      await wait();
+    };
+    return { root, screen, buttons, send };
+  };
+  const refuse = async () => {
+    sent.at(-1).refuse();
+    await wait();
+    await wait();
+  };
+  const changed = 'The form changed after the import started';
+  const first = await opened();
+  const engine = first.root.querySelector('select');
+  engine.value = 'coraza';
+  engine.dispatch('change');
+  const rules = first.root.querySelectorAll('input').find((input) => input.getAttribute('type') === 'file');
+  rules.files = [{ name: 'a.conf', size: 1, bytes: new Uint8Array([35]).buffer }];
+  rules.dispatch('change');
+  // The form is as it was sent: the block may be accepted. A change of the form takes the offer away.
+  await first.send();
+  await refuse();
+  assert.deepEqual([sent.length, first.buttons('Accept the block and import').length, first.root.textContent.includes(changed)], [1, 1, false]);
+  engine.dispatch('change');
+  assert.equal(first.buttons('Accept the block and import').length, 0);
+  // The form was changed while the import went: the refusal is told, and the block is not offered.
+  await first.send();
+  engine.dispatch('change');
+  await refuse();
+  assert.deepEqual([sent.length, first.buttons('Accept the block and import').length, first.root.textContent.includes(changed), first.root.textContent.includes('the trial failed')], [2, 0, true, true]);
+  // So it is when the form was changed while the files were being read, before the request went.
+  whileRead = () => engine.dispatch('change');
+  await first.send();
+  await refuse();
+  assert.deepEqual([sent.length, first.buttons('Accept the block and import').length, first.root.textContent.includes(changed)], [3, 0, true]);
+  // The user left the screen while the import went: the next one, whose form nobody has touched, offers it.
+  await first.send();
+  first.screen.stop();
+  const second = await opened();
+  await refuse();
+  assert.deepEqual([sent.length, second.buttons('Accept the block and import').length], [4, 1]);
+  second.screen.stop();
+  delete globalThis.FileReader;
+});
+
 test('the block of a trial is offered to be accepted only for the draft as it was sent, and is sent again only if it still is', async () => {
   setLanguage('en');
   const { Teller } = await import('../js/waf/edit/save.js');
@@ -1592,7 +1682,9 @@ test('the block of a trial is offered to be accepted only for the draft as it wa
 test('the page forgets the user of a session that ended without a 401, so that whoever signs in next is the user of the new session', async () => {
   setLanguage('en');
   const json = (status, body) => ({ status, headers: { get: (name) => (name === 'content-type' ? 'application/json' : null) }, json: async () => body });
+  const asked = [];
   globalThis.fetch = async (path) => {
+    asked.push(path);
     // A password that must be changed, and a session that the API could not make again (its token is null).
     if (path === '/api/session') return json(200, { name: 'ann', role: 'operator', state: 'must_change', csrf: 'token-ann', mfa: false, must_change: true });
     if (path === '/api/account/password') return json(200, { csrf: null });
@@ -1607,15 +1699,20 @@ test('the page forgets the user of a session that ended without a 401, so that w
   const app = document.createElement('div');
   document.body.append(app);
   document.getElementById = () => app;
-  start(app);
+  const page = start(app);
   await wait();
   await wait();
   const [current, next, again] = app.querySelectorAll('input').filter((input) => input.getAttribute('type') === 'password');
   [current.value, next.value, again.value] = ['an old password', 'a new password 1', 'a new password 1'];
+  // A change that is on its way when the sign-in ends does not hold back the next user.
+  working.start('activate');
   app.querySelector('form').dispatch('submit');
   await wait();
   await wait();
   assert.equal(app.querySelector('main').querySelector('h1').textContent, 'Log in');
+  // A change that ends now asks for the status too: nobody is signed in, so nothing is read.
+  await page.refreshStatus();
+  assert.equal(asked.includes('/api/status'), false);
   const [name, password] = app.querySelector('form').querySelectorAll('input');
   [name.value, password.value] = ['bob', 'secret secret'];
   app.querySelector('form').dispatch('submit');
@@ -1623,6 +1720,9 @@ test('the page forgets the user of a session that ended without a 401, so that w
   await wait();
   assert.equal(app.querySelectorAll('button').some((item) => item.textContent === 'Log out'), true);
   assert.equal(app.textContent.includes('Your session has ended'), false);
+  const held = working.name;
+  forgetWorking();
+  assert.equal(held, null);
 });
 
 test('the screen of the upstream groups makes a draft from the selected version, and a refusal of a check is told at its field', async () => {
