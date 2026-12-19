@@ -61,22 +61,115 @@ test('the CSRF token goes with every call but GET and HEAD', async () => {
   assert.equal(asked[2].headers['Content-Type'], 'application/json');
 });
 
-test('a change refused with 403 is tried once more when the session has a new CSRF token, and not otherwise', async () => {
+test('a change refused with 403 is tried once more when the session of the same user has a new CSRF token, and not otherwise', async () => {
   const forbidden = [403, { error: 'forbidden' }];
-  const renewed = fake([forbidden, [200, { csrf: 'new' }], [200, {}]]);
-  const api = new Api(renewed.fetchFunction);
-  api.csrf = 'old';
+  const session = (csrf) => [200, { name: 'ola', role: 'operator', csrf, state: 'active' }];
+  const signedIn = (fetchFunction) => {
+    const api = new Api(fetchFunction);
+    api.csrf = 'old';
+    api.user = { name: 'ola', role: 'operator' };
+    return api;
+  };
+  const renewed = fake([forbidden, session('new'), [200, {}]]);
+  const api = signedIn(renewed.fetchFunction);
   await api.call('POST', '/api/rollback', { expect: 'x' });
   assert.deepEqual(renewed.asked.map((a) => a.method), ['POST', 'GET', 'POST']);
   assert.equal(renewed.asked[2].headers['X-CSRF-Token'], 'new');
   assert.equal(api.csrf, 'new');
 
   // The same token: the refusal stands, and the change is sent once.
-  const same = fake([forbidden, [200, { csrf: 'old' }]]);
-  const other = new Api(same.fetchFunction);
-  other.csrf = 'old';
+  const same = fake([forbidden, session('old')]);
+  const other = signedIn(same.fetchFunction);
   await assert.rejects(other.call('POST', '/api/rollback', { expect: 'x' }), (e) => e.kind === 'forbidden' && e.sentence === 'forbidden');
   assert.equal(same.asked.length, 2);
+});
+
+test('the CSRF token of the session of another user is not taken, and the change is not sent again for that user', async () => {
+  let lost = 0;
+  const signedIn = (replies) => {
+    const { asked, fetchFunction } = fake(replies);
+    const api = new Api(fetchFunction);
+    api.csrf = 'token-ola';
+    api.user = { name: 'ola', role: 'operator' };
+    api.onSessionLost = () => {
+      lost += 1;
+    };
+    return { asked, api };
+  };
+  const ended = (api) => assert.deepEqual([api.csrf, api.user, lost], [null, null, 1]);
+  // Another window signed in another user: the token of that session is not one for this page, and the draft is not sent for it.
+  const { asked, api } = signedIn([[403, { error: 'forbidden' }], [200, { name: 'bo', role: 'operator', csrf: 'token-bo' }]]);
+  await assert.rejects(api.call('POST', '/api/generations', { base: 'x' }), (e) => e instanceof ApiError && e.kind === 'session');
+  assert.deepEqual(asked.map((a) => a.method), ['POST', 'GET']);
+  ended(api);
+  // The session that a read gives (the page reads it to keep the session alive) is told apart in the same way, by the name and by the role.
+  lost = 0;
+  const read = signedIn([[200, { name: 'bo', role: 'operator', csrf: 'token-bo' }]]);
+  await assert.rejects(read.api.call('GET', '/api/session'), (e) => e.kind === 'session');
+  ended(read.api);
+  lost = 0;
+  const lowered = signedIn([[200, { name: 'ola', role: 'viewer', csrf: 'token-ola-2' }]]);
+  await assert.rejects(lowered.api.call('GET', '/api/session'), (e) => e.kind === 'session');
+  ended(lowered.api);
+  // The same user and role: the token is taken. A change that has no name in its answer (a new password) takes its token as before.
+  lost = 0;
+  const kept = signedIn([[200, { name: 'ola', role: 'operator', csrf: 'token-ola-3' }], [200, { csrf: 'token-ola-4' }]]);
+  await kept.api.call('GET', '/api/session');
+  assert.equal(kept.api.csrf, 'token-ola-3');
+  await kept.api.call('PUT', '/api/account/password', { current: 'a', new: 'b' });
+  assert.deepEqual([kept.api.csrf, kept.api.user.name, lost], ['token-ola-4', 'ola', 0]);
+  // No user is known, or the answer names none: nothing is taken.
+  const unknown = fake([[403, { error: 'forbidden' }], [200, { name: 'ola', role: 'operator', csrf: 'token' }]]);
+  const nobody = new Api(unknown.fetchFunction);
+  nobody.csrf = 'old';
+  await assert.rejects(nobody.call('POST', '/api/rollback', {}), (e) => e.kind === 'forbidden');
+  assert.equal(nobody.csrf, 'old');
+  const nameless = signedIn([[403, { error: 'forbidden' }], [200, { csrf: 'token-ola-5' }]]);
+  await assert.rejects(nameless.api.call('POST', '/api/rollback', {}), (e) => e.kind === 'forbidden');
+  assert.equal(nameless.api.csrf, 'token-ola');
+});
+
+const answered = (status, body) => ({ status, headers: { get: (name) => (name.toLowerCase() === 'content-type' ? 'application/json' : null) }, json: async () => body });
+
+test('a call that was made before the session ended gets no answer from the session that came after it', async () => {
+  let open;
+  const gate = new Promise((resolve) => {
+    open = resolve;
+  });
+  const names = ['ola', 'bo'];
+  let reads = 0;
+  const fetchFunction = async (path) => {
+    if (path === '/api/login') {
+      const name = names.shift();
+      return answered(200, { name, role: 'operator', csrf: `token-${name}`, mfa: 'off', must_change: false });
+    }
+    if (path === '/api/logout') return answered(200, {});
+    // The refusal comes at once, and the read of the session that the page makes after it is what waits.
+    if (path === '/api/import') return answered(403, { error: 'forbidden' });
+    if (path === '/api/session') reads += 1;
+    await gate;
+    if (path === '/api/activate') throw new TypeError('network');
+    if (path === '/api/rollback' || (path === '/api/session' && reads > 1)) return answered(401, { error: 'unauthorized' });
+    if (path === '/api/session') return answered(200, { name: 'ola', role: 'operator', csrf: 'token-ola', state: 'active' });
+    return answered(200, { result: 'created' });
+  };
+  let lost = 0;
+  const api = new Api(fetchFunction);
+  api.onSessionLost = () => {
+    lost += 1;
+  };
+  await api.call('POST', '/api/login', {}, { auth: false });
+  // An answer, a 401, no answer, a read of the session, and a refusal whose read of the session ends in a 401: whatever it comes to, it was for the user who signed out.
+  const late = [api.call('POST', '/api/generations', {}), api.call('POST', '/api/rollback', {}), api.call('POST', '/api/activate', {}), api.call('GET', '/api/session'), api.call('POST', '/api/import', {})];
+  await api.logout();
+  await api.call('POST', '/api/login', {}, { auth: false });
+  open();
+  for (const end of await Promise.allSettled(late)) {
+    assert.equal(end.status, 'rejected');
+    assert.ok(end.reason instanceof ApiError && end.reason.kind === 'session');
+  }
+  // The sign-in of the next user is not ended by a 401 of the one before, and its token and name stay.
+  assert.deepEqual([lost, api.csrf, api.user], [0, 'token-bo', { name: 'bo', role: 'operator' }]);
 });
 
 test('a 401 ends the session for a call that needs one, and is a plain refusal for a sign-in', async () => {

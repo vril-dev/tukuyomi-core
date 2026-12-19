@@ -3,7 +3,8 @@
 //! steps from the configuration to the kernel configuration), `serve` (the
 //! runtime part: the driver, the wait for the kernel, the listeners and the accept side), `reload` (SIGHUP, SIGUSR1
 //! and SIGUSR2), `stop`, `signals` (what the process waits for, behind one poll), `status` (the listener that answers
-//! `/healthz`, `/readyz` and `/metrics`), `control` (the socket on which the admin process asks for the state, for a
+//! `/healthz`, `/readyz` and `/metrics`), `delivery` (what the processes that send to the outside share, and the short
+//! commands `notify test` and `reputation fetch`), `control` (the socket on which the admin process asks for the state, for a
 //! switch and for a reading of the configuration with a managed version), `notify` (the notices to the service
 //! manager, which the admin process sends as well) and `host` (the checks of the host process, which the admin process
 //! makes as well).
@@ -14,12 +15,17 @@
 //! <name>`), the lookup of the names of the upstream servers (in the same step, the CA file of each upstream group that
 //! has `tls` is read, from the managed store for a group of a version), the certificate and key files of the TLS
 //! listeners, the rules store (the chosen generation, the hold on it, its directory, mode and routes, and with them the
-//! kernel configuration), the record file (when the configuration has `records`: the directory is looked at, the file
+//! kernel configuration), the reputation store (when the configuration has `reputation_store`, whether or not any host
+//! has `reputation` on: its directory and the list that it has chosen are read whole, and a store whose choice is broken
+//! ends the start with exit code 1, while a store that has chosen nothing yet is a line and the proxy runs with no
+//! list; see `policy::reputation`), the record file (when the configuration has `records`: the directory is looked at, the file
 //! is opened and the logger is given it; a refusal ends the start with exit code 1 before the inspector is started),
 //! the random part of the numbers of the requests, the runtime and the signal handlers, the socket of the notices to
 //! the service manager, the status listener (bound here, so that an address that cannot be bound ends the start with
 //! exit code 1 before the inspector is started), the control socket (when the configuration has `admin`; bound here for
-//! the same reason, see `control`), the driver thread, the wait for the kernel to be ready, bind, accept. The steps
+//! the same reason, see `control`), the thread that follows the choice of the reputation store (when the configuration
+//! has one; a thread that cannot be started ends the start), the driver thread, the wait for the kernel to be ready,
+//! bind, accept. The steps
 //! from the configuration to the kernel configuration are `prepare`, which `config check` runs as well. The
 //! configuration file is read here, and again when SIGHUP or a reload order of the control socket comes (the steps
 //! before the rules store only); the rules store is read here, and again when SIGUSR1 comes; the certificate and key
@@ -54,20 +60,22 @@
 //! file and puts it in the place of the old one in a single step, with the listeners put in the order of the file; the
 //! endpoints of QUIC are put in that order too, and are given the new TLS and values for the connections that start
 //! from then on. Those values are `proxy.max_conns`, `max_buffered_bytes`, `drive_slice_ms`, `ready_wait_ms`,
-//! `stop_inspect_ms`, `stop_wait_ms`, `records` but for its `keep`, `status`, `admin`, `rules.store`, `managed` and
-//! `kernel`. A setup is what the configuration gives the connections: the other values of `proxy`, the upstream groups
+//! `stop_inspect_ms`, `stop_wait_ms`, `records` but for its `keep`, `status`, `admin`, `rules.store`, `managed`,
+//! `kernel`, `reputation_store` and `notifications`. A setup is what the configuration gives the connections: the other values of `proxy`, the upstream groups
 //! and the routes to them (the names of the servers are looked up again, and the CA files of the groups that have `tls`
 //! are read again), the TLS of the listeners with the hosts of their certificates (the certificate and key files are
-//! read again) and the answer to the challenge of the CA, the `access`, the `rate_limit`, the host policies and the
-//! country database (see `policy`), and the `records.keep`. A connection that starts after that takes the new setup.
-//! A connection that is open keeps the setup it started with for its requests, and is wound down: an HTTP/1.1
-//! connection that waits for its next request is closed, one with a request under way, or with part of the head of the
-//! next one, is closed after its response, an HTTP/2 connection is told with a `GOAWAY` and ends when its open streams
-//! are done, and a QUIC connection is told with a `GOAWAY` and closed with `H3_NO_ERROR` when its open requests are done
-//! and the client has taken their responses in (one that has no request open is closed at once, with no `GOAWAY`). No
-//! request is turned away for that, but a stream that the client opens on a QUIC connection after its `GOAWAY` is
-//! (the client may send it again on another connection). A tunnel (a WebSocket that the proxy copies) and a response of
-//! a route with a `stream` go on until their own time.
+//! read again) and the answer to the challenge of the CA, the `access`, the `rate_limit`, the host policies, the
+//! `expose_waf_debug_headers`, whether `reputation` is on and the country database (see `policy`), and the
+//! `records.keep`. The list of the reputation store is not a part of the setup: it is made when the proxy starts, and a
+//! thread of its own follows the choice of the store (see `policy::reputation`). A connection that starts
+//! after that takes the new setup. A connection that is open keeps the setup it started with for its requests, and is
+//! wound down: an HTTP/1.1 connection that waits for its next request is closed, one with a request under way, or with
+//! part of the head of the next one, is closed after its response, an HTTP/2 connection is told with a `GOAWAY` and
+//! ends when its open streams are done, and a QUIC connection is told with a `GOAWAY` and closed with `H3_NO_ERROR`
+//! when its open requests are done and the client has taken their responses in (one that has no request open is closed
+//! at once, with no `GOAWAY`). No request is turned away for that, but a stream that the client opens on a QUIC
+//! connection after its `GOAWAY` is (the client may send it again on another connection). A tunnel (a WebSocket that
+//! the proxy copies) and a response of a route with a `stream` go on until their own time.
 //! The clients that the rate limit counts go on being counted when the old and the new
 //! configuration both have a `rate_limit` with the same `keys`, `rate` and `burst`; otherwise the new limit counts from
 //! nothing, and a line says so. So it is for the table of a host policy with that of the policy of the same name (see
@@ -142,6 +150,7 @@
 //! at the end.
 
 mod control;
+pub(crate) mod delivery;
 pub(crate) mod host;
 pub(crate) mod notify;
 mod reload;

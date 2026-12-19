@@ -217,6 +217,11 @@ textarea.tc-input { min-height: 6rem; padding: var(--space-2) var(--space-3); re
    the button in `:is()`, so that a browser that does not know `:has()` still keeps the rest of each rule. */
 .tc-file { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 .tc-field > .tc-btn { justify-self: start; }
+/* The two file fields of the certificate of a site stand side by side. The name of each, drawn as a button, may take more than one line ("required" in it is not broken), and the name of a file that was chosen is broken to fit its column. */
+.tc-fields > .tc-stack > .tc-field > .tc-btn { white-space: normal; }
+.tc-fields > .tc-stack > .tc-field > .tc-btn > .tc-req { white-space: nowrap; }
+.tc-fields > .tc-stack { min-width: 0; }
+.tc-fields > .tc-stack .tc-mono { overflow-wrap: anywhere; min-width: 0; }
 .tc-input::placeholder { color: var(--ink-muted); }
 .tc-input[aria-invalid="true"], .tc-select[aria-invalid="true"], :is(.tc-field:has(> .tc-file[aria-invalid="true"]) > .tc-btn) { border-color: var(--danger); box-shadow: inset 0 0 0 1px var(--danger); }
 .tc-error { display: flex; gap: var(--space-2); align-items: baseline; font-size: 13px; line-height: 18px; color: var(--danger); }

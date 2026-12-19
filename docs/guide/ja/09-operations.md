@@ -1,7 +1,7 @@
 # 第9章　運用
 
 本章では、動作中のプロキシを運用するときの操作を説明します。
-扱うのは、監視（`/readyz`、`/metrics`、systemd への通知）、シグナルによる設定のリロード、停止、バージョンの更新と前のバージョンへの切り戻し、アップストリームのサーバーを止めずに外す手順、ヘルスチェックで異常になったサーバーの見方、クライアントを同じサーバーに送り続ける方法、新しいバージョンのサーバーに少しずつリクエストを送る方法です。
+扱うのは、監視（`/readyz`、`/metrics`、systemd への通知）、webhook での通知、シグナルによる設定のリロード、停止、バージョンの更新と前のバージョンへの切り戻し、アップストリームのサーバーを止めずに外す手順、ヘルスチェックで異常になったサーバーの見方、クライアントを同じサーバーに送り続ける方法、新しいバージョンのサーバーに少しずつリクエストを送る方法です。
 操作の結果はログの行とメトリクスで確認します。
 
 ## 9.1　監視
@@ -37,17 +37,18 @@
 ロードバランサーで準備状態を確認するときは、`/readyz` を使ってください。
 
 - 監視のリクエストは検査も転送もせず、ログにも記録しません。
-  全体の `access` と `rate_limit` や、ホストごとの設定も適用されません。
+  全体の `access`・`rate_limit`・`reputation` や、ホストごとの設定も適用されません。
 - 監視用のリスナーは検査プロセスより前にバインドし、停止の途中で閉じます。閉じるまで `/healthz` は 200 を返します。
 - 同時に応答する接続の数などの細かい決まりは、付録A 運用リファレンスの「監視」を参照してください。
 
 ### メトリクス
 
-`/metrics` の値はプロキシのメモリの中にあるため、再起動すると 0 から数え直します。
+`/metrics` のカウンターはプロキシのメモリの中にあるため、再起動すると 0 から数え直します。IP レピュテーションのリストの経過時間は、インポートか取得した時刻から数えるので、再起動しても続きます。
 ラベルの値は決まった語か設定の名前だけで、リクエストから来る値はラベルにしません。
 メトリクスは見る対象ごとに次のようにまとまっています。
 
-- **リクエストの結果**: `tukuyomi_requests_total`（`class` ラベルは、リクエストのログの `class` と同じ 7 つ）、`tukuyomi_waf_rule_hits_total`（`decision` が `block` か `detect`）、`tukuyomi_uninspectable_total`（検査できなかったリクエスト）、`tukuyomi_policy_refusals_total`（アクセス制御とレート制限で拒否したリクエスト）
+- **リクエストの結果**: `tukuyomi_requests_total`（`class` ラベルは、リクエストのログの `class` と同じ 7 つ）、`tukuyomi_waf_rule_hits_total`（`decision` が `block` か `detect`。WAF 検出ヘッダーを付けた応答の数とは一致しません）、`tukuyomi_uninspectable_total`（検査できなかったリクエスト）、`tukuyomi_policy_refusals_total`（アクセス制御、レート制限、IP レピュテーションで拒否したリクエスト。`policy` ラベルは `access`・`rate_limit`・`reputation`）
+- **IP レピュテーション**: `reputation_store` を書いたときだけ出る `tukuyomi_reputation_loaded`（リストを使っていれば 1、そうでなければ 0）、`tukuyomi_reputation_age_seconds`（リストをインポートか取得してからの秒数）、`tukuyomi_reputation_stale`（経過時間が `max_age_ms` 以上なら 1）、`tukuyomi_reputation_reload_errors_total`（動作中にリストを読み直せなかった数）。リストが無いときは、経過時間と古さの値は出ません（6.12）
 - **検査プロセスとルールの世代**: `tukuyomi_inspector_up`（起動しているエンジンの検査カーネルがすべて準備できていれば 1、そうでなければ 0）、`tukuyomi_inspector_restarts_total`、エンジンごとの `tukuyomi_inspector_engine_up` と `tukuyomi_inspector_engine_restarts_total`、リクエストを受けている世代を示す `tukuyomi_rules_generation_info`
 - **操作の結果（`result` ラベル）**: `tukuyomi_rules_switches_total`（SIGUSR1 と制御ソケットによる世代の切り替え）、`tukuyomi_certificate_reloads_total`（SIGUSR2）、`tukuyomi_config_reloads_total`（SIGHUP と制御ソケットの `reload`）
 - **ログ**: `tukuyomi_records_dropped_total`、`tukuyomi_record_write_errors_total`、`tukuyomi_record_file_errors_total`、`tukuyomi_records_refused_total`、`tukuyomi_records_healthy`、`tukuyomi_records_admitting`、`tukuyomi_records_unshipped_bytes`（第7章）
@@ -55,6 +56,7 @@
 - **QUIC（HTTP/3）**: `tukuyomi_quic_retries_total`（送信元のアドレスを確かめていないクライアントからの試みに、Retry を送った数）、`tukuyomi_quic_refusals_total`（拒否した接続の試みの数）、`tukuyomi_quic_handshake_failures_total`（失敗したか、時間内に終わらなかったハンドシェイクの数）
 
 すべてのメトリクスの名前、型、ラベルは、付録A 運用リファレンスの「メトリクス（`/metrics`）」を参照してください。
+通知プロセスは、`/readyz` と `/metrics` を読んで、状態の変化を webhook で通知します（9.10）。
 
 ### systemd への通知
 
@@ -112,7 +114,7 @@ SIGHUP を受けると、プロキシは起動のときと同じパスの設定�
   `managed` のある設定では、バージョンのサイト、アップストリーム、ルート、デフォルトのアップストリームがこれに当たります。
   アップストリームの `engine` は、変更後のエンジンが稼働していれば変更できます。
 - アップストリームの `ca_file`、リスナーの証明書と鍵、ACME のチャレンジ
-- 全体の `access`・`rate_limit`、`host_policies`、`geo`
+- 全体の `access`・`rate_limit`・`reputation`・`expose_waf_debug_headers`・`block_response`・`upstream_error_response`、`host_policies`、`geo`
 - 管理画面のルートの証明書と `access`
 - `records.keep`
 
@@ -120,7 +122,7 @@ SIGHUP を受けると、プロキシは起動のときと同じパスの設定�
 
 - `proxy.max_conns`、`max_buffered_bytes`、`drive_slice_ms`、`ready_wait_ms`、`stop_inspect_ms`、`stop_wait_ms`
 - `records`（`keep` を除くすべてと、有無）、`status`、`admin`、`admin.route.host`
-- `rules.store`、`managed`（有無と `dir`）、`kernel`（`default_engine` を含むすべて）
+- `rules.store`、`managed`（有無と `dir`）、`reputation_store`（有無と中身のすべて）、`notifications`（有無と中身のすべて）、`kernel`（`default_engine` を含むすべて）
 
 どれかが起動のときと違うと、設定の全体を拒否します（`reload: configuration refused: <key> cannot change while running`）。
 これらを変更するときは、`systemctl restart` で再起動してください。
@@ -129,6 +131,7 @@ SIGHUP を受けると、プロキシは起動のときと同じパスの設定�
 
 切り替えた後に受け付けた接続は、新しい設定を使います。
 すでに開いている接続は受け付けたときの設定を使い続け、リクエストを拒否せずに閉じます。
+WAF 検出ヘッダー（6.7）と応答の本文（6.8）も同じで、設定を替えた後も、すでに開いている接続で受けたリクエストには前の設定が効きます。
 
 - HTTP/1.1 では、応答した後で次のリクエストを待っている接続は、すぐに閉じます。
   応答の途中の接続は、その応答に `Connection: close` を付けて閉じます。
@@ -181,6 +184,8 @@ UDP のアドレスも切り替える前にバインドし、バインドでき�
   詳しくは、付録A 運用リファレンスの「`forward`」の `upstreams` を参照してください。
 - アップストリームごとの失敗の合計（`tukuyomi_upstream_failures_total`）、アップストリームへの待機中の接続、リスナーの TLS のセッションは作り直します。
   ファイルの内容とバージョンが前と同じでも作り直し、待機中の接続を閉じます。
+- 設定をリロードしても、使っている IP レピュテーションのリストと、保管場所の監視は、そのまま続きます。
+  リストが変わるのは `reputation import` か `reputation fetch` をしたときです（6.12）。
 - ルールの世代には触れません。
   稼働中の世代はそのままで、ルールストアも読み込みません。世代を切り替えるのは SIGUSR1 です。
   リロードは検査プロセスを起動しないため、新しい設定のアップストリームが使うエンジンが稼働していなければ、リロードを拒否します（`reload: configuration refused: the engine of an upstream is not ready (upstream <name>)`）。
@@ -190,8 +195,8 @@ UDP のアドレスも切り替える前にバインドし、バインドでき�
 
 上で挙げた、動作中に変更できない設定キーは、起動のときに読み込み、プロキシを再起動するまで変わりません。
 
-管理プロセスとログ送信プロセスは設定をリロードしません。
-どちらにとっても、SIGHUP は停止のシグナルです。
+管理プロセス、ログ送信プロセス、通知プロセスは設定をリロードしません。
+どれにとっても、SIGHUP は停止のシグナルです。
 ユニットに `ExecReload` は置かず、設定を変更したときはこれらのプロセスを再起動してください。
 
 ## 9.3　停止
@@ -223,12 +228,14 @@ UDP のアドレスも切り替える前にバインドし、バインドでき�
 ユニットの `TimeoutStopSec` は、`stop_wait_ms`、`kill_grace_ms`、ログの書き出しの 200 ms の合計より長くしてください。
 これより短いと、プロキシが終了する前に systemd が SIGKILL を送ってしまいます（第3章の 3.5）。
 
-管理プロセスとログ送信プロセスの停止の仕方は、プロキシとは別です。
+管理プロセス、ログ送信プロセス、通知プロセスの停止の仕方は、プロキシとは別です。
 
 - 管理プロセスは停止のシグナル（SIGTERM、SIGINT、SIGHUP）を受けると、リスナーを閉じ、処理中のリクエストを最大 10 秒待ちます。
 - ログ送信プロセスは実行中の 1 回分の処理を終えてから停止し、`STOPPING=1` を送ります。
   DB を呼び出している間は停止のシグナルの処理が待たされるため、長いと 1〜2 分かかります。
   SIGKILL で停止した場合でも、次の起動では、DB に残った位置から続けます（第7章）。
+- 通知プロセスは停止のシグナル（SIGTERM、SIGINT、SIGHUP）を受けると、待っている通知を捨てて、`STOPPING=1` を送ります。
+  そのあと、送信中の 1 件と `stopping` の書き込みを並行して最大 5 秒待ち、続けて `stopped` の書き込みを最大 5 秒待ちます。長くても約 10 秒で終了し、再試行はしません（9.10）。
 
 停止の細かい順序と各項目の意味は、付録A 運用リファレンスの「停止」を参照してください。
 
@@ -239,23 +246,60 @@ UDP のアドレスも切り替える前にバインドし、バインドでき�
 前のバージョンへ切り戻すときは、更新前に取ったバックアップを戻します。
 新しいリリースの実行ファイルの入手と確認は、第3章の 3.3 を参照してください。
 
+更新の前に、次を確かめてください。
+
+- 通知（9.10）は、使わなければ、何もしなくてかまいません。
+  使うときは、先に実行ファイルを入れ替えてから、`notifications` を書きます。前のビルドは、`notifications` を未知の設定キーとして拒否し、同じ設定ファイルを読むログ送信プロセスと証明書の更新も、起動しません。
+- IP レピュテーション（6.12）は、使わなければ、何もしなくてかまいません。
+  使うときは、先に実行ファイルを入れ替えてから、`reputation_store` と `reputation` を書きます。前のビルドは、この 2 つを未知の設定キーとして拒否します。
+- Coraza の世代は、これまで 415 で拒否していた XML のボディを検査し、検査を通ったリクエストをアップストリームへ転送するようになります。
+  更新直後から XML を拒否するには、4.10 の `Content-Type` で拒否するルールを入れた、ブロックする世代を用意します。
+  新しいプロキシを起動する前に、その世代をインポートし、`rules activate` で選択してください（インポートだけでは、選択中の世代は変わりません）。
+  0.3.0 で先にインポートするときは、事前検証に XML のリクエストはなく、`--accept-block` は要りません。0.4.0 でインポートするときは、4.2 の「事前検証のブロックを受け入れる」を参照してください。
+- Coraza の世代で読み込む運用者のルールに、ID 4000004 と、予約した変数名 `reserved_xml_error`（`msg` の中も含みます）がないことを確かめてください。
+  値の無い `setvar`（`setvar:tx.name`・`setvar:!tx.name`）とマクロ `%{JSON}` も、0.4.0 からは受け付けません。`setvar` は `setvar:tx.name=1`・`setvar:!tx.name=1` のように値を付け、`%{JSON}` は取り除きます。
+  どれかがあれば、更新の前にルールを直し、世代をインポートし直して選択します。選択中の世代をそのまま使うと事前検証は行われず、`config check` では、新しい検査プロセスが組み立てられるかが分かりません。
+- プロキシと検査プロセスは、同じビルドにそろえてください。
+  新しいプロキシに 0.3.0 の検査プロセスを組み合わせると、先にルールがブロックしない限り、事前検証の XML のリクエストを検査できず、インポートが失敗します（`--accept-block` でも受け入れられません）。
+  ルールが先にブロックして事前検証に通っても、ビルドがそろっているとは限りません。
+
+細かい点は、付録A 運用リファレンスの「0.3.0 からの更新」を参照してください。
+
 ### 更新前のバックアップ
 
 更新の前に、設定ファイル、ルールストア（`rules.store.dir`）、managed ストア（`managed.dir`）、管理データの保存先（`admin.store.dir`）のうち、使っているもののバックアップを取ります。
 
-バックアップを取る間は、管理プロセス、プロキシ、ログ送信プロセスと、証明書の更新のタイマーを止めておきます。
+バックアップを取る間は、次のものを止めておきます。使っていないものは、読み飛ばしてください。
+
+- 通知プロセス。プロキシより先に止めます。止めないと、プロキシの停止が通知されることがあります。
+- 管理プロセス、プロキシ、ログ送信プロセス。
+- 証明書の更新の timer と、リストの取得の timer（`tukuyomi-core-reputation.timer`）。
+
+止めたあと、実行中の証明書の更新（`tukuyomi-core-acme.service`）、リストの取得（`tukuyomi-core-reputation.service`）、手動の `reputation import` が終わったことを確認してから、バックアップを取ります。
 所有者と権限は元のまま保ちます。
-バックアップには、パスワードのハッシュ、API トークン、秘密鍵なども入ります。
+バックアップには、パスワードのハッシュ、二要素認証のセットアップキー、API トークンの秘密の SHA-256、秘密鍵なども入ります。
 root だけが読めるディレクトリに置いてください。
-第3章のディレクトリとユニットの例では、次のようになります。
+第3章のディレクトリとユニットの例では、次のようになります。使っていないユニットとディレクトリは、引数から外してください。
 
 ```bash
-sudo systemctl stop tukuyomi-core-admin.service tukuyomi-core.service tukuyomi-core-records-ship.service tukuyomi-core-acme.timer
-sudo install -d -m 0700 /var/backups/tukuyomi-core
-sudo tar -C / -cpf /var/backups/tukuyomi-core/before-update.tar etc/tukuyomi-core/config.json var/lib/tukuyomi-core/store var/lib/tukuyomi-core/managed var/lib/tukuyomi-core/admin
+sudo systemctl stop tukuyomi-core-notifications.service tukuyomi-core-admin.service tukuyomi-core.service tukuyomi-core-records-ship.service tukuyomi-core-acme.timer tukuyomi-core-reputation.timer
+systemctl is-active tukuyomi-core-acme.service tukuyomi-core-reputation.service
 ```
 
-ログのディレクトリ（`records.dir`）、証明書と鍵、作業ディレクトリ（`kernel.tmp_root`）は、バックアップに含めません。
+`is-active` の結果が、どちらも `activating` でないことを確認します。`activating` のものは、終わるまで待ちます。
+
+```bash
+sudo install -d -m 0700 /var/backups/tukuyomi-core
+sudo tar -C / -cpf /var/backups/tukuyomi-core/before-update.tar etc/tukuyomi-core/config.json var/lib/tukuyomi-core/store var/lib/tukuyomi-core/managed var/lib/tukuyomi-core/admin var/lib/tukuyomi-reputation
+```
+
+ログのディレクトリ（`records.dir`）と作業ディレクトリ（`kernel.tmp_root`）は、バックアップに含めません。
+managed ストアの中にある証明書と鍵はバックアップに入りますが、ストアの外に置いた証明書と鍵（第3章の `tls/` など）は入らないので、別に保管してください。
+通知の URL・鍵・CA のファイルと、通知の状態のディレクトリ（`notifications.dir`）、リストの取得の URL と CA のファイルも含めません。URL・鍵・CA のファイルは、安全な場所に控えを別に保管してください。状態のファイルは、残さなくて構いません。
+
+レピュテーションリストの保管場所（`var/lib/tukuyomi-reputation`）は、IP レピュテーションを使っているときに含めます。
+バックアップを取る間と戻す間は、`reputation import` と `reputation fetch` を実行しません。
+保管場所も戻したときだけ、選択中のリストがバックアップ時点のものに戻ります。戻す前の保管場所は、退避先に残ります。
 
 ### 0.1.0 からの更新
 
@@ -286,19 +330,30 @@ sudo tar -C / -cpf /var/backups/tukuyomi-core/before-update.tar etc/tukuyomi-cor
 
 前のバージョンに戻すときは、更新前に取ったバックアップを戻し、前のバージョンの実行ファイルで起動します。バージョンによって違う手順はありません。
 
-1. 管理プロセス、プロキシ、ログ送信プロセスと、証明書の更新のタイマーを止めます。
+1. 通知を使っているときは、先に次のコマンドで通知プロセスを止めて無効にします。止めるだけでは、ホストを次に起動したときに、前の版の実行ファイルが `notify` を実行しようとして失敗します。
+
+   ```bash
+   sudo systemctl disable --now tukuyomi-core-notifications.service
+   ```
+
+   レピュテーションリストの取得を使っているときは、同じように、`sudo systemctl disable --now tukuyomi-core-reputation.timer` で timer を止めて無効にし、実行中の `tukuyomi-core-reputation.service` があれば、終わるのを待ちます。
+   そのあと、管理プロセス、プロキシ、ログ送信プロセスと、証明書の更新のタイマーを止め、実行中の `tukuyomi-core-acme.service` があれば、終わるのを待ちます。
 2. 今の設定ファイルと、バックアップを取ったディレクトリは、削除せずに別の名前に変えて退避します。
 3. バックアップを戻します。
 4. 実行ファイルを前のバージョンに戻し、前のバージョンの `config check` が `accepted` を出すことを確認します。
+   通知に対応していない版へ戻すときは、戻した設定に `notifications` が無いことも確認します。
 5. 管理プロセス、プロキシ、ログ送信プロセスの順に起動し、証明書の更新のタイマーを起動します。
+   戻した版と設定の両方が通知に対応しているときだけ、プロキシの後に `sudo systemctl enable --now tukuyomi-core-notifications.service` で通知プロセスを起動します。
+   リストの取得も、戻した版と設定の両方が対応しているときだけ、`sudo systemctl enable --now tukuyomi-core-reputation.timer` で timer を起動します。
 
-上の例で取ったバックアップの場合、2 と 3 は次のとおりです。
+上の例で取ったバックアップの場合、2 と 3 は次のとおりです。取っていないディレクトリの行は外してください。
 
 ```bash
 sudo mv /etc/tukuyomi-core/config.json /etc/tukuyomi-core/config.json.after-update
 sudo mv /var/lib/tukuyomi-core/store /var/lib/tukuyomi-core/store.after-update
 sudo mv /var/lib/tukuyomi-core/managed /var/lib/tukuyomi-core/managed.after-update
 sudo mv /var/lib/tukuyomi-core/admin /var/lib/tukuyomi-core/admin.after-update
+sudo mv /var/lib/tukuyomi-reputation /var/lib/tukuyomi-reputation.after-update
 sudo tar -C / -xpf /var/backups/tukuyomi-core/before-update.tar
 ```
 
@@ -310,7 +365,15 @@ sudo tar -C / -xpf /var/backups/tukuyomi-core/before-update.tar
 - 管理データの保存先にある監査ログの行
 
 ログのディレクトリは戻さないため、更新の後のログは残ります。
-ほかの注意点は、付録A 運用リファレンスの「前のバージョンへの切り戻し」を参照してください。
+
+更新の後に `expose_waf_debug_headers`、`block_response`、`upstream_error_response` を書いたときも、バックアップを戻せば、それを書く前の設定に戻ります。
+バックアップを戻さず、更新後の設定のまま戻すときは、前のバージョンがこれらの設定キーを知らないので、`false` や `{}` も含めて、設定ファイル、選ぶ managed 設定のバージョン、ホストごとの設定から消します。
+これらの設定キーだけを持つ項目は、項目ごと消します。消した後に、どの項目が選ばれ、どのアクセス制御とレート制限が適用されるかを確かめてください。
+managed 設定のバージョンは変えられません。これらの設定キーの無い既存のバージョンを選ぶか、キーを消した文書を `managed import` で取り込んで選びます。
+管理画面で全体の WAF 検出ヘッダーを無効にしても、元のバージョンの全体に `expose_waf_debug_headers` の `false` が書いてあれば、`false` が残ります。
+最後に、前のバージョンの `config check` で確かめます。
+
+`reputation_store`・`reputation`・`notifications` を書いたときの戻し方と、ほかの注意点は、付録A 運用リファレンスの「前のバージョンへの切り戻し」を参照してください。
 
 ## 9.5　アップストリームのサーバーを止めずに外す
 
@@ -470,16 +533,16 @@ managed 設定を使っているときは、アップストリームの画面で
 
 ## 9.9　運用上の注意
 
-最後に、日々の運用で気を付ける点をまとめます。
+日々の運用で気を付ける点をまとめます。
 
 - **設定の変更の結果**: `systemctl reload` が成功を返しても、ログの `reload: configuration replaced` か `reload: configuration refused` の行で結果を確認してください。
 - **動作中に変更できない設定キー**: `systemctl restart` で再起動して変更します。
-  管理プロセスとログ送信プロセスが読む設定キーを変えたときも、それらを再起動してください。
+  管理プロセス、ログ送信プロセス、通知プロセスが読む設定キーを変えたときも、それらを再起動してください。
 - **ルールの世代**: 設定のリロードでは切り替わりません。
   世代は SIGUSR1 か管理画面で切り替えます。
 - **証明書と鍵だけの再読み込み**: SIGHUP ではなく SIGUSR2 を送ってください。
   SIGHUP は設定ファイルの全体を読み込むため、書きかけの設定を読み込んでしまうことがあります。
-- **実行ファイルのビルド**: 管理プロセス、プロキシ、ログ送信プロセスは、同じビルドにそろえてください。
+- **実行ファイルのビルド**: 管理プロセス、プロキシ、ログ送信プロセス、通知プロセスは、同じビルドにそろえてください。
 - **ヘルスチェックで異常になったサーバー**: アップストリームの状態の画面に「異常（ヘルスチェック）」と表示されているサーバーは、ヘルスチェックがまた成功するまで選ばれません。アップストリームのサーバーがすべて失敗しているときは、そのアップストリームへのリクエストが 502 になります（9.6）。
 - **サーバーを止めずに外す**: 先にそのサーバーを drain し、処理中のリクエストが 0 になってから作業を始めてください。drain と重みの上書きは、プロキシを再起動すると消えます。
 - **クライアントを同じサーバーに送り続ける**: サーバーは、いつもどおり drain して外します。そのサーバーのクライアントは、ほかのサーバーに移ります。
@@ -487,3 +550,184 @@ managed 設定を使っているときは、アップストリームの画面で
 - **新しいバージョンのサーバーに少しずつリクエストを送る**: 重みの上書きは、設定の `weight` を変えても効き続けるので、切り替えが終わったら外してください。
   プロキシは、サーバーが返したステータスコードではサーバーを除外しないので、リクエストのログで確認してください（9.8）。
 - **バックアップと切り戻し**: 更新の前にバックアップを取り、前のバージョンへはこのバックアップを戻して切り戻します。
+
+## 9.10　通知（`notifications`）
+
+通知は、プロキシの状態を 10 秒ごとに確認して、次のことを webhook で通知する機能です。
+
+- **拒否の急増**: ルールがブロックしたリクエストと、アクセス制御・レート制限・IP レピュテーションで拒否したリクエストの合計（以下、拒否数）が、一定の時間（窓）のうちにしきい値に達したとき。しきい値を下回ったときにも通知します。
+- **検査が使えないこと**: 動いている検査のエンジンのうち、1 つでも準備ができていないとき。すべてのエンジンが使えるようになったときにも通知します。
+- **プロキシの状態**: プロキシが起動中か停止中のとき、または状態を読めないとき。また読めるようになったときにも通知します。
+
+通知するのは、`tukuyomi-proxy notify <config>` で動く通知プロセスです。プロキシと同じ実行ファイルのコマンドで、別の実行ファイルではありません。
+`status` のリスナーの `/readyz` と `/metrics` を読んで、通知するかどうかを決めます（9.1）。
+通知は webhook だけで、メールでは通知できません。
+
+通知が届くことは保証しません。
+
+- 通知プロセスが止まっている間や再起動の間に起きたことは、あとから通知しません。待っている通知も、再起動で消えます。
+- 送信に失敗した通知は、最大 3 回まで試します。送り直すのは、`dns`・`connect`・`timeout` のときと、HTTP の 408・429・5xx のときだけです。1 回目の失敗の 1 秒後と、2 回目の失敗の 5 秒後に試します。作ってから 300 秒たっても送れていない通知は捨てます。送信に失敗して再試行をやめた通知は `failed`、待っているうちに捨てた通知は `dropped` に数えます。
+- 待てる通知は 32 件までです。満杯になると、通知を捨てます（捨てる順序は、付録A 運用リファレンスの「通知」の「保証しないこと」を参照してください）。
+- 同じ通知が 2 回以上届くことがあります。受け手が受け取っても、応答が届く前に接続が切れると、失敗とみなして送り直すためです。
+
+### 送る形
+
+送る形は 2 つあります。`format` で選びます。
+
+- `signed_json`: 署名つきの JSON です。自分で作る受け手に向いています。本文には、通知の ID（`event_id`）、時刻、種別、状態などが入り、リクエストのパスやクライアントのアドレスは入りません。受け手は、`X-Tukuyomi-Signature` の署名で送り主を確認でき、`event_id` で重複を見分けられます。署名を確認する手順は、付録A 運用リファレンスの「通知」の「webhook」にあります。
+- `slack`: Slack 互換の `{"text": "…"}` です。文は英語の 1 文だけです。署名も `event_id` も無いので、送り主の確認も重複の判定もできません。URL を知っていれば誰でも通知を送れます（下の「設置の条件」）。
+
+どちらの形でも、受け手は 2xx を返してください。3xx はリダイレクトに従わず、失敗として扱います。応答の本文は読みません。
+
+### しきい値の決め方
+
+しきい値は、普段の数を確認してから決めます。
+`/metrics` の `tukuyomi_waf_rule_hits_total{decision="block"}` と `tukuyomi_policy_refusals_total` をしばらく見て、窓（`window_ms`。デフォルトは 60 秒）の間の普段の拒否数を調べます。
+`active` はそれより十分大きな値に、`escalated` は `active` よりさらに大きな値にします。
+
+- 窓の間に増えたカウンターの合計が、拒否数です。拒否数が `active` 未満なら `quiet`、`active` 以上 `escalated` 未満なら `active`、`escalated` 以上なら `escalated` です。状態が変わるたびに通知します。
+- 異常が続いているときは、前の通知から `cooldown_ms`（デフォルトは 15 分）以上たつと、同じ状態をもう一度通知します。これは新しい通知で、`event_id` も新しくなります。
+- 最初に読んだ値は、増えた数を数える起点にするだけで、判定には使いません。窓がそろうまで（デフォルトで約 60 秒）は、拒否数の状態は決まりません。状態を読めなかったときも、窓を最初から数え直します。
+- 検知のみのモードで通したリクエストと、ルートの `access` の 403 は数えません。
+
+プロキシの状態を読めないのは、プロキシが止まっているときとは限りません。`status` のリスナーにつなげないときや、応答が壊れているときも、読めません。
+2 回続けて読めないと通知します。
+プロキシ自身が `/readyz` で `stopping` と答えたときは、プロキシが停止処理中だということです。停止が終わったことは、通知からは分かりません。
+
+### 始め方
+
+パスと OS ユーザーの名前は、第3章の例に合わせています。
+この順に進めると、`status` がすでにあれば、プロキシの再起動は 1 回で済みます。また、秘密のファイルを置く前に、ほかのサービスから見えなくできます。
+
+1. `status` を用意します（9.1）。すでにあれば、その `listen` をそのまま使います。無ければ、9.1 に従って書き、プロキシを再起動します。
+   通知プロセスはこの `status.listen` から状態を読むので、`status` が無いと `notifications` は書けません。
+   そのあと、`/metrics` で普段の拒否数を調べて、しきい値を決めます（上の「しきい値の決め方」）。
+2. 空のディレクトリを 2 つ作ります。
+   `/etc/tukuyomi-notifications` は URL・鍵・CA のファイルを置く場所、`/var/lib/tukuyomi-notifications` は通知プロセスが状態のファイルを置く場所（`dir`）です。
+   手順 4 の `InaccessiblePaths=-…` は、サービスの起動時に無いパスを飛ばします。サービスを再起動する前に作ってください。
+
+   ```bash
+   sudo install -d -m 0755 /etc/tukuyomi-notifications
+   sudo install -d -m 0700 -o tukuyomi -g tukuyomi /var/lib/tukuyomi-notifications
+   ```
+
+3. 設定ファイルに `notifications` を書いて、`config check`（3.6）で検証します。
+
+   ```json
+   "notifications": {
+     "dir": "/var/lib/tukuyomi-notifications",
+     "window_ms": 60000,
+     "active": 100,
+     "escalated": 500,
+     "cooldown_ms": 900000,
+     "webhook": {
+       "format": "signed_json",
+       "url_file": "/etc/tukuyomi-notifications/webhook.url",
+       "ca_file": "/etc/tukuyomi-notifications/roots.pem",
+       "secret_file": "/etc/tukuyomi-notifications/webhook.key"
+     }
+   }
+   ```
+
+   URL や鍵は設定に書かず、ファイルのパスだけを書きます。
+   `slack` のときは、`format` を `slack` にして、`secret_file` は書きません。`window_ms` と `cooldown_ms` は省けます。
+   通知の検証では、URL・鍵・CA のファイルと `dir` を開きません。`notify test` と通知プロセスの起動時に、URL と鍵のファイルは中身・所有者・権限を、CA のファイルは中身を検証します。
+
+4. 通知プロセスのユニット（3.5 の例）を、root で `/etc/systemd/system/tukuyomi-core-notifications.service` に保存し、使っている既存のユニットに行を足します（3.5）。
+   足したら `daemon-reload` を実行し、プロキシと、使っている管理プロセス・ログ送信プロセスを再起動します。
+
+   ```bash
+   sudo systemctl daemon-reload
+   sudo systemctl restart tukuyomi-core.service
+   sudo systemctl restart tukuyomi-core-admin.service tukuyomi-core-records-ship.service
+   ```
+
+   最後の行は、使っているユニットだけにします。証明書の更新（`tukuyomi-core-acme.service`）は、次の実行から足した行が有効になります。実行中の `tukuyomi-core-acme.service` と、取得を使っているときの `tukuyomi-core-reputation.service` があれば、終わるのを待ってから手順 5 に進みます。
+   `notifications` を足すリロードは設定全体が拒否されるので、プロキシは再起動します（下の「設定を変えるとき」）。
+   通知プロセスは、まだ起動しません（手順 8）。
+
+5. URL・鍵・CA のファイルを置きます。
+   URL を書くファイルは、root だけが読める場所にエディターで作ります（例: `/root/webhook.url`）。URL をコマンド行に書くと、シェルの履歴に残るので避けてください。
+   ファイルには、送り先の URL を 1 つだけ書きます。
+   CA のファイル（`roots.pem`）には、送り先の証明書を検証する CA の PEM（証明書 1〜100 個、1 MiB 以下）を入れます。OS の証明書の束は、100 個を超えることが多く、指定できません。
+
+   ```bash
+   sudo install -m 0600 -o tukuyomi -g tukuyomi /root/webhook.url /etc/tukuyomi-notifications/webhook.url
+   sudo install -m 0644 -o root -g root roots.pem /etc/tukuyomi-notifications/roots.pem
+   ```
+
+   `signed_json` のときは、署名の鍵のファイルも作って置きます。鍵は、32 バイトの乱数を小文字の 16 進数 64 桁で書いたものです。
+
+   ```bash
+   sudo sh -c 'umask 077; openssl rand -hex 32 > /root/webhook.key'
+   sudo install -m 0600 -o tukuyomi -g tukuyomi /root/webhook.key /etc/tukuyomi-notifications/webhook.key
+   ```
+
+   同じ鍵を、受け手にも安全な方法で設定します。
+   `/root` に作った元のファイルは、控えとして安全な場所に保管するか、消します。更新前のバックアップには、通知の URL・鍵・CA のファイルは入りません（9.4）。
+
+6. ホストのファイアウォールで、自分の公開 IP アドレス宛てと、管理画面のルート宛ての 443 の接続を止めます（下の「設置の条件」）。
+   `notify test` も通知プロセスもサービスの OS ユーザーで動くので、その OS ユーザーの接続を対象にすると両方に効きます。ただし、同じ OS ユーザーで動くプロキシからアップストリームへの接続や、`acme renew` から認証局への接続にも、送り先が規則に一致すれば効きます。
+
+7. `notify test` で、本物の送り先に試験の通知を 1 件だけ送ります。
+
+   ```bash
+   sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy notify test /etc/tukuyomi-core/config.json
+   ```
+
+   送信は 1 回だけで、再試行はしません（制限時間は 10 秒）。
+   送れたときは、標準出力に `sent` を出して、exit 0 で終了します。
+   送れなかったときは、標準エラーに `notify test: the test notification failed: <種類>` を出して、exit 1 で終了します。`<種類>` は `dns`・`address`・`connect`・`tls`・`timeout`・`invalid_response`・`local` のどれかです。HTTP のステータスコードが 300〜599 のときは、`http 404` のように書きます。
+   URL・鍵・CA のファイルを使えないときも exit 1 で、`notify test: the webhook secret_file cannot be used` のように、使えない部分を出します。引数や設定の誤りと、`notifications` が無いときは exit 2 です。
+   送り先には本物の通知が届きます。チャンネルへの書き込みなどが実際に起きるので、そのつもりで実行してください。
+
+8. 通知プロセスを起動します。
+
+   ```bash
+   sudo systemctl enable --now tukuyomi-core-notifications.service
+   ```
+
+   通知プロセスのログに `notifications: ready` が出れば、起動しています。
+   管理プロセスを使っているときは、最初の観測のあとに概要の画面を読み直し、「通知」のカードの状態、観測、検査プロセスの欄を確認します。
+
+送り先の URL は `https://` で始め、ポートは 443 だけです。
+特別な用途の IP アドレス（プライベートなアドレスや文書用のアドレスなど）には送りません。プロキシ自身への送信の制限は、下の「設置の条件」を参照してください。
+名前は、送るたびに引き直します。
+
+### 設置の条件
+
+- **ホストのファイアウォール**: 通知プロセスがホスト自身の公開 IP アドレスや管理画面のルートへ送らないように、ホストのファイアウォール（送信の制限）で止めます（手順 6）。
+  通知プロセスが自分宛てと判断して拒否するのは、起動時に読んだ設定の `proxy.listeners`・`status.listen`・`admin.listen` のうち、アドレスとポートの両方が送り先（ポート 443）と一致するときだけです。同じ IP アドレスで別のポートを待ち受けているだけでは、拒否しません。
+  プロキシが全アドレスの 443 で待ち受けていると、ホスト自身の公開 IP アドレスは設定から分かりません。URL がその IP アドレスや、管理画面のルートのホスト名（自分の公開 IP アドレスに引ける名前）を指していても、通知プロセスは見分けられません。
+  待ち受けのアドレスを変えたら、通知プロセスも再起動します。
+- **URL の全体が秘密になることがあります**: Slack 互換の URL は、知っていれば誰でも通知を送れるので、URL 全体をパスワードと同じに扱います。ファイルは 0600 にして、管理画面のユーザーが読める場所には置かないでください。URL のパスは、受け手や中継先のアクセスログに残ることがあります。
+- **ファイルを置く場所**: URL・鍵・CA のファイルは、`notifications` の `dir` の外に置きます。URL と鍵のファイルは、ほかの用途と共有しません。
+  URL と鍵のファイルは、`admin.crs_dir` の中にも置けません。CRS をインポートすると、中の `.data` のファイルが世代に入り、管理画面のユーザーが読めてしまうためです。
+  CA のファイルも `admin.crs_dir` の外に置いてください。たとえば `roots.pem` を置くと、設定の検証は通りますが、CRS のインポートが拒否されます。
+  アップストリームや ACME と共有する CA のファイルは、それらのサービスから読める場所に置きます。`/etc/tukuyomi-notifications` に置くと、ほかのサービスから隠れて読めません。
+  `dir` と各ファイルは、ルールストア、`kernel.tmp_root`、`records.dir`、管理データの保存先、`admin.control` を置くディレクトリ、managed ストア、ACME の `challenge_dir`、レピュテーションリストの保管場所とも重ねられません。
+- **CA のファイルの置き場**: CA のファイルの所有者と権限は検証されません。サービスの OS ユーザーが、ファイルと、それを置くディレクトリを書き換えられないようにしてください。書き換えられると、送り先が本物かどうかを確認できなくなります。
+
+### 状態を見る
+
+通知の状態は、管理 API の `GET /api/notifications`（viewer 以上）と、概要の画面の「通知」のカードで確認します。
+通知プロセスは、状態のファイルを約 10 秒ごとに書きます。概要の画面は、開いたときと読み直したときにだけ状態を取得します。`running` や `stopping` のまま 30 秒以上たっていると、カードは「更新停止」（`stale`）になり、最後の更新の時刻だけを表示します。通知プロセスが止まっているか、状態を書けていない可能性があります。
+カードには、観測、検査プロセス、拒否数の状態、最後の送信の結果、送信待ち・失敗・破棄の数が表示されます。送信や試験のボタンはありません。
+管理プロセスは、通知プロセスと同じ OS ユーザーで動かします（3.5）。
+状態の表示や API が 503 を返す場合など、細かい決まりは、付録A 運用リファレンスの「通知」の「状態のファイルと管理 API」と、付録B 管理リファレンスの「管理画面」を参照してください。
+
+通知プロセスのログは、標準エラー（ジャーナル）に出ます。プロキシのログとは違い、`records` のファイルにも、管理画面のログの検索にも入りません（7.2）。
+送信を諦めたときは、通常は `notifications: a notice was not delivered: <種類>` の行が出ます。
+
+### 設定を変えるとき
+
+- 通知プロセスは、設定と秘密のファイルを、起動時に 1 回だけ読みます。URL・鍵・CA のファイルや設定を変えたら、通知プロセスを再起動します。
+- 動作中のプロキシに、`notifications` を足す・消す・変更するリロードをさせると、設定全体が拒否されます（`notifications cannot change while running`）。`status` も同時に足すと、先に `status` の拒否理由が出ます。
+  `config check` は通るので注意してください。変更するときは、プロキシを再起動します。管理プロセスを使っているときは、管理プロセスも再起動します。管理プロセスは、`GET /api/notifications` が読む `dir` を起動時に決めるためです。
+- `managed` のある設定でも、`notifications` は設定ファイルに書きます。バージョンには書けません。
+- 通知だけを止めるときは、通知プロセスのユニットを止めます。プロキシと管理プロセスには影響しません。
+  設定から `notifications` を消すときは、先に `sudo systemctl disable --now tukuyomi-core-notifications.service` を実行してください。`notifications` の無い設定で起動した通知プロセスは exit 2 で終了し、例のユニット（`Restart=on-failure`）では再起動を繰り返します。
+
+実行ファイルの更新と、前のバージョンへの切り戻しでは、`notifications` を書いた設定ファイルを前のビルドが拒否する点に注意してください（9.4）。
+
+設定キー、状態のファイル、管理 API の形、送る本文、署名の確認の細かい決まりは、付録A 運用リファレンスの「通知」を参照してください。

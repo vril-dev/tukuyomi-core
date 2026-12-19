@@ -88,6 +88,8 @@ pub enum Policy {
     Access,
     /// The `rate_limit` of the configuration or of a host policy.
     RateLimit,
+    /// The list of the reputation store, for the hosts that have `reputation` on.
+    Reputation,
 }
 
 impl Policy {
@@ -95,6 +97,7 @@ impl Policy {
         match self {
             Policy::Access => "access",
             Policy::RateLimit => "rate_limit",
+            Policy::Reputation => "reputation",
         }
     }
 }
@@ -252,7 +255,7 @@ pub struct Counters {
     /// The requests that could not be inspected, by the reason the kernel gave.
     pub uninspectable: Family<10>,
     /// The requests turned away before their route was looked for, by what turned them away.
-    pub policy_refusals: Family<2>,
+    pub policy_refusals: Family<3>,
     /// The connections of a listener with `proxy_protocol` that were closed before they had a request, by the reason
     /// they were closed.
     pub proxy_protocol_refusals: Family<4>,
@@ -291,7 +294,11 @@ impl Counters {
             requests: Family::new(CLASSES),
             rule_hits: Family::new([RuleHit::Block.label(), RuleHit::Detect.label()]),
             uninspectable: Family::new(REASONS),
-            policy_refusals: Family::new([Policy::Access.label(), Policy::RateLimit.label()]),
+            policy_refusals: Family::new([
+                Policy::Access.label(),
+                Policy::RateLimit.label(),
+                Policy::Reputation.label(),
+            ]),
             proxy_protocol_refusals: Family::new([
                 ProxyProtocolRefusal::Untrusted.label(),
                 ProxyProtocolRefusal::Invalid.label(),

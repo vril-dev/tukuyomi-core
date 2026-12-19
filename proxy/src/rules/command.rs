@@ -16,9 +16,9 @@
 //! A command is a short process of its own, apart from a running proxy, which does not notice what it does. The
 //! configuration is the one of the proxy, as an absolute clean path; the paths of the options are as the operator
 //! writes them, from the working directory. `import` builds a bundle from the inputs (`collect`), stages it in the
-//! store, tries it (`trial`: an inspector is started on it, three requests are inspected) and makes it a generation
-//! only if the trial passes; it does not choose it. `import` makes the bundle from the files that the options name,
-//! or, with `--base`, from a generation of the store (see the module `import`; a generation that the store does not
+//! store, tries it (`trial`: an inspector is started on it, three requests are inspected, four for the Coraza
+//! engine) and makes it a generation only if the trial passes; it does not choose it. `import` makes the bundle from
+//! the files that the options name, or, with `--base`, from a generation of the store (see the module `import`; a generation that the store does not
 //! have is a refusal that ends the command with 1). The files of `--rules-before` are loaded after the setup file of
 //! the CRS and before its rules, and need `--crs`. With `--detect-only` the bundle is a detect bundle: a request that
 //! a rule matches is let through and the match is reported, and the trial passes on such a match and writes a line

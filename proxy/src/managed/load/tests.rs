@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::HostResponse;
 use crate::forward::tls::Authorities;
 use crate::managed::SiteCertificate;
 use crate::managed::store::tests::Fixture;
@@ -42,6 +43,54 @@ fn a_main_file_with_managed_writes_none_of_what_a_version_holds() {
         main_refusal(&fixture, |m| m["host_policies"] = json!([])),
         "the configuration has host_policies while it has managed"
     );
+    // Even `false`: the key is the version's too; the sentence about the host policies comes first.
+    for value in [json!(false), json!(true)] {
+        assert_eq!(
+            main_refusal(&fixture, |m| m["expose_waf_debug_headers"] = value.clone()),
+            "the configuration has expose_waf_debug_headers while it has managed"
+        );
+    }
+    assert_eq!(
+        main_refusal(&fixture, |m| {
+            m["host_policies"] = json!([]);
+            m["expose_waf_debug_headers"] = json!(false);
+        }),
+        "the configuration has host_policies while it has managed"
+    );
+    // The bodies too, in the order of the keys.
+    let body = json!({"content_type": "text/plain", "body": "x"});
+    assert_eq!(
+        main_refusal(&fixture, |m| m["block_response"] = body.clone()),
+        "the configuration has block_response while it has managed"
+    );
+    assert_eq!(
+        main_refusal(&fixture, |m| m["upstream_error_response"] = body.clone()),
+        "the configuration has upstream_error_response while it has managed"
+    );
+    assert_eq!(
+        main_refusal(&fixture, |m| {
+            m["block_response"] = body.clone();
+            m["upstream_error_response"] = body.clone();
+        }),
+        "the configuration has block_response while it has managed"
+    );
+    // The key of the reputation is the version's too, `false` as well, and is told before the store is looked at.
+    for value in [json!(false), json!(true)] {
+        assert_eq!(
+            main_refusal(&fixture, |m| {
+                m["reputation_store"] = json!({"dir": "/var/lib/tukuyomi-reputation"});
+                m["reputation"] = value.clone();
+            }),
+            "the configuration has reputation while it has managed"
+        );
+    }
+    assert_eq!(
+        main_refusal(&fixture, |m| {
+            m["upstream_error_response"] = body.clone();
+            m["reputation"] = json!(false);
+        }),
+        "the configuration has upstream_error_response while it has managed"
+    );
     assert_eq!(
         main_refusal(&fixture, |m| {
             m["proxy"]["listeners"] = json!([{"address": "127.0.0.1:8443", "tls": {
@@ -59,17 +108,68 @@ fn a_main_file_with_managed_writes_none_of_what_a_version_holds() {
 }
 
 #[test]
+fn the_reputation_store_is_apart_from_the_managed_dir_which_is_checked_with_managed_as_without_it()
+{
+    let fixture = Fixture::new();
+    let apart = "the reputation_store dir overlaps another working directory";
+    let managed = fixture.dir().to_path_buf();
+    for dir in [
+        managed.clone(),
+        managed.join("reputation"),
+        managed.parent().unwrap().to_path_buf(),
+    ] {
+        assert_eq!(
+            main_refusal(&fixture, |m| m["reputation_store"] = json!({"dir": dir})),
+            apart,
+            "{dir:?}"
+        );
+    }
+    let store = json!({"dir": "/var/lib/tukuyomi-reputation"});
+    assert!(config::load_main(&fixture.main_file(|m| m["reputation_store"] = store)).is_ok());
+}
+
+#[test]
 fn the_whole_reading_takes_the_routing_from_the_current_version() {
     let fixture = Fixture::new();
-    let main = fixture.main_file(|m| m["forward"]["resolve_timeout_ms"] = json!(1234));
+    let main = fixture.main_file(|m| {
+        m["forward"]["resolve_timeout_ms"] = json!(1234);
+        m["reputation_store"] = json!({"dir": "/var/lib/tukuyomi-reputation"});
+    });
     assert_eq!(
         refusal(load(&main, &Choice::Current)),
         LoadError::Store(ManagedError("no managed version is chosen"))
     );
     let mut version = fixture.plain_version(b"chain", b"key");
     version["access"] = json!({"deny_cidrs": ["192.0.2.0/24"]});
+    // The two bodies, of the version and of a host policy, are read from the store as they were saved.
+    version["block_response"] =
+        json!({"content_type": "text/html", "body": "<p>::REQUEST_ID::</p>"});
+    version["upstream_error_response"] = json!({"content_type": "text/plain", "body": "down"});
+    version["host_policies"] = json!([{"name": "a", "hosts": ["a.test"], "block_response": {}}]);
     let name = fixture.current(&version);
     let loaded = load(&main, &Choice::Current).unwrap();
+    // The store is the main file's: the version that was read does not take it away.
+    assert_eq!(
+        loaded.reputation_store.unwrap().dir,
+        std::path::Path::new("/var/lib/tukuyomi-reputation")
+    );
+    let block = loaded.policy.block_response.as_ref().unwrap();
+    assert_eq!(
+        (block.body.as_ref(), block.id_at),
+        (&b"<p>::REQUEST_ID::</p>"[..], Some(3))
+    );
+    assert_eq!(
+        loaded.policy.upstream_error_response.as_ref().unwrap().body,
+        "down"
+    );
+    assert_eq!(
+        loaded.policy.host_policies[0].block_response,
+        HostResponse::Off
+    );
+    assert_eq!(
+        loaded.policy.host_policies[0].upstream_error_response,
+        HostResponse::Inherited
+    );
     assert_eq!(loaded.forward.resolve_timeout.as_millis(), 1234);
     assert_eq!(loaded.forward.groups[0].name, "app");
     assert_eq!(loaded.forward.default, Some(0));

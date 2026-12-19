@@ -72,7 +72,7 @@ In the configuration file, write `acme` and a certificate that has `acme`. The f
 }
 ```
 
-This example is an excerpt of a configuration file. It leaves out the `proxy` setting keys other than `listeners`, as well as `forward`, `kernel`, `rules`, and so on. Settings have no default values, so a real configuration file must have every setting key except those defined as optional. For the list of setting keys, see "Configuration File" in Appendix A (Operator Reference).
+This example is an excerpt of a configuration file. It leaves out the `proxy` setting keys other than `listeners`, as well as `forward`, `kernel`, `rules`, and so on. A real configuration file must have every setting key except those defined as optional. For the list of setting keys, see "Configuration File" in Appendix A (Operator Reference).
 
 - A certificate's `acme` has the form `{"renew_before_days"}` (1 to 60) and marks it as a certificate that `acme renew` issues and renews. The hosts of this certificate cannot have `*.`.
 - In a configuration without `managed`, write the top-level `acme` only when some certificate has `acme`. When you write it, include all six of these setting keys.
@@ -108,7 +108,7 @@ For the first issue, check first that the test CA can issue a certificate, and t
    ```
 
    It writes lines such as `2.1 renewed`. With `managed`, the lines look like `admin route renewed` and `site www renewed`.
-4. Send SIGUSR2 with `systemctl kill -s SIGUSR2 --kill-whom=main tukuyomi-core.service`; the proxy starts using the certificate.
+4. Send SIGUSR2 with `sudo systemctl kill -s SIGUSR2 --kill-whom=main tukuyomi-core.service`; the proxy starts using the certificate.
 5. When the test CA has issued the certificate, switch to the production CA.
    - The certificate from the test CA has not expired, so `acme renew` leaves it as it is (`valid`). Delete that certificate's files: `cert_file` and `key_file` for listener and admin route certificates, and `chain` and `key` in `acme/<hosts-sha256>/` of the managed store for an ACME site.
    - Change `directory_url` to the production CA's. If the server certificate of the production CA's API was issued by a different root certificate, change `ca_file` too.
@@ -203,6 +203,6 @@ To close the chapter, here are the points to watch when you run ACME.
 - If a configuration reload (SIGHUP, `reload` on the control socket), `managed activate`, `config check`, or a start happens between the two replacements, the certificate check can be refused (`tls refused`). If that happens, run it again. For how applying from the admin screens and the admin API handles this, see "Control Socket" in Appendix B (Admin Reference).
 - The key is written with 0600 and the certificate with 0644 (minus the umask).
 - Do not use symbolic links for `acme.challenge_dir` or the managed store, because the check for overlapping directories compares the paths as written.
-- Do not place `acme.account_key_file`, or the certificate and private key files that the admin route uses, inside the rules store, `records.dir`, the admin store, or the managed store. `acme renew` rewrites these files.
+- Do not place `acme.account_key_file`, or the certificate and private key files that the admin route uses, inside the rules store, `records.dir`, the admin store, the managed store, or the reputation list store. `acme renew` rewrites these files.
 
 For the conditions not covered here, see "ACME" and "ACME Sites" in Appendix A (Operator Reference).

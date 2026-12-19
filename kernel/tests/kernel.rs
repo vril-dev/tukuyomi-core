@@ -414,9 +414,82 @@ fn refused_content_type() {
         let hs = [cl, header(b"content-TYPE", ct)];
         run.submit(&request(b"POST", b"/", &hs, b"a=b"));
     }
-    // The rule is about a body: a request with none passes whatever it says.
-    let hs = [header(b"Content-Type", b"application/xml")];
+    // The rule is about a body: a request with none passes whatever it says (a type that no engine reads).
+    let hs = [header(b"Content-Type", b"text/plain")];
     run.submit(&request(b"GET", b"/", &hs, b""));
+    run.finish();
+}
+
+#[test]
+fn xml_types_are_taken_for_the_coraza_engine_only() {
+    let cl = header(b"Content-Length", b"3");
+    let named = |n: usize| [&b"application/"[..], &vec![b'a'; n], b"+xml"].concat();
+    let too_long = named(123);
+    let longest = named(122);
+    // application/xml, text/xml and application/<name>+xml with a name of 1 to 122 characters, in any case, with
+    // parameters and blanks.
+    let xml: [&[u8]; 6] = [
+        b"application/xml",
+        b" Text/XML ; charset=UTF-8",
+        b"application/soap+xml; action=\"a\"",
+        b"application/a+xml",
+        b"\tAPPLICATION/vnd.example+XML",
+        &longest,
+    ];
+    // The types that only start or end like one of them, or that the inspector takes for another processor
+    // (JSON for a value that starts with application/json, urlencoded for one that starts with the form type).
+    let wrong: [&[u8]; 11] = [
+        b"application/xml-dtd",
+        b"text/xml-extra",
+        b"text/x+xml",
+        b"image/svg+xml",
+        b"application/+xml",
+        b"application/a_b+xml",
+        b"application/json+xml",
+        b"application/JSON-patch+xml",
+        b"application/x-www-form-urlencoded+xml",
+        b"application/xml+xml+x",
+        &too_long,
+    ];
+    let mut run = Run::new(fake_config(), None);
+    for ct in wrong {
+        let hs = [cl, header(b"Content-Type", ct)];
+        let r = run.refused(&request(b"POST", b"/", &hs, b"a=b"));
+        assert_eq!(r, Refused::Unsupported("content-type"), "{ct:?}");
+    }
+    for ct in xml {
+        run.submit(&request(
+            b"POST",
+            b"/",
+            &[cl, header(b"Content-Type", ct)],
+            b"a=b",
+        ));
+    }
+    // application/xml+json is JSON, as it was.
+    run.submit(&request(
+        b"POST",
+        b"/",
+        &[cl, header(b"Content-Type", b"application/xml+json")],
+        b"a=b",
+    ));
+    run.finish();
+    // The ModSecurity engine does not parse XML: every XML type is refused, and the types it takes are the same.
+    let mut cfg = fake_config();
+    cfg.engine = Engine::ModSecurity;
+    let mut run = Run::new(cfg, None);
+    for ct in xml {
+        let hs = [cl, header(b"Content-Type", ct)];
+        let r = run.refused(&request(b"POST", b"/", &hs, b"a=b"));
+        assert_eq!(r, Refused::Unsupported("content-type"), "{ct:?}");
+    }
+    for ct in [URLENCODED, b"application/json", b"application/xml+json"] {
+        run.submit(&request(
+            b"POST",
+            b"/",
+            &[cl, header(b"Content-Type", ct)],
+            b"a=b",
+        ));
+    }
     run.finish();
 }
 
@@ -913,14 +986,14 @@ fn modsecurity_blocks_a_urlencoded_body_rule_in_phase_2() {
 fn the_body_rules_block_in_phase_2_for_the_types_submit_accepts() {
     // The types and forms `submit` accepts must reach the inspector's body processor: a body that matches a rule
     // is blocked, one that does not is allowed.
-    // The six requests all wait for HELLO, so the queue is larger than the fake configuration's.
+    // The eight requests all wait for HELLO, so the queue is larger than the fake configuration's.
     let sha = parse_sha256(&var("TUKUYOMI_TEST_RULES_SHA256"));
     let root = make_root("body_block");
     let mut cfg = real_config(root.path(), sha);
     (cfg.wait_queue, cfg.records) = (8, 16);
     let mut run = Run::new(cfg, Some(root));
     type Case = (&'static [u8], &'static [u8], &'static [u8], i64);
-    let cases: [Case; 3] = [
+    let cases: [Case; 4] = [
         (
             b" application/x-www-form-urlencoded; charset=UTF-8",
             b"probe=block",
@@ -938,6 +1011,12 @@ fn the_body_rules_block_in_phase_2_for_the_types_submit_accepts() {
             br#"{"probe":"block"}"#,
             br#"{"probe":"pass"}"#,
             9203,
+        ),
+        (
+            b"application/xml; charset=UTF-8",
+            b"<a><b>block</b></a>",
+            b"<a><b>pass</b></a>",
+            9206,
         ),
     ];
     let mut post = |content_type: &[u8], body: &[u8]| {

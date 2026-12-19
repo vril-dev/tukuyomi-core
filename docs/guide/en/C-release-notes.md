@@ -2,6 +2,159 @@
 
 The release notes as they were published, newest first.
 
+## 0.4.0
+
+### Summary
+
+- **A list of IP addresses can turn requests away (IP reputation).**
+  - `reputation_store` says where the list is kept, and `reputation` (globally or for each host policy) turns the check on. Both are optional, and IP reputation is disabled by default.
+  - `tukuyomi-proxy reputation import <config> <file>` puts a list from a file into the store. The proxy takes up the list within about a second, with no reload and no restart.
+  - A request from an address on the list is refused with 403. The list never refuses the networks in `reputation_store.exempt_cidrs` (this is not the `exempt_cidrs` of `rate_limit`) or the special-purpose ranges such as private addresses, even if the list has them. The other checks still apply to them.
+  - `tukuyomi-proxy reputation fetch <config>` takes the list from the one HTTPS address that `reputation_store.feed` names. Run it from a timer. The proxy never fetches a list by itself, and it includes no list.
+  - A fetched list is refused when it is cut off, redirected, or compressed, when its certificate is not trusted, or when it differs too much from the list in the store. It differs too much when any one of four numbers (the ranges and the addresses, each for IPv4 and for IPv6) is half of the number in the store or less, or twice or more. A number that goes from 0 to more than 0 counts too. `reputation import` has no such check. The proxy goes on with the list it has.
+  - The Overview screen has a card for the list, and the admin API has `GET /api/reputation`.
+  - When `reputation_store` is set, `/metrics` has four new metrics: `tukuyomi_reputation_loaded`, `tukuyomi_reputation_age_seconds`, `tukuyomi_reputation_stale`, and `tukuyomi_reputation_reload_errors_total`.
+- **A separate process can send a webhook message when something needs attention (notifications).**
+  - `tukuyomi-proxy notify <config>` reads `/readyz` and `/metrics` of the monitoring listener (`status`) every 10 seconds.
+  - It sends a message when the refused requests in a time window reach a threshold, when the inspection becomes unavailable, when the proxy is starting or stopping or its status cannot be read, and when each of these recovers.
+  - `notifications` sets the thresholds and the destination. It is optional, and notifications are disabled by default. Email is not supported.
+  - A signed JSON message has the kind, the state, the counts, an event ID, and a time. A Slack-compatible message is one English sentence. A message has no path, client address, host name, or rule ID.
+  - The destination is HTTPS on port 443 only. The process does not send to special-purpose addresses, or to an address and port 443 that a listener in the configuration uses. It cannot know the public address of the host itself (for example, when the proxy listens on all addresses), so block the connections to that address and to the admin screens in the egress rules (the firewall) of the host. The URL and the key are in files that only the OS user of the service can read.
+  - Delivery is not guaranteed. A notification is tried at most 3 times, at most 32 wait, one that waits for 300 seconds is dropped, and one can arrive more than once.
+  - `tukuyomi-proxy notify test <config>` sends one test message. The state is in `GET /api/notifications` and on a card of the Overview screen.
+- **A route to a Coraza generation inspects XML bodies.**
+  - A non-empty body of `application/xml`, `text/xml`, or `application/<name>+xml` is inspected and forwarded if it passes. In 0.3.0, the proxy refused it with 415. A route to a ModSecurity generation still refuses it with 415.
+  - Rules read the character values with `XML:/*` and the attribute values with `XML://@*`. In CRS 4.23.0, only the rules for Java attacks read attribute values.
+  - The inspector blocks a document type declaration, an entity other than the five predefined ones, a body that is not UTF-8, more than 64 open elements, more than 1000 character values or more than 1000 attribute values (counted separately), and a broken structure.
+  - Only the first `inspect_body` bytes of a longer body are inspected. A failure in them is blocked by the new reserved rule 4000004, and the cut itself is not a failure.
+  - The trial of `rules import` has a fourth request, an XML body, for a Coraza generation.
+- **A response can report the IDs of the rules that matched.**
+  - With `expose_waf_debug_headers`, the response of the upstream to a request that passed inspection has `X-WAF-Hit: 1` and `X-WAF-RuleIDs` (up to 16 IDs) when there is at least one rule ID to report. In a detect-only generation, the ID of the rule that would have blocked the request comes last.
+  - It can be enabled globally and for each host policy, and it is disabled by default.
+  - A response that the proxy makes itself, a response to a request that a rule blocked, and a response on a route that skips the inspection do not have the headers.
+- **The response to a blocked request and the 502 for an upstream failure can have a body.**
+  - `block_response` gives a body to the response of a request that a rule blocked, when the status code of that response is 400 to 599. The status code stays the one the rule decided. `upstream_error_response` gives a body to the 502 that the proxy returns when the upstream is the cause.
+  - Each takes a `content_type` (`text/html`, `text/plain`, or `application/json`) and a `body` of 1 to 4096 bytes. `::REQUEST_ID::` in the body becomes the ID of the request.
+  - They can be set globally and for each host policy, and they are disabled by default. A `{}` in a host policy turns the body off for its hosts.
+  - The 403 of the access control and of IP reputation, the 429 of the rate limit, and the responses that the upstream returned do not have the body.
+  - A response with a body has `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`, and an HTML body has a `Content-Security-Policy` that stops scripts and external loads.
+  - In a configuration without `managed`, the admin screens are reached through an ordinary route, and the bodies apply to that host too. A JSON body can then replace the messages that the screens show. Set both to `{}` in a host policy for that host. The admin route (`admin.route`) is not affected.
+- **A host policy can have the new settings.**
+  - `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, and `reputation` can be written in a host policy. A host policy that has only these keys is valid.
+  - A key that a host policy leaves out takes the global value, as `access` and `rate_limit` do.
+- **The admin screens list possible false positives, and make a rule exclusion from one.**
+  - `GET /api/records` takes `ruled=true`. It keeps the logs of the requests that a rule judged: those that a rule blocked, and those that a rule would have blocked in detect-only mode.
+  - The new screen "Possible false positives" in the Logs menu counts these requests, from one response of the log (up to 500 lines), for each engine, generation, mode, host, path, method, and rule ID. A viewer can see it. It does not tell which request is a false positive: a large count is no evidence of one.
+  - An operator can make an exclusion from a row. The screen builds one file, `rules/fp-<number>.conf` (a number from 4001001 to 4001999), and adds it to the draft in "Edit rules". Saving with the trial, switching, and undoing use the screens that already exist.
+  - An exclusion removes one whole rule, or only the values of one argument that you name, for the requests that have exactly the same host, path, and method. It does not apply to a request that has an `Upgrade` header, such as a WebSocket connection.
+  - The screen makes an exclusion only from a log of the generation that is chosen for its engine. It does not add an exclusion again when the draft already holds the same one as text (a file added in this draft, or one that you opened). It does not compare it with files of the generation that you have not opened.
+  - The rules that total the score (949xxx, 959xxx, and 980xxx of the CRS) and the rules that the inspector process reserves (4000001 to 4000011) are not candidates. When the CRS blocks a request by the total score, the rules that caused it are in `rules`, so the screen counts both `rule` and `rules`.
+  - Do not use 4001001 to 4001999 in a rule that you write by hand. The trial refuses a rule that has the same ID as an exclusion in another file.
+- **The admin screens have fields for the new settings.**
+  - The Access control and rate limits screen in the Policy menu, which edits the managed configuration, has fields for the WAF detection headers, the two response bodies, and IP reputation, globally and for each host policy. The version comparison and the confirmation before saving show them.
+  - With `managed`, write the global values of these four settings (`expose_waf_debug_headers`, `block_response`, `upstream_error_response`, and `reputation`) in the managed version. A configuration file that has `managed` rejects them, `false` and `{}` included. `reputation_store` and `notifications` stay in the configuration file.
+  - The Overview screen has cards for IP reputation and for the notifications. "Refused by policy" counts the requests that IP reputation refused.
+- **Fixes.**
+  - When the proxy answered an HTTP/1.1 request without reading its body and then closed the connection, the end of the response could be lost for a client that was slow to receive it. This could happen to a blocked response, a 404, the answer to an ACME challenge, and a forwarded response, in 0.3.0 and earlier too. The proxy now sends the rest before it closes.
+  - A rule with a `setvar` without a value (`setvar:tx.name` or `setvar:!tx.name`) or with the macro `%{JSON}` is now refused when a Coraza generation is imported and when the proxy starts. 0.3.0 accepted it, and the inspector process terminated abnormally when it ran the rule, so that the requests waiting for it got 503 (see the upgrade notes).
+  - On the site edit screen, the two certificate file fields no longer overlap when a button name is long. This was so in 0.3.0 and earlier too.
+  - The admin screens could carry what one sign-in was doing over to the next sign-in, or end a new sign-in by mistake. This was so in 0.3.0 too. It happened in these cases, and now it does not:
+    - A save or an import was still running when the user signed out. After the next sign-in, its result appeared on the screen, and when the trial had reported a block, the screen offered to send the same request again with the block accepted. The result is now dropped.
+    - Another tab of the same browser signed in a different user. This tab went on with the draft of the previous user and the CSRF token of the new user, so the draft could be saved as the new user. This tab now goes back to the sign-in screen, and its draft is discarded.
+    - A late 401 reply to a request of an earlier sign-in ended the sign-in that followed. It no longer does.
+    - The draft changed while the trial of a save ran. The resend that accepts the block of the old content is no longer offered, and the screen asks you to save again.
+  - As before, the server checks each request against the role of the session whose cookie the request carries, and the audit log names the user of that session. In none of these cases could anyone do more than the role of the user who was signed in at that moment allows. The first two cases need several users who sign in one after another in one browser, such as a shared PC. The other two can also happen to a single user.
+  - The EPUB and PDF books of the operations guide had no pictures in the appendix of the admin reference. The 0.3.0 books were the same. The books of this release have the eight screen samples.
+- **Dependencies and documentation.**
+  - The dependencies are the same as in 0.3.0. The notification process and the fetch of the list are commands of `tukuyomi-proxy`, so the four executables are the same.
+  - The operator reference, the admin reference, and the build and deployment guide describe the new settings, commands, screens, and API paths, with example systemd units for the notification process and for the service and the timer that fetch the list.
+  - The operations guide has new sections 4.10 (an application that receives XML), 6.7 (WAF detection headers), 6.8 (response bodies), 6.12 (IP reputation), and 9.10 (notifications), and a new part of 4.5, "Making an Exclusion from a Possible False Positive". The sections after 4.10, 6.7, and 6.8 have new numbers.
+  - The descriptions of the detect-only mode and of the logs had errors, and they are corrected. The guide now says that, with the CRS, you look at `rules` and not at `rule` in the log to find the rule that caused a false positive, because `rule` holds the rule that decides from the total score, such as 949110.
+  - With PostgreSQL, the DB user of the records shipper can be limited to adding rows. "Log Table" in the operator reference has the `GRANT` statements, and says what this prevents and what it does not. It was checked with PostgreSQL 16 and 18, and not with MySQL.
+  - The documentation has other corrections:
+    - The build examples now work when you run them one after another.
+    - The README says how to run `scripts/fetch-crs.sh` and as which OS user.
+    - A measured inspection time that does not fit the recommended values, and a plan that is already done, were removed.
+    - The backup contains the SHA-256 of the secret of an API token, not the token.
+    - The examples of `systemctl kill` have `sudo`.
+  - The screen samples in the README and the admin reference (the seven other than the login screen) are taken again with the screens of this release.
+
+### Upgrade notes
+
+- **Updates are supported from 0.3.0.**
+  - Until 1.0, only updates from the previous release are supported.
+  - The configuration file, the rules store, and the managed store of 0.3.0 are read as they are. No new setting key is required.
+  - Some behaviors changed (see "These behaviors changed" below). Check any runbook, script, or monitoring that depends on them.
+- **Before you update from 0.3.0, take a backup.**
+  - The steps are in "Backup Before an Update" in the operator reference. They include the reputation store when you use IP reputation.
+  - After taking the backup, replace all the executables with those of this release.
+  - The admin process, the proxy, the records shipper, and the inspector process must be of the same release.
+  - Start the admin process, the proxy, and the records shipper in this order, and then start the certificate renewal timer.
+  - Write a new setting key only after all of them are replaced. The records shipper and an earlier proxy reject a configuration file that has a setting key they do not know.
+- **If you run 0.2.2 or earlier, update to 0.3.0 first.**
+  - Follow the upgrade notes of the 0.3.0 release.
+- **Check your own rules before you update.**
+  - The new inspector process cannot build a Coraza generation that has a rule with the ID 4000004 or with the name `reserved_xml_error` (also in `msg`), a `setvar` without a value, or the macro `%{JSON}`.
+  - If the chosen generation has one of them, the proxy does not start after the update (exit 11 of the inspector process), and a switch to such a generation fails.
+  - `config check` does not show this: it does not start the inspector process. The proxy stops at start.
+  - Correct the rules, for example `setvar:!tx.name=1` in the place of `setvar:!tx.name`, import the generation again, and choose it with `rules activate` before you update. A generation of a ModSecurity engine is not affected.
+- **Decide before you update whether XML bodies should reach your upstream.**
+  - A route to a Coraza generation now inspects the XML bodies that it refused with 415, and forwards them if they pass. No setting key is needed.
+  - To go on refusing XML from the first start of the new proxy, import a generation in block mode with a rule that refuses the type, and choose it with `rules activate` before you start the new proxy. The rule is in "Updating from 0.3.0" in the operator reference.
+  - With the new executables, such a rule also blocks the XML request of the trial, and the import fails (`rules import: the trial failed: POST / with an XML body: blocked by rule …`). Import again with `--accept-block` (`accept_block` in the admin API), check every `rules import: accepted a block:` line that it prints (the option accepts the blocks of all the trial requests), and then choose the generation. See "Accepting a Block in the Trial" in the operations guide.
+- **Use the same build for the proxy and the inspector process.**
+  - With the new proxy and the Go inspector process (`tukuyomi-inspector`) of 0.3.0, an XML request cannot be inspected. The trial of `rules import` for a Coraza generation then fails with `could not be inspected`, and `--accept-block` does not accept that.
+  - An XML request sent to the running proxy can get 503.
+- **IP reputation and notifications are optional.**
+  - If you do not use them, you need not change anything.
+  - To use them, follow "IP Reputation" and "Notifications" in the operator reference. The example units (for the notification process, and for the service and the timer that fetch the list) are in the build and deployment guide ("Notifications Unit" and "Reputation List Update Timer"), with a table of the lines to add to the units that you already use.
+  - The example directory of the reputation store is `/var/lib/tukuyomi-reputation`, outside `/var/lib/tukuyomi-core`, so that the unit of the fetch can write only there.
+  - Adding or changing `reputation_store` or `notifications` needs a restart of the proxy (and of the admin process): a reload that has such a change is refused as a whole. Putting in a new list needs no restart.
+- **These behaviors changed.**
+  - A route to a Coraza generation now inspects XML bodies (see above). A route to a ModSecurity generation still answers 415.
+  - The proxy now always removes `X-WAF-Hit` and `X-WAF-RuleIDs` from the response of the upstream, also when `expose_waf_debug_headers` is not set. It used to pass them on. Writing them in the `response_headers` of a route has no effect.
+  - The trial of `rules import` for a Coraza generation has a fourth request, `POST / with an XML body`.
+  - `/metrics`: `tukuyomi_policy_refusals_total` has a third value of `policy`, `reputation` (0 when you do not use IP reputation), and the `policy_refused` of the admin API and the control socket counts these refusals too.
+  - The number of metric families is as before (37, or 38 when `records.ship` is set), and `reputation_store` adds four (41, or 42). See "Metrics (`/metrics`)" in the operator reference.
+  - When a host policy has none of its keys, the message of the refusal is `a host policy has none of access, rate_limit, expose_waf_debug_headers, block_response, upstream_error_response and reputation`. It was `a host policy has neither access nor rate_limit`.
+  - The text of the admin screens changed in English and Japanese: the explanation of the Access control and rate limits screen and of the host policies, the first sentences of the managed configuration, and the note of "Refused by policy" on the Overview screen. In Japanese, the word for the mode that blocks is now "ブロック" in place of "遮断" (the mode of a generation, the detect-only option of the import screen, and the messages of the Edit rules screen). Check any runbook or script that relies on that text.
+- **To go back to 0.3.0, restore the backup taken before the update.**
+  - The steps are in "Going Back to the Previous Version" in the operator reference. Changes made after the update, such as generations imported or chosen and users created, are lost.
+  - If you use notifications or fetch the reputation list, first disable the notification unit and the timer of the fetch (`sudo systemctl disable --now tukuyomi-core-notifications.service`, and `sudo systemctl disable --now tukuyomi-core-reputation.timer`), and wait for a running `tukuyomi-core-reputation.service` to end. 0.3.0 does not know their commands, and a unit that is only stopped starts again at the next boot.
+  - Putting back only the executables is not enough once you have written a new setting key. 0.3.0 rejects a configuration file that has one with `configuration has an unknown key` (exit 2), and it refuses a managed configuration version that has one.
+  - The new setting keys are `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, and `reputation` (these four also in a host policy), `reputation_store`, and `notifications`. 0.3.0 rejects them with any value, `false` and `{}` included. Remove them before you go back if you do not restore the backup.
+  - With `managed`, if the chosen version has one of them, the proxy of 0.3.0 does not start (exit 1), and neither the certificate renewal (`acme renew`) nor `rules deactivate` runs.
+  - With `managed`, a saved version cannot be changed: make a document without them, import it with `managed import`, and choose it with `managed activate` (see "Going Back to the Previous Version").
+  - The admin screens write one of the four to a version only when you set it: when you turn it on, when you choose "Disabled" or "Not used" for a host policy (that writes `false` or `{}`), or when the version already has it. A version that you never set these in can be read by 0.3.0.
+  - The rules store, the managed store, and the log files have the same form as in 0.3.0. After you go back, 0.3.0 refuses XML bodies with 415 again.
+
+### Validation
+
+- The whole test suite passed on the release tree, built with `--offline --locked`:
+  - the inspection kernel;
+  - the proxy: 1334 unit tests and 183 process tests;
+  - the Go inspector: 450 tests;
+  - the ModSecurity inspector;
+  - the records shipper with its database tests;
+  - clippy and fmt.
+- The 246 admin UI tests also passed.
+- With the release executables, the Possible false positives screen was used in a browser, with a Coraza generation and with a ModSecurity generation (Core Rule Set 4.23.0): from a log to an exclusion, saving, switching, and undoing.
+- The admin screens were operated in Japanese, at 390 px wide, in the dark theme: Possible false positives (filtering, making an exclusion, and adding it to the draft), the Access control and rate limits screen, and the Overview. Nothing overflowed, and no error was shown.
+- The example units were run as the documents give them, on a host with systemd 259 (Ubuntu 26.04). An update from 0.3.0 by the steps of the operator reference (the backup, then the four executables) left the configuration, the chosen generation, and the managed version as they were.
+  - The unit of the notification process started and reported ready. It ran as the service user without capabilities, and could not see the paths that its lines hide.
+  - The service of the list fetch ended with the exit codes and the journal lines that the documents list for a failure, and the timer ran a missed run at once (`Persistent=true`).
+  - The proxy, the admin process, the records shipper, and the certificate renewal, with the lines added to their units, restarted, reloaded, and ran as before.
+- Not checked: XML over HTTP/3, a real list provider, a real Slack, and, on a host, the restart and the start order of the notification unit, a notice that the notification process sends by itself, and the start order at boot.
+- Built the four executables and the tarball, and verified the checksums. Two builds of the tarball are byte-identical.
+  - The release ModSecurity inspector, with a Core Rule Set generation, passed an ordinary request and blocked SQL injection.
+  - The dependencies are the same as in 0.3.0 in all four executables.
+  - Requirements: Linux x86_64 with Landlock (5.13 or later) and seccomp filters, glibc 2.39 or later, and for the ModSecurity inspector, libstdc++ with `GLIBCXX_3.4.29` and `CXXABI_1.3.15`.
+- Built the EPUB and PDF books from the same commit as the tarball. Two builds of each EPUB are byte-identical.
+  - Two builds of a PDF differ, because Chrome writes the build time and identifiers into it.
+  - The SHA-256 values of the PDFs are in `tukuyomi-core_v0.4.0_SHA256SUMS`.
+
+**Full changelog:** https://github.com/vril-dev/tukuyomi-core/compare/v0.3.0...v0.4.0
+
 ## 0.3.0
 
 ### Summary

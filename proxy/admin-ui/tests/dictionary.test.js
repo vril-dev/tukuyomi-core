@@ -66,6 +66,101 @@ test('the sentences that the API gives for the engines have their words in both 
   setLanguage('en');
 });
 
+test('the sentences that the API gives for the host policies, and for what the main file may not hold while it has managed, have their words in both languages, spelled as the API gives them', () => {
+  const sentences = [
+    'a host policy has none of access, rate_limit, expose_waf_debug_headers, block_response, upstream_error_response and reputation',
+    'the configuration has access or rate_limit while it has managed',
+    'the configuration has host_policies while it has managed',
+    'the configuration has expose_waf_debug_headers while it has managed',
+  ];
+  for (const text of sentences) {
+    setLanguage('ja');
+    assert.notEqual(sentence(text), text, text);
+    assert.equal(Object.hasOwn(dictionaries.en, text), true, text);
+  }
+  setLanguage('en');
+});
+
+test('the sentences that the API gives for the two response bodies have their words in both languages, spelled as the API gives them', () => {
+  const sentences = [];
+  for (const key of ['block_response', 'upstream_error_response']) {
+    sentences.push(
+      `the configuration has ${key} while it has managed`,
+      `a host policy ${key} is neither empty nor content_type and body`,
+      `${key} content_type is not text/html, text/plain or application/json`,
+      `${key} body is empty or over 4096 bytes`,
+      `${key} body has more than one ::REQUEST_ID::`,
+      `${key} body with the longest request id is over 4096 bytes`,
+      `${key} body is not valid JSON with unique keys and ::REQUEST_ID:: only in string values`,
+    );
+  }
+  for (const text of sentences) {
+    setLanguage('ja');
+    assert.notEqual(sentence(text), text, text);
+    assert.equal(Object.hasOwn(dictionaries.en, text), true, text);
+    setLanguage('en');
+    assert.notEqual(sentence(text), text, text);
+  }
+  setLanguage('en');
+});
+
+test('the sentences that the API gives for the IP reputation have their words in both languages, spelled as the API gives them', () => {
+  const sentences = [
+    'the configuration has reputation while it has managed',
+    'reputation_store dir is not an absolute clean path of at most 3840 bytes',
+    'reputation_store feed url_file is not an absolute clean path of at most 3840 bytes',
+    'reputation_store feed ca_file is not an absolute clean path of at most 3840 bytes',
+    'reputation_store max_age_ms is not 60000 to 2592000000',
+    'reputation_store exempt_cidrs has more than 256 entries',
+    'reputation_store exempt_cidrs has an entry that is not a network',
+    'reputation_store exempt_cidrs has a /0 network',
+    'reputation is enabled while reputation_store is left out',
+    'the reputation_store dir overlaps another working directory',
+    'a reputation file is inside a working directory',
+    'a reputation secret file is used more than once',
+    'reputation_store cannot change while running',
+  ];
+  for (const text of sentences) {
+    setLanguage('ja');
+    assert.notEqual(sentence(text), text, text);
+    assert.equal(Object.hasOwn(dictionaries.en, text), true, text);
+    setLanguage('en');
+    assert.notEqual(sentence(text), text, text);
+  }
+  setLanguage('en');
+});
+
+test('the sentences that the configuration file and a reading of it again give about the notifications have their words in both languages, spelled as the API gives them', () => {
+  const path = 'is not an absolute clean path of at most 3840 bytes';
+  const sentences = [
+    'notifications requires status',
+    `notifications dir ${path}`,
+    'notifications window_ms is not a multiple of 10000 from 10000 to 3600000',
+    'notifications active is not 1 to 1000000000',
+    'notifications escalated is not 1 to 1000000000',
+    'notifications escalated is not greater than active',
+    'notifications cooldown_ms is not 10000 to 86400000',
+    'notifications webhook format is not signed_json or slack',
+    'notifications webhook signed_json requires secret_file',
+    'notifications webhook slack does not take secret_file',
+    `notifications webhook url_file ${path}`,
+    `notifications webhook ca_file ${path}`,
+    `notifications webhook secret_file ${path}`,
+    'the notifications dir overlaps another working directory',
+    'a notification file is inside a working directory',
+    'a notification secret file is used more than once',
+    'notifications cannot change while running',
+  ];
+  for (const text of sentences) {
+    setLanguage('ja');
+    assert.notEqual(sentence(text), text, text);
+    assert.equal(Object.hasOwn(dictionaries.en, text), true, text);
+    setLanguage('en');
+    assert.notEqual(sentence(text), text, text);
+  }
+  setLanguage('en');
+});
+
 test('the language is the saved one, else the first language of the browser that we have, else English', () => {
   assert.equal(pickLanguage('ja', ['en-US']), 'ja');
   assert.equal(pickLanguage(null, ['fr-FR', 'ja-JP']), 'ja');

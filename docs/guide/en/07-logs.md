@@ -9,20 +9,20 @@ How much logging you set up depends on how you use the product, so read the chap
 First, look at where logs are kept. Logs can be kept in up to three places.
 
 - **Standard error (the journal under systemd)**: always written, one JSON object per line.
-- **Log files**: if the configuration has `records`, the same lines are also written to files. The admin process reads these files to answer log searches in the admin screens and the admin API (see section 7.6). The files rotate by size and count, so the oldest ones are removed first. The exception is the lines written at start before the log files are opened (such as the `start: configuration accepted` and `start: rules …` lines), which go only to standard error.
+- **Log files**: if the configuration has `records`, the proxy writes the same lines to files as well. The logs of the admin process, the records shipper, and the notification process do not go into these files. The admin process reads these files to answer log searches in the admin screens and the admin API (see section 7.6). The files rotate by size and count, so the oldest ones are removed first. The exception is the lines written at start before the log files are opened (such as the `start: configuration accepted` and `start: rules …` lines), which go only to standard error.
 - **Records shipper**: if the configuration has `records.ship`, a separate process sends the lines in the files to PostgreSQL or MySQL. `retention_days` sets how many days the DB keeps them (see section 7.7).
 
 If you omit `records`, logs go only to standard error, and you cannot search them in the admin screens or the admin API. Decide how many of these places to use.
 
 Each log has a `type` that shows its kind: one of `request`, `connection`, `tunnel`, `line`, `audit`, and `dropped`. Every log starts with `ts` (the time it was recorded) and `type`. `ts` is UTC in RFC 3339 format with milliseconds (example: `2026-10-27T03:53:27.123Z`). A field with no value is left out rather than set to `null`.
 
-The output of the short-lived commands (`config check`, `rules`, `managed`, `acme`, `admin bootstrap`, `admin reset`) is not a log; it is lines of text for people to read.
+The output of the short-lived commands (`config check`, `rules`, `managed`, `reputation`, `notify test`, `acme`, `admin bootstrap`, `admin reset`) is not a log; it is lines of text for people to read.
 
 ## 7.2 Request Logs and Other Logs
 
 ### Request Log (`request`)
 
-One request log is written for every request to which the proxy wrote a response, including refusals of the header section, redirects, and responses to ACME challenges. The log is written when the response has been sent (or cut off), so for a streamed response the log appears when the response ends.
+One request log is written for every request to which the proxy wrote a response, including refusals of the header section, redirects, and responses to ACME challenges. The log is written when the response has been sent (or cut off), so for a streamed response the log appears when the response ends. When the `records` of the route is `security`, though, the log of a request that was let through as usual is not written, and neither is the log of a request on a `required` route that was refused with 503 because the records shipper is behind (see section 7.4).
 
 ```text
 {"ts":"2026-10-27T03:53:27.123Z","type":"request","id":"0186af5443bddbd9-1","conn":1,"listener":0,"proto":"h1","tls":false,"client":"192.0.2.10","method":"GET","host":"example.com","path":"/q","class":"blocked","status":403,"reason":"blocked by a rule","ms":3,"mode":"block","engine":"coraza","generation":"2f3bda9b9ca7db60","rule":949110,"rules":[941100,941110],"severity":2,"score":10,"sent":0}
@@ -32,25 +32,29 @@ This example is the line for a `GET` request (path `/q`) from `192.0.2.10`. A Co
 
 Start with these fields.
 
-- `id`: the request ID, the same value as the `X-Request-ID` of the response and the `X-Request-ID` sent to the upstream. Use it to match a request with its log.
+- `id`: the request ID, the same value as the `X-Request-ID` of the response and the `X-Request-ID` sent to the upstream. Use it to match a request with its log. If the body of the response to a blocked request or an upstream error has `::REQUEST_ID::` (see section 6.8), you can find the log from the ID that a user tells you.
 - `proto`: the protocol of the request, which is `h1` (HTTP/1.1 and HTTP/1.0), `h2` (HTTP/2), or `h3` (HTTP/3).
 - `client`, `method`, `host`, `path`: the client address, the method, the `Host`, and the part of the request target before the `?`, in that order.
 - `class`, `status`, `reason`: the result of the request.
-- `rule`, `rules`, `severity`, `score`: the ID of the rule that blocked the request (in detect-only mode, the ID of the rule that matched), the IDs of the other rules that matched, the severity, and the CRS anomaly score, in that order.
+- `rule`, `rules`, `severity`, `score`: the ID of the rule that blocked the request (for a request let through in detect-only mode, the ID of the rule that would have blocked it; if a rule of the inspector process blocked the request, the ID of that rule), the IDs of the other rules that matched, the severity, and the CRS anomaly score, in that order. When the CRS blocks a request by its total score, `rule` holds the ID of the rule that decides on the block from that score, such as 949110. The rules that added to the score, which are the causes, are in `rules` (in the example above, `rule` is 949110, and the causes are 941100 and 941110 in `rules`). When a `deny` rule that you wrote blocks the request, that rule is in `rule`. To check for false positives, see section 4.5.
 - `mode`, `engine`, `generation`: the mode of the generation that made the decision (`block` or `detect`), that generation's engine, and the first 16 digits of its fingerprint, in that order. A request that was not inspected (including one that a bypass route let through) has none of these three fields.
-- `ms`, `sent`: the time taken in milliseconds, and the number of response body bytes sent to the client.
+- `ms`, `sent`: the time taken in milliseconds, and the number of response body bytes passed on for transmission. For HEAD it is 0 regardless of `Content-Length`.
+
+When you look up a request ID, note the following. Without `records`, log search in the admin screens and the admin API is unavailable; look for the request ID in standard error, or in the journal under systemd. A request that the route did not log cannot be found (see section 7.4). For example, on a route whose `records` is `security`, a request that was let through as usual and then got a 502 because of the upstream is not logged. `sent` does not confirm that the client received all the bytes. For a complete response with a configured body, it is the length after the request ID is substituted.
 
 `class` is one of the following seven values.
 
 - `forwarded`: the upstream's response was returned
 - `blocked`: a rule blocked the request
-- `rejected`: the header section or the body was refused (including refusals by access control and rate limits)
+- `rejected`: the header section or the body was refused (including refusals by access control, IP reputation, and rate limits)
 - `redirected`: the request was redirected to https
 - `answered`: the proxy responded to an ACME challenge
 - `failed`: the proxy could not respond because of a problem on its side (busy, unable to inspect, an upstream failure)
 - `closed`: nothing was returned
 
-A line whose `class` is `forwarded` can still record a rule match: if its `reason` is `detected by a rule`, the request matched a rule in detect-only mode and was let through. A line whose `reason` is `bypassed by a route` is a request that a bypass route let through.
+A line whose `class` is `forwarded` can still record a rule match: if its `reason` is `detected by a rule`, a rule would have blocked the request in detect-only mode and it was let through. A request that matched only rules that let it through still has `reason` `forwarded` and no `rule`, even in detect-only mode. A line whose `reason` is `bypassed by a route` is a request that a bypass route let through.
+
+For the relationship between `X-WAF-RuleIDs` and the `rules` and `rule` fields in the log, see section 6.7.
 
 In the values that come from the request (`method`, `host`, `path`), bytes outside the range 0x21 to 0x7e, as well as `"` and `\`, are replaced with `%XX` (uppercase hexadecimal). Then `method` is cut at 32 bytes, `host` at 255 bytes, and `path` at 1024 bytes.
 
@@ -79,6 +83,8 @@ There are also the following messages.
 - `control:`: responses to requests on the control socket
 - `driver:`: restarts of the inspector process, and the start of a stop
 - `notify:`: a notification to systemd could not be sent
+- `reputation:`: switches of the IP reputation list, changes in its age, and failures to read the store and recovery from them
+- `notifications:`: the start and stop of the notification process, notifications that could not be sent, and a state file that could not be written. The logs of the notification process go only to standard error. It also writes lines that begin with `start:` or `notify:` (see section 9.10)
 - `conn <number>: internal fault: <reason>`: an inconsistency inside the proxy
 
 For the list of all messages, see "Other Log Lines" in Appendix A (Operator Reference).
@@ -95,7 +101,7 @@ When log writing falls behind or fails, the proxy behaves as follows.
 
 ## 7.3 Log Files (`records`)
 
-When you write `records` in the configuration, the logs written to standard error also go to files in the directory you name (except the start lines written before the log files are opened; see section 7.1). If `records` is omitted, logs go only to standard error.
+When you write `records` in the configuration, the logs that the proxy writes to standard error also go to files in the directory you name (except the start lines written before the log files are opened; see section 7.1). If `records` is omitted, logs go only to standard error.
 
 ```json
 "records": {
@@ -153,10 +159,12 @@ For each route, you can choose what happens when logs cannot be kept and which l
 
 `security` writes logs for the following four kinds of requests.
 
-- Requests that a rule decided on (blocked requests, and requests that matched in detect-only mode)
+- Requests that a rule decided on (blocked requests, and requests that a rule would have blocked but that were let through in detect-only mode)
 - Requests that could not be inspected
-- Requests refused by the global `access` and `rate_limit` and by host policies
+- Requests refused by the global `access`, `rate_limit`, and `reputation` and by host policies
 - Requests cut off after they were accepted and before the response
+
+The log of a request that matched a rule and was let through as usual is not written. A response can have the WAF detection headers and still have no log line.
 
 Set the value in the route's `records`. A route without it uses the global `records.keep` (`best_effort` or `required`), and if `records.keep` is not written either, the value is `best_effort`. The default upstream has no `records`, so requests that go to it use `records.keep`.
 
@@ -176,7 +184,7 @@ A refused request gets 503 and is counted in `tukuyomi_records_refused_total`. T
 
 - Logs are written after the response has been sent, so even `required` does not guarantee that the log exists before the client receives the response. The logs that can be missing are those of requests already accepted when writes started to fail, and, if the power goes off, those after the last sync.
 - `required` needs `records`. When you use both `ship` and `required`, set `files` to 3 or more.
-- The logs of requests answered before the route is chosen and of requests answered without reading the body (the 403 and 429 of the global `access` and `rate_limit`, requests refused by the header section checks, connection logs, and so on) are written with `best_effort` handling (discarded and counted if they cannot be written), whatever the route's value.
+- The logs of requests answered before the route is chosen and of requests answered without reading the body (the 403 and 429 of the global `access`, `reputation`, and `rate_limit`, requests refused by the header section checks, connection logs, and so on) are written with `best_effort` handling (discarded and counted if they cannot be written), whatever the route's value.
 
 For the exact rules of the three conditions for accepting a request, and the list of requests logged with `best_effort` handling, see "How Logs Are Kept (`keep` and the `records` of a Route)" in Appendix A (Operator Reference).
 
@@ -191,12 +199,12 @@ The logs contain the client address and the path. Who can read them depends on w
 
 ## 7.6 Access Log in the Admin Screens
 
-When you write `records`, you can search the logs on the Access log screen in the Logs menu of the admin screens (viewer or above), or with `GET /api/records` in the admin API. The admin process reads the files in `records.dir` from the newest line and returns the lines that match the conditions. The Logs menu also has the Audit log screen (operator or above; for the list of screens, see Chapter 5).
+When you write `records`, you can search the logs on the Access log screen in the Logs menu of the admin screens (viewer or above), or with `GET /api/records` in the admin API. The admin process reads the files in `records.dir` from the newest line and returns the lines that match the conditions. The Logs menu also has the Possible false positives screen (viewer or above; see section 4.5) and the Audit log screen (operator or above; for the list of screens, see Chapter 5).
 
-- You can search by time (`from`, `to`), `type`, `class`, `status`, `rule`, `id` (the request ID), `client`, `generation`, and `engine` (the engine that inspected the request).
+- You can search by time (`from`, `to`), `type`, `class`, `status`, `rule`, `id` (the request ID), `client`, `generation`, and `engine` (the engine that inspected the request). Only the admin API also takes `ruled=true`, which limits the result to the requests that a rule judged (the Possible false positives screen uses it).
 - Lines are returned as the JSON that was written, so text that came from a request (such as `path`) is shown in its `%XX` form. If you select "Also show the URL-decoded text" under "All fields" on the screen, the decoded text is shown as well.
 - One response returns up to 500 lines and reads up to 256 MiB. If either limit is reached while logs remain, the response includes the position to continue from (`next`). On the screen, "Next" on the last page loads the older logs that follow.
-- When a failure response has no `error` message (a 403 for a request that a proxy in front blocked with a rule, a 502 when the proxy could not connect to the admin process, and so on), the screen shows the request ID from the response's `X-Request-ID` after the failure message. Search the Access log screen with that ID to find the rule that blocked the request and other details. The ID is shown only when it has the form that the proxy and the admin process assign.
+- When a failure response has no `error` message (for example, a 403 that a rule gave on `admin.route`, or a 502 because the proxy could not connect to the admin process), the screen shows the request ID from the response's `X-Request-ID` after the failure message. Search the Access log screen with that ID to find the rule that blocked the request and other details. The ID is shown only when it has the form that the proxy and the admin process assign. On a regular route, if a JSON body that you configured has an `error` string that is not empty, the screen does not append the request ID.
 - The audit log does not go into the proxy's log files, so a search with `type=audit` does not find it. Read it on the Audit log screen (or with `GET /api/audit`).
 - If the configuration has no `records`, this API returns 404 (`records are not configured`). If the log directory fails the owner and permission check, it returns 503.
 - Searching the logs in the DB from the admin API or the admin screens is not implemented.
@@ -224,7 +232,7 @@ tukuyomi-records-ship <config>
 ```
 
 - For `<config>`, give the absolute path of the proxy's configuration file. It must have `records.ship`; if it does not, the records shipper writes a `records-ship: configuration refused: there is no records.ship object` line and exits.
-- It reads only the configuration file, not the versions in the managed store or the country database. It rejects a configuration file with unknown setting keys, so before you add a new setting key (`managed`, `host_policies`, `kernel.default_engine`, the `engine` of an upstream, and so on) to the configuration, replace the records shipper with the same build as the proxy.
+- It reads only the configuration file, not the versions in the managed store or the country database. It rejects a configuration file with unknown setting keys, so before you add a new setting key (`managed`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `reputation_store`, `reputation`, `notifications`, `kernel.default_engine`, the `engine` of an upstream, and so on) to the configuration, replace the records shipper with the same build as the proxy.
 - Run it as the same OS user as the proxy. It will not run as root.
 - The file system that holds the log directory must report file creation times (the btime of `statx`). The records shipper has been tested on ext4 only. On a file system that does not report them, the records shipper does not start, and the proxy, unable to tell how far behind the records shipper is, refuses `required` requests.
 - The exit codes are 0 (stopped by SIGTERM, SIGINT, or SIGHUP), 1 (the connection string cannot be read, the DB refused the login, and so on), and 2 (an argument error, or the configuration was rejected).
@@ -298,7 +306,7 @@ When the records shipper connects to the DB, it looks for its tables and creates
 - `tukuyomi_records_state`: how far each log directory has been sent.
 - `tukuyomi_records_schema`: the schema version (currently 1).
 
-If all the tables exist and the version row is there, the records shipper creates nothing, so the DB user does not need the privilege to create tables. If you do not want to grant that privilege, first run the records shipper once as a user that has it, so that the tables are created, and then change the DB user that the records shipper connects as.
+If all the tables exist and the version row is there, the records shipper creates nothing, so the DB user does not need the privilege to create tables. If you do not want to grant that privilege, first run the records shipper once as a user that has it, so that the tables are created, and then change the DB user that the records shipper connects as. With PostgreSQL, that user can also be given only the privilege to add rows (checked with versions 16 and 18). In that case, set `retention_days`, which deletes old lines, to 0. For an example of the privileges that are needed, and for what this privilege prevents and what it does not, see "Log Table" in Appendix A (Operator Reference).
 
 Run only one records shipper per log directory. The sent position is kept separately for each `records.dir` path, so when you send the logs of proxies on different hosts to the same tables, use a different `records.dir` path for each, or a different schema or DB.
 

@@ -112,6 +112,11 @@ export function askSave(layer, draft, built, { status, size }) {
 
 // ---- sending and telling the end ----
 
+/** Whether `draft` is the draft of the page and nothing was changed in it since `revision`. */
+function asSent(draft, revision) {
+  return draft !== null && heldRuleDraft() === draft && draft.revision === revision;
+}
+
 /**
  * Sends `request` (the body of a saving, or of an upgrade, `kind` being `edit` or `upgrade`) and gives its end to
  * `saved`. A saving is of `draft` as it was at `revision`: the draft is given up when the generation is made, and only
@@ -126,7 +131,7 @@ export async function sendSaving(ctx, request, kind, { draft = null, revision = 
   let kept = false;
   if (done.error === null) {
     if (kind === 'edit') {
-      if (draft !== null && heldRuleDraft() === draft && draft.revision === revision) forgetRuleDraft();
+      if (asSent(draft, revision)) forgetRuleDraft();
       else kept = heldRuleDraft() !== null;
     }
     ctx.refreshStatus();
@@ -142,8 +147,9 @@ function subjectOf(error) {
 
 /**
  * Tells the end of the saving or upgrade that waits in `saved`, in the boxes of a screen: `results` for the end, `offer`
- * for the button that sends the request again with the block of the trial accepted, and `layer` for the confirmation of
- * that. `alive` says whether the screen is still there, and `after` is called when the end was told (a screen draws
+ * for the button that sends the request again with the block of the trial accepted (it is offered, and it sends, only
+ * while the draft is as it was sent: the block was found for that draft), and `layer` for the confirmation of that.
+ * `alive` says whether the screen is still there, and `after` is called when the end was told (a screen draws
  * again what the end changed). `bind(subject, words)` is asked when a request is refused for something that its
  * answer names (the path of a file or `routes`): it gives true when the screen put the words at that item.
  */
@@ -228,8 +234,17 @@ export class Teller {
     mount(this.results, notice(error.kind === 'conflict' ? 'warn' : 'bad', words, subject === null || bound ? null : [' ', el('code', {}, subject)]));
   }
 
+  /** Whether the draft is as the saving of `end` sent it (an upgrade has no draft). If it is not, the offer is taken away, and the user is told. */
+  unchanged(end) {
+    if (end.kind !== 'edit' || asSent(end.draft, end.revision)) return true;
+    this.pending = null;
+    mount(this.offer, notice('warn', w('redit.accept.stale')));
+    return false;
+  }
+
   /** The trial reported a block: the generation may be made all the same, after a second confirmation. */
   offerAccept(trial, end) {
+    if (!this.unchanged(end)) return;
     this.pending = end;
     mount(
       this.offer,
@@ -247,6 +262,7 @@ export class Teller {
       tone: 'danger',
     });
     if (!yes || !this.alive() || this.pending === null) return;
+    if (!this.unchanged(end)) return;
     mount(this.offer);
     mount(this.results);
     await sendSaving(this.ctx, { ...end.request, accept_block: true }, end.kind, { draft: end.draft, revision: end.revision });

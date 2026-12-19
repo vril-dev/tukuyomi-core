@@ -53,10 +53,20 @@ fn the_values_of_the_main_file_are_shown_without_its_paths() {
         (&json!(true), &json!(true), &json!(true))
     );
     assert_eq!(managed["forward"], json!({"resolve_timeout_ms": 30000}));
+    // A key that the file leaves out is not shown, and one that it writes as `false` is.
+    assert_eq!(managed.get("expose_waf_debug_headers"), None);
+    assert_eq!(managed.get("reputation_store"), None);
     // Without `managed` the file writes its routing, which is shown, the paths in it too.
     fixture_without_managed(&rig.fixture);
     let unmanaged = values(&path);
     assert_eq!(unmanaged["managed"], json!(false));
+    assert_eq!(unmanaged["expose_waf_debug_headers"], json!(false));
+    // The store is shown without its directory, and without the age that the file leaves out.
+    assert_eq!(unmanaged["reputation"], json!(true));
+    assert_eq!(
+        unmanaged["reputation_store"],
+        json!({"dir": true, "exempt_cidrs": ["198.51.100.40/32"]})
+    );
     assert_eq!(
         unmanaged["forward"]["upstreams"]["app"],
         json!({
@@ -107,6 +117,10 @@ fn fixture_without_managed(fixture: &crate::managed::store::tests::Fixture) {
             "sticky": {"ttl_ms": 60000, "same_site": "none"},
         }});
         m["kernel"]["default_engine"] = json!("coraza");
+        m["expose_waf_debug_headers"] = json!(false);
+        m["reputation"] = json!(true);
+        m["reputation_store"] =
+            json!({"dir": "/var/lib/tukuyomi-reputation", "exempt_cidrs": ["198.51.100.40/32"]});
         m["proxy"]["listeners"][0]["proxy_protocol"] = json!({"trusted_cidrs": ["10.0.0.0/8"]});
         m["forward"]["routes"] = json!([]);
         m["forward"]["default_upstream"] = json!("app");
@@ -116,4 +130,62 @@ fn fixture_without_managed(fixture: &crate::managed::store::tests::Fixture) {
             "trusted_proxies": [], "mfa": "optional", "session_idle_ms": 600_000, "session_total_ms": 3_600_000,
         });
     });
+}
+
+#[test]
+fn the_notifications_are_shown_by_their_numbers_and_the_form_and_a_path_of_theirs_is_true_or_null()
+{
+    let rig = rig(false);
+    let path = rig.fixture.root().join("config.json");
+    let mut file: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    file["status"] = json!({"listen": "127.0.0.1:9180"});
+    file["notifications"] = json!({
+        "dir": "/var/lib/tukuyomi-notifications",
+        "active": 100,
+        "escalated": 500,
+        "webhook": {
+            "format": "slack",
+            "url_file": "/etc/tukuyomi-notifications/webhook.url",
+            "ca_file": "/etc/tukuyomi-notifications/roots.pem",
+        },
+    });
+    fs::write(&path, file.to_string()).unwrap();
+    let answer = rig.get(Op::Config, "/api/config");
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    // The numbers that are written are shown, the ones that are left out are not made up, and a path is `true`.
+    assert_eq!(
+        answer.body["notifications"],
+        json!({
+            "dir": true,
+            "active": 100,
+            "escalated": 500,
+            "webhook": {"format": "slack", "url_file": true, "ca_file": true, "secret_file": null},
+        })
+    );
+    let text = answer.body.to_string();
+    assert!(!text.contains("tukuyomi-notifications"));
+}
+
+#[test]
+fn the_feed_of_the_reputation_store_is_shown_with_its_paths_as_true_and_left_out_it_is_not_shown() {
+    let rig = rig(false);
+    let path = rig.fixture.root().join("config.json");
+    let mut file: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    file["reputation_store"] = json!({"dir": "/var/lib/tukuyomi-reputation"});
+    fs::write(&path, file.to_string()).unwrap();
+    let answer = rig.get(Op::Config, "/api/config");
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    assert_eq!(answer.body["reputation_store"], json!({"dir": true}));
+    file["reputation_store"]["feed"] = json!({
+        "url_file": "/etc/tukuyomi-reputation/feed.url",
+        "ca_file": "/etc/tukuyomi-reputation/roots.pem",
+    });
+    fs::write(&path, file.to_string()).unwrap();
+    let answer = rig.get(Op::Config, "/api/config");
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    assert_eq!(
+        answer.body["reputation_store"],
+        json!({"dir": true, "feed": {"url_file": true, "ca_file": true}})
+    );
+    assert!(!answer.body.to_string().contains("tukuyomi-reputation"));
 }

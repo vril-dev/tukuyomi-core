@@ -40,7 +40,7 @@ const CODE_WAIT_MS = 5 * 60 * 1000;
 const GROUPS = [
   { label: null, screens: ['overview'] },
   { label: w('nav.group.waf'), screens: ['generations', 'import', 'edit', 'history'] },
-  { label: w('nav.group.records'), screens: ['records', 'audit'] },
+  { label: w('nav.group.records'), screens: ['records', 'candidates', 'audit'] },
   { label: w('nav.group.forward'), screens: ['upstream-state', 'sites', 'upstreams', 'routes'] },
   { label: w('nav.group.policy'), screens: ['policy'] },
   { label: w('nav.group.managed'), screens: ['managed', 'managed-history', 'config'] },
@@ -326,7 +326,7 @@ class App {
     // A draft of either kind that held what was not saved is told once.
     const draftDropped = [forgetDraft(), forgetRuleDraft()].some(Boolean);
     this.user = null;
-    this.api.csrf = null;
+    this.api.forget();
     this.status = { data: null, error: null, at: null, busy: false };
     const epoch = this.epoch;
     const messages = el('div', { class: 'tc-stack', 'aria-live': 'polite' }, why ? notice('info', why) : null, draftDropped ? notice('warn', w('login.draft_dropped')) : null);

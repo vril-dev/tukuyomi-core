@@ -17,6 +17,7 @@ use crate::forward::group::{GroupState, ServerState};
 use crate::inspect::engines::States;
 use crate::log::counters::Counters;
 use crate::log::ship::Unshipped;
+use crate::policy::reputation::Standing;
 
 /// Everything the page is made of.
 pub(super) struct Scrape<'a> {
@@ -48,6 +49,8 @@ pub(super) struct Scrape<'a> {
     pub(super) records_admitting: bool,
     /// How much of the record files the shipper has not shipped; none: there is no shipper.
     pub(super) records_unshipped: Option<Unshipped>,
+    /// The list of the reputation store as it is now; none: the configuration has no `reputation_store`.
+    pub(super) reputation: Option<Standing>,
 }
 
 /// A family of the servers: its name, its help, and the value of a server for it.
@@ -374,6 +377,36 @@ pub(super) fn render(scrape: &Scrape<'_>) -> String {
         if let Unshipped::Bytes(bytes) = unshipped {
             page.sample("tukuyomi_records_unshipped_bytes", &[], bytes);
         }
+    }
+    if let Some(standing) = scrape.reputation {
+        page.single(
+            "tukuyomi_reputation_loaded",
+            "gauge",
+            "1 if a list of the reputation store is in use, otherwise 0.",
+            u8::from(standing.loaded),
+        );
+        page.family(
+            "tukuyomi_reputation_age_seconds",
+            "gauge",
+            "Seconds since the reputation store last said that the list in use is the chosen one; no sample while that is not known.",
+        );
+        if let Some(age) = standing.age {
+            page.sample("tukuyomi_reputation_age_seconds", &[], age.as_secs());
+        }
+        page.family(
+            "tukuyomi_reputation_stale",
+            "gauge",
+            "1 if the list in use is as old as max_age_ms or older, otherwise 0; no sample while that is not known.",
+        );
+        if let Some(stale) = standing.stale {
+            page.sample("tukuyomi_reputation_stale", &[], u8::from(stale));
+        }
+        page.single(
+            "tukuyomi_reputation_reload_errors_total",
+            "counter",
+            "Looks at the reputation store, while the proxy runs, that failed.",
+            standing.reload_errors,
+        );
     }
     page.single(
         "tukuyomi_start_time_seconds",

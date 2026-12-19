@@ -388,25 +388,43 @@ fn next(end: End, exit: Option<Exit>, halted: Option<Halt>, _used: u32, budget: 
 }
 
 /// Whether `essence` (a Content-Type before its first `;`, without the blanks around it) is
-/// `application/<name>+json`, ASCII case ignored. The name is 1 to 122 characters: the first an ASCII letter or
-/// digit, the rest ASCII letters, digits, `.` or `-`. A name that starts with `x-www-form-urlencoded` does not
-/// count: Coraza selects its urlencoded processor for every value with that prefix, so such a body would not be
-/// parsed as JSON.
+/// `application/<name>+json`, ASCII case ignored. See `suffix_name` for the name.
 fn is_json_suffix_type(essence: &[u8]) -> bool {
+    suffix_name(essence, b"+json").is_some()
+}
+
+/// Whether `essence` is `application/xml`, `text/xml` or `application/<name>+xml`, ASCII case ignored. See
+/// `suffix_name` for the name. A name that starts with `json` does not count either: the inspector selects its JSON
+/// processor for every type that starts with `application/json`, so such a body would not be parsed as XML.
+fn is_xml_type(essence: &[u8]) -> bool {
+    const JSON: &[u8] = b"json";
+    essence.eq_ignore_ascii_case(b"application/xml")
+        || essence.eq_ignore_ascii_case(b"text/xml")
+        || suffix_name(essence, b"+xml").is_some_and(|name| {
+            !name
+                .get(..JSON.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(JSON))
+        })
+}
+
+/// The name of `application/<name><tail>` (`tail` is `+json` or `+xml`), ASCII case ignored, or `None` for any other
+/// value. The name is 1 to 122 characters: the first an ASCII letter or digit, the rest ASCII letters, digits, `.` or
+/// `-`. A name that starts with `x-www-form-urlencoded` does not count: Coraza selects its urlencoded processor for
+/// every value with that prefix, so such a body would not be parsed as JSON or XML.
+fn suffix_name<'a>(essence: &'a [u8], tail: &[u8]) -> Option<&'a [u8]> {
     const HEAD: &[u8] = b"application/";
-    const TAIL: &[u8] = b"+json";
     const URLENCODED: &[u8] = b"x-www-form-urlencoded";
     const MAX_NAME: usize = 122;
-    let end = essence.len().saturating_sub(TAIL.len());
-    let (Some(head), Some(name), Some(tail)) = (
+    let end = essence.len().saturating_sub(tail.len());
+    let (Some(head), Some(name), Some(found)) = (
         essence.get(..HEAD.len()),
         essence.get(HEAD.len()..end),
         essence.get(end..),
     ) else {
-        return false;
+        return None;
     };
-    head.eq_ignore_ascii_case(HEAD)
-        && tail.eq_ignore_ascii_case(TAIL)
+    (head.eq_ignore_ascii_case(HEAD)
+        && found.eq_ignore_ascii_case(tail)
         && (1..=MAX_NAME).contains(&name.len())
         && name.first().is_some_and(u8::is_ascii_alphanumeric)
         && name
@@ -414,7 +432,8 @@ fn is_json_suffix_type(essence: &[u8]) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
         && !name
             .get(..URLENCODED.len())
-            .is_some_and(|start| start.eq_ignore_ascii_case(URLENCODED))
+            .is_some_and(|start| start.eq_ignore_ascii_case(URLENCODED)))
+    .then_some(name)
 }
 
 mod intake;

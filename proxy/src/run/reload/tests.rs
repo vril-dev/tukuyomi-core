@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::fs;
 use std::sync::Arc;
 use std::sync::mpsc::sync_channel;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
 use tokio::sync::{Semaphore, oneshot};
@@ -21,6 +21,8 @@ use crate::inspect::driver::Ingress;
 use crate::inspect::engines::Gates;
 use crate::log::recording;
 use crate::managed::store::tests::Fixture;
+use crate::policy::reputation::tests::reputation_of;
+use crate::rules::bundle::sha256;
 use crate::rules::switch::tests::{made_in, scratch, switcher};
 use crate::run::control::{GroupName, Operation};
 use crate::run::signals::tests::{fixture, runtime};
@@ -69,6 +71,11 @@ fn server(port: u16) -> ServerConfig {
 /// What the connections share, with a setup whose groups are `a` (one server) and `b` (two), and the way to the admin
 /// process, which is no group of the configuration. The file of the setup has the SHA-256 of 32 times `ab`.
 fn shared() -> Shared {
+    shared_with(PolicyConfig::default())
+}
+
+/// The same with the policy `policy`.
+fn shared_with(policy: PolicyConfig) -> Shared {
     let fixture = Fixture::new();
     let main = fs::read(fixture.main_file(|_| {})).unwrap();
     let proxy = config::main_file(&main).unwrap().main.proxy;
@@ -106,13 +113,61 @@ fn shared() -> Shared {
             &forward,
             Tls::none(),
             None,
-            PolicyConfig::default(),
+            policy,
             Keep::BestEffort,
             &Secret::fixed(),
             None,
         )),
         sticky: Secret::fixed(),
+        reputation: None,
     }
+}
+
+#[test]
+fn a_status_tells_of_the_list_of_the_reputation_store_only_for_a_proxy_that_has_a_store() {
+    const HOUR: Duration = Duration::from_secs(3_600);
+    // The list in use is checked `before` the moment that the status is made (after it, for `None`: the clock is
+    // before the check), and is old from `limit` on.
+    let in_use = |limit: Duration, before: Option<Duration>| {
+        let now = SystemTime::now();
+        let checked = before.map_or(now + HOUR, |before| now - before);
+        Some(Arc::new(reputation_of("20.0.0.0/8\n", &[], limit, checked)))
+    };
+
+    // No reputation store, no figure.
+    assert_eq!(figures(&shared()).reputation, None);
+
+    // A list in use that no policy asks, young and then old by the limit.
+    let mut shared = shared();
+    shared.reputation = in_use(2 * HOUR, Some(HOUR));
+    let told = figures(&shared).reputation.unwrap();
+    assert_eq!(
+        (told.enabled, told.applied, told.stale),
+        (false, Some(sha256(b"20.0.0.0/8\n")), Some(false))
+    );
+    assert!(
+        told.age_ms
+            .is_some_and(|age| (3_600_000..3_700_000).contains(&age)),
+        "{:?}",
+        told.age_ms
+    );
+    shared.reputation = in_use(HOUR / 2, Some(HOUR));
+    assert_eq!(figures(&shared).reputation.unwrap().stale, Some(true));
+    // The clock is before the check: the digest is told, and the age and whether it is old are not.
+    shared.reputation = in_use(2 * HOUR, None);
+    let told = figures(&shared).reputation.unwrap();
+    assert_eq!(
+        (told.applied, told.age_ms, told.stale),
+        (Some(sha256(b"20.0.0.0/8\n")), None, None)
+    );
+
+    // The configuration in force asks the list of the requests.
+    let mut shared = shared_with(PolicyConfig {
+        reputation: true,
+        ..PolicyConfig::default()
+    });
+    shared.reputation = in_use(2 * HOUR, Some(HOUR));
+    assert!(figures(&shared).reputation.unwrap().enabled);
 }
 
 #[test]

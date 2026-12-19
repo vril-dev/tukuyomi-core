@@ -10,7 +10,7 @@ use crate::requests::state::{self, Engine, Limits, SubmitError};
 
 use super::{
     Phase, Refused, ReqId, Request, Run, Status, Supervisor, Verdict, is_json_suffix_type,
-    verdict_of,
+    is_xml_type, verdict_of,
 };
 
 impl Supervisor {
@@ -119,7 +119,10 @@ impl Supervisor {
         }
         if !req.body.is_empty() {
             // Only these types get a body processor: Coraza selects it for the first two, and the inspector sets the
-            // JSON processor for `application/json` and for `application/<name>+json`. Any other body is not parsed.
+            // JSON processor for `application/json` and for `application/<name>+json`, and, for the Coraza engine
+            // only, the XML processor for `application/xml`, `text/xml` and `application/<name>+xml`. Any other body
+            // is not parsed. The engine is the one of the generation (`cfg`), not the state of the requests.
+            let coraza = self.cfg.engine == crate::engine::Engine::Coraza;
             let mut types = header(b"content-type");
             let known = match (types.next(), types.next()) {
                 (Some(t), None) => {
@@ -132,6 +135,7 @@ impl Supervisor {
                         || essence.eq_ignore_ascii_case(b"multipart/form-data")
                         || essence.eq_ignore_ascii_case(b"application/json")
                         || is_json_suffix_type(essence)
+                        || coraza && is_xml_type(essence)
                 }
                 _ => false,
             };

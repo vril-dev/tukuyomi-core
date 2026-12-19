@@ -58,6 +58,8 @@ use super::forward::host_ok;
 use super::{ConfigError, MAX_STORE_DIR, Object, address, clean_abs, ensure, networks};
 use crate::forward::client_ip::Cidr;
 
+pub(super) mod status;
+
 /// The most days before the end of a certificate with `acme` at which it is renewed.
 const MAX_RENEW_DAYS: u64 = 60;
 

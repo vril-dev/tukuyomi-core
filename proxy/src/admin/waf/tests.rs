@@ -22,7 +22,8 @@ use crate::admin::waf::history::{Activation, Ended, Kind};
 use crate::config::Keep;
 use crate::log;
 use crate::log::sink::RecordFile;
-use crate::rules::bundle::{Bundle, BundlePath, Fingerprint, Mode};
+use crate::policy::reputation::Store;
+use crate::rules::bundle::{Bundle, BundlePath, Fingerprint, Mode, hex};
 use crate::rules::file_store::FileStore;
 use crate::rules::routes::Routes;
 use crate::rules::store::{NOT_EXPECTED, Staged};
@@ -88,6 +89,8 @@ struct Proxy {
     engines_asked: Arc<Mutex<Vec<String>>>,
     /// A proxy of an older version: it does not send its engines.
     old: Arc<AtomicBool>,
+    /// The value of `reputation` in its state, as the text of JSON; none for a proxy that has no reputation store.
+    reputation: Arc<Mutex<Option<String>>>,
     behavior: Arc<Mutex<Behavior>>,
     orders: Arc<Mutex<Vec<Fingerprint>>>,
     /// The next connections, that many, are closed without a word, as the proxy does when its places are taken.
@@ -108,6 +111,7 @@ impl Proxy {
             runs_modsecurity: Arc::new(AtomicBool::new(false)),
             engines_asked: Arc::new(Mutex::new(Vec::new())),
             old: Arc::new(AtomicBool::new(false)),
+            reputation: Arc::new(Mutex::new(None)),
             behavior: Arc::new(Mutex::new(Behavior::Switch)),
             orders: Arc::new(Mutex::new(Vec::new())),
             closing: Arc::new(AtomicUsize::new(0)),
@@ -128,6 +132,7 @@ impl Proxy {
             proxy.old.clone(),
         );
         let (closing, hook) = (proxy.closing.clone(), proxy.hook.clone());
+        let reputation = proxy.reputation.clone();
         let pending = Arc::new(AtomicBool::new(false));
         let thread = thread::spawn(move || {
             while !stop.load(Ordering::SeqCst) {
@@ -171,8 +176,13 @@ impl Proxy {
                         }
                         format!(r#","engines":[{list}]"#)
                     };
+                    let reputation = reputation
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .map_or_else(String::new, |said| format!(r#","reputation":{said}"#));
                     format!(
-                        r#"{{"generation":"{}","mode":"block","engine":"coraza","phase":"ready","switching":{},"ready":true{engines}}}"#,
+                        r#"{{"generation":"{}","mode":"block","engine":"coraza","phase":"ready","switching":{},"ready":true{reputation}{engines}}}"#,
                         current.hex(),
                         pending.load(Ordering::SeqCst)
                     )
@@ -354,6 +364,8 @@ fn rig_with(with_proxy: bool, records: Option<Records>, default_engine: Engine) 
         records: records.as_ref(),
         waits: WAITS,
         default_engine,
+        notifications: None,
+        reputation: None,
     };
     let modsecurity = Arc::new(AtomicBool::new(false));
     let trial = FakeTrial {
@@ -1677,11 +1689,15 @@ fn the_table_gives_each_route_its_role_and_a_generation_in_a_path_is_a_star() {
         assert_eq!(route.least, Some(least), "{} {}", route.method, route.path);
         assert!(route.path.starts_with("/api/"));
     }
-    assert_eq!(ROUTES.len(), 10);
-    // The server gives an answer the longer of an import with a trial that runs out all its times (5 s here) and two
+    assert_eq!(ROUTES.len(), 12);
+    // The server gives an answer the longer of an import with a trial that runs out all its times (6 s here) and two
     // waits for a switch (16 s), and a margin.
-    let rig = rig(false);
+    let mut rig = rig(false);
     assert_eq!(rig.waf.longest(), Duration::from_secs(1 + 1 + 14 + 7));
+    // With longer waits for a request, the trial of four requests is the longer: ready, four verdicts, the stop, and
+    // the margin.
+    rig.waf.waits.inspect = Duration::from_secs(10);
+    assert_eq!(rig.waf.longest(), Duration::from_secs(1 + 4 * 10 + 1 + 7));
 }
 
 #[test]
@@ -1941,4 +1957,278 @@ fn the_status_names_the_default_engine() {
         let status = rig.get(Op::Status, "/api/status", "").body;
         assert_eq!(status["default_engine"], name);
     }
+}
+
+#[test]
+fn the_notifications_route_says_that_they_are_not_configured_not_confirmed_or_reads_the_state() {
+    let mut rig = rig(false);
+    let answer = rig.get(Op::Notifications, "/api/notifications", "");
+    assert_eq!(
+        (answer.status, answer.body),
+        (StatusCode::OK, json!({"configured": false}))
+    );
+    let dir = scratch();
+    rig.waf.notifications = Some(dir.path().to_path_buf());
+    let answer = rig.get(Op::Notifications, "/api/notifications", "");
+    assert_eq!(
+        (answer.status, answer.body),
+        (
+            StatusCode::OK,
+            json!({"configured": true, "phase": "unconfirmed"})
+        )
+    );
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let state = |at: u64| {
+        format!(
+            "{{\"version\":1,\"updated_at_ms\":{at},\"phase\":\"running\",\"status\":\"normal\",\"inspector\":\"up\",\"waiting\":0,\"failed\":0,\"dropped\":0}}\n"
+        )
+    };
+    // The process writes the file with the mode 0600, in a directory of its own with the mode 0700.
+    let write = |at: u64| {
+        let path = dir.path().join("notify.state");
+        let _ = fs::remove_file(&path);
+        fs::write(&path, state(at)).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    };
+    write(now);
+    let answer = rig.get(Op::Notifications, "/api/notifications", "");
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(answer.body["phase"], "running");
+    assert_eq!(answer.body["inspector"], "up");
+    write(now - 60_000);
+    let answer = rig.get(Op::Notifications, "/api/notifications", "");
+    assert_eq!(answer.body["phase"], "stale");
+    assert!(answer.body.get("inspector").is_none());
+    // A file that is not one that the process writes, and a directory that is not private, are not read.
+    fs::write(dir.path().join("notify.state"), "{}\n").unwrap();
+    assert_eq!(
+        rig.get(Op::Notifications, "/api/notifications", "").status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    write(now);
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(
+        rig.get(Op::Notifications, "/api/notifications", "").status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    // The route is for the viewer, takes a token, and has no way to send anything: one GET and no more.
+    let route = ROUTES
+        .iter()
+        .filter(|r| r.path == "/api/notifications")
+        .collect::<Vec<_>>();
+    assert_eq!(route.len(), 1);
+    assert_eq!(
+        (route[0].method.as_str(), route[0].least, route[0].token),
+        ("GET", Some(Role::Viewer), true)
+    );
+}
+
+// ---- the reputation list ----
+
+/// The list of a store: one network of each family and one line that allows.
+const LIST: &str = "20.0.0.0/8\n2600::/16\n!21.0.0.0/8\n";
+
+/// A directory for a reputation store in `rig`, with the permission 0700, which the route reads, and the age from
+/// which a list in it is old.
+fn reputation_store(rig: &mut Rig, max_age: Duration) -> PathBuf {
+    let dir = rig.dir.path().join("reputation");
+    fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    rig.waf.reputation = Some((dir.clone(), max_age));
+    dir
+}
+
+fn proxy_says(rig: &Rig, reputation: &str) {
+    *rig.proxy.as_ref().unwrap().reputation.lock().unwrap() = Some(reputation.to_owned());
+}
+
+#[test]
+fn the_reputation_route_has_nothing_to_say_without_a_store_and_does_not_ask_the_proxy() {
+    let rig = rig(true);
+    let asked = Arc::new(AtomicBool::new(false));
+    let flag = asked.clone();
+    rig.on_status(move || flag.store(true, Ordering::SeqCst));
+    let answer = rig.get(Op::Reputation, "/api/reputation", "");
+    assert_eq!(
+        (answer.status, answer.body),
+        (StatusCode::OK, json!({"configured": false}))
+    );
+    assert!(!asked.load(Ordering::SeqCst));
+    // The route is for the viewer, takes a token, and has no way to fetch or to change anything: one GET and no more.
+    let routes = ROUTES
+        .iter()
+        .filter(|r| r.path == "/api/reputation")
+        .collect::<Vec<_>>();
+    assert_eq!(routes.len(), 1);
+    assert_eq!(
+        (routes[0].method.as_str(), routes[0].least, routes[0].token),
+        ("GET", Some(Role::Viewer), true)
+    );
+}
+
+#[test]
+fn the_reputation_route_tells_the_chosen_list_and_the_list_the_proxy_uses_apart() {
+    let mut rig = rig(true);
+    let dir = reputation_store(&mut rig, Duration::from_secs(86_400));
+    // Nothing is put in the store, and the proxy says nothing of a reputation store (an older proxy, or one that
+    // has none): `current` and `proxy` are `null`.
+    let answer = rig.get(Op::Reputation, "/api/reputation", "");
+    assert_eq!(
+        (answer.status, answer.body),
+        (
+            StatusCode::OK,
+            json!({"configured": true, "current": null, "proxy": null})
+        )
+    );
+    // The proxy turns the list on and has none in use.
+    proxy_says(
+        &rig,
+        r#"{"enabled":true,"applied":null,"age_ms":null,"stale":null}"#,
+    );
+    let answer = rig.get(Op::Reputation, "/api/reputation", "");
+    assert_eq!(
+        answer.body,
+        json!({
+            "configured": true,
+            "current": null,
+            "proxy": {"enabled": true, "applied": null, "age_ms": null, "stale": null},
+        })
+    );
+
+    // A list is put in: its digest, the ranges it keeps for each family and the allow line that was left out.
+    let sha256 = Store::open(&dir)
+        .unwrap()
+        .import(LIST.as_bytes())
+        .unwrap()
+        .sha256;
+    let answer = rig.get(Op::Reputation, "/api/reputation", "");
+    assert_eq!(answer.status, StatusCode::OK);
+    let current = &answer.body["current"];
+    assert_eq!(current["sha256"], hex(&sha256));
+    assert_eq!(
+        (
+            &current["ipv4_ranges"],
+            &current["ipv6_ranges"],
+            &current["allowed"]
+        ),
+        (&json!(1), &json!(1), &json!(1))
+    );
+    // The list was put in just now, a day is far from old, and the time is the time of the record.
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let at = current["checked_at_ms"].as_u64().unwrap();
+    assert!((now - 60_000..=now + 1_000).contains(&at), "{at} {now}");
+    assert!(current["age_ms"].as_u64().unwrap() < 60_000);
+    assert_eq!(current["stale"], false);
+    let mut keys: Vec<&str> = current
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "age_ms",
+            "allowed",
+            "checked_at_ms",
+            "ipv4_ranges",
+            "ipv6_ranges",
+            "sha256",
+            "stale"
+        ]
+    );
+    // The proxy still says it uses none: the two are not mixed.
+    assert_eq!(answer.body["proxy"]["applied"], Value::Null);
+
+    // The proxy uses another list, which it was told of at another time and which is old.
+    let other = Fingerprint::of(b"another list");
+    proxy_says(
+        &rig,
+        &format!(
+            r#"{{"enabled":false,"applied":"{}","age_ms":90000000,"stale":true}}"#,
+            other.hex()
+        ),
+    );
+    let answer = rig.get(Op::Reputation, "/api/reputation", "");
+    assert_eq!(
+        answer.body["proxy"],
+        json!({"enabled": false, "applied": other.hex(), "age_ms": 90_000_000, "stale": true})
+    );
+    assert_eq!(answer.body["current"]["sha256"], hex(&sha256));
+    assert_eq!(answer.body["current"]["stale"], false);
+    // The limit is the one of the configuration: a list that is as old as it, which is none at all here, is old.
+    rig.waf.reputation = Some((dir.clone(), Duration::ZERO));
+    let answer = rig.get(Op::Reputation, "/api/reputation", "");
+    assert_eq!(answer.body["current"]["stale"], true);
+    // Nothing of the place of the store or of how the proxy reads it is in the answer.
+    let text = answer.body.to_string();
+    assert!(!text.contains(dir.to_str().unwrap()) && !text.contains("reputation_store"));
+}
+
+#[test]
+fn the_reputation_route_is_unavailable_for_a_store_that_is_not_sound_and_for_a_reading_that_finds_one_going_on()
+ {
+    let mut rig = rig(true);
+    let dir = reputation_store(&mut rig, Duration::from_secs(86_400));
+    let asked = Arc::new(AtomicBool::new(false));
+    let unavailable = |rig: &Rig| {
+        let flag = asked.clone();
+        rig.on_status(move || flag.store(true, Ordering::SeqCst));
+        let answer = rig.get(Op::Reputation, "/api/reputation", "");
+        // The answer says nothing of why, and the proxy is not asked: what is shown of the earlier moment is not kept.
+        assert_eq!(
+            (answer.status, answer.body),
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({"error": "unavailable"})
+            )
+        );
+        assert!(!asked.load(Ordering::SeqCst));
+        *rig.proxy.as_ref().unwrap().hook.lock().unwrap() = None;
+    };
+    let store = Store::open(&dir).unwrap();
+    let sha256 = store.import(LIST.as_bytes()).unwrap().sha256;
+    let list = dir.join(format!("{}.list", hex(&sha256)));
+    let ok = |rig: &Rig| rig.get(Op::Reputation, "/api/reputation", "").status == StatusCode::OK;
+    assert!(ok(&rig));
+
+    // The list that is chosen differs from its name, though the record is whole: the proxy would keep the table that it
+    // has, but the route reads the list again.
+    let kept = fs::read(&list).unwrap();
+    fs::write(&list, "22.0.0.0/8\n").unwrap();
+    unavailable(&rig);
+    fs::write(&list, &kept).unwrap();
+    assert!(ok(&rig));
+    // The list that is chosen is not there, and a list is there that no record chooses.
+    fs::remove_file(&list).unwrap();
+    unavailable(&rig);
+    fs::write(&list, &kept).unwrap();
+    fs::set_permissions(&list, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(ok(&rig));
+    fs::remove_file(dir.join("current")).unwrap();
+    unavailable(&rig);
+    // A store that is not a directory of its own: not there, and not private.
+    fs::write(dir.join("current"), format!("{}\n", hex(&sha256))).unwrap();
+    fs::set_permissions(dir.join("current"), fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(ok(&rig));
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    unavailable(&rig);
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    rig.waf.reputation = Some((dir.join("none"), Duration::from_secs(1)));
+    unavailable(&rig);
+    rig.waf.reputation = Some((dir.clone(), Duration::from_secs(86_400)));
+    assert!(ok(&rig));
+
+    // One reading at a time: a request that finds one going on is answered at once, and the slot is given back when
+    // that one is done.
+    let reading = rig.waf.reading().ok().expect("the slot is free");
+    unavailable(&rig);
+    drop(reading);
+    assert!(ok(&rig));
 }

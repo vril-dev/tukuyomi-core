@@ -1,6 +1,9 @@
-// The calls to the admin API. The CSRF token of the session is kept here, in memory only, and goes with every call
-// but GET and HEAD. A call gives the parsed JSON, or throws an `ApiError` whose `kind` says how to go on:
-//   session      the session is gone (401): the page goes back to the sign-in (see `onSessionLost`)
+// The calls to the admin API. The CSRF token of the session and the user that the session is of are kept here, in
+// memory only, and the token goes with every call but GET and HEAD. A call gives the parsed JSON, or throws an
+// `ApiError` whose `kind` says how to go on:
+//   session      the session is gone (401): the page goes back to the sign-in (see `onSessionLost`). A call that was made
+//                in a session that was given up before its answer came ends in the same way, and the page is not touched
+//                (see `call`)
 //   forbidden    refused (403): the role does not allow it, or a state of the session does
 //   conflict     the state moved under the call (409): read the lists again and say why
 //   limited      too many tries (429): wait
@@ -77,6 +80,10 @@ export class Api {
     this.#fetch = fetchFunction ?? ((...args) => globalThis.fetch(...args));
     /** The CSRF token of the session; null when there is none. */
     this.csrf = null;
+    /** The user of the session, `{ name, role }`, as the first answer that named one said; null when there is none. */
+    this.user = null;
+    /** Counts the sessions that were given up (see `forget`): a call gets its answer only in the session that it was made in. */
+    this.turn = 0;
     /** Called when a call finds the session gone, before the call throws. */
     this.onSessionLost = () => {};
   }
@@ -123,57 +130,94 @@ export class Api {
   /**
    * The JSON answer of a call. With `auth` (the default) a 401 means the session is gone; the sign-in calls pass
    * `auth: false`, where a 401 is a wrong password or code. A change that a 403 refused is tried once more when the
-   * session has a new CSRF token (it was renewed elsewhere, for example by a password change in another window).
+   * session has a new CSRF token (it was renewed elsewhere, for example by a password change in another window). What
+   * a call comes to, an answer or none, counts only in the session that it was made in: when that session was given
+   * up meanwhile, the call throws `session` and nothing else of this object (the token, the user, the page) is touched.
    */
   async call(method, path, body, { auth = true } = {}) {
-    let reply = await this.send(method, path, body);
-    if (auth && reply.status === 403 && !SAFE.has(method) && (await this.renew())) {
+    const turn = this.turn;
+    let reply;
+    try {
       reply = await this.send(method, path, body);
+      if (auth && reply.status === 403 && !SAFE.has(method) && (await this.renew(turn))) {
+        reply = await this.send(method, path, body);
+      }
+    } finally {
+      this.current(turn);
     }
     return this.settle(reply, auth);
   }
 
-  /** Reads the session again; true when it has a new CSRF token, which is kept. Throws `session` when it is gone. */
-  async renew() {
-    let probe;
+  /** Throws `session` unless `turn` is the count of the session that this object holds now. */
+  current(turn) {
+    if (turn !== this.turn) throw new ApiError('session', 401, 'unauthorized');
+  }
+
+  /**
+   * Reads the session again; true when it has a new CSRF token, which is kept. Throws `session` when it is gone, and
+   * when it is another user's: another window signed another user in, and the token is not one for this page.
+   */
+  async renew(turn = this.turn) {
+    let probe = null;
     try {
       probe = await this.send('GET', '/api/session');
     } catch {
-      return false;
+      // No answer: the token is not renewed.
     }
+    this.current(turn);
+    if (probe === null) return false;
     if (probe.status === 401) this.lose();
-    const token = probe.body?.csrf;
-    if (probe.status === 200 && typeof token === 'string' && token !== this.csrf) {
-      this.csrf = token;
-      return true;
-    }
-    return false;
+    const answer = probe.body;
+    // The session names its user. An answer that does not, or a page that knows none, cannot tell whose token this is.
+    if (this.user === null || probe.status !== 200 || typeof answer?.name !== 'string' || typeof answer.csrf !== 'string') return false;
+    const renewed = answer.csrf !== this.csrf;
+    this.take(answer);
+    return renewed;
   }
 
   settle({ status, body, request }, auth) {
     if (status >= 200 && status < 300) {
-      if (body !== null && typeof body === 'object' && 'csrf' in body) {
-        this.csrf = typeof body.csrf === 'string' ? body.csrf : null;
-      }
+      if (body !== null && typeof body === 'object' && 'csrf' in body) this.take(body);
       return body ?? {};
     }
     if (status === 401 && auth) this.lose();
     throw new ApiError(kindOf(status), status, sentenceOf(body), body, request);
   }
 
+  /**
+   * Keeps the CSRF token of an answer, and the user that it names when it names one (the sign-in and the session do).
+   * An answer that names another user, or the same user in another role, is of a session that was made in another
+   * window, so the login of this page ends (see `lose`): its token is not taken.
+   */
+  take(body) {
+    if (typeof body.name === 'string') {
+      const user = { name: body.name, role: body.role };
+      if (this.user !== null && (user.name !== this.user.name || user.role !== this.user.role)) this.lose();
+      this.user = user;
+    }
+    this.csrf = typeof body.csrf === 'string' ? body.csrf : null;
+  }
+
   lose() {
-    this.csrf = null;
+    this.forget();
     this.onSessionLost();
     throw new ApiError('session', 401, 'unauthorized');
   }
 
+  /** Gives up the session that this object holds, and with it every call that is on its way. */
+  forget() {
+    this.csrf = null;
+    this.user = null;
+    this.turn += 1;
+  }
+
   /**
-   * Ends the session. It gives only when the server said so, and then the CSRF token is dropped. Any other end throws
+   * Ends the session. It gives only when the server said so, and then the session is given up. Any other end throws
    * and keeps the session as it was: a 401 means that the session was gone already (see `onSessionLost`), and a call
    * that failed or got no answer leaves it unknown whether the session is still there.
    */
   async logout() {
     await this.call('POST', '/api/logout');
-    this.csrf = null;
+    this.forget();
   }
 }

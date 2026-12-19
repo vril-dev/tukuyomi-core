@@ -1,20 +1,24 @@
 // The screens of the WAF. This file has the overview: the numbers of the proxy since it started, its state, for each
 // engine the rule generation that the rules store chooses and the one that the proxy serves (with a warning when they
 // differ), the generation that a rollback would choose, the settings file that is in force, and the card of the managed
-// configuration (made in `../managed/managed.js`). The other screens are in `generations.js` (the generations, the
-// history and the rollback), `import.js` and `edit/edit.js` (the import, and the edit of a generation) and `records.js`
-// (the records and the audit log); `app.js` puts them in the order of the menu. A screen is `{ id, title, least, mount }`; `mount(ctx, root)`
+// configuration (made in `../managed/managed.js`), the card of the IP reputation (made in `reputation/reputation.js`) and
+// the card of the notifications (made in `notifications.js`), which are each read apart from the state of the proxy. The
+// other screens are in `generations.js` (the generations, the history and the rollback), `import.js` and `edit/edit.js`
+// (the import, and the edit of a generation) and `records.js` (the records and the audit log); `app.js` puts them in the order of the menu. A screen is `{ id, title, least, mount }`; `mount(ctx, root)`
 // draws into `root` and gives back `{ stop }` (and `show(route)` when the address of the screen can change in it). Nothing runs when the
 // module is loaded.
 
 import { badge, button, el, mount, notice } from '../dom.js';
 import { engineHeading, screens as generationScreens, shownEngines } from './generations.js';
 import { formatNumber, lazy, t, w } from '../i18n.js';
+import { screens as candidateScreens } from './edit/candidate-screen.js';
 import { screens as editScreens } from './edit/edit.js';
 import { screens as importScreens } from './import.js';
 import { managedCard } from '../managed/managed.js';
+import { notificationsCard } from './notifications.js';
 import { defaultEngine, engineStates, fingerprintView, generationState, hashOf, isFingerprint, kv, modeBadge, oldProxy, pageHead, panel, row, setBusy, stat, timeView } from '../parts.js';
 import { screens as recordScreens } from './records.js';
+import { reputationCard } from './reputation/reputation.js';
 
 export { generationState };
 
@@ -175,10 +179,15 @@ function mountOverview(ctx, root) {
   const reload = button('', w('status.reload'), () => {
     ctx.refreshStatus();
     card.read();
+    reputation.read();
+    notifications.read();
   });
   const stamp = el('p', { class: 'tc-muted tc-small' });
   const body = el('div', { class: 'tc-stack tc-stack--wide' });
-  mount(root, pageHead(w('overview.title'), reload), stamp, body);
+  // The cards of the IP reputation and of the notifications are outside the body, which says that the state of the proxy was not read: each is its own reading.
+  const reputation = reputationCard(ctx, uptimeText);
+  const notifications = notificationsCard(ctx);
+  mount(root, pageHead(w('overview.title'), reload), stamp, body, reputation.node, notifications.node);
 
   const draw = (status) => {
     setBusy(reload, status.busy);
@@ -200,10 +209,14 @@ function mountOverview(ctx, root) {
   const stop = ctx.onStatus(draw);
   draw(ctx.status());
   card.read();
+  reputation.read();
+  notifications.read();
   return {
     stop() {
       stop();
       card.stop();
+      reputation.stop();
+      notifications.stop();
     },
   };
 }
@@ -214,4 +227,5 @@ export const screens = [
   ...importScreens,
   ...editScreens,
   ...recordScreens,
+  ...candidateScreens,
 ];

@@ -4,17 +4,17 @@
 
 This page lists the tukuyomi-core documentation. tukuyomi-core is derived from tukuyomi (the tukuyomi WAF) and aims to be a product focused on the WAF.
 
-The main features implemented so far are request inspection by the WAF, receiving and forwarding HTTP/HTTPS, access control and rate limits by IP address and country, the admin process (admin API and admin screens), the managed configuration, and the records shipper. The source is in the following directories:
+The main features implemented so far are request inspection by the WAF, receiving and forwarding HTTP/HTTPS, access control by IP address and country, IP reputation, rate limits, the admin process (admin API and admin screens), the managed configuration, the records shipper, and the notifications. The source is in the following directories:
 
 - [`kernel/`](../kernel/): a Rust library that starts and monitors the inspector processes and passes requests to them for inspection
 - [`inspector/`](../inspector/): the inspector process written in Go, which uses Coraza
 - [`inspector-modsecurity/`](../inspector-modsecurity/): the inspector process that uses ModSecurity v3
-- [`proxy/`](../proxy/): the proxy (including the admin process and the admin screens in [`proxy/admin-ui/`](../proxy/admin-ui/))
+- [`proxy/`](../proxy/): the proxy (including the admin process, the notification process, and the admin screens in [`proxy/admin-ui/`](../proxy/admin-ui/))
 - [`records-ship/`](../records-ship/): the records shipper
 
 Since 0.1.0, the four executables for Linux x86_64 have been bundled into one tarball and distributed through GitHub releases (see "Release Tarball" in the [build and deployment guide](build/binary-deployment.md)).
 
-The documents in `build/` and `operations/` explain how to use the current implementation. The documents in `detailed-design/` are initial drafts that record goals, assumptions, candidates, and open points. For what is implemented, see "Current Status" in the [system overview](detailed-design/00_overview/system-overview.md).
+The documents in `build/`, `operations/`, and `guide/` explain how to use the current implementation. The documents in `detailed-design/` are initial drafts that record goals, assumptions, candidates, and open points. For what is implemented, see "Current Status" in the [system overview](detailed-design/00_overview/system-overview.md).
 
 ## Documents
 
@@ -23,17 +23,19 @@ The documents in `build/` and `operations/` explain how to use the current imple
 | [System Overview](detailed-design/00_overview/system-overview.md) | The purpose of the product, the current status (the implemented scope and the features not implemented), the distinction between assumptions, candidates, and open points, the scope under study, and terms |
 | [Architecture Overview](detailed-design/00_overview/architecture.md) | The candidate structure, privilege and resource boundaries, failure scope, an example of the request flow, design obligations, combinations of states and operations, and the candidate checks needed for the decision |
 | [Design Principles and Constraints](detailed-design/00_overview/design-principles.md) | The design principles and how they apply, the distinction between inspection modes and technical failures, where fail-closed applies, how logs and management functions are handled, how porting and precedents are handled, versions of dependencies, rules, and configuration, and code structure |
-| [Build and Deployment](build/binary-deployment.md) | Components, requirements, the release tarball, building from source, fetching the CRS, the OS user and directories, the country database, the first start, example systemd unit files (including the admin process, the records shipper, and the certificate renewal timer), restricting the inspector processes with Landlock and other mechanisms, and checks before start |
-| [Operator Reference](operations/operator-reference.md) | Commands, signals, stopping, the setting keys of the configuration file and the relations between values, request body limits and the inspected length, rule sets and generations (choosing the inspection engine, the chosen generation per engine), the managed configuration (deciding whether to use it, the managed store and versions, the first start, moving from a configuration file, applying), request handling, access control and rate limits by IP address and country (global and per host), log lines and log files, the records shipper (PostgreSQL and MySQL), monitoring, ACME, and version updates |
-| [Admin Reference](operations/admin-reference.md) | The commands and listener of the admin process, the setting key `admin`, access from outside (including the admin route when the managed configuration is used), users and roles, login and two-factor authentication, lockout and attempt limits, sessions, CSRF protection and Origin checks, API tokens, the audit log, generation operations, managed configuration operations, the switch history, the configuration history, reading logs, the admin screens, and the list of API paths and the response format |
+| [Build and Deployment](build/binary-deployment.md) | Components, requirements, the release tarball, building from source, fetching the CRS, the OS user and directories, the country database, the first start, example systemd unit files (including the admin process, the records shipper, the notification process, the certificate renewal timer, and the reputation list update timer), restricting the inspector processes with Landlock and other mechanisms, and checks before start |
+| [Operator Reference](operations/operator-reference.md) | Commands, signals, stopping, the setting keys of the configuration file and the relations between values, request body limits and the inspected length, rule sets and generations (choosing the inspection engine, the chosen generation per engine), the managed configuration (deciding whether to use it, the managed store and versions, the first start, moving from a configuration file, applying), request handling, WAF detection headers on upstream responses, response bodies for requests blocked by rules and for upstream failures, access control by IP address and country, IP reputation, and rate limits (global and per host), log lines and log files, the records shipper (PostgreSQL and MySQL), monitoring and notifications, ACME, and version updates |
+| [Admin Reference](operations/admin-reference.md) | The commands and listener of the admin process, the setting key `admin`, access from outside (including the admin route when the managed configuration is used), users and roles, login and two-factor authentication, lockout and attempt limits, sessions, CSRF protection and Origin checks, API tokens, the audit log, generation operations, managed configuration operations, the switch history, the configuration history, reading logs, the notifications state, the state of the reputation list, the admin screens, and the list of API paths and the response format |
+
+The [Operations Guide](guide/en/index.md) rearranges the contents of the documents above into a book that you can read from the start: a first start, deployment with systemd, rule sets, the managed configuration, access control, logs, ACME, and day-to-day operations, with the release notes. Each release also has it as EPUB and PDF.
 
 Open points are listed in a table at the end of each design document. Their IDs are unique across documents (OV- for the system overview, AR- for the architecture overview, DP- for the design principles and constraints).
 
-Each document is available in English (`.md`) and Japanese (`.ja.md`).
+Each document is available in English and Japanese: `.md` and `.ja.md` files, and the `en/` and `ja/` directories of the guide.
 
 ## Planned Structure
 
-The following tree shows the planned structure of the documents. The only documents written so far are the six in the table above. The other files and directories in the tree (including `detailed-design/README.md`) do not exist yet and will be created when their content is written.
+The following tree shows the planned structure of the documents. The documents written so far are the ones in the table above and the Operations Guide. The other files and directories in the tree (including `detailed-design/README.md`) do not exist yet and will be created when their content is written.
 
 ```text
 docs/
@@ -43,6 +45,10 @@ docs/
 ├── operations/                         # Operations
 │   ├── operator-reference.md           # Operator Reference
 │   └── admin-reference.md              # Admin Reference
+│
+├── guide/                              # Operations Guide
+│   ├── en/                             # English edition
+│   └── ja/                             # Japanese edition
 │
 └── detailed-design/                    # Detailed Design
     ├── 00_overview/                    # Overview and General Policy

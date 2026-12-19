@@ -23,7 +23,7 @@ tukuyomi-proxy <config>
   2. The configuration file (if `managed` is present, also the selected version in the managed store and the files it points to; if `geo` is present, also loading and checking the country database)
   3. Upstream server name resolution, and the upstream CA files
   4. The TLS listeners' certificates and keys
-  5. The rules store, and the chosen generation of each engine
+  5. The rules store, and the chosen generation of each engine. When the configuration has `reputation_store`, also the reputation store and the list that it has chosen
   6. Opening the log files (when the configuration has `records`)
   7. Binding the monitoring listener (when the configuration has `status`)
   8. Binding the control socket (when the configuration has `admin`)
@@ -44,7 +44,7 @@ tukuyomi-proxy <config>
 | Exit code | Meaning |
 |---|---|
 | 0 | Stopped by a signal, and the inspection kernels were confirmed to have stopped (the inspector processes ended and the work directories were removed) |
-| 1 | Any other exit. This includes starting as root, a failed check before start, an upstream name that cannot be resolved, an unusable CA file, a rejected certificate or key, a rejected rules store or generation, a default engine or upstream engine without a chosen generation, a rejected managed store or version, a log file that cannot be opened, and a monitoring listener or control socket that cannot be bound (nothing has started in these cases) |
+| 1 | Any other exit. This includes starting as root, a failed check before start, an upstream name that cannot be resolved, an unusable CA file, a rejected certificate or key, a rejected rules store or generation, a rejected reputation store or list, a default engine or upstream engine without a chosen generation, a rejected managed store or version, a log file that cannot be opened, and a monitoring listener or control socket that cannot be bound (nothing has started in these cases) |
 | 2 | An argument error, or a configuration file that was rejected |
 
 ### `config check`
@@ -63,6 +63,8 @@ tukuyomi-proxy config check <config>
   - For each upstream that points to an engine whose chosen generation is detect-only, it writes a `config check: upstream <name>: engine <engine>, mode detect` line.
 - If `managed` is present, it loads and checks the selected version of the managed store (`current`) as start does, and writes a `config check: managed version <version>` line. If no version is selected, it writes a `config check: managed store refused: no managed version is chosen` line and exits 1 (see "Managed Configuration" below). While it is reading the version, that version cannot be deleted.
 - If `geo` is present, it also loads and checks the country database as start does (`geo` in "Access Control and Rate Limits").
+- If `reputation_store` is present, it also checks the reputation store and reads the list that it has chosen, as start does (see "IP Reputation" under "Access Control and Rate Limits" below). It only reads the store: it does not create the directory or a file in it. If the `feed` is present, it checks its values and the places of its two files, but it does not open the URL file or the CA file and does not connect to the provider (`config check` opens a CA file that is also the `ca_file` of an upstream, for the check of the upstream).
+- If `notifications` is present, it checks its values and the places of its files, but it does not open the directory, the URL file, the key file, or the CA file (`config check` opens a CA file that is also the `ca_file` of an upstream, for the check of the upstream; `acme renew` opens one that is also `acme.ca_file`, when it connects to the CA). A file that is missing is found by `notify test` and by the start of the notification process (see "Notifications" under "Monitoring" below).
 - What it does not check:
   - SIGCHLD and file descriptors (the parts of step 1 above other than the root check)
   - The work directory (`kernel.tmp_root`). It is checked when an inspector process starts
@@ -107,7 +109,7 @@ Each of these is a short-lived command that runs as a process separate from the 
 | `--rules-before <file>` | An operator rule file that is loaded before the rules of the CRS, right after `crs/crs-setup.conf` (see "Rules Read Before the CRS" below). It can be given any number of times, and the files are loaded in the order given. Requires `--crs` |
 | `--routes <file>` | The bypass route file (see "Bypass Routes" below). With `--base`, it replaces the routes of the base, and a file that holds `[]` leaves the generation with none |
 | `--engine <name>` | The name of the generation's inspection engine: `coraza` or `modsecurity` (lowercase). If omitted, the engine of `kernel.default_engine` in the configuration (`coraza` if `kernel.default_engine` is not set). With `--base` it can be written as well, and if it is omitted the generation keeps the engine of the base. Any other name, and `modsecurity` when `kernel.engines` in the configuration has no inspector process, is rejected without storing anything (exit 2) |
-| `--accept-block` | Does not fail the trial even if a trial request is blocked (the matched rules are printed) |
+| `--accept-block` | Does not fail the trial even if trial requests are blocked. It accepts the blocks of all the trial requests, so check every `rules import: accepted a block:` line, which names the request and the rule. A failure to inspect a request is not accepted |
 | `--detect-only` | Makes a detect-only generation (see "Detect-Only Mode" below). With `--base`, the mode of the base is kept unless this or `--block` is given |
 | `--block` | Makes a generation in block mode, which is what `import` makes without `--detect-only`. Use it with `--base` to change a detect-only generation into one that blocks. It cannot be given together with `--detect-only` |
 | `--base <fingerprint>` | Makes the generation from the generation with this fingerprint instead of from files (see "Making a Generation from Another Generation" below) |
@@ -122,10 +124,11 @@ Each of these is a short-lived command that runs as a process separate from the 
   - An input file that is a symbolic link is rejected, and so is a `--crs` directory that is a symbolic link.
 - One file can be up to 2 MiB, and a whole rule set can have up to 128 files and 8 MiB. Up to 1024 directory entries are read. The manifest can be up to 64 KiB, and the file list and the bypass routes share that size.
 - The only files that rules can read (with `@pmFromFile` and the like) are files inside the rule set. In a rule, write them as paths inside the rule set (`rules/<name>` and so on).
-- The trial starts one inspector process and inspects three fixed requests (`GET /`, `POST /` with the form body `a=b`, and `POST /` with the JSON body `{"a":"b"}`).
+- The trial starts one inspector process. It inspects `GET /`, `POST /` with the form body `a=b`, and `POST /` with the JSON body `{"a":"b"}`, and, for a Coraza generation only, `POST /` with the XML body `<a>b</a>`.
   - If the inspector process becomes ready within `ready_wait`, every request is allowed within `inspect_wait`, and the inspector process exits normally, the trial passes.
   - For a generation in block mode, the trial fails if even one trial request is blocked (unless `--accept-block` is given). For a detect-only generation, a match with a rule does not fail the trial.
-  - The trial shows only that the rule set starts and lets ordinary requests through. It does not show that the rules are correct.
+  - Every import runs the trial, also an import from a base generation (`--base`). In a Coraza generation in block mode, a rule of your own that refuses XML, or CRS settings that do not allow `application/xml`, also block the XML request of the trial (see "Updating from 0.3.0" below).
+  - The trial shows that the inspector process starts with the rule set and can inspect the fixed requests. It does not show that the rules are correct.
 - If SIGINT (Ctrl-C) or SIGTERM arrives during the trial, the command stops the trial, cleans up the inspector process and the work directory, and exits without making a generation. After the trial, these two signals do not stop the command.
 - `import` starts an inspector process, so it also runs the checks before start (see "Checks Before Start" in the [build and deployment guide](../build/binary-deployment.md)).
 
@@ -140,7 +143,7 @@ SecRule REQUEST_URI "@beginsWith /legacy/" \
     "id:1000201,phase:1,pass,nolog,ctl:ruleRemoveById=911100"
 ```
 
-Use a rule ID that no other rule has (the IDs that the inspector uses are in "Settings and Rules Added by the Inspector" below). What the inspector does not accept is not accepted in these files either.
+Use a rule ID that no other rule has (the IDs that the inspector uses are in "Settings and Rules Added by the Inspector" below). IDs 4001001 to 4001999 are used by the exclusions that the "Possible false positives" admin screen makes, so avoid them in rules that you write by hand (see "Possible false positives screen" in the [admin reference](admin-reference.md)). What the inspector does not accept is not accepted in these files either.
 
 An exclusion that is made when the rule set is loaded, such as `SecRuleRemoveById 911100`, goes in a file that is loaded after the CRS (`--rules`), where it takes effect with both engines. In a file before the CRS it takes effect with ModSecurity but not with Coraza, so do not put it there.
 
@@ -196,6 +199,50 @@ These are short-lived commands that work with managed configuration versions (se
 
 The exit codes are as follows. 0 is success. 1 is any other exit (a rejected managed store, document, or file, a managed store in use, a name that cannot be resolved or a file that cannot be used in `activate`, a version that `activate` rejects, a version that `remove` refused, a managed store in which `current` cannot be read or in which the version `current` points to does not exist in `list`, and running as root). 2 is an argument error, or a configuration file that was rejected (this includes a configuration file without `managed`).
 
+### `reputation`
+
+```text
+tukuyomi-proxy reputation import <config> <file>
+tukuyomi-proxy reputation fetch <config>
+```
+
+These short-lived commands put a list for IP reputation into the reputation store and choose it (see "IP Reputation" under "Access Control and Rate Limits" below). `import` takes the list from a file. `fetch` takes it from the one HTTPS URL in the file that the `feed` of `reputation_store` names (see "Fetching the List" under "IP Reputation" below). They run as processes separate from the running proxy. The configuration file must have `reputation_store`, and `fetch` needs its `feed` too.
+
+- `<file>` is the list: a regular file of at most 8 MiB (a symbolic link is refused). The path can be relative to the current directory. For the format, see "The List" under "IP Reputation" below. `fetch` takes no argument besides `<config>`.
+- Run them as the same OS user as the service. The commands do not create the directory of the store (see "The Reputation Store" below). They refuse to run if a file in the directory is not as the proxy expects it (a wrong owner or permission, or a name that is not its own). They never delete or repair such a file, so fix it by hand.
+- The list is chosen as soon as it is written: there is no separate step to choose it. The commands do not tell the running proxy and do not wait for it. The proxy looks at the store every second, so it takes up the new list in about a second (plus the time to read a large list), without a signal or a reload.
+- The list is checked before anything is written, and a list that is refused leaves the chosen list as it was. The reason goes to standard error, with the number of the line if it is about a line (`reputation import: <reason> (line N)`). The first run may leave the file `lock` in the store.
+- `fetch` makes one try and does not try again: the next try is the next run, which is the work of a timer. It does not need the proxy to run. Once it has the lock, it reads the chosen list, and it makes no connection if that list cannot be read. A fetched list is chosen only if it is near the chosen list (see "When a Fetch Fails" under "IP Reputation" below). `import` has no such check. To put in a list that is far from the chosen list, use `import`.
+- If a command ends with exit 1 after it has started to write (for example, it could not remove the old list), the new list may already be chosen. Check which list is chosen, and when it was confirmed, with `config check`, the log of the running proxy, and the Overview screen.
+- The store keeps only one list, and all the hosts share it. The list that was chosen before is removed at once, and there is no command to go back to it: import its file again. Keep the file of every list that you use. To try the refusal, use a separate proxy with its own store.
+- Importing the same file again, or fetching the same list again, checks it again and starts the age of the list from now (see "When the List Is Old or Broken" below). The running proxy writes no `reputation: list <SHA-256>` line for the same SHA-256. It may write `reputation: list is not old` (when the list stops being old) or `reputation: the store is read again` (when the store is back from a failure that it had written).
+- The commands do not wait for the lock of the store. If another `reputation import` or `reputation fetch` is running, the command writes `reputation import: the reputation store is in use` (`reputation fetch: ...` for `fetch`) and exits 1, before it reads the list or makes a connection. A `fetch` holds the lock while it is connected (at most 30 seconds), so an `import` that you start meanwhile is refused.
+- If a command is stopped partway, for example by a power failure, run `reputation import` again (see "When the List Is Old or Broken" below). A first run that is stopped after it wrote the list and before it wrote the record of the choice leaves a store that has a list and no record of the chosen one: `fetch` is refused there before it connects, so import a list that you have checked.
+
+| Output | Content |
+|---|---|
+| Standard output, line 1 | The SHA-256 of the list, and `created`, `existing` (the store already had this list, and the copy was right), or `repaired, the stored copy was broken` |
+| Standard output, line 2 | What the list held: `entries` (the lines that are not blank or comments), `blocked` (the entries that do not start with `!`, duplicates and `special` entries included), `allowed` (the lines that start with `!`), `special` (the blocked entries that lie only in special-purpose ranges, which are set aside), `ipv4_ranges` and `ipv6_ranges` (the ranges of the table after merging), and `ipv4_addresses` and `ipv6_addresses` (the number of addresses that the table holds) |
+| Standard error | The other lines, each starting with `reputation import:` or `reputation fetch:`. For what `fetch` writes, see "When a Fetch Fails" under "IP Reputation" below. Only an argument error gives a line that begins with `reputation:`, followed by two usage lines. A path that came from the arguments is printed with the bytes outside 0x20 to 0x7e as `\xNN` |
+
+The exit codes are as follows. 0 is success. 1 is any other end (a store that is refused, a list that cannot be read, fetched, or is refused, a list that is too far from the chosen list, a store that is in use, and running as root). 2 is an argument error, or a configuration file that was rejected (this includes a configuration file without `reputation_store`: `reputation import: configuration refused: there is no reputation_store object`, and, for `fetch`, one without its `feed`: `reputation fetch: configuration refused: there is no reputation_store feed object`).
+
+### `notify`
+
+```text
+tukuyomi-proxy notify <config>
+tukuyomi-proxy notify test <config>
+```
+
+`notify <config>` runs the notification process, which sends notifications to a webhook (see "Notifications" under "Monitoring" below). It runs until it receives SIGTERM, SIGINT, or SIGHUP. `notify test <config>` sends one test notification and ends. They are the same executable as the proxy, not a separate one. The configuration file must have `notifications` (and `status`).
+
+- `<config>` is the absolute path of the configuration file, written without `.`, `..`, an empty component, or a trailing `/`. With no argument, with more arguments, or with a path that is not clean, `notify` writes the log line `notifications: <reason>` followed by the two usage lines (each one a log line), and `notify test` writes `notify test: <reason>` followed by the two usage lines as text to standard error. Both exit 2.
+- Neither command runs as root. Run them as the OS user of the service (see "Notifications" below).
+- `notify <config>` is meant to run as a service (see "Notifications Unit" in the [build and deployment guide](../build/binary-deployment.md)). It checks the configuration, takes the lock of `notifications.dir`, reads the URL file, the key file, and the CA file, and writes the first state file. It then sends `READY=1` to systemd and writes a `notifications: ready` line. It sends no notification at start.
+- `notify test <config>` reads the configuration, the URL file, the key file (for `signed_json`), and the CA file in the same way, and sends one test notification to the real destination, once and without a retry (at most 10 seconds). What the destination does with it is real too, for example a message in a channel. It does not connect to `status`, does not take the lock, does not write the state file, and sends nothing to systemd, so you can run it while the notification process runs. It writes `sent` to standard output and exits 0 if the destination answers with 2xx. If the delivery fails, it writes `notify test: the test notification failed: <kind>` to standard error and exits 1 (see "Sending and Retrying" under "Notifications" below for the kinds; for a final response of 300 to 599, `http` is followed by the status code, and a status outside 200 to 599 is `invalid_response`). If a file cannot be used or the URL is not accepted, it writes a fixed sentence that names the part (`notify test: the webhook url_file cannot be used`, `notify test: the webhook secret_file cannot be used`, `notify test: the webhook ca_file cannot be used`, or `notify test: the webhook URL is invalid`) and exits 1. A configuration without `notifications` gives `notify test: there is no notifications object` and exit 2.
+- The exit codes are as follows. 0: the notification process stopped by a signal, or the test was sent. 1: it could not run (it was run as root, `notifications.dir` or a file cannot be used, another notification process holds the lock, the first state file could not be written), or the test could not be sent. 2: an argument error, a configuration file that was rejected, or a configuration file without `notifications`.
+- The URL, the key, and the contents of the files are not written in any message or log.
+
 ### `acme renew`
 
 ```text
@@ -218,7 +265,7 @@ tukuyomi-proxy acme renew <config>
 - With `managed`, the command loads the `current` version, and that version cannot be deleted until the command exits. It does not take the managed store lock.
 - From what it receives from the CA, the only thing it writes to standard error is the `type` of a problem document.
 - When it receives SIGINT or SIGTERM, it deletes the challenge files and exits at once.
-- The running proxy does not notice new certificates, so after the command, send it SIGUSR2 (`systemctl kill -s SIGUSR2 --kill-whom=main tukuyomi-core.service`).
+- The running proxy does not notice new certificates, so after the command, send it SIGUSR2 (`sudo systemctl kill -s SIGUSR2 --kill-whom=main tukuyomi-core.service`).
 - The exit codes are as follows.
   - 0: every certificate is `renewed` or `valid` (also when, with `managed`, no certificate has `acme`)
   - 1: at least one is `failed`, the command was stopped, it could not run, or it was run as root
@@ -265,11 +312,11 @@ Earlier versions stop when they receive SIGHUP. When upgrading from such a versi
   - The `proxy` setting keys (except those that cannot change, below), and the listeners (adding, removing, reordering, TLS and certificates, `http2`, `http3`, `redirect`, `proxy_protocol`)
   - `forward` (the upstreams and the routes). The names of the upstream servers are resolved again at every reload. An upstream's `engine` can change if the new engine is running. With `managed`, this means the version's sites, upstreams, routes, and default upstream
   - An upstream's `ca_file`, the listeners' certificates and keys, and the ACME challenges
-  - The global `access` and `rate_limit`, `host_policies`, and `geo` (the country database is loaded)
+  - The global `access` and `rate_limit`, `reputation`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, and `geo` (the country database is loaded). The list of IP reputation is not read by a reload: the proxy takes up a new list by itself (see "IP Reputation" under "Access Control and Rate Limits" below)
   - The admin route's certificate and `access`
   - `records.keep`
-- Setting keys that cannot change while running: `proxy.max_conns`, `max_buffered_bytes`, `drive_slice_ms`, `ready_wait_ms`, `stop_inspect_ms`, `stop_wait_ms`, `records` (everything except `keep`, and whether it is present), `status`, `admin`, `admin.route.host`, `rules.store`, `managed` (whether it is present, and `dir`), and `kernel` (everything, including `default_engine`). A configuration in which any of them differs from start is refused as a whole (`reload: configuration refused: <key> cannot change while running`). To change them, restart.
-  - The admin process and the records shipper also read `records`, `status`, `admin`, `rules.store`, `managed`, and `kernel` from the same file at start, so if only the proxy changed them, the values would no longer match. `admin.route.host` is used together with `admin.origin`, which the admin process reads at start, so it cannot change.
+- Setting keys that cannot change while running: `proxy.max_conns`, `max_buffered_bytes`, `drive_slice_ms`, `ready_wait_ms`, `stop_inspect_ms`, `stop_wait_ms`, `records` (everything except `keep`, and whether it is present), `status`, `admin`, `admin.route.host`, `rules.store`, `reputation_store` (everything, and whether it is present), `notifications` (everything, and whether it is present), `managed` (whether it is present, and `dir`), and `kernel` (everything, including `default_engine`). A configuration in which any of them differs from start is refused as a whole (`reload: configuration refused: <key> cannot change while running`). To change them, restart.
+  - The admin process and the records shipper also read `records`, `status`, `admin`, `rules.store`, `managed`, and `kernel` from the same file at start, and the notification process reads `status` and `notifications`, so if only the proxy changed them, the values would no longer match. `admin.route.host` is used together with `admin.origin`, which the admin process reads at start, so it cannot change.
 - Connections:
   - Connections accepted after the switch use the new configuration. Open connections keep using the configuration they were accepted with, and are closed as follows. Requests are not refused.
   - HTTP/1.1: a connection that is waiting for the next request after a response is closed at once. A connection in the middle of a response is closed with `Connection: close` added to that response. A connection that has just been accepted, or that is in the middle of receiving the header section of the next request, gets a response to that request and is then closed.
@@ -338,8 +385,8 @@ Earlier versions stop when they receive SIGHUP. When upgrading from such a versi
 
 The following are read at start and stay as they are until the proxy is restarted.
 
-- The setting keys that cannot change while running, listed under "SIGHUP (Configuration Reload)" above (the location and size of `records`, `status`, the control socket path of `admin`, `admin.route.host`, `rules.store`, `managed`, `kernel`, and so on)
-- The admin process and the records shipper do not reload the configuration (both stop on SIGHUP). After you change the configuration, restart them (see the [admin reference](admin-reference.md) and "Records Shipper" below).
+- The setting keys that cannot change while running, listed under "SIGHUP (Configuration Reload)" above (the location and size of `records`, `status`, the control socket path of `admin`, `admin.route.host`, `rules.store`, `reputation_store`, `notifications`, `managed`, `kernel`, and so on)
+- The admin process, the records shipper, and the notification process do not reload the configuration (all three stop on SIGHUP). After you change the configuration, restart them (see the [admin reference](admin-reference.md), "Records Shipper" below, and "Notifications" under "Monitoring" below).
 
 ## Stopping
 
@@ -362,14 +409,16 @@ At the end, a `stop: kernel ..., engine <engine>, bye ..., exit_confirmed ..., d
 
 ### Overall Structure
 
+This lists every top-level setting key. A configuration file that has `managed` cannot have `access`, `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, or `reputation` (see below).
+
 ```text
-{"proxy": {..}, "forward": {..}, "kernel": {..}, "rules": {"store": {..}}, "acme": {..}, "status": {..}, "records": {..}, "access": {..}, "rate_limit": {..}, "host_policies": [..], "geo": {..}, "admin": {..}, "managed": {..}}
+{"proxy": {..}, "forward": {..}, "kernel": {..}, "rules": {"store": {..}}, "acme": {..}, "status": {..}, "records": {..}, "access": {..}, "rate_limit": {..}, "host_policies": [..], "expose_waf_debug_headers": true, "block_response": {..}, "upstream_error_response": {..}, "reputation_store": {..}, "reputation": true, "notifications": {..}, "geo": {..}, "admin": {..}, "managed": {..}}
 ```
 
-- `acme`, `status`, `records`, `access`, `rate_limit`, `host_policies`, `geo`, `admin`, and `managed` can be omitted (see the sections below).
+- `acme`, `status`, `records`, `access`, `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `reputation_store`, `reputation`, `notifications`, `geo`, `admin`, and `managed` can be omitted (see the sections below). For `reputation_store` and `reputation`, see "IP Reputation" under "Access Control and Rate Limits" below. For `notifications`, see "Notifications" under "Monitoring" below; it is a setting key of the configuration file also with `managed`, and a version cannot have it.
 
 - The file is one JSON object in UTF-8, up to 256 KiB.
-- No value has a default. Write every setting key except those described as optional.
+- A setting key that is not described as optional has no default value, so write it. What happens when an optional setting key is omitted is described with that setting key.
 - The following are rejected: an unknown setting key, a duplicate of the same setting key, a value of the wrong type, and an array in place of an object. Writing `null` for a setting key that can be omitted is also rejected (omit it, or write a value).
 - A rejection message is one fixed English sentence for each kind of error, and does not contain values from the file.
   - Format errors (not JSON, a missing, unknown, or duplicate setting key, a wrong type) do not name the setting key.
@@ -380,7 +429,7 @@ At the end, a `stop: kernel ..., engine <engine>, bye ..., exit_confirmed ..., d
 - For the setting keys that give a number of bytes, 1 KiB is 1024 and 1 MiB is 1048576.
 - Without `managed`, write `acme` only when a certificate has `acme`, and in that case it is required. With `managed`, `acme` is required if the admin route's certificate has `acme`, and can be written even if it does not, because the ACME sites are in the version (see "ACME Sites" below).
 - Write `geo` whenever there is any country list (`deny_countries` or `allow_countries` in the global `access`, the `access` of `host_policies`, or the `access` of a route). With `managed`, it is also needed for the country lists in the version.
-- With `managed`, `forward` has only `resolve_timeout_ms`, and the TLS listeners' `certificates`, the global `access` and `rate_limit`, and `host_policies` cannot be written (they are rejected if written). These go in the version. If `admin` is present, `admin.route` is needed (see "Managed Configuration" below).
+- With `managed`, `forward` has only `resolve_timeout_ms`, and the TLS listeners' `certificates`, the global `access` and `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, and `reputation` cannot be written (they are rejected if written, and so are `expose_waf_debug_headers` and `reputation` with the value `false`). These go in the version. `reputation_store` stays in the configuration file. If `admin` is present, `admin.route` is needed (see "Managed Configuration" below).
 
 ### Example
 
@@ -565,7 +614,7 @@ A listener is `{"address", "tls"?, "redirect"?, "proxy_protocol"?}`.
 - `address`: An IP literal and a port (`[..]:port` for IPv6). Port 0 is rejected.
 - Neither `tls` nor `redirect` present: a normal listener. It accepts HTTP and forwards to the upstreams.
 - `tls` present: it terminates TLS and then does the same.
-- `redirect` present: it responds to every request with a redirect to https (308) or 404, and forwards nothing. A client refused by the global `access` or `rate_limit`, or by a host policy, gets 403 or 429 (see "Access Control and Rate Limits" below).
+- `redirect` present: it responds to every request with a redirect to https (308) or 404, and forwards nothing. A client refused by the global `access`, `reputation`, or `rate_limit`, or by a host policy, gets 403 or 429 (see "Access Control and Rate Limits" below).
 - `tls` and `redirect` cannot be written together.
 - `proxy_protocol` present: the listener takes the connections of load balancers that start each connection with a PROXY protocol header (see "PROXY Protocol (`proxy_protocol`)" below). It can be written with a normal listener, with `tls` (but not when the `tls` has `http3`, see `http3` below), and with `redirect`.
 - Rules between listeners:
@@ -592,7 +641,7 @@ A listener is `{"address", "tls"?, "redirect"?, "proxy_protocol"?}`.
   - The validity period is not checked.
 - In the handshake, the certificate is chosen from `hosts` by the server name that the client sent. An exact name matches before a wildcard. A handshake without a server name, and a handshake with no matching host, fail.
 - `*.` followed by a name matches exactly one label before the name (`*.a.example` matches `www.a.example`, and does not match `a.example` or `x.y.a.example`). Matching is case-insensitive.
-- A request on a TLS connection gets 421 if its `Host` is not among the hosts of the certificate used in the handshake (this check comes after the global `access` and `rate_limit` and the host policies, and before the route is chosen).
+- A request on a TLS connection gets 421 if its `Host` is not among the hosts of the certificate used in the handshake (this check comes after the global `access`, `reputation`, and `rate_limit` and the host policies, and before the route is chosen).
 
 All five setting keys of `http2` must be written.
 
@@ -698,7 +747,7 @@ All eight setting keys of `http3` must be written. A listener with `http3` also 
 - The proxy redirects only when `Host` is among the hosts of a certificate on one of the TLS listeners and a route (or the default upstream) matches the request.
 - If `Host` is an IP literal, cannot be read, or does not meet the condition above, the response is 404.
 - The body is not read.
-- A client refused by the global `access` or `rate_limit`, or by a host policy, gets neither the redirect nor 404, but 403 or 429 (see "Access Control and Rate Limits" below). This decision is made after the ACME challenge and before the redirect. Requests for the admin route's host (`admin.route`) are redirected without these checks.
+- A client refused by the global `access`, `reputation`, or `rate_limit`, or by a host policy, gets neither the redirect nor 404, but 403 or 429 (see "Access Control and Rate Limits" below). This decision is made after the ACME challenge and before the redirect. Requests for the admin route's host (`admin.route`) are redirected without these checks.
 - The proxy answers ACME challenge requests before redirecting (see "ACME" below).
 
 #### PROXY Protocol (`proxy_protocol`)
@@ -711,7 +760,7 @@ All eight setting keys of `http3` must be written. A listener with `http3` also 
 
 Read this first.
 
-- Every host in `trusted_cidrs` can make the proxy take any address as the client. The proxy does not check the source address in a header (an unspecified address and a multicast address are accepted too). The client address is used for `access`, `rate_limit`, the logs, and the `X-Forwarded-For` that the upstream gets. Write only the networks of the load balancers, and no wider.
+- Every host in `trusted_cidrs` can make the proxy take any address as the client. The proxy does not check the source address in a header (an unspecified address and a multicast address are accepted too). The client address is used for `access`, `rate_limit`, `reputation`, the logs, and the `X-Forwarded-For` that the upstream gets. Write only the networks of the load balancers, and no wider.
 - If the load balancer keeps the client's address as the source of its connections to the proxy, `trusted_cidrs` cannot tell the load balancer from the clients. With an AWS Network Load Balancer, client IP preservation is on by default for a target of the instance type. Turn it off, so that the peer of the proxy is the load balancer. It can be switched on and off in a TCP or TLS target group.
 - A network of `/0` (`0.0.0.0/0` and `::/0`) is rejected. This is only a guard against a typing mistake. Two networks that together cover every address (such as `0.0.0.0/1` and `128.0.0.0/1`) are not rejected, and are as wide as `/0`.
 
@@ -968,7 +1017,7 @@ A route is `{"host"?, "path"?, "path_regex"?, "priority"?, "upstream", "access"?
   - Then the path: a route for exactly that path before a route with a `path_regex`, a route with a `path_regex` before a prefix, a longer prefix before a shorter one, and a route with a path before one without.
   - Of two routes with a `path_regex` that are equal in all of these, the one written first is used.
 - The default upstream has no `access`, `rewrite`, `stream`, `max_body`, or `records`. The log of a request that goes to the default upstream follows `records.keep`.
-- Before a route is chosen, the proxy handles the admin route, applies the global `access` and `rate_limit` and the host policies, and checks `Host` on TLS connections (see "Order of Request Checks" under "Access Control and Rate Limits" below).
+- Before a route is chosen, the proxy handles the admin route, applies the global `access`, `reputation`, and `rate_limit` and the host policies, and checks `Host` on TLS connections (see "Order of Request Checks" under "Access Control and Rate Limits" below).
 - After a route is chosen, and before reading the body or inspecting, the proxy responds as follows.
   - No route matches and there is no default upstream: 404
   - A client refused by `access`: 403
@@ -1020,8 +1069,9 @@ Notes on using `access`:
   - `Host`, `X-Forwarded-Host`, `X-Request-ID`
   - Headers that carry the length and type of the body (`Content-Length`, `Content-Type`, `Content-Encoding`)
 - In response headers, hop-by-hop headers, `Set-Cookie`, `X-Request-ID`, and headers that carry the length, type and range of the body (`Content-Length`, `Content-Type`, `Content-Encoding`, `Content-Range`) cannot be written. Responses that the proxy generates itself are not rewritten.
+- Writing `X-WAF-Hit` or `X-WAF-RuleIDs` in the response headers has no effect (see "WAF Detection Headers" below).
 - Rewriting goes in this order: the request headers, `Host`, and the request target (the path, then the query). `X-Forwarded-Host` is built before that, from the `Host` that the client sent.
-- Rewriting is done only once, after a route is chosen and the request is inspected. So write the WAF rules and exclusions, the bypass routes, and `access` against the public-side path and `Host` (before rewriting). Even when two public-side prefixes are rewritten to the same internal path, a rule aimed at one public-side path does not apply to the other.
+- Rewriting is done only once, after a route is chosen and the request is inspected. So write the WAF rules and exclusions, the bypass routes, and `access` against the public-side path and `Host` (before rewriting). The host policies, and so the settings in them, are also chosen by the `Host` before rewriting. Even when two public-side prefixes are rewritten to the same internal path, a rule aimed at one public-side path does not apply to the other.
 - `query` does not rewrite the parameters in a form body.
 - A request that cannot be rewritten (the new request target is too long, for example) is not sent to the upstream, and is not counted as a server failure either.
 
@@ -1048,7 +1098,7 @@ Notes on using `access`:
   - The inspection gets the `GET` of a handshake of HTTP/1.1 (`Upgrade: websocket`, `Connection: Upgrade`, and the fields that the client sent), with `proto` `HTTP/2.0` (`HTTP/3.0` on HTTP/3), so the rules decide as they do for a handshake of HTTP/1.1. A client of HTTP/2 or HTTP/3 sends no `Sec-WebSocket-Key` or `Sec-WebSocket-Accept`, and the inspection gets none (one that a client sends all the same is dropped).
   - The upstream is sent a handshake of HTTP/1.1. The proxy makes the `Sec-WebSocket-Key` itself (16 random bytes in base64) once for the request, so every server that the request is tried on gets the same one. It checks the `Sec-WebSocket-Accept` of the 101: there must be one line that is the base64 of the SHA-1 of the key and the GUID of RFC 6455. If it is missing, is repeated, or is another, the proxy responds with 502. `Sec-WebSocket-Version`, `Sec-WebSocket-Protocol`, `Sec-WebSocket-Extensions` and `Origin` that the client sent go on to the upstream, and the proxy does not check the protocol and the extensions that the upstream chooses against what the client offered (the client does).
   - An answer of the upstream that is a 2xx other than the 101 (a 200 or a 204, for example) is refused with 502. Nothing but the checked 101 gives the client a 2xx: a rule that blocks with a status of 200 to 299 gets no such answer to the client either, the proxy resets the stream, and the `request` log has one line with the status of the rule. An answer that is not a 2xx (a 401 or a 403, for example) goes to the client as an answer to any request, and it does not end the connection as the response of a route with `stream` does.
-  - The client gets a 200 in place of the 101: without `Connection`, `Upgrade`, `Sec-WebSocket-Accept` and a length, and with the `Sec-WebSocket-Protocol` and `Sec-WebSocket-Extensions` of the upstream. Retries on another server, `drain`, `sticky` and `hash` are as for HTTP/1.1, and the `Set-Cookie` of `sticky` is on the 200.
+  - The client gets a 200 in place of the 101: without `Connection`, `Upgrade`, `Sec-WebSocket-Accept` and a length, and with the `Sec-WebSocket-Protocol` and `Sec-WebSocket-Extensions` of the upstream. Retries on another server, `drain`, `sticky` and `hash` are as for HTTP/1.1, and the `Set-Cookie` of `sticky` is on the 200. The 200 also has the WAF detection headers when they apply (see "WAF Detection Headers" below).
   - The `request` log has `method` `GET` (the request as it was inspected and sent), `status` 200 and `proto` `h2` (`h3` on HTTP/3). The `tunnel` log is the same as for HTTP/1.1.
   - On HTTP/2, a tunnel is a stream of its connection. The proxy does not send `GOAWAY` because of a tunnel (a browser puts other requests on the connection), and while a tunnel is open the connection is not ended for being idle (`keepalive_timeout_ms`, `lingering_timeout_ms`). When the 200 is sent, the end of the connection is put off to `total_ms` as for the response of a route with `stream`. Up to `max_streams` tunnels can be open on one connection. Each has a connection of its own to the upstream and 16 KiB of the budget, as before, and none counts in `max_conns`. What the stream of a tunnel holds outside the budget is estimated at 40 KiB at most (not measured), which is within what the limit of `http2` above allows for a stream.
   - On HTTP/2, the client ends its side of a tunnel with the end of the stream (`END_STREAM`). A `RST_STREAM` with `NO_ERROR` or `CANCEL` is read as the same end of the client's side, but the writes to the client fail after it, so the `end` of the `tunnel` log may be `error` (the upstream sends something or closes) or `idle` (the upstream stays silent) rather than `closed`. When the proxy ends a tunnel, whatever the reason, the client may see the end of the stream and a `RST_STREAM` with `NO_ERROR`, and the proxy cannot send `CANCEL`. Neither has been tried with a client that does it; they are what the code reads.
@@ -1070,7 +1120,7 @@ Notes on using `access`:
 - Even for a trusted peer, if the request has no `X-Forwarded-For` line, the peer is the client.
 - On a listener with `proxy_protocol`, the peer is the source address in the PROXY protocol header, or the address that the connection came from if the header has no address. The rules above apply to that peer: `trusted_proxies` is checked against it, and the last item of the `X-Forwarded-For` that the upstream gets is it. For a client behind a CDN and a load balancer that sends the header, write the networks of the CDN in `trusted_proxies`, so that the `X-Forwarded-For` of the CDN is read.
 - On an HTTP/3 connection, the peer address of a request is the address that the client is using when the proxy takes the stream of the request. A client can move to another address during one connection, so the `client` of the requests on one connection can differ. The `client` of the `connection` log is the address at the start of the connection.
-- This client address is used for inspection, the global `access`, `rate_limit`, the country lookup, route `access`, the key of an upstream whose `balance` is `hash` and `hash_policy` is `client_ip`, and logs.
+- This client address is used for inspection, the global `access`, `rate_limit`, `reputation`, the country lookup, route `access`, the key of an upstream whose `balance` is `hash` and `hash_policy` is `client_ip`, and logs.
 
 The following headers are added to the request sent to the upstream.
 
@@ -1135,7 +1185,7 @@ Without `managed`, write it only when a certificate has `acme`. With `managed`, 
 
 - `account_key_file`, `ca_file`, and the `cert_file` and `key_file` of every certificate that has `acme` (including the admin route's certificate) must all be different files. The `cert_file` and `key_file` of certificates without `acme` must also differ from all of these.
 - Do not place these files, or the `cert_file` and `key_file` of other certificates, directly under `challenge_dir` (see "Placement Notes" below).
-- `challenge_dir` and the rules store, `records.dir`, the admin store (`admin.store.dir`), the control socket's directory, and the managed store cannot be the same directory, and none of them can be inside another. This also applies without `managed`. Overlaps are compared by the path as written, so do not use symbolic links (see "Relations Between Values" below).
+- `challenge_dir` and the rules store, `records.dir`, the admin store (`admin.store.dir`), the control socket's directory, the managed store, the reputation store (`reputation_store.dir`), and the directory of the notifications (`notifications.dir`) cannot be the same directory, and none of them can be inside another. This also applies without `managed`. Overlaps are compared by the path as written, so do not use symbolic links (see "Relations Between Values" below).
 - With `managed`, `account_key_file` and `ca_file` cannot be placed inside the managed store.
 - At least one normal listener or redirect listener is needed, because the CA fetches the challenge over plaintext HTTP.
 
@@ -1151,6 +1201,7 @@ Write it only when you want a monitoring listener (see "Monitoring" below). If o
 - It cannot overlap a listener (`proxy.listeners`) (the same rule as between listeners; `0.0.0.0` or `::` with the same port also overlaps).
 - An upstream server cannot have this address, whether as written or after name resolution. It is rejected, just as a listener's address is.
 - It is not counted in the number of listeners (1 to 8), nor in "at least one normal or TLS listener".
+- The notification process reads `GET /readyz` and `GET /metrics` of this listener every 10 seconds (see "Notifications" under "Monitoring" below). `notifications` cannot be written without `status`.
 
 ### `admin`
 
@@ -1178,11 +1229,11 @@ With `managed`, `route` is the route through which the proxy forwards requests t
 | `certificate` | `{"cert_file", "key_file", "acme"?}` | The admin route's certificate. It is checked and loaded in the same way as a listener certificate whose `hosts` is only `host`. With `acme`, `acme renew` issues it, and the files do not have to exist at start (in that case the configuration file needs `acme`) |
 | `access` | The same form as a route's `access`. `allow_cidrs` must be written and cannot be empty | The access control that applies to the admin route |
 
-- The global settings (the global `access` and `rate_limit`) and the host policies do not apply to the admin route. The only network restriction that applies to the admin route is `access` (see "Order of Request Checks" below). The default engine does the WAF inspection (see "Choosing the Inspection Engine" below).
+- The global settings (the global `access`, `rate_limit`, and `reputation`) and the host policies do not apply to the admin route, and its responses do not have the WAF detection headers or the bodies of `block_response` and `upstream_error_response`. The only network restriction that applies to the admin route is `access` (see "Order of Request Checks" below). The default engine does the WAF inspection (see "Choosing the Inspection Engine" below).
 - A TLS listener chooses the admin route's certificate by SNI, along with the certificates of the version's sites. A request for the admin host is not forwarded: it gets 421 if it arrives on a connection that uses another certificate, and 404 if it arrives on a plaintext listener that is not a redirect listener. A redirect listener redirects it to https.
 - The name in `host` cannot be written in the `hosts` of a version's site, a route's `host`, or a host policy's `hosts` (being covered by a `*.` wildcard is fine; the admin route matches first).
 - The certificate and `access` can be changed by a configuration reload. `host` cannot change while running, so to change it, restart the proxy and the admin process.
-- Without `managed`, an upstream and a route that point to `admin.listen` forward to the admin screens (see "Access from Outside" in the [admin reference](admin-reference.md)). The global settings and the host policies apply to that route. Requests are inspected by the upstream's engine (the default engine if `engine` is omitted).
+- Without `managed`, an upstream and a route that point to `admin.listen` forward to the admin screens (see "Access from Outside" in the [admin reference](admin-reference.md)). The global settings and the host policies, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, and `reputation` included, apply to that route. Requests are inspected by the upstream's engine (the default engine if `engine` is omitted).
 
 #### Control Socket
 
@@ -1201,7 +1252,7 @@ The requests and responses are as follows.
 
 | Request | Response |
 |---|---|
-| `{"op":"status"}` | `{"generation", "mode", "engine", "phase", "switching", "reloading", "ready", "uptime_ms", "requests", "blocked", "policy_refused", "upstream_failures", "config", "managed", "resolve_timeout_ms", "config_reloads", "engines"}`. In order: the fingerprint (64 hexadecimal digits) of the default engine's running generation, that generation's mode (`block`, `detect`), the engine (`coraza` or `modsecurity`), the inspection kernel's phase (`starting`, `ready`, `stopping`, `stopped`, `failed`), whether a switch is in progress, whether a configuration reload (SIGHUP or a `reload` request) is in progress, and whether `/readyz` responds with `ready`. The next nine are the proxy's counts and values (below). The last, `engines`, is the state of each engine that has started, listed in engine name order in the form `[{"engine", "generation", "mode", "phase"}, ..]` |
+| `{"op":"status"}` | `{"generation", "mode", "engine", "phase", "switching", "reloading", "ready", "uptime_ms", "requests", "blocked", "policy_refused", "upstream_failures", "config", "managed", "resolve_timeout_ms", "config_reloads", "engines"}`, and, when the configuration has `reputation_store`, `reputation` between `config_reloads` and `engines`. In order: the fingerprint (64 hexadecimal digits) of the default engine's running generation, that generation's mode (`block`, `detect`), the engine (`coraza` or `modsecurity`), the inspection kernel's phase (`starting`, `ready`, `stopping`, `stopped`, `failed`), whether a switch is in progress, whether a configuration reload (SIGHUP or a `reload` request) is in progress, and whether `/readyz` responds with `ready`. The next nine are the proxy's counts and values (below). The last, `engines`, is the state of each engine that has started, listed in engine name order in the form `[{"engine", "generation", "mode", "phase"}, ..]` |
 | `{"op":"switch","engine"?:"<engine>","expect":"<fingerprint>"}` | Only if the generation chosen in the rules store for `engine` (`coraza` or `modsecurity`; if omitted, the default engine) is the same as `expect`, it switches that engine in the same way as SIGUSR1 (an engine that is not running is started). After the switch ends, it responds with `{"result", "reason"?, "generation"}`. `generation` is the generation running on that engine at the time of the response (`null` if it is not running) |
 | `{"op":"reload","managed":"<version>"}` | With the configuration file and the specified version, it reloads the configuration in the same way as SIGHUP. It does not read the managed store's `current`. It reloads even for the same version. It responds after the reload ends (below) |
 | `{"op":"upstreams","page":<n>}` | The upstreams of the running configuration, 16 to a page (below) |
@@ -1211,21 +1262,22 @@ The requests and responses are as follows.
 | `{"op":"clear","group":"<name>","index":<n>,"address":"<address>","replaced":<n>}` | Clears the failure counts and the exclusion of the server (below) |
 | Any other line | `{"result":"error","reason":..}`. `reason` is one of `line too long`, `malformed request`, `unknown op`, `bad expect`, `bad engine`, `bad managed`, `bad page`, `bad group`, `bad index`, `bad address`, `bad weight`, `unknown group` |
 
-The `status` counts and values are read when the response is built. Except for `uptime_ms`, `config`, `managed`, and `resolve_timeout_ms`, they are the same as the values that `/metrics` outputs (see "Metrics (`/metrics`)" below).
+The `status` counts and values are read when the response is built. Except for `uptime_ms`, `config`, `managed`, `resolve_timeout_ms`, and `reputation`, they are the same as the values that `/metrics` outputs (see "Metrics (`/metrics`)" below).
 
 | Field | Content |
 |---|---|
 | `uptime_ms` | Milliseconds since the proxy started |
 | `requests` | The number of requests. All seven `class` values of the log are counted (the total of `tukuyomi_requests_total`) |
 | `blocked` | The number of requests that rules blocked (`block` of `tukuyomi_waf_rule_hits_total`) |
-| `policy_refused` | The number of requests refused by access control and rate limits. These are the 403 responses from access control and the 429 responses from rate limits in the global settings and the host policies; 403 responses from a route's `access` and from `admin.route.access` are not counted (the total of `tukuyomi_policy_refusals_total`) |
+| `policy_refused` | The number of requests refused by access control, IP reputation, and rate limits. These are the 403 responses from access control, the 403 responses from IP reputation, and the 429 responses from rate limits in the global settings and the host policies; 403 responses from a route's `access` and from `admin.route.access` are not counted (the total of `tukuyomi_policy_refusals_total`) |
 | `upstream_failures` | The number of failures that occurred on all the upstream servers in the running configuration (the total of `tukuyomi_upstream_failures_total`). When the configuration is switched by a reload, it counts from 0 again, as `/metrics` does |
 | `config` | The SHA-256 of the running configuration file (the file read at start or at the last reload that switched) (64 lowercase hexadecimal digits). After a switch by a reload, it is the same as the value in the `reload: configuration replaced` line |
 | `managed` | The version of the running managed configuration (64 lowercase hexadecimal digits). `null` for a configuration without `managed` |
 | `resolve_timeout_ms` | `forward.resolve_timeout_ms` of the running configuration |
 | `config_reloads` | `{"replaced", "refused"}`. The number of configuration reloads by SIGHUP and by `reload` requests, split by whether they switched or were refused (`tukuyomi_config_reloads_total`) |
+| `reputation` | Only when the configuration has `reputation_store`: `{"enabled", "applied", "age_ms", "stale"}`. `enabled` is whether the configuration in force, or any host policy of it, has `reputation` on. `applied` is the SHA-256 of the list that the proxy uses (64 lowercase hexadecimal digits), and `null` while it uses none. `age_ms` and `stale` are the milliseconds since the store said that this list is the chosen one, and whether that is `max_age_ms` or more, of the same list as `applied` (both `null` while the proxy uses no list, and when the clock is before that time). `/metrics` has whether a list is in use, its age in seconds, whether it is old, and the number of times that a list could not be taken up (`tukuyomi_reputation_*`). Whether the check is on, and whether the chosen list is the loaded one, are in `GET /api/reputation` and on the Overview screen. `GET /api/status` does not return this member |
 
-- A response without these values comes from a proxy of an earlier build. The admin process treats a missing value as `null` (see "Listing and Contents" in the [admin reference](admin-reference.md)). A response without `engines` also comes from a proxy of an earlier build, which does not return the state of each engine (see "Choosing and Rolling Back" in the [admin reference](admin-reference.md)).
+- A response without these values comes from a proxy of an earlier build. The admin process treats a missing value as `null` (see "Listing and Contents" in the [admin reference](admin-reference.md)). A response without `reputation` comes from a proxy of an earlier build, or from one whose configuration has no `reputation_store` (see "IP Reputation" in the [admin reference](admin-reference.md)). A response without `engines` also comes from a proxy of an earlier build, which does not return the state of each engine (see "Choosing and Rolling Back" in the [admin reference](admin-reference.md)).
 
 The `result` of `switch` is as follows.
 
@@ -1357,6 +1409,11 @@ Besides the range of each value, start and `config check` check the following re
 | `rules.store.dir`, `records.dir`, `admin.store.dir`, and the directory of `admin.control` are not the same as one another, and none is inside another. `admin.control` itself is not inside any of the first three | Prevents rotating or rewriting one from replacing the contents of another |
 | `managed.dir` is not the same as any of the four directories above, is not inside any of them, and does not contain any of them | Same as above |
 | `acme.challenge_dir` is not the same as any of the five above (including `managed.dir`), is not inside any of them, and does not contain any of them. This also applies without `managed` | `acme renew` replaces and deletes the challenge files, and a challenge response must never return a file inside another directory |
+| `reputation_store.dir` is not the same as any of the other working directories (`rules.store.dir`, `records.dir`, `admin.store.dir`, the directory of `admin.control`, `managed.dir`, `acme.challenge_dir`, `kernel.tmp_root`, and `notifications.dir`), is not inside any of them, and does not contain any of them. This also applies without `managed` | `reputation import` and `reputation fetch` check every item in the directory of the reputation store, and refuse a name that is not the store's own. Start, `config check`, and the state API check `current` and the list that it names, and, while there is no `current`, the names, the kinds, and the number of the items. So no other directory can be inside it, around it, or the same |
+| If `reputation_store` has `feed`, `feed.url_file` and `feed.ca_file` are not inside any of the working directories (`rules.store.dir`, `kernel.tmp_root`, `records.dir`, `admin.store.dir`, the directory of `admin.control`, `managed.dir`, `acme.challenge_dir`, and `reputation_store.dir`) or inside `notifications.dir`; `feed.url_file` is not inside `admin.crs_dir`; `feed.url_file` is different from `feed.ca_file` and from the other secret and kept files of the configuration (the URL file, the key file, and the CA file of the notifications, certificates and keys, the DSN file, the country database, the ACME account key, and the CA files of ACME and of the upstreams); `feed.ca_file` is different from the secret and kept files in the same way, but can be the same file as a CA file of the notifications, ACME, or an upstream; and none of the certificates, the keys, the DSN file, the country database, the ACME account key, and the CA files of ACME and of the upstreams is inside `reputation_store.dir`. This also applies without `managed` | `reputation fetch` reads these files and writes in `reputation_store.dir` as the same OS user as the proxy, so the directory of the store keeps nothing that another part must keep secret, and the URL is not in a place that an import or the store can replace. These checks of the paths do not keep another process from reading the files: hide them with the lines of the units (see "Reputation List Update Timer" in the [build and deployment guide](../build/binary-deployment.md)) |
+| If `notifications` is present, `status` is present | The notification process reads the monitoring listener |
+| `notifications.dir` is not the same as any of the other working directories (`rules.store.dir`, `kernel.tmp_root`, `records.dir`, `admin.store.dir`, the directory of `admin.control`, `managed.dir`, `acme.challenge_dir`, and `reputation_store.dir`), is not inside any of them, and does not contain any of them. The URL file, the key file, and the CA file are not inside any of those directories or inside `notifications.dir`. The URL file and the key file are not inside `admin.crs_dir`, and are different from each other, from the CA file, and from the other files of the configuration (certificates and keys, the DSN file, the country database, the ACME account key, the CA files). Those other files are not inside `notifications.dir`. The CA file is none of the certificates, keys, DSN file, country database, and ACME account key, but it can be the same file as another CA file of the configuration (`acme.ca_file` or the CA file of an upstream) | The URL and the key are hidden from the other services: the notification process, and `notify test` run as the service user, read them, and the admin process reads the state file. No import may read or replace these files or the state directory |
+| If `reputation` is `true` in the configuration file, the version, or any host policy, `reputation_store` is present | The list that the check reads is kept in the reputation store |
 | With `managed`, `acme.account_key_file`, `acme.ca_file`, and the `cert_file` and `key_file` of `admin.route` are not inside `managed.dir` | Keeps `acme renew` from overwriting a name inside the managed store |
 | `admin.listen` does not overlap `proxy.listeners` and `status.listen` | The same port cannot be bound by two listeners |
 | If `records` of a route is `required`, `records` is present | A file to keep the logs in is needed |
@@ -1366,8 +1423,7 @@ Besides the range of each value, start and `config check` check the following re
 
 ## Request Body Limits and Inspected Length
 
-- The recommended values are 100 MiB for `max_body` and 16 KiB for `inspect_body`. We plan to review `inspect_body` after the inspection load has been measured.
-  - On a host with 1 vCPU, inspecting a JSON body of almost 1 MiB took about 7 seconds.
+- The recommended values are 100 MiB for `max_body` and 16 KiB for `inspect_body`. The time that an inspection takes depends on the rules, the content of the request, and the CPU of the host, and a larger `inspect_body` makes it longer.
   - If the inspection takes longer than `verdict_wait_ms`, the request gets 503. The inspector process keeps using CPU until that inspection finishes, even after the 503 has been returned.
   - If the inspection also exceeds `stop_after_ms`, the inspector process is stopped and restarted. Until the restart is complete, other requests to that engine also get 503. The restart also counts toward the number of restarts (`restarts`).
 - If a body ends within `inspect_body`, the proxy buffers the whole body, inspects it, and forwards it in the inspected form.
@@ -1407,38 +1463,40 @@ Besides the range of each value, start and `config check` check the following re
 
 ### Detect-Only Mode
 
-- A generation created with `rules import --detect-only` also lets requests that match a rule through. In the request log, `class` is `forwarded`, `reason` is `detected by a rule`, and `rule` holds the ID of the matching rule.
+- A generation created with `rules import --detect-only` also lets through the requests that an operator's rule would have blocked. When the proxy forwards such a request and returns the upstream's response, the request log has `class` `forwarded`, `reason` `detected by a rule`, and the ID of that rule in `rule`. A request that matched only rules that do not block (for example, `pass,log`) is allowed as usual: its `reason` is `forwarded`, and it has no `rule`.
+- When `expose_waf_debug_headers` is enabled, the upstream's response to such a request has the WAF detection headers if there is a rule ID to report, and the ID of the rule that would have blocked the request comes last (see "WAF Detection Headers" below).
 - It uses the same rule files as a generation in block mode; the only difference is whether it blocks. We recommend running in this form first, checking for false positives, adding exclusions, and then importing the generation in block mode again.
-- Even a detect-only generation blocks on the rules in "Settings and Rules Added by the Inspector" below.
+- Even a detect-only generation blocks on the rules in "Settings and Rules Added by the Inspector" below. The response to such a block can have the body of `block_response`. A request that an operator's rule would have blocked is let through, so `block_response` does not apply to it (a 502 for an upstream failure can still have the body of `upstream_error_response`).
 - A Coraza detect-only generation adds marker rules (IDs 4000010 and 4000011) before and after the rules. If an operator's rule removes or skips them, the request cannot be inspected and gets 503. It is never silently blocked or passed through. A ModSecurity generation does not add marker rules.
 
 ### Settings and Rules Added by the Inspector
 
-The inspector process adds the following after the operator's rules. Operator rules cannot change them.
+In a Coraza generation, the inspector process adds the following after the operator's rules. Operator rules cannot change them (for a ModSecurity generation, see "ModSecurity Generations" below).
 
 - The inspection engine is On, it reads the body, and it refuses a body that exceeds the body limit. JSON nesting is limited to 64 levels.
-- The inspector process uses rule IDs 4000001 to 4000003 in all generations (in order, they block on a body parse failure, on reaching the limit on the number of arguments, and on a URI parse failure). 4000010 and 4000011 are used in detect-only generations. If an operator's rule uses the same ID, the rule set of that generation cannot be built. In a generation in block mode, a rule set that uses 4000010 or 4000011 can be built, but it can no longer be imported again as a detect-only generation, so do not use them.
-- A rule that contains any of the following is rejected. The check looks only at the character sequence, ignores case, and also matches words inside `msg`.
+- The inspector process uses rule IDs 4000001 to 4000004 (in order, they block on a body parse failure, on reaching the limit on the number of arguments, on a URI parse failure, and on a parse failure of an XML body that was cut: see "Inspection of XML Bodies" below). It also uses 4000010 and 4000011 in a detect-only generation. If an operator's rule uses one of these IDs, the rule set of that generation cannot be built. In a generation in block mode, a rule set that uses 4000010 or 4000011 can be built, but it can no longer be imported again as a detect-only generation, so do not use them there either.
+- A rule that contains any of the following is rejected. The first two items are checked by the name of the directive. The others are checked on the text with white space and quotation marks removed, ignoring case, so they also match words inside `msg`.
   - `Include`, `SecIgnoreRuleCompilationErrors` (even if the argument is `Off`)
   - Directives whose names start with `SecAuditLog`, `SecDebugLog`, or `SecUpload`
   - `ctl:ruleEngine`, `ctl:requestBodyAccess`, `ctl:requestBodyLimit`
   - `@inspectFile`, `@rbl`, `setenv:`
-  - The variable name `reserved_body_cut`
+  - The variable names `reserved_body_cut` and `reserved_xml_error`
+  - A `setvar` without a value (`setvar:tx.name` or `setvar:!tx.name`) and the macro `%{JSON}` (also `%{JSON.name}`). Coraza terminates abnormally when it runs either of them. Specify a value even when removing a variable, as in `setvar:!tx.name=1`. A comma inside quotation marks also counts as a separator, so a `setvar` whose name has a comma, such as `setvar:'tx.a,b=1'`, is rejected too
 - If an operator's rule changes body processing (for example with `ctl:requestBodyProcessor`) or removes one of the rules above at run time, so that the proxy cannot verify that inspection has finished, the request gets 503. For other requests that a ModSecurity generation treats as uninspectable, see "ModSecurity Generations".
 
 ### Operator Responsibilities
 
 - Intentionally removing blocking rules with `ctl:ruleRemoveById`, `SecRuleRemoveById`, and so on is left to the operator's judgment and is not refused.
 - However, in a Coraza generation, if a `SecMarker` comes before `SecRuleRemoveByMsg`, Coraza terminates abnormally and the rule set cannot be built (exit 11). CRS uses many `SecMarker`s, so `SecRuleRemoveByMsg` cannot be used together with CRS.
-- The import and the inspector process detect only `SecMarker` mistakes (a `skipAfter` to a `SecMarker` that does not exist or comes earlier, a mistyped name).
+- Of the ways to skip rules by mistake, the import and the inspector process detect only `SecMarker` mistakes (a `skipAfter` to a `SecMarker` that does not exist or comes earlier, a mistyped name).
 - Parsing can fail when a body is cut in the middle. So if an operator adds the rules that look at `REQBODY_ERROR` and `MULTIPART_STRICT_ERROR` (200002, 200003) from Coraza's recommended configuration, those rules also block a body that was cut to its first part.
-  - Rule 4000001 of the inspector process does not block on a parse failure of a cut body.
+  - Rule 4000001 of the inspector process does not block on a parse failure of a cut body. A parse failure in a cut XML body is blocked by rule 4000004.
   - CRS 4.23.0 has no rule of this kind.
-- By default, the CRS blocks `application/<name>+json` bodies. To accept them, add the types to the accepted types in `crs-setup.conf` before the import.
+- By default, the CRS blocks `application/<name>+json` bodies. In CRS 4.23.0, it also allows `application/soap+xml` but blocks other `application/<name>+xml` types, such as `application/atom+xml` (rule 920420). To accept a type that the proxy supports, add it to `tx.allowed_request_content_type` (rule 900220) in `crs-setup.conf` before the import. This setting cannot change which types the proxy refuses with 415.
 
 ### ModSecurity Generations
 
-A generation created with `rules import --engine modsecurity` inspects requests with libmodsecurity (ModSecurity v3.0.17). The inspector process is a separate executable (`tukuyomi-inspector-modsecurity`), set in `kernel.engines.modsecurity.inspector` in the configuration (see the [build and deployment guide](../build/binary-deployment.md)). The import procedure, the trial, `--detect-only`, bypass routes, and the CRS import are the same as for Coraza generations. When the engine is chosen per upstream, the same request can give a different result depending on the engine. The differences are summarized in the second half of this section (for how to choose an engine, see "Choosing the Inspection Engine" below).
+A generation created with `rules import --engine modsecurity` inspects requests with libmodsecurity (ModSecurity v3.0.17). The inspector process is a separate executable (`tukuyomi-inspector-modsecurity`), set in `kernel.engines.modsecurity.inspector` in the configuration (see the [build and deployment guide](../build/binary-deployment.md)). The import procedure, `--detect-only`, bypass routes, and the CRS import are the same as for Coraza generations. The trial inspects three requests and omits the XML `POST /`. When the engine is chosen per upstream, the same request can give a different result depending on the engine. The differences are summarized in the second half of this section (for how to choose an engine, see "Choosing the Inspection Engine" below).
 
 Settings and rules added by the inspector process (operator rules cannot change them):
 
@@ -1469,7 +1527,7 @@ Intentionally removing blocking rules with `ctl:ruleRemoveById`, `SecRuleRemoveB
 
 The differences from Coraza generations are as follows. The same rules and requests can give different results.
 
-1. In a detect-only generation, after an operator's rule has decided that a request is to be blocked, ModSecurity skips only the rules that remain in that phase. As a result, `rules` (the matched rules) and `score` in the log can be shorter and smaller than in a Coraza generation.
+1. In a detect-only generation, after an operator's rule has decided that a request is to be blocked, ModSecurity skips only the rules that remain in that phase. As a result, `rules` (the matched rules) and `score` in the log can be shorter and smaller than in a Coraza generation. `X-WAF-RuleIDs` can list fewer IDs than it does with a Coraza generation for the same reason.
 2. When parsing of a body cut at the inspected length fails, ModSecurity does not pass the part of the body after the point where parsing stopped to the rules. When parsing does not start because of a `Content-Type` parameter (for example, when `Boundary=` is written in capitals), ModSecurity passes no body at all. For a body that was not cut, a parse failure is blocked by 4000001.
 3. A JSON body nested 62 to 64 levels deep is not blocked by ModSecurity, but is blocked by Coraza. From 65 levels, both block (the specified limit is 64 levels).
 4. For a request-blocking rule with `multiMatch`, and for a request-blocking `SecAction` without `msg`, ModSecurity treats every request that they blocked as uninspectable. It gets 503, and the proxy does not let it through.
@@ -1478,6 +1536,8 @@ The differences from Coraza generations are as follows. The same rules and reque
 7. The values of a JSON body go only into `ARGS`, not into `ARGS_POST` (CRS reads `ARGS`).
 8. `REQUEST_URI` is the URL with `%XX` decoded (the form before decoding is `REQUEST_URI_RAW`). So a rule that looks at `REQUEST_URI` can match an attack encoded with `%XX` in the path in a ModSecurity generation, even if it does not match in a Coraza generation.
 9. A multipart body without a closing boundary is blocked by 4000001 in ModSecurity as a body parse failure (except a cut body). Coraza lets it through.
+10. A non-empty body of an XML type is inspected in a Coraza generation. A route to a ModSecurity generation refuses it with 415 (see "Inspection of XML Bodies" below).
+11. When an exclusion removes only the values of an argument with `ctl:ruleRemoveTargetById` (for example `ARGS:path`), a Coraza generation treats argument names as case-insensitive (excluding `path` also excludes the values of `Path`), and a ModSecurity generation treats them as case-sensitive (the values of `Path` are not excluded).
 
 The following requests are treated as uninspectable in a ModSecurity generation and get 503. In a Coraza generation, they are not.
 
@@ -1494,7 +1554,7 @@ Each upstream can have its own engine for inspecting requests. The engines are `
 - Choose it with the upstream's `engine`. Requests to an upstream that omits it are inspected by the default engine (`kernel.default_engine`; `coraza` if not set). The default engine is also used when `rules import` is run without `--engine`. For the form and the values that are rejected, see "`forward`" and "`kernel`" above.
 - A request is inspected by the engine of the upstream it goes to. Only the inspection kernel of that engine is used, and the request is never sent to another engine. If that inspection kernel is unavailable, the proxy responds with 503.
 - Depending on the engine, the same request can give a different detection result (see "ModSecurity Generations").
-- An upstream that uses an engine whose chosen generation is in detect-only mode does not block even a request that matches a rule. At start, reload, and `config check`, the proxy writes an `upstream <name>: engine <engine>, mode detect` line for each such upstream (it starts with `start:`, `reload:`, or `config check:`).
+- An upstream that uses an engine whose chosen generation is in detect-only mode does not block a request that an operator's rule would have blocked. At start, reload, and `config check`, the proxy writes an `upstream <name>: engine <engine>, mode detect` line for each such upstream (it starts with `start:`, `reload:`, or `config check:`).
 
 Admin route:
 
@@ -1520,7 +1580,7 @@ Number of processes and memory estimates:
 - The number of inspector processes increases in the following cases.
   - During a generation switch, that engine has one more inspector process. Only one switch at a time can run in the whole proxy, so there is at most one extra. The inspector processes that are child processes of the proxy therefore number at most the number of started engines plus 1.
   - A trial (`rules import` and an import through the admin API) starts one inspector process.
-- The admin process and the records shipper are separate from these.
+- The admin process, the records shipper, and the notification process are separate from these.
 
 The memory estimate has three parts: the values measured for each inspector process, an estimate made by adding them, and a measurement with two engines started. The unit is MiB. The values change with the host and the content of the requests.
 
@@ -1534,7 +1594,7 @@ The memory estimate has three parts: the values measured for each inspector proc
   The 1 MiB column is the value with `proxy.inspect_body` set to 1 MiB and a 1 MiB body streamed. When `inspect_body` is the recommended 16 KiB, the values for up to 16 KiB apply.
 - The estimate made by adding. It adds up the values above that were taken under the same conditions, and is not a measured total. The proxy is not included.
   - When two engines are started, about 100 to 112 for ordinary requests (the sum of about 57 to 69 for Coraza and about 43 for ModSecurity). The maximum while a 1 MiB body is streamed is about 178.
-  - The worst case, when one generation switch and one trial overlap, is about 240 for ordinary requests and about 305 at the maximum while a 1 MiB body is streamed. The figures of about 240 and about 305 include an assumption: the process that runs the trial is assumed to use about 9 itself, the same as the proxy right after start (not measured).
+  - When one generation switch and one trial overlap, the estimate is about 240 for ordinary requests and about 305 at the maximum while a 1 MiB body is streamed. The figures of about 240 and about 305 include an assumption: the process that runs the trial is assumed to use about 9 itself, the same as the proxy right after start (not measured).
 - The measurement with two engines started. A Core Rule Set generation was chosen for both engines, and a few ordinary requests and a few SQL injection requests were sent. After that, the resident memory (VmRSS) was about 10 for the proxy, about 52 for the Coraza inspector process, and about 43 for the ModSecurity inspector process. The conditions (generation and requests) differ from those of the per-process measurements, so the values do not match. No 1 MiB body was streamed. During a generation switch, the number of inspector processes rose from 2 to at most 3.
 
 An engine that no upstream uses:
@@ -1630,9 +1690,9 @@ The file for `rules import --routes <file>` is a JSON array of the following for
 ```
 
 - `host` is optional. Other setting keys are rejected. `action` can only be `bypass`.
-- A request that matches a route is not inspected and is forwarded to the upstream.
+- A request that matches a route is not inspected and is forwarded to the upstream. Its response does not have the WAF detection headers.
   - The proxy does its own checks (the header section and the body size limit) before that. It does not check the body type (see "Body Types" below).
-  - The upstream is chosen by a `forward` route or the default upstream, not by the bypass route. Matching a bypass route does not change the response to a request that gets 404, 403, or 421 there, a request refused by the global `access` and `rate_limit` or by the host policies (403, 429), or a request refused by the admin route (`admin.route`) (421, 404, 403).
+  - The upstream is chosen by a `forward` route or the default upstream, not by the bypass route. Matching a bypass route does not change the response to a request that gets 404, 403, or 421 there, a request refused by the global `access`, `reputation`, or `rate_limit` or by the host policies (403, 429), or a request refused by the admin route (`admin.route`) (421, 404, 403).
   - A bypass request does not take an inspection slot, so it passes even when inspection is busy or the inspector process is stopped.
 - Routes belong to each engine's generation. A request is affected only by the routes of the running generation of the engine that inspects it (its upstream's engine). Routes in other engines' generations do not make that request a bypass.
 - The form and the matching of `path` and `host` are the same as for `forward` routes. In addition:
@@ -1646,7 +1706,7 @@ The file for `rules import --routes <file>` is a JSON array of the following for
 
 ## Managed Configuration
 
-The managed configuration is a mechanism that stores sites (hosts and certificates), upstreams, routes, the default upstream, the global access control and rate limits, and host policies as versions in the managed store, outside the configuration file. Write `managed` in the configuration file to use it. You can edit it from the admin screens and the admin API and apply it to the running proxy (see "Managed Configuration Operations" in the [admin reference](admin-reference.md)). For the commands, see "`managed`" above. A configuration file without `managed` is read as before.
+The managed configuration is a mechanism that stores sites (hosts and certificates), upstreams, routes, the default upstream, the global access control and rate limits, host policies, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, and `reputation` as versions in the managed store, outside the configuration file. Write `managed` in the configuration file to use it. You can edit it from the admin screens and the admin API and apply it to the running proxy (see "Managed Configuration Operations" in the [admin reference](admin-reference.md)). For the commands, see "`managed`" above. A configuration file without `managed` is read as before.
 
 ### Whether to Use the Managed Configuration
 
@@ -1658,10 +1718,10 @@ What you can do:
 
 What you need instead:
 
-- Some setting keys can no longer be written in the configuration file. `forward` can have only `resolve_timeout_ms`, and the `certificates` of a TLS listener, the global `access` and `rate_limit`, and `host_policies` cannot be written either (the configuration is rejected if you write them). Write these in a version.
+- Some setting keys can no longer be written in the configuration file. `forward` can have only `resolve_timeout_ms`, and the `certificates` of a TLS listener, the global `access` and `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, and `reputation` cannot be written either (the configuration is rejected if you write them). Write these in a version. `reputation_store`, which says where the list of IP reputation is kept, stays in the configuration file.
 - If the configuration has `admin`, the admin route (`admin.route`) is required (see "`admin`" above). The proxy creates the admin route, and neither the global settings nor the host policies apply to it. The only network restriction that applies to the admin route is `allow_cidrs` of `admin.route.access`.
 - `managed` (whether it is present) and `managed.dir` are setting keys that cannot change while running, so when you add or remove `managed`, restart the proxy and the admin process (a configuration reload is refused).
-- Requests to the admin route are also inspected by the WAF, with the default engine. Check and save requests from the admin screens can contain a certificate and a private key, so a generation in block mode can block them. For the default engine, use a generation that has those two paths as bypass routes (see "Admin Route with the Managed Configuration" in the [admin reference](admin-reference.md)). When you change the default engine, put the same routes into the new default engine's generation as well (see "Choosing the Inspection Engine" above).
+- Requests to the admin route are also inspected by the WAF, with the default engine. Check and save requests from the admin screens can contain a certificate and a private key, and the HTML of a response body, so a generation in block mode can block them. For the default engine, use a generation that has those two paths as bypass routes (see "Admin Route with the Managed Configuration" in the [admin reference](admin-reference.md)). When you change the default engine, put the same routes into the new default engine's generation as well (see "Choosing the Inspection Engine" above).
 - For a site whose certificate is issued by ACME, the certificate chain and private key are kept in `acme/` in the managed store, not at a path in the configuration file (see "ACME Sites" below).
 - If you use the records shipper, replace it with the same build as the proxy first, and then write `managed` in the configuration file. The records shipper also reads the configuration file, and an earlier build that does not know `managed` does not start, because it rejects a configuration file with unknown setting keys (see "Starting the Records Shipper" below). `kernel.default_engine` and the `engine` of an upstream are also unknown setting keys to an earlier build. Replace it with the same build before you write them (see "Version Updates" below).
 
@@ -1672,7 +1732,7 @@ If you manage the configuration with the file only and do not change it from the
 The setting key `managed` has only `{"dir"}`. `dir` is the managed store directory, an absolute path of at most 3840 bytes.
 
 - The directory must not be a symbolic link, must be owned by the proxy's OS user, and must have no permissions for the group and other users (0700). Neither the proxy nor the commands create this directory, so create it first. It is checked every time it is opened, and a directory that does not meet the conditions is rejected.
-- It cannot be the same directory as the rules store, `records.dir`, the admin store directory (`admin.store.dir`), the directory for the control socket, or `acme.challenge_dir`, and none of them can be inside another. `acme.account_key_file`, `acme.ca_file`, and the certificate and private key files used by the admin route cannot be placed inside the managed store (see "Relations Between Values" above).
+- It cannot be the same directory as the rules store, `records.dir`, the admin store directory (`admin.store.dir`), the directory for the control socket, `acme.challenge_dir`, the reputation store (`reputation_store.dir`), or the directory of the notifications (`notifications.dir`), and none of them can be inside another. `acme.account_key_file`, `acme.ca_file`, and the certificate and private key files used by the admin route cannot be placed inside the managed store (see "Relations Between Values" above).
 
 Contents of the managed store:
 
@@ -1692,10 +1752,10 @@ Contents of the managed store:
 A version is JSON in the following form.
 
 ```text
-{"sites": [..], "upstreams": {..}, "routes": [..], "default_upstream": "..", "access"?: {..}, "rate_limit"?: {..}, "host_policies"?: [..]}
+{"sites": [..], "upstreams": {..}, "routes": [..], "default_upstream": "..", "access"?: {..}, "rate_limit"?: {..}, "host_policies"?: [..], "expose_waf_debug_headers"?: true, "block_response"?: {..}, "upstream_error_response"?: {..}, "reputation"?: true}
 ```
 
-- `upstreams`, `routes`, `default_upstream`, `access`, `rate_limit`, and `host_policies` are written in the same form and with the same rules as `forward` in a configuration file without `managed` (see "`forward`" above) and as in "Access Control and Rate Limits" below, and they are rejected with the same messages. The only difference is that the `tls` of an upstream is `{"ca", "server_name"?}`, and `ca` is the SHA-256 of a file in `files/` of the managed store. The `engine` of an upstream can be written in the same form as in `forward`.
+- `upstreams`, `routes`, `default_upstream`, `access`, `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, and `reputation` are written in the same form and with the same rules as `forward` in a configuration file without `managed` (see "`forward`" above) and as in "Access Control and Rate Limits" below, and they are rejected with the same messages. There are two differences. The `tls` of an upstream is `{"ca", "server_name"?}`, and `ca` is the SHA-256 of a file in `files/` of the managed store. The `hosts` of a host policy cannot contain the host of the admin route (`admin.route.host`), but a `*.` host that covers it can. The `engine` of an upstream can be written in the same form as in `forward`.
 - `sites` is the list of sites, 0 to 64 of them. A site is written as `{"name", "hosts", "certificate"}`.
   - `name` follows the same rule as the name of an upstream (1 to 64 characters of letters and digits, `-`, and `_`), and the same name cannot be used for two sites.
   - `hosts` has 1 to 64 entries and is written like the `hosts` of a listener's certificate (a name, or `*.` and a name). The same host cannot be written in two sites.
@@ -1758,7 +1818,7 @@ The example has a redirect listener, a TLS listener, one site with a certificate
    ```
 
    - `proxy` shows only `listeners`; its other setting keys are left out here. Do not write `certificates` in a TLS listener (`http2` and `http3` can be written).
-   - Write only `resolve_timeout_ms` in `forward`. Write the global `access` and `rate_limit` and `host_policies` in the version.
+   - Write only `resolve_timeout_ms` in `forward`. Write the global `access` and `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, and `reputation` in the version.
    - In the `allow_cidrs` of `admin.route.access`, write the networks that the people who use the admin screens connect from.
 4. Write the version document (for example, `/etc/tukuyomi-core/managed-import.json`). Place it where the OS user of the service can read it.
 
@@ -1824,8 +1884,8 @@ The settings move as follows.
 | Other upstreams | `upstreams` of the version |
 | The route for the host of the admin screens, among `forward.routes` | Remove it and copy its `access` to `admin.route.access` (`allow_cidrs` is required) |
 | Other routes and `default_upstream` | `routes` and `default_upstream` of the version |
-| Global `access` and `rate_limit`, and `host_policies` | The same setting keys of the version |
-| `forward.resolve_timeout_ms`, `acme`, and the other setting keys of `admin` (including `origin`) | Leave them as they are in the configuration file |
+| Global `access` and `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, and `reputation` | The same setting keys of the version. Remove the host of the admin screens from the `hosts` of `host_policies`, and remove an entry that is left without a host (a `*.` host that covers it can stay) |
+| `forward.resolve_timeout_ms`, `acme`, `reputation_store`, `notifications`, and the other setting keys of `admin` (including `origin`) | Leave them as they are in the configuration file |
 
 - Set `admin.route.host` to the current host of the admin screens (the host of `admin.origin`).
 - The global settings do not apply to the admin route, so if you forget to copy the `access` of the current route, who can reach the admin screens changes.
@@ -1874,13 +1934,13 @@ There are two ways to make the running proxy use another version.
    - While applying, the admin process holds the managed store lock, so `managed import`, `managed activate`, and `managed remove` are refused (`the managed store is in use by another command`).
    - The proxy responds when the reload ends, waiting up to the `forward.resolve_timeout_ms` of the running configuration plus 5 seconds. A longer `resolve_timeout_ms` makes applying take longer, and commands are also refused for that time.
    - For how long the admin process waits for the response, and how it handles a refusal in the certificate check (`tls`; for example, when the check overlaps with `acme renew` replacing a certificate), see "Control Socket" in the [admin reference](admin-reference.md).
-2. Commands and SIGHUP: `managed activate` runs the same checks as start and changes `current`. The command does not send a request to the proxy, so the running proxy reads the `current` version at the next SIGHUP (`systemctl reload`) or start (see "SIGHUP (Configuration Reload)" above).
+2. Commands and SIGHUP: `managed activate` runs the same checks as start (it does not check the reputation store or the list) and changes `current`. The command does not send a request to the proxy, so the running proxy reads the `current` version at the next SIGHUP (`systemctl reload`) or start (see "SIGHUP (Configuration Reload)" above).
    - If SIGHUP is refused (for example, because a setting key that cannot change while running differs, an upstream uses an engine that is not running, or a new listener cannot be bound), `current` stays at the version that the running proxy refused, and that version is used at the next start.
    - To change the version of the running proxy, use the admin screens or the admin API. When you change it with a command, run `systemctl reload` immediately and check the line `reload: configuration replaced <sha256> managed <version>`.
 
 Both ways work as follows.
 
-- A reload also reads the configuration file together with the version. If you have rewritten the configuration file and have not yet sent SIGHUP, applying from the admin screens also puts that rewrite into effect. If the configuration file has an error, applying is also refused (`configuration`).
+- A reload also reads the configuration file together with the version. If you have rewritten the configuration file and have not yet sent SIGHUP, applying from the admin screens also puts that rewrite into effect. If the configuration file has an error, or has a setting key that cannot change while running with another value (`reputation_store`, for example), applying is also refused (`configuration`).
 - The proxy reloads even for the same version. As with SIGHUP, it closes idle keep-alive connections, sends `GOAWAY` to HTTP/2 and HTTP/3 connections, and carries over which upstream servers are marked as failed, with their failure counts, under the same conditions (see "SIGHUP (Configuration Reload)" above), so a server that is excluded stays excluded even when the same version is applied. The drains and weights that an operator set are carried over too, and so is what the health check found of a server, under the conditions given there.
 - The log shows `reload: control reload <version>` (when the reload was started by a request on the control socket), the same `reload:` lines as for SIGHUP, and `control: reload <version>: <result> (<reason>)` (see "Other Log Lines" below).
 
@@ -1968,15 +2028,48 @@ Other violations get 400. A response that refuses a request has no body.
 
 ### Body Types
 
-The body type is checked after the header section checks, once the route has been chosen (check 10 in "Order of Request Checks" below). The rules differ depending on whether the route is inspected.
+The body type is checked after the header section checks, once the route has been chosen (check 11 in "Order of Request Checks" below). The rules differ depending on whether the route is inspected.
 
-- On an inspected route, a non-empty body has exactly one `Content-Type`, which is one of the following (the part before `;` is compared ignoring case). Otherwise the response is 415.
+- On an inspected route, a non-empty body has exactly one `Content-Type`, which is one of the following (the part before the first `;`, with the white space around it removed, is compared ignoring ASCII case). Otherwise the response is 415.
   - `application/x-www-form-urlencoded`
   - `multipart/form-data`
   - `application/json`
-  - `application/<name>+json` (the name is 1 to 122 bytes of letters and digits, `.`, and `-`)
+  - `application/<name>+json`
+  - `application/xml`, `text/xml`, and `application/<name>+xml`, only on a route to a Coraza generation (see "Inspection of XML Bodies" below)
+- The `<name>` of `application/<name>+json` and `application/<name>+xml` is 1 to 122 bytes. It starts with an ASCII letter or digit, and the other characters are ASCII letters, digits, `.`, or `-`. A name that starts with `x-www-form-urlencoded` is refused. For `+xml`, a name that starts with `json` is refused too: `application/json+xml` gets 415, and `application/xml+json` is read as JSON.
 - On a bypass route, the type is not checked. A body without `Content-Type` and a body of another type are streamed as they are. However, a non-empty body with two or more `Content-Type` headers gets 415 on any route, because different readers interpret different lines as the type.
 - A body with `Content-Length` is checked before the body is read. For a chunked body, whether it is empty is not known until it is read, so it is checked after it is read (for a body longer than the inspected length, after its first part of that length is read). An empty body can have any type.
+
+### Inspection of XML Bodies
+
+On an inspected route, a Coraza generation inspects a non-empty XML body, and a ModSecurity generation refuses it with 415. For an empty body, the proxy skips the body type check and the inspector skips the parsing, but the rules for headers still run. On a bypass route, neither engine inspects the body.
+
+- Types accepted:
+  - `application/xml`, `text/xml`, and `application/<name>+xml` (see "Body Types" above for the name). Other types, such as `image/svg+xml`, are not supported XML body types and get 415 on an inspected route.
+  - Whether an XML body is inspected depends on the engine configured for the destination upstream. When one proxy has upstreams of both engines, the same XML request is inspected on one and refused with 415 (`body type not supported`) on the other.
+  - On a route to a Coraza generation, a chunked body and a gzip body are handled as for the other types (see "Request Body Limits and Inspected Length" above).
+- What the rules see:
+  - After phase 1, `REQBODY_PROCESSOR` is `XML`. `XML:/*` has the character values, `XML://@*` has the attribute values, and `XML` has both. The values are not added to `ARGS` or `REQUEST_BODY` (the arguments of the query stay in `ARGS`).
+  - A character value is the text of an element up to the next tag. Text, CDATA, and references are joined into one value, and a comment or a processing instruction does not split it. A child element does (`<a>x<b/>y</a>` gives `x` and `y`). White space at both ends is removed once, and a value that is then empty is dropped. The standard XML processor of Coraza trims and splits each piece of text, so the results differ: `<a>ad<!-- x -->min</a>` gives `admin`, and `<a>ad <!-- x -->min</a>` gives `ad min`. Only the first matches `@streq admin`.
+  - In text and attribute values, character references and the five predefined entities (`&lt;`, `&gt;`, `&amp;`, `&apos;`, `&quot;`) are replaced once (`&amp;lt;` gives `&lt;`). Inside CDATA, nothing is replaced. Each attribute value is a value of its own and is not trimmed. A declaration of a namespace (`xmlns`) is an attribute value too.
+  - Rules do not see the names in complete tags, the contents of comments and processing instructions, or the XML declaration.
+  - In CRS 4.23.0, only the rules for Java attacks (`REQUEST-944-APPLICATION-ATTACK-JAVA.conf`) also read the attribute values. The other rules, such as those for XSS, SQL injection, and command execution, read only the character values, so an attack that is only in an attribute value (`<a b="&lt;script&gt;"/>`) does not match them. To inspect attribute values, write a rule of your own (`XML:/*|XML://@*` reads both kinds). In a generation in block mode, the following rule blocks the example above with 403. In a detect-only generation, it only reports the match.
+
+```text
+SecRule XML://@* "@rx (?i)<script" "id:100001,phase:2,deny,status:403,msg:'script in an XML attribute'"
+```
+
+- XML that is refused: the inspector process blocks it as a parse failure, and no XML value reaches the rules, not even those read before the failure.
+  - A document type declaration (`<!DOCTYPE`), and an entity other than the five predefined ones (`&nbsp;`, for example).
+  - A byte sequence that is not UTF-8, a UTF-16 byte order mark, and a character that XML 1.0 does not allow (also inside comments, CDATA sections, and character references).
+  - A broken structure: start and end tags that do not match, no root element or two, text other than white space outside the root, an attribute written twice, and a namespace prefix that is not declared.
+  - An XML declaration that is not first, whose `version` is not `1.0`, whose `encoding` is written but is not `UTF-8`, or whose `standalone` is written but is not `yes` or `no`.
+  - More than 64 open elements, more than 1000 character values, or more than 1000 attribute values (counted separately). These limits are fixed.
+  - A `charset` of the `Content-Type` other than UTF-8. Leave `charset` out or give `UTF-8` once. A repeated `charset`, a `charset*` parameter, and a malformed parameter are refused.
+  - Rule 4000001 blocks the parse failure of a body that was not cut, and rule 4000004 blocks that of a body that was cut. Both block in a detect-only generation too, and give 403 (4000001 follows the `status` of a phase 2 `SecDefaultAction` if there is one). The `rule` of the request log is that ID, these reserved IDs are not in `rules`, and the WAF detection headers are not added to a blocked response. If another rule has already blocked the request, its decision stands. If a rule of your own removes the reserved rule and the parse failure remains without another block, the request gets 503.
+- Long bodies: for an uncompressed body longer than `inspect_body`, the first `inspect_body` bytes are inspected, and the rest is passed on without inspection if the request is allowed. A gzip body has limits on both its lengths (see "Request Body Limits and Inspected Length" above).
+  - Cutting a body is not a failure in itself. A parse failure in the inspected part is blocked by 4000004. A duplicate attribute and a wrong namespace prefix are found when the end of the start tag is read.
+  - At the cut, an unfinished tag, an unfinished reference, an incomplete `<!`, and a partial UTF-8 character are added as one unchanged character value, which counts toward the 1000. The attributes of an unfinished tag are not in `XML://@*`. An unfinished CDATA section is joined to the text before it, and an unfinished comment, processing instruction, or declaration adds nothing.
 
 ### Headers Removed Before Forwarding
 
@@ -1986,26 +2079,127 @@ The proxy removes the per-connection headers (`Connection` and the headers it na
 
 | Status code | Case |
 |---|---|
-| The status code of the rule | A rule blocked the request (500 if the code is outside 200 to 599) |
+| The status code of the rule | A rule blocked the request (500 if the code is outside 200 to 599). A status code of 400 to 599 can have the body of `block_response` |
 | 400, 408, 413, 414, 415, 417, 431 | The header section or the body was refused; or an extended CONNECT for a WebSocket went to a route that does not let one through (`websocket not allowed for the route`) |
-| 403 | Refused by the global `access`, the `access` of a host policy, the `access` of a route, or the `admin.route.access` of the admin route (`denied by route access`) |
+| 403 | Refused by the global `access`, the `access` of a host policy, the `access` of a route, or the `admin.route.access` of the admin route (`denied by route access`); or refused by IP reputation (`denied by reputation`) |
 | 404 | No route matches and there is no default upstream; a `Host` that is not redirected; or the host of the admin route received on a plain listener that is not a redirect listener (`admin host over plain http`) |
 | 421 | The `Host` is not in the TLS certificate; or the host of the admin route was received on a connection that does not use its certificate (`admin host on another certificate`) |
 | 429 | Refused by the global `rate_limit` or the `rate_limit` of a host policy. The response has `Retry-After` |
 | 501 | An extended CONNECT whose `:protocol` is not `websocket` (`protocol not supported`) |
-| 502 | The proxy cannot connect to the upstream, the upstream's response is invalid, the upstream timed out, or no server of the upstream is usable |
+| 502 | The proxy cannot connect to the upstream, the upstream's response is invalid, the upstream timed out, or no server of the upstream is usable. When the upstream is the cause, the response can have the body of `upstream_error_response` |
 | 503 | The request cannot be inspected (the inspector process is unavailable, or the wait for an inspection slot is full or timed out), the budget ran out, the request timed out, or the proxy itself cannot make a connection to the upstream |
 | 500 | An inconsistency occurred inside the proxy (a line `internal fault` also appears in the log) |
 
-A response that the proxy creates itself has an empty body and `Content-Length: 0` (204 and 304 have no `Content-Length`, and 429 also has `Retry-After`). The 200 for an ACME challenge has that file as its body.
+A response that the proxy creates itself has an empty body and `Content-Length: 0` (204 and 304 have no `Content-Length`, and the 429 of `rate_limit` also has `Retry-After`). The exceptions are the 200 for an ACME challenge, which has that file as its body, and the responses that have the body of `block_response` or `upstream_error_response` (see "Response Bodies for Blocked Requests and Upstream Errors" below).
 
 Every response that the proxy returns (including upstream responses, blocks, refusals of the header section, and redirects) has exactly one `X-Request-ID` header that carries the request ID. If the upstream response has a header with the same name, the proxy replaces it. The request ID is the same as the `id` in the log of that request, so if someone whose request was refused tells you the ID, you can find the request in the log.
 
 A response from a listener that has `http3` also has exactly one `Alt-Svc` header. If the upstream or a route sets `Alt-Svc`, the proxy replaces it (see `http3` above for the responses that do not have it).
 
+### WAF Detection Headers
+
+When `expose_waf_debug_headers` is enabled and the WAF reports rule IDs for a request that passed inspection, the proxy adds `X-WAF-Hit` and `X-WAF-RuleIDs` (the WAF detection headers) to the upstream's response. You can use them to find out which rules a request hit, for example while you look for false positives in a detect-only generation. It is disabled by default.
+
+| Header | Value |
+|---|---|
+| `X-WAF-Hit` | `1` |
+| `X-WAF-RuleIDs` | The rule IDs in decimal, joined with `,` and without spaces (for example, `942100,949110`) |
+
+A response has both headers, one line each, or neither.
+
+```text
+HTTP/1.1 200 OK
+X-Request-ID: 0186af5443bddbd9-2
+X-WAF-Hit: 1
+X-WAF-RuleIDs: 942100,949110
+```
+
+- Where to write it:
+  - `expose_waf_debug_headers` is `true` or `false`. It is optional, and at the top level, omitting it is the same as `false`. `null`, a string, a number, and `{}` are rejected.
+  - Without `managed`, write it at the top level of the configuration file. With `managed`, write it at the top level of the version (a configuration file that has `managed` rejects it, even with `false`).
+  - A host policy can have it too (see "Host Policies (`host_policies`)" below). A host policy that omits it uses the top-level value.
+  - A configuration reload changes it (see "SIGHUP (Configuration Reload)" above).
+- When the headers are added: all of the following hold.
+  - `expose_waf_debug_headers` is `true` for the request. The proxy chooses the setting by the `Host` that the client sent, before any rewriting. `rewrite.host` and the host name of the upstream do not change it.
+  - The proxy returns the upstream's response to the client. This includes the responses to HEAD requests, 204 and 304 responses, and the response that opens a WebSocket (101 on HTTP/1.1, 200 on HTTP/2 and HTTP/3). HTTP/1.1, HTTP/2, and HTTP/3 work the same way.
+  - The rules inspected the request and let it through. In a detect-only generation, this includes a request that an operator's rule would have blocked.
+  - There is at least one rule ID to report.
+- Rule IDs:
+  - The IDs are those in the `rules` of the request log, in the same order (`rules` does not hold the rules with `nolog` and the rules that the inspector process adds). In a detect-only generation, the ID in the `rule` of the request log, the rule that would have blocked the request, is appended if it is greater than 0 and is not in the list yet. So the value can hold only that ID, when `rules` is empty.
+  - There are at most 16 IDs. When the ID in `rule` is appended to a list of 16 IDs, it takes the place of the 16th. The value does not show that IDs were left out.
+  - If the request was logged, you can find its line with the `X-Request-ID` of the response (see "Request Log (`request`)" below).
+- Responses that do not have them:
+  - A response to a request that a rule blocked, and the 403 of `access`, the 403 of IP reputation, and the 429 of `rate_limit`
+  - A response on a route that is not inspected (a bypass route), and a response to a request that could not be inspected
+  - A response that the proxy creates itself (404, 421, 431, 502, 503, and so on), the answer to an ACME challenge, and a redirect to https
+  - A response when there is no rule ID to report
+  - Any response of the admin route (`admin.route`), and any response to a request whose `Host` cannot be parsed (for example, `www.example.com:0443`). A `Host` that can be parsed but that no host policy covers gets the top-level value. When a normal route forwards to the admin screens, the normal rules apply.
+  - The status code does not decide this. A 502 that the upstream returned has the headers when the conditions above hold, and a 502 that the proxy made does not.
+- The headers of the same names from the upstream: the proxy always removes `X-WAF-Hit` and `X-WAF-RuleIDs` from the upstream's response, whether the setting is disabled or there is no rule ID. Writing these names in the `response_headers` of a route has no effect: `remove` is not needed, and the values of `set` and `add` are not sent.
+- After a reload, a request on a connection that started before the reload follows the setting from before the reload. With `managed`, the selected version and the running version can differ (see "Applying" under "Managed Configuration" above).
+- Nothing is added to the log lines or to `/metrics` for these headers. A response can have the headers although its request has no log line: on a route whose `records` is `security`, a request that was allowed as usual is not logged, even if it matched a rule that does not block (see "How Logs Are Kept (`keep` and the `records` of a Route)" below). `tukuyomi_waf_rule_hits_total` is not the number of responses that have the headers.
+- Take care of the following when you use it:
+  - The IDs are visible to the client, and show an attacker which rules a request hit. Keep it disabled normally, and enable it only for the hosts you are checking, while you check. There is no way to limit it by the client's IP address.
+  - If a CDN or another cache in front of the proxy stores the response, other clients can see the IDs too. A stored response can keep its IDs after you disable the setting, and after it is checked again with a 304.
+
+### Response Bodies for Blocked Requests and Upstream Errors
+
+By default, the response to a request that a rule blocked and the 502 that the proxy returns when the upstream fails have an empty body. `block_response` and `upstream_error_response` give them a body, for example a page that tells the user what happened. Both are optional and disabled by default.
+
+| Setting key | Gives a body to |
+|---|---|
+| `block_response` | The response to a request that a rule blocked, when its status code is 400 to 599 |
+| `upstream_error_response` | The 502 that the proxy returns when the upstream is the cause |
+
+```json
+"block_response": {
+  "content_type": "text/html",
+  "body": "<!doctype html><title>Blocked</title><p>This request was blocked. Request ID: ::REQUEST_ID::</p>"
+},
+"upstream_error_response": {
+  "content_type": "text/plain",
+  "body": "The service is temporarily unavailable. Request ID: ::REQUEST_ID::"
+}
+```
+
+- Form: `{"content_type", "body"}`. To set a body, write both setting keys.
+  - `content_type` is `text/html`, `text/plain`, or `application/json`, written exactly like this (a parameter such as `; charset=` is rejected). The response has `Content-Type: text/html; charset=utf-8`, `text/plain; charset=utf-8`, or `application/json`.
+  - `body` is a string of 1 to 4096 bytes of UTF-8, also for `application/json`. An empty string is rejected. The proxy sends it as written, without changing spaces or line breaks.
+  - An `application/json` body must be one JSON value, and no object in it can have the same key twice. A JSON that is nested too deeply or has an extremely large number is rejected. The proxy does not check the syntax of HTML or plain text. The length and `::REQUEST_ID::` limits apply to all three types.
+  - The limits of the configuration file (256 KiB) and of a version (1 MiB) are as before, so long bodies for many hosts can reach them.
+- `::REQUEST_ID::`: write it at most once in a body. In each response, the proxy replaces it with the request ID of that request (the same as the `X-Request-ID` of the response and the `id` of the request log, at most 33 bytes). The body must be within 4096 bytes after the replacement, so a body that has `::REQUEST_ID::` is at most 4077 bytes. A body that has it twice is rejected. No other `::name::` means anything. In a JSON body, `::REQUEST_ID::` can be written only inside a string value, not in a key.
+- Where to write them: without `managed`, at the top level of the configuration file. With `managed`, at the top level of the version (a configuration file that has `managed` rejects them). A host policy can have them too: leaving one out means the global body, and `{}` means no body (see "Host Policies (`host_policies`)" below). A configuration reload changes them, and a request on a connection that started before the reload gets the body from before the reload.
+- When `block_response` is used:
+  - A rule blocked the request, and the status code is 400 to 599. The status code is the one that the rule decided, and the body does not change it. This includes the rules that the inspector process adds (for example, when the body of the request cannot be parsed).
+  - In a detect-only generation, a request that an operator's rule would have blocked is let through, so `block_response` does not apply to it. The rules of the inspector process still block, and their responses have the body.
+  - A rule that blocks with a redirect (3xx) or with a 2xx status code gets no body.
+  - A WebSocket handshake that a rule blocked gets the body too.
+- When `upstream_error_response` is used: the proxy returns 502 because of the upstream before it has received the whole response header section.
+  - There is no usable server, the connection fails, or the request cannot be sent to the server.
+  - The connection closes before the response header section is complete, the wait for it (`upstream_header_ms`) runs out, or the header section is invalid or over the limit.
+  - The response to a WebSocket handshake fails the proxy's checks (the proxy checks `Sec-WebSocket-Accept` only for an extended CONNECT).
+  - If the proxy retries, the final outcome decides. A bypass route gets the body too.
+  - A failure while the proxy forwards the response body does not give a new 502, so it gets no body.
+  - The status code stays 502, and no other status code gets this body.
+- Neither body is added to the following responses: the 403 of `access`, the 403 of IP reputation, and the 429 of `rate_limit`, the 404 for a request with no route, the 421 for a host that the certificate does not cover, the refusals by the checks of the header section and the body (400, 413, 415, 431, and so on), the 503 when the request cannot be inspected, the 503 because of congestion, a lack of room for records, or the end of the request time, a 500, 502, or 503 for a failure inside the proxy, the answer to an ACME challenge, a redirect to https, the responses of the admin route (`admin.route`), and the response to a request whose `Host` cannot be parsed. A response that the upstream itself returned (a 403, 502, or 503, for example) keeps its own body.
+- The proxy does not look at `Accept`. For a host that serves an API, write a JSON body in a host policy.
+- HEAD and the protocols: for a HEAD request, the proxy sends the header fields without the body, and `Content-Length` is the size of the body that it would have sent. HTTP/1.1, HTTP/2, and HTTP/3 work the same way. If reading the upstream response body fails while the proxy forwards it, the proxy closes the HTTP/1.1 connection, and ends the HTTP/2 or HTTP/3 stream. If sending to the client stalls until the time runs out, the proxy closes the connection on all three.
+- The response has `Content-Type`, `Content-Length`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, and `Pragma: no-cache`. It has `X-Request-ID` as before and does not have the WAF detection headers. The `response_headers` of a route do not change it.
+  - An HTML body also has `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`. A `<style>` element, a `style` attribute, and a `data:` image work. A script, an external style sheet, image, or font, a form submission, and embedding in another page do not. A link works. You cannot change this value.
+- Log: the class, the status code, and the `reason` of the request log are the same as without a body. `sent` is the number of body bytes (0 for a HEAD request), and the body is not written to the log. If the request was logged, you can find its line by the `id` that equals the `X-Request-ID` of the response. Without `records`, the line is only on standard error. A route that does not keep the request has no line (see "How Logs Are Kept (`keep` and the `records` of a Route)" below).
+- Take care of the following when you use them:
+  - A body is shown under the name of the site that the proxy protects, and anyone can see it. Do not write a secret, an internal contact, or the details of a failure. A person who can change the configuration decides what the site shows and where its links lead.
+  - Do not put the request ID in an external URL (for example, a link parameter).
+  - A client of an API reads the body by the `Content-Type` of the response. Do not decide its form by the status code alone.
+  - The response has `Cache-Control: no-store`, but a CDN or another intermediary can still cache an error response or replace it with a page of its own. Check how yours handles them.
+  - Whether a response has a body, its contents, and its length can tell a block by a rule, a refusal by access control, and an upstream failure apart (`Content-Length` shows a difference for a HEAD request too). If you do not want that, do not set them.
+  - A small request that a rule blocked also gets a body of up to 4 KiB (4096 bytes), so the amount that the proxy sends grows.
+
 ## Access Control and Rate Limits
 
-The top-level `access`, `rate_limit`, `host_policies`, and `geo` of the configuration file define the policies that refuse requests before a route is looked up. `access` and `rate_limit` are the global settings (the global access control and the global rate limit), and `host_policies` holds the host policies, which apply to each host instead of the global settings. All of them are optional, and a policy that is omitted is not applied. In a configuration with `managed`, `access`, `rate_limit`, and `host_policies` are written in the version, not in the configuration file (see "Managed Store and Versions" above). The values are read at start and at a configuration reload (see "SIGHUP (Configuration Reload)" above). No policy applies to the admin route (`admin.route`).
+The top-level `access`, `rate_limit`, `reputation`, `host_policies`, and `geo` of the configuration file define the policies that refuse requests before a route is looked up. `access`, `rate_limit`, and `reputation` are the global settings (the global access control, the global rate limit, and whether IP reputation is used), and `host_policies` holds the host policies, which apply to each host instead of the global settings. All of them are optional, and a policy that is omitted is not applied. A `reputation` that is `true` also needs `reputation_store`, which says where the list of IP reputation is kept (see "IP Reputation" below). In a configuration with `managed`, `access`, `rate_limit`, `reputation`, and `host_policies` are written in the version, not in the configuration file (see "Managed Store and Versions" above). The values are read at start and at a configuration reload (see "SIGHUP (Configuration Reload)" above). No policy applies to the admin route (`admin.route`).
+
+`expose_waf_debug_headers`, `block_response`, and `upstream_error_response` are written in the same places (the top level and the host policies), but they do not refuse requests: they decide whether a response has the WAF detection headers or a body (see "WAF Detection Headers" above and "Response Bodies for Blocked Requests and Upstream Errors" above).
 
 ### Order of Request Checks
 
@@ -2017,27 +2211,28 @@ A request is checked in the following order. The first check that refuses it dec
 | 2 | ACME challenge (on a normal listener and a redirect listener, when there is a certificate that has `acme`) | 200 with the challenge file as the body, or 404 | `acme challenge` |
 | 3 | Admin route (in a configuration with `managed`, when `Host` is `admin.route.host`). Whether a TLS connection used the certificate of the admin route in the handshake, whether the connection is not plain, and whether `admin.route.access` allows it | 421, 404, 403 | `admin host on another certificate`, `admin host over plain http`, `denied by route access` |
 | 4 | The access control that applies to the request (the `access` of the host policy whose hosts match the `Host`, or the global `access` if there is none) | 403 | `denied by access` |
-| 5 | The rate limit that applies to the request (likewise, the `rate_limit` of the host policy or the global one) | 429 (`Retry-After: 1`) | `too many requests` |
-| 6 | Whether the `Host` of a TLS connection is among the hosts of the certificate used in the handshake | 421 | `host not covered by the certificate` |
-| 7 | Route (the default upstream if there is none) | 404 | `no route matches` |
-| 8 | The `access` of the route | 403 | `denied by route access` |
-| 9 | `Content-Length` and the `max_body` of the route | 413 | `body over the limit of the route` |
-| 10 | Body type (see "Body Types" above) | 415 | `body type not supported` |
+| 5 | IP reputation, when it is used for the request (the `reputation` of the host policy or the global one; see "IP Reputation" below) | 403 | `denied by reputation` |
+| 6 | The rate limit that applies to the request (likewise, the `rate_limit` of the host policy or the global one) | 429 (`Retry-After: 1`) | `too many requests` |
+| 7 | Whether the `Host` of a TLS connection is among the hosts of the certificate used in the handshake | 421 | `host not covered by the certificate` |
+| 8 | Route (the default upstream if there is none) | 404 | `no route matches` |
+| 9 | The `access` of the route | 403 | `denied by route access` |
+| 10 | `Content-Length` and the `max_body` of the route | 413 | `body over the limit of the route` |
+| 11 | Body type (see "Body Types" above) | 415 | `body type not supported` |
 
-Check 10 is done before the body is read for a body with `Content-Length`, and after the body is read for a chunked body. After that, the proxy inspects and forwards the request. The redirect listener responds with a redirect or 404 after check 5 and does not read the body.
+Check 11 is done before the body is read for a body with `Content-Length`, and after the body is read for a chunked body. After that, the proxy inspects and forwards the request. The redirect listener responds with a redirect or 404 after check 6 and does not read the body.
 
-- A request that check 3 applies to skips checks 4 to 9 and is forwarded to the admin process (it is still inspected by the WAF, and the body limit is `proxy.max_body`). The 421 in check 3 happens when an HTTP/2 or HTTP/3 client sends a request for the host of the admin screens on a connection made for another site's certificate (such as `*.example.com`). The client reconnects with the correct SNI. The redirect listener redirects the host of the admin route to https without applying policies.
-- The settings that apply in checks 4 and 5 are decided by the `Host` of the request (see "Host Policies (`host_policies`)" below).
-- Checks 4 and 5 work the same way for requests that match a bypass route and on the redirect listener, and they refuse with the same response even when the inspector process is stopped. They do not apply to the monitoring listener.
+- A request that check 3 applies to skips checks 4 to 10 and is forwarded to the admin process (it is still inspected by the WAF, and the body limit is `proxy.max_body`). The 421 in check 3 happens when an HTTP/2 or HTTP/3 client sends a request for the host of the admin screens on a connection made for another site's certificate (such as `*.example.com`). The client reconnects with the correct SNI. The redirect listener redirects the host of the admin route to https without applying policies.
+- The settings that apply in checks 4 to 6 are decided by the `Host` of the request (see "Host Policies (`host_policies`)" below).
+- Checks 4 to 6 work the same way for requests that match a bypass route, for a generation in detect-only mode, and on the redirect listener, and they refuse with the same response even when the inspector process is stopped. They do not apply to the monitoring listener.
 - Requests are refused after their header section has been read. Connections from clients that will be refused are still accepted and go through the TLS handshake, and in the meantime they use a `max_conns` slot.
-- A request refused in check 1 and a challenge responded to in check 2 are not counted by either the access control or the rate limit.
-- A request refused in checks 3 to 9 gets its response before the body is read. On an HTTP/1.1 connection, when a request with a body is refused, the connection is closed after the response. If the request has no body, the connection continues. In HTTP/2 and HTTP/3, only that stream ends.
-- A refused request appears in the log (`class` is `rejected`). A request refused in check 4 or 5 is counted in `tukuyomi_policy_refusals_total` of `/metrics`, whether by the global settings or by a host policy.
+- A request refused in check 1 and a challenge responded to in check 2 are not counted by the access control, IP reputation, or the rate limit. A request refused in check 4 or 5 does not touch the rate limit table (check 6): the client is not counted. A request that the `access` of a route refuses (check 9) has already passed check 6.
+- A request refused in checks 3 to 10 gets its response before the body is read. On an HTTP/1.1 connection, when a request with a body is refused, the connection is closed after the response. If the request has no body, the connection continues. In HTTP/2 and HTTP/3, only that stream ends.
+- A refused request appears in the log (`class` is `rejected`). A request refused in check 4, 5, or 6 is counted in `tukuyomi_policy_refusals_total` of `/metrics`, whether by the global settings or by a host policy.
 
 ### Client and Country
 
-- The global `access` and `rate_limit`, the host policies, the `access` of a route, and `admin.route.access` all look at the address decided in "Client Address" above. The country is also determined from that address.
-- Even a peer that is in `trusted_proxies` is the client if it does not add an `X-Forwarded-For` line. The same applies to a peer that is not in `trusted_proxies`. If an intermediary in front of the proxy does not pass on the client address, the clients behind it cannot be told apart, the country is taken from the intermediary's address, and the rate limit counts them as one client.
+- The global `access`, `rate_limit`, and `reputation`, the `access`, `rate_limit`, and `reputation` of the host policies, the `access` of a route, and `admin.route.access` all look at the address decided in "Client Address" above. The country is also determined from that address.
+- Even a peer that is in `trusted_proxies` is the client if it does not add an `X-Forwarded-For` line. The same applies to a peer that is not in `trusted_proxies`. If an intermediary in front of the proxy does not pass on the client address, the clients behind it cannot be told apart, the country is taken from the intermediary's address, the rate limit counts them as one client, and IP reputation checks the address of the intermediary (see "Addresses That Must Not Be Refused" under "IP Reputation" below).
 
 ### `access`
 
@@ -2099,7 +2294,7 @@ This is the global rate limit. If a host policy has its own `rate_limit`, reques
   - An IPv4-mapped IPv6 address (`::ffff:192.0.2.1`) is counted as IPv4. The port is not looked at.
   - If a trusted peer does not add `X-Forwarded-For`, that peer becomes the client (see "Client and Country" above). In that case, `rate` and `burst` apply to all the clients behind that peer together.
 - A refused request gets 429 with an empty body and `Retry-After`. The value is the time until the next request can pass, rounded up to whole seconds, with a minimum of 1. Because `rate` is at least 1, that time never exceeds 1 second, so the value is always `1`.
-- Clients in `exempt_cidrs` are not counted, but the access control still applies to them first and can refuse them. Put monitoring programs there, for example.
+- Clients in `exempt_cidrs` are not counted, but the access control and IP reputation still apply to them first and can refuse them. Put monitoring programs there, for example.
 - Table size:
   - `keys` is the maximum number of clients counted at the same time. One client takes about 100 bytes, so a `keys` of 1048576 takes about 100 MB.
   - The total of the global `keys` and the `keys` of the host policies that have their own table is at most 1048576. If it exceeds that, the configuration is rejected (`the rate limits keep count of more than 1048576 clients in all`).
@@ -2112,10 +2307,10 @@ This is the global rate limit. If a host policy has its own `rate_limit`, reques
 ### Host Policies (`host_policies`)
 
 ```text
-[{"name", "hosts", "access"?, "rate_limit"?}, ..]
+[{"name", "hosts", "access"?, "rate_limit"?, "expose_waf_debug_headers"?, "block_response"?, "upstream_error_response"?, "reputation"?}, ..]
 ```
 
-These are per-host settings that apply instead of the global access control and rate limit. They are optional. In a configuration file without `managed`, write them at the top level. In a configuration with `managed`, write them in the version (they are rejected if written in the configuration file).
+These are per-host settings that apply instead of the global access control, rate limit, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, and `reputation`. They are optional. In a configuration file without `managed`, write them at the top level. In a configuration with `managed`, write them in the version (they are rejected if written in the configuration file).
 
 | Setting key | Range | Meaning |
 |---|---|---|
@@ -2123,10 +2318,18 @@ These are per-host settings that apply instead of the global access control and 
 | `hosts` | 1 to 64 entries | The hosts that the entry applies to. The same form as the `host` of a route, without a port (a lowercase name, or `*.` and a name) |
 | `access` | The same form as the global `access` | The access control for these hosts |
 | `rate_limit` | `{}`, or the same form as the global `rate_limit` with all of `rate`, `burst`, and `keys` written | The rate limit for these hosts |
+| `expose_waf_debug_headers` | `true` or `false` | Whether the responses for these hosts have the WAF detection headers (see "WAF Detection Headers" above) |
+| `block_response` | `{}`, or the same form as the global `block_response` | The body of the response to a request for these hosts that a rule blocked, with a status code of 400 to 599 (see "Response Bodies for Blocked Requests and Upstream Errors" above) |
+| `upstream_error_response` | `{}`, or the same form as the global `upstream_error_response` | The body of the 502 for these hosts when the upstream is the cause |
+| `reputation` | `true` or `false` | Whether requests for these hosts are checked against the list of IP reputation (see "IP Reputation" below). `false` turns it off for these hosts even if the global `reputation` is `true` |
 
 - There are at most 64 entries, and at most 1024 hosts in all entries together. The same host cannot be written twice (not even in different entries). The host of the admin route (`admin.route.host`) cannot be written (a `*.` host may contain it; the admin route matches first).
-- An entry with neither `access` nor `rate_limit` is rejected.
+- An entry must have at least one of `access`, `rate_limit`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, and `reputation`, or it is rejected. An `expose_waf_debug_headers` of `false`, a `reputation` of `false`, and a body of `{}` count as written.
 - How matching works: the proxy chooses an entry by the `Host` of the request, in the same way as for routes. Case is ignored, one trailing `.` is dropped, and the port is ignored. A named host matches before a `*.` host, and a longer `*.` host before a shorter one. The global settings apply to a request that matches no entry.
+  - Only one entry applies to a request. A setting key that the chosen entry omits takes the global value, not the value of another entry that the `Host` also matches.
+  - For example, `*.example.com` has `access`, and you add an entry for `app.example.com` that has only `expose_waf_debug_headers`. The `access` of `*.example.com` no longer applies to `app.example.com`, and the global `access` applies instead. If you need it, write `access` in the new entry too.
+  - In the same way, when the global `expose_waf_debug_headers` is `true` and the entry for `*.example.com` has `false`, `app.example.com`, which has an entry with only `access`, inherits the global `true`, so WAF detection headers are enabled for it.
+  - The same holds for `reputation`: when the global `reputation` is `true` and the entry for `*.example.com` has `false`, `app.example.com`, which has an entry with only `access`, inherits the global `true`, so IP reputation applies to it.
 - How they combine: access control and rate limiting each take one of the following three forms (the table also shows the wording of the admin screens).
 
 | How to write | Admin screen wording | Access control | Rate limit |
@@ -2135,19 +2338,23 @@ These are per-host settings that apply instead of the global access control and 
 | Write a value | Settings for this host | This `access` applies instead of the global one | Counted in the table of this host policy instead of the global one |
 | `{}` | Not used | Nobody is refused | Not counted |
 
-- With "Settings for this host" and "Not used", refusals by the global settings (including a `deny_cidrs` added in a hurry) do not apply to that host. When you change the global settings, also review the host policies that do not inherit them.
-- A host policy applies only to requests that arrive with that `Host`. Requests with another `Host` (a `Host` that is an IP address, or a name that is in no entry) that reach the same upstream through the default upstream, a route without `host`, or a `*.` route get only the global settings. If you write a route for each host and leave the default upstream empty, this cannot happen.
+- `expose_waf_debug_headers` also has three ways to write it. Omit it to inherit the global value (admin screens: Inherit), write `true` to enable the WAF detection headers for these hosts (Enabled), or write `false` to disable them (Disabled). `{}` is rejected.
+- `reputation` has the same three ways: omit it to inherit the global value (Inherit), write `true` to use IP reputation for these hosts (Enabled), or write `false` to leave it off for them (Disabled). `{}` is rejected. A host policy with `reputation` set to `true` needs `reputation_store`, as the global `reputation` does.
+- `block_response` and `upstream_error_response` have three ways to write them too. Omit one to use the global body (admin screens: Inherit). Write `{}` to give these hosts no body (Not used). Write both `content_type` and `body` to use this body for these hosts instead of the global one (Settings for this host). `null`, and an object that has only one of the two keys, are rejected.
+- With "Settings for this host" and "Not used" for the access control, refusals by the global `access` (including a `deny_cidrs` added in a hurry) do not apply to that host. When you change the global settings, also review the host policies that do not inherit them.
+- A host policy is chosen by the `Host` of the request, whatever upstream the request goes to. A request whose `Host` is in no entry (an IP address, or a name that no entry covers) gets only the global settings, also when it reaches the same upstream as a covered host through the default upstream, a route without `host`, or a `*.` route. If you write a route for each host and leave the default upstream empty, this cannot happen.
   - A `Host` that is an IPv6 address (such as `[2001:db8::1]`) matches no entry. Write an internationalized domain name in Punycode form (a name that starts with `xn--`).
-- A request whose `Host` cannot be parsed (it passes the header section checks, but, for example, the port of `www.example.com:0443` starts with `0`) is treated as if it could be for any host. It is refused unless it passes both the global `access` and the `access` of every entry that has its own `access`. For the rate limit, it is counted in the global table and then in the tables of all the entries that have their own table, in order, and counting stops at the first table that refuses it.
+- A request whose `Host` cannot be parsed (it passes the header section checks, but, for example, the port of `www.example.com:0443` starts with `0`) is treated as if it could be for any host. It is refused unless it passes both the global `access` and the `access` of every entry that has its own `access`. If `reputation` is `true` in the global settings or in any entry, the list is checked once after that. For the rate limit, it is counted in the global table and then in the tables of all the entries that have their own table, in order, and counting stops at the first table that refuses it. Its response never has the WAF detection headers, and never has the body of `block_response` or `upstream_error_response`.
 - The redirect listener also chooses the applicable settings in the same way. Host policies do not apply to the admin route.
 - A country list requires `geo`.
 - Rate limit tables:
   - The total of the global `keys` and the `keys` of the entries that have their own table is at most 1048576 (see "Rate Limits (`rate_limit`)" above).
-  - Each entry has its own table, so the total across hosts has no maximum. One client can pass up to the global `rate` plus the `rate` of each entry.
+  - Each entry that has its own `rate_limit` has a separate table, which all the hosts of that entry share. A host that inherits the global `rate_limit` uses the global table. Requests that separate tables count are not limited together.
   - At a configuration reload, if an entry with the same `name` has its own table both before and after, and `keys`, `rate`, and `burst` are all the same, the table is carried over (also when only `hosts` is changed). Among the entries that have their own table, an entry that was renamed, switched from "Inherit" or "Not used" to "Settings for this host", or newly added starts counting from empty, and the proxy writes a `reload: rate limit table of host policy <name> started anew` line. If you swap the names of two entries, the tables move with the names.
   - `tukuyomi_rate_limit_keys` and `tukuyomi_rate_limit_evicted_total` in `/metrics` are totals over all tables. Hosts that inherit are counted in the global table, so they are not counted twice.
-- Requests that a host policy refuses have the same `reason` in the log (`denied by access`, `too many requests`) and the same labels in `/metrics` as those refused by the global settings. You can tell which host they were for from the `host` in the log.
+- Requests that a host policy refuses have the same `reason` in the log (`denied by access`, `denied by reputation`, `too many requests`) and the same labels in `/metrics` as those refused by the global settings. You can tell which host they were for from the `host` in the log.
 - An earlier build that does not know the setting key `host_policies` rejects a configuration file or a version that contains it, as having an unknown setting key. Be careful when you go back to an earlier build. The records shipper also reads the configuration file, so before you write `host_policies` in the configuration file, replace the records shipper with the same build as the proxy (see "Starting the Records Shipper" below).
+- An earlier build also rejects `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, and `reputation` as unknown setting keys, whatever their values. Replace the records shipper with the same build as the proxy before you write them in the configuration file. To go back to an earlier build, see "Going Back to the Previous Version" below.
 
 Example:
 
@@ -2155,11 +2362,263 @@ Example:
 "host_policies": [
   {"name": "app", "hosts": ["app.example.com"], "access": {"allow_cidrs": ["203.0.113.0/24"]}},
   {"name": "api", "hosts": ["api.example.com", "*.api.example.com"], "rate_limit": {"rate": 20, "burst": 40, "keys": 65536}},
-  {"name": "status", "hosts": ["status.example.com"], "access": {}, "rate_limit": {}}
+  {"name": "status", "hosts": ["status.example.com"], "access": {}, "rate_limit": {}},
+  {"name": "check", "hosts": ["check.example.com"], "expose_waf_debug_headers": true},
+  {"name": "partner", "hosts": ["partner.example.com"], "reputation": false},
+  {"name": "gateway", "hosts": ["gateway.example.com"], "block_response": {"content_type": "application/json", "body": "{\"error\": \"blocked\", \"request_id\": \"::REQUEST_ID::\"}"}, "upstream_error_response": {}}
 ]
 ```
 
-In this example, only clients in `203.0.113.0/24` can use `app.example.com` (the global `access` does not apply), and its rate limit is counted in the global table. The global `access` applies to `api.example.com` and `*.api.example.com`, and their rate limit is counted in this entry's table. Neither access control nor a rate limit applies to `status.example.com`.
+In this example, only clients in `203.0.113.0/24` can use `app.example.com` (the global `access` does not apply), and its rate limit is counted in the global table. The global `access` applies to `api.example.com` and `*.api.example.com`, and their rate limit is counted in this entry's table. Neither access control nor a rate limit applies to `status.example.com`. WAF detection headers are enabled for `check.example.com`, and the global `access` and rate limit apply to it. IP reputation is not used for `partner.example.com`, and the global `access` and rate limit apply to it. For `gateway.example.com`, a block by a rule with a status code from 400 to 599 gets a JSON body (a HEAD response carries no body), and an upstream failure gets no body, whatever the global bodies are.
+
+### IP Reputation
+
+IP reputation refuses, with 403, the requests from IP addresses that are on a reputation list. A reputation list is a text file of IP addresses and networks, such as the lists that some organizations publish as blocklists. The operator prepares the list and imports it with `reputation import`, or lets `reputation fetch` take it from a provider on a timer. The proxy does not include a list and never fetches one by itself. Check the terms of use of the list.
+
+There is no mode that only reports. As soon as IP reputation is on for a host, a request from an address on the list is refused. Read "Addresses That Must Not Be Refused" below before you turn it on.
+
+#### Getting Started
+
+To take the list from a provider, follow "Fetching the List" below from step 1: it has these steps in an order that restarts the proxy once. The steps here import a file by hand.
+
+1. Create the directory that keeps the list, owned by the OS user of the service, with permissions 0700. Use it for nothing else (see "The Reputation Store" below).
+
+   ```bash
+   sudo install -d -m 0700 -o tukuyomi -g tukuyomi /var/lib/tukuyomi-reputation
+   ```
+
+2. Write `reputation_store` in the configuration file, with the networks that must never be refused in `exempt_cidrs`. Run `config check` as the OS user of the service, and restart the proxy (and the admin process, if you use it). A reload does not read a change of `reputation_store`. At start, the log has a `start: reputation list is not chosen yet` line, and until you import a list, the proxy refuses no one. Leave `reputation` off everywhere for now.
+3. Import the list as the OS user of the service (see "`reputation`" under "Commands" above).
+
+   ```bash
+   sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy reputation import /etc/tukuyomi-core/config.json /var/lib/tukuyomi-core/list.txt
+   ```
+
+   The running proxy takes up the list in about a second. Check that the log has a `reputation: list <SHA-256>` line with the same SHA-256 as the first line that the command printed. If `status` is configured, `tukuyomi_reputation_loaded` in `/metrics` is 1.
+4. Set `reputation` to `true` (in the configuration file, or in the version with `managed`) and reload (SIGHUP, `sudo systemctl reload tukuyomi-core.service` with the example unit, or apply the version). Check the `reload: configuration replaced <sha256>` line in the log (with `managed`, see "Applying" under "Managed Configuration" above). Connections that are accepted after the reload use the new value, and open connections keep the old value until they end. `tukuyomi_reputation_loaded` being 1 only shows that a list is in use, not that IP reputation is on.
+
+#### Setting Keys
+
+```text
+{"reputation_store": {"dir", "max_age_ms"?, "exempt_cidrs"?, "feed"?: {"url_file", "ca_file"}}, "reputation"?: true}
+```
+
+| Setting key | Range | Meaning |
+|---|---|---|
+| `reputation_store.dir` | Required. An absolute path of at most 3840 bytes, written as the other directories are | The directory that keeps the list (see "The Reputation Store" below) |
+| `reputation_store.max_age_ms` | 60000 to 2592000000 (60 seconds to 30 days). 86400000 (24 hours) if omitted | How long after its import or fetch the list counts as old (see "When the List Is Old or Broken" below) |
+| `reputation_store.exempt_cidrs` | 0 to 256 networks. Empty if omitted | Networks that the list never refuses (see "Addresses That Must Not Be Refused" below). Written as for `trusted_proxies` (a single address is written with `/32` or `/128`), and `/0` is rejected |
+| `reputation_store.feed` | An object with `url_file` and `ca_file`, and nothing else. If omitted, the list is put in by hand only | Where `reputation fetch` takes the list from (see "Fetching the List" below). `null`, an array, and any other key are refused |
+| `reputation_store.feed.url_file` | Required in `feed`. An absolute path, as for `dir` | The file that has the one URL of the list, and nothing else. Its owner is the OS user of the service, and its permissions are 0600 (see "Fetching the List" below) |
+| `reputation_store.feed.ca_file` | Required in `feed`. An absolute path, as for `dir` | The file of the certificate authorities that the provider is checked against |
+| `reputation` | `true` or `false`. If omitted, IP reputation is not used | Whether requests are checked against the list. The `reputation` of a host policy replaces it for the hosts of that policy, `false` included (see "Host Policies (`host_policies`)" above) |
+
+- `feed` needs none of `status`, `notifications`, and `managed`. The URL is never in the configuration, a version, a command line, or a unit: write only the paths of the two files. There are no settings for the interval, the number of retries, the time limits, the ratio of the difference check, or compression: the timer sets the interval, and the other values are fixed. A `feed` with IP reputation off everywhere is allowed.
+- `reputation_store` is written in the configuration file whether or not `managed` is used. `reputation` is written in the configuration file without `managed`, and in the version with `managed` (a configuration file that has `managed` cannot have `reputation`, `false` included). A version cannot have `reputation_store`.
+- At the top level, an omitted `reputation` is `false`. A host policy that omits `reputation` inherits the global value, and `false` in a host policy turns IP reputation off for its hosts. A version that writes the top-level `false` and a version that omits it are different versions (they have different names).
+- If `reputation` is `true` globally or in any host policy, `reputation_store` is required, or the configuration is rejected (`reputation is enabled while reputation_store is left out`). `false` alone needs no store. With `reputation_store` alone, the store is checked at start, the list is read, and the metrics are exposed, but nothing is refused.
+- `reputation_store` cannot change while running. If the configuration file at a reload has another `reputation_store` (`exempt_cidrs` and `feed` included), the whole reload is refused (`reputation_store cannot change while running`), also when the reload is an apply from the admin screens. Restart the proxy, and the admin process if you use it, to change it. `reputation` changes at a reload. The list changes by `reputation import` and `reputation fetch`, without a reload. `fetch` reads the configuration file at each run, so a changed `feed` is used from the next run even before the restart: stop the timer, and wait for a running fetch to end, before you change it. If you only replace the contents of the URL file or of the CA file (by renaming a new file over it), the next run uses them, and no restart is needed.
+- `reputation_store.dir` is checked in the same way as the other directories: it must not be the same as, inside, or around another working directory (see "Relations Between Values" above). The two files of `feed` are checked in the same way as the files of `notifications` (see "Relations Between Values" above).
+
+Example:
+
+```json
+"reputation_store": {
+  "dir": "/var/lib/tukuyomi-reputation",
+  "max_age_ms": 172800000,
+  "exempt_cidrs": ["198.51.100.40/32"],
+  "feed": {
+    "url_file": "/etc/tukuyomi-reputation/feed.url",
+    "ca_file": "/etc/tukuyomi-reputation/roots.pem"
+  }
+},
+"reputation": true,
+"host_policies": [
+  {"name": "no-reputation", "hosts": ["off.example.com"], "reputation": false}
+]
+```
+
+In this example, the list is fetched from the provider by `reputation fetch`, and a list that was chosen 48 hours ago or more counts as old. Requests are checked against the list for every host except `off.example.com`, and clients at `198.51.100.40` are never refused by the list. (`198.51.100.40` is an address of a documentation range, which IP reputation never refuses anyway, so the example shows the form only.)
+
+#### Fetching the List
+
+`reputation fetch` takes the list from one HTTPS address, checks it, and chooses it, as `reputation import` does for a file. Run it from a timer (see "Reputation List Update Timer" in the [build and deployment guide](../build/binary-deployment.md)). The proxy never fetches by itself, and it need not run when the command does.
+
+Check the terms of use, the update frequency, and the download limits of the provider. The example timer runs once a day. Respect the provider's minimum interval. Avoid downloading more often than the list is updated, or making repeated requests after a failure. If several servers use the list, consider their combined request rate and spread out the downloads. A run after downtime or a manual run can shorten the interval before the next download. No third-party list is included with the proxy.
+
+Follow the steps in this order. The proxy restarts only once, whether or not the configuration file already has `reputation_store`. The order also puts the lines that hide the files into the other units before the URL file exists.
+
+1. Check the provider (see above). Decide how old a list may get. The example timer runs once a day, so the examples use a `max_age_ms` of 48 hours (172800000).
+2. Make the two directories, as root. The example uses the OS user `tukuyomi`. The directory of the store belongs to the service user, and the directory of the URL file and the CA file belongs to root. If you have already imported a list by hand, the store exists: leave it as it is, and do not empty it, because an empty store has no chosen list to compare a fetched list with.
+
+   ```bash
+   sudo install -d -m 0700 -o tukuyomi -g tukuyomi /var/lib/tukuyomi-reputation
+   sudo install -d -m 0755 /etc/tukuyomi-reputation
+   ```
+
+   Make them before step 4. `InaccessiblePaths=-...` skips a path that does not exist when the service starts, so a directory that you make later is not hidden from a service that is already running.
+3. Write only the `reputation_store` of the example in "Setting Keys" above, with its `feed`, in the configuration file. Put the networks that you really exempt in `exempt_cidrs`. Do not copy `reputation` or `host_policies` of the example: leave the check off until step 9 (with `managed`, they are not written in the configuration file). Then run `config check` as the OS user of the service. It checks the values and the places of the paths. The `feed` check does not open the URL file or the CA file and does not connect to the provider, so they need not exist yet. A CA file that an upstream shares is opened by the check of the upstream (see "`config check`" under "Commands" above), so prepare it before `config check`, in a place that all the units that share it can read.
+4. Save the example service and timer of the update as `/etc/systemd/system/tukuyomi-core-reputation.service` and `/etc/systemd/system/tukuyomi-core-reputation.timer` (as root), and add the lines that hide the directories to the other units, under `[Service]` (see "Reputation List Update Timer" in the [build and deployment guide](../build/binary-deployment.md)). Run `sudo systemctl daemon-reload`, and restart the proxy and, if you use it, the admin process (a reload cannot take a change of `reputation_store`, and the admin process reads the store for the state of the list). Restart the other services whose unit you changed too (the records shipper and the notification process, if you use them). If a run of `tukuyomi-core-acme.service` that started before the change is still running, wait for it to finish before step 5. Do not enable the timer yet.
+5. Put the URL file and the CA file in place. As root, write the URL in `/root/feed.url` with an editor, so that it is not on a command line. Then install the two files. The PEM file has the certificate authority (CA) of the provider (see "The CA File" under "Notifications" below). Keep the file in `/root` in a safe place as your own copy, or delete it.
+
+   ```bash
+   sudo install -m 0600 -o tukuyomi -g tukuyomi /root/feed.url /etc/tukuyomi-reputation/feed.url
+   sudo install -m 0644 -o root -g root roots.pem /etc/tukuyomi-reputation/roots.pem
+   ```
+
+6. In the egress rules of the host, limit the connections of the fetch service to the name resolution and HTTPS (port 443) to the provider. Block its connections to your own public address, the internal networks, the admin networks, and the metadata service of your environment (see "Requirements" under "Notifications" below). A rule that you apply to the whole OS user also affects the connections of the proxy to the upstreams and the DB, the certificate renewal, and the notifications, so make it match this service only. The command itself refuses the special-purpose addresses and a destination whose IP address and port 443 both match a listener of the configuration (see "The Destination Address" under "Notifications" below), but it cannot know the public address of the host.
+7. Run the service once, and check the result.
+
+   ```bash
+   sudo systemctl start tukuyomi-core-reputation.service
+   sudo journalctl -u tukuyomi-core-reputation.service
+   ```
+
+   The service ends with exit 0, and the journal has the two lines that `import` writes (the SHA-256 of the list, and the counts). The first line ends with `created` for a new copy, and with `existing` if the store already had the same list. Check the counts against what you expect of the list. If the SHA-256 differs from the list that the proxy uses, check that the running proxy writes `reputation: list <SHA-256>` with it. If it is the same, check that the time of the last confirmation has moved (on the Overview screen or in `GET /api/reputation`). If it fails, see "When a Fetch Fails" below.
+8. Enable the timer, and check the time of its next run.
+
+   ```bash
+   sudo systemctl enable --now tukuyomi-core-reputation.timer
+   systemctl list-timers tukuyomi-core-reputation.timer
+   ```
+
+9. Set `reputation` to `true` and reload, as in step 4 of "Getting Started" above.
+
+- **The URL is a secret.** The path and the query of the URL can carry a token of the provider. The URL is in a file (`feed.url_file`), never in the configuration, on a command line, or in a unit. The file belongs to the OS user of the service and has permissions 0600 and one name. The URL in it has 1 to 2048 bytes (one `LF` or `CRLF` at the end of the file is removed, so the file has at most 2050 bytes). A URL with a user name or a password is refused. The command sends no `Authorization` header, but the path and the query of the URL go to the provider, with any token in them. File permissions alone do not keep the URL from the other services that run as the same OS user, so the lines that hide the file from them are needed too (see "Reputation List Update Timer" in the [build and deployment guide](../build/binary-deployment.md)). The command writes no part of the URL, the host name, or the response in any message or log. The URL has the form of the URL of a webhook (see "The Destination Address" under "Notifications" below).
+- **Where the files go.** Keep the URL file and the CA file in a directory that you hide from the other services with the lines of their units, and that the service user cannot change (`/etc/tukuyomi-reputation` in the example). They cannot be inside a working directory (the rules store, `kernel.tmp_root`, `records.dir`, the admin store, the directory of the control socket, `managed.dir`, `acme.challenge_dir`, and the reputation store), or inside `notifications.dir`. The URL file cannot be inside `admin.crs_dir` either. The URL file is not any other secret, certificate, key, or CA file of the configuration. The CA file may be the same file as a CA file that an upstream, ACME, or the notifications use. In that case, put it where all of them can read it, not in the hidden directory. A certificate, a key, a secret file, a CA file, the DSN file, the country database, or the account key of ACME cannot be inside the directory of the reputation store (see "Relations Between Values" above).
+- **The response that is accepted.** The command makes one GET request on a connection of its own. It uses port 443 only, follows no redirect (a 3xx is a failure), and sends `Accept-Encoding: identity`. A list is taken only from a response that is whole, and the response must be:
+  - HTTP/1.1, with the status 200 (any other status is a failure);
+  - without `Content-Encoding`, `Content-Range`, and `Trailer`;
+  - with one `Content-Length`, or with `Transfer-Encoding: chunked` and nothing else (a response with neither, with both, with a repeated line, or with a trailer is refused, because a body that ends with the connection cannot be told from one that was cut off);
+  - read to its end: a body that is cut off, or that is not as long as the header says, or that is longer than 8 MiB, is refused (the whole response, with its headers, is at most 9 MiB).
+
+  The certificate chain of the provider must fit the name in the URL, and must be checked from the authorities of `ca_file`. The whole run takes at most 30 seconds, from the lookup of the name to the end of the body. The lookup, the connection, and the TLS handshake each take at most 3 seconds, and a read or a write that makes no progress ends the run after 10 seconds. Choose a provider whose responses meet these conditions: a plain file that is served with its length, or in chunks, without compression.
+
+#### The List
+
+- The file is ASCII text: the bytes 0x20 to 0x7e, and the tab. The line ends are LF or CRLF, and the last line can lack one. A list with any other byte (NUL, another control character, a byte of 0x80 or more including a UTF-8 byte order mark, a CR that is not part of CRLF) is refused as a whole, with the line number.
+- One line is one entry: a single IP address (IPv4 or IPv6), or a network written as `address/length`. A network is written as for `trusted_proxies`: the length is decimal digits with no sign and no leading zero (`/08` is refused), and the bits of the address below the length are 0 (`10.0.0.1/24` is refused).
+- `#` or `;` starts a comment that runs to the end of the line, also after an entry. A blank line and a line of only a comment are ignored. The white space at both ends of the rest is dropped.
+- These are refused: a host name, a range such as `a-b`, a port, a URL, an entry that has white space inside it, and an IPv4-mapped IPv6 address (`::ffff:192.0.2.1`; write it as IPv4). A request whose client address comes in the mapped form is checked as IPv4.
+- A line that starts with `!` and has an address or a network right after it is an allow line. It is counted in `allowed` and then ignored: it does not remove the entries that it overlaps, and the limit on the width of a network and the special-purpose ranges are not applied to it. A malformed allow entry (`! 1.2.3.4`) causes the entire list to be rejected.
+- Entries that are the same, inside another, or that overlap or touch are merged into one range.
+- A list that has no blocked network left (it is empty, has only comments, only allow lines, or only special-purpose ranges below) is refused.
+
+Example of the form (the addresses are from the ranges that are reserved for documentation, which the proxy never refuses, so this list cannot be imported as it is; write the addresses of your list):
+
+```text
+# a comment line
+; another kind of comment
+198.51.100.0/24 ; comment
+203.0.113.7
+2001:db8:1::/48
+!198.51.100.64/26
+```
+
+| Limit | Value | Refusal (the line number is added where it is about a line) |
+|---|---|---|
+| File size | 8 MiB (8388608 bytes) | `reputation import: the list is not a regular file or is over 8 MiB: "<path>"`. A fetched response that is over 8 MiB gives `reputation fetch: the fetch failed: invalid_response`. A copy in the store that is over 8 MiB is refused at start with `a file of the reputation store cannot be read` |
+| Lines (blank and comment lines included) | 200000 | `the reputation list has more than 200000 lines` |
+| Length of a line | 256 bytes, not counting the line end | `a reputation list line is over 256 bytes` |
+| Entries (allow lines and set-aside entries included) | 100000 | `the reputation list has more than 100000 entries` |
+| Shortest network of a block entry | IPv4 `/8`, IPv6 `/16` (a network that is wider is refused, unless all of it is in the special-purpose ranges below) | `a reputation list network is too wide` |
+| Addresses held after merging | IPv4 2^26 (67108864), IPv6 2^112 | `the reputation list covers too many addresses` |
+| A line that is not an entry, or a byte that is not text | | `a reputation list entry is malformed` |
+| No blocked network left | | `the reputation list has no blocked address` |
+
+The other refusals are written as `reputation import: <reason>` or `reputation fetch: <reason>` by the command, and as `start: reputation store refused: <reason>` at start (`config check: reputation store refused: <reason>` in `config check`).
+
+- Special-purpose ranges: addresses that cannot be reached from the Internet are never refused, whatever the list says. An entry that lies wholly in these ranges is set aside (counted as `special`), and an entry that overlaps them only in part is kept. When a client is found in the list, the proxy lets it through if its address is in one of these ranges. The ranges are fixed and cannot be changed in the configuration.
+  - IPv4: `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.0.0.0/24`, `192.0.2.0/24`, `192.88.99.0/24`, `192.168.0.0/16`, `198.18.0.0/15`, `198.51.100.0/24`, `203.0.113.0/24`, and `224.0.0.0/3`
+  - IPv6: `::/127`, `64:ff9b:1::/48`, `100::/63`, `2001::/23`, `2001:db8::/32`, `3fff::/20`, `5f00::/16`, `fc00::/7`, `fe80::/10`, `fec0::/10`, and `ff00::/8`
+  - For example, a list that has `203.0.112.0/23` keeps it (half of it is outside the ranges), and refuses `203.0.112.5` but not `203.0.113.5`.
+
+#### Which Requests Are Refused
+
+- A request is refused if the address of its client (see "Client Address" above) is in the list, and that address is not in `exempt_cidrs` and not in a special-purpose range, and IP reputation is on for the request's host. The check comes after the access control and before the rate limit (see "Order of Request Checks" above). Nothing is refused while no list is chosen yet or the proxy could not take any list up.
+- The check works for HTTP/1.1, HTTP/2, and HTTP/3, for each request. It does not look again at a request that is in progress, a stream that is open, or a WebSocket that has started.
+- It also works on routes that bypass inspection, in a generation in detect-only mode, while the inspector process is stopped, and on the listener that redirects to https (before it redirects or answers 404).
+- It does not work for the answer to an ACME challenge, for the host of the admin route (`admin.route`), or for the monitoring listener. A request that a header section check has already refused is not checked.
+- Which hosts: a host policy decides by the `Host` of the request, as for the other settings (see "Host Policies (`host_policies`)" above). A policy that omits `reputation` uses the global value. A request whose `Host` cannot be parsed is checked once, if IP reputation is on globally or in any host policy, after it has passed every `access` that may apply.
+- The response is 403 with an empty body (`block_response` is not used), without `Retry-After`, and without the WAF detection headers even if `expose_waf_debug_headers` is on. It has `X-Request-ID` as usual. On an HTTP/1.1 connection, when a request with a body is refused, the connection is closed after the response.
+- To find these requests in the log, look for `class` `rejected`, `status` 403, and `reason` `denied by reputation`. `client` is the address that was checked. They are not counted as blocks by a rule, they are not counted by the rate limit, and they are counted in `tukuyomi_policy_refusals_total{policy="reputation"}`.
+
+#### Addresses That Must Not Be Refused
+
+- A client whose address is in `exempt_cidrs` is let through without looking at the list. The other checks (the access control, the rate limit, the route, and the inspection) still apply to it.
+- Write in `exempt_cidrs`:
+  - Your own fixed addresses (offices, monitoring, health checks, and partners) that may be on a public list.
+  - The addresses of a CDN or a load balancer in front of the proxy, if the proxy takes their address as the client.
+  - The addresses of the administrators, if they reach the admin screens through a regular route (without `managed`). The admin route of `managed` is not checked.
+- If you forget, and the address of a CDN or a load balancer is on the list while the proxy takes it as the client address (the device does not add `X-Forwarded-For`, or its network is not in `trusted_proxies`; see "Client Address" above), every user who comes through that device is refused with 403. Make the proxy see the real client addresses (write the network of the device in `trusted_proxies` and have it add `X-Forwarded-For`, or use `proxy_protocol`), and also write the addresses of the device in `exempt_cidrs`. Before you turn IP reputation on, look at `client` in the log for each path to the proxy: if many users have the same `client`, refusing that address refuses all of them.
+- To add networks to `exempt_cidrs` later, change the file, run `config check`, and restart the proxy. A reload is refused as a whole while `reputation_store` differs from the running one, and until the restart the proxy goes on with the old exemptions. So restart the proxy (and the admin process, if you use it) before you import or fetch a new list that has the addresses of those networks.
+- Nothing is an exception on its own: `access.allow_cidrs`, `trusted_proxies`, the trusted networks of `proxy_protocol`, `admin.route.access`, and the `exempt_cidrs` of `rate_limit` do not exempt an address from the list. The import does not remove the entries that overlap `exempt_cidrs`, either.
+- An address in a special-purpose range (loopback and private addresses, for example) is never refused by IP reputation, whatever the list says (see "The List" above). The other checks still apply to the client.
+
+#### When the List Is Old or Broken
+
+- Old: the age of the list is counted from the time of the last `reputation import` or `reputation fetch` (the update time of `current` in the store; importing or fetching the same list again starts it from now). When it reaches `max_age_ms`, the proxy writes `start: reputation list is old` at start and `reputation: list is old` while running, and `tukuyomi_reputation_stale` is 1. The proxy goes on refusing: an old list does not turn IP reputation off. To renew it, import or fetch the list again. If you use the timer and the list is old, the last confirmation is `max_age_ms` ago or more. Check the interval of the fetches, how the timer has run (`systemctl list-timers`), and the journal of the fetch service and the log of the proxy (see "When a Fetch Fails" below). With the default `max_age_ms` of 24 hours, a list that is fetched every day can be called old now and then, even if every fetch succeeds, because of the random delay of the timer.
+- No list yet: the proxy starts and refuses no one (`start: reputation list is not chosen yet`, `tukuyomi_reputation_loaded` is 0), even if `reputation` is `true`. `config check` accepts this too.
+- At start and in `config check`, the proxy reads the chosen list in full. If the store or the chosen list is broken (a list file that is gone or damaged included), the proxy does not start and `config check` fails with exit 1 (`start: reputation store refused: <reason>`, or `config check: reputation store refused: <reason>`). The proxy never picks another file by itself. The same happens if the store has a list but no record of the chosen one (`the reputation store has a list and no record of the one that was chosen`), which can be left by the very first import or fetch if it was stopped partway. Import a list that you have checked to fix it.
+- `systemctl reload` runs `config check` before it sends SIGHUP (see "systemd" in the [build and deployment guide](../build/binary-deployment.md)). While the store or the chosen list is broken, `config check` fails, so no SIGHUP is sent, until you fix the store. `managed activate`, a direct SIGHUP, and an apply from the admin screens or the admin API do not check the store or read the list again.
+- While running, the proxy looks at the directory and `current` every second. If the SHA-256 in `current` is the same as that of the list in use, it does not read the list file again. So if the file of the list in use is deleted or damaged while `current` stays the same, the proxy goes on refusing with the list that it has: `tukuyomi_reputation_loaded` stays 1 and no failure is counted. You find out at the next start, at `config check`, or in `GET /api/reputation` (which reads the list again, and gives 503). If `current` names another list, the proxy reads it and switches to it.
+- If the proxy cannot take up a new selection (the directory or a file in the store is no longer as it must be (see "The Reputation Store" below), `current` is broken or gone, or the chosen list is missing or broken), it goes on with the list that it has, or refuses no one if it has none. A failure that is found at two looks in a row, for the same target and reason, is written as a `reputation: <reason>` line and counted once in `tukuyomi_reputation_reload_errors_total`. The same failure is not written or counted again for 30 seconds. A list that failed to load is read again after 30 seconds if its SHA-256 is the same, and a list with another SHA-256 is read at the next look. A failure that is gone at the next look (for example, while an import is running) is not counted.
+- After a failure that was written, when the store is as it was again, the proxy writes `reputation: the store is read again`. When it puts a new list in use, it writes `reputation: list <SHA-256>` (importing or fetching the same list again writes nothing for the same SHA-256; the lines `reputation: list is not old` and `reputation: the store is read again` can still appear).
+- To fix a broken copy, import the original file again (the output says `repaired, the stored copy was broken`). `reputation fetch` does not repair it: it stops before it connects when the chosen list cannot be read. If the import refuses because a file in the store has the wrong owner or permission, or a name that is not its own, or the directory has more than 32 entries, fix that first, by hand: the command does not delete or change such a file.
+- If the clock of the host is set back to before the time of the import or fetch, the age is not shown and the check does not change.
+
+#### When a Fetch Fails
+
+- A fetch that fails in the connection, in the check of the list, or in the difference check changes neither the chosen list nor the time of its last confirmation. The running proxy goes on refusing with the list, and the age of the list goes on growing (see "When the List Is Old or Broken" above). The command tries once and does not try again, and it does not write in the store before the list is whole and checked (the first run may make `lock`). The next try is the next run of the timer. A failure while the command writes can end with exit 1 after `current` was replaced: then the new list is chosen, so check the chosen list and its time of last confirmation. Look at the journal of the service for the cause: `sudo journalctl -u tukuyomi-core-reputation.service`. A service that ends with exit 1 shows as failed in `systemctl status`.
+- The standard error has one line that starts with `reputation fetch:`. It has a fixed sentence or the kind of the failure, and nothing of the URL, the host name, the address, or what the provider said.
+
+  | Line | Cause |
+  |---|---|
+  | `the reputation url_file cannot be used` | The URL file is missing, or it is not a regular file of the OS user, with permissions 0600, one name, and 1 to 2048 bytes |
+  | `the reputation URL is invalid` | The URL is not an accepted `https` URL, or its address is refused (a special-purpose address, or an address and port 443 of a listener of the configuration) |
+  | `the reputation ca_file cannot be used` | The CA file cannot be read, is not PEM, or has no certificate, or more than 100 (see "The CA File" under "Notifications" below) |
+  | `cannot build the runtime` | The command could not start its network part |
+  | `the fetch failed: <kind>` | The connection or the response failed. The kinds are below |
+  | `the fetch failed: http <status>` | The final status was 201 to 599. A redirect (3xx) is one of them, since it is not followed. A status below 200 or above 599 is `invalid_response` |
+  | `the reputation list differs too much from the current list` | The difference check refused the list (below) |
+  | the other refusals of the list and of the store | The same sentences as `import` (see "The List" above and "The Reputation Store" below), with the number of the line if it is about a line |
+
+  The kinds are `dns` (the name could not be resolved), `address` (an address of the name is not allowed, or the name has more than 16 addresses), `connect`, `tls` (the certificate does not fit the name, the chain cannot be checked from the authorities of `ca_file`, or another failure of the TLS handshake), `timeout` (30 seconds in all, 10 seconds without progress, or 3 seconds for the lookup, the connection, or the handshake), `invalid_response` (a response that does not meet the conditions in "Fetching the List", or is cut off, or is longer than 8 MiB), and `local`.
+- The exit code is 0 when the list was fetched, checked, and chosen. It is 1 for any other end (root, a store in use or not as it must be, a file, a connection, a list, a difference, or a write that failed). It is 2 for an argument error (a line that starts with `reputation:` and two usage lines) and for a configuration file that cannot be read or is refused. A configuration without `reputation_store` gives `reputation fetch: configuration refused: there is no reputation_store object`, and one without its `feed` gives `reputation fetch: configuration refused: there is no reputation_store feed object`. The exit code 0 does not mean that the proxy has taken the list up.
+- If the command ends with exit 1 after it has started to write, the new list may already be chosen. Check the chosen list in the same way as after `import` (see "`reputation`" under "Commands" above).
+- **The difference check.** A fetched list replaces the chosen list only if it is near it. For each of four numbers (the ranges and the addresses of IPv4, and the ranges and the addresses of IPv6), the new number must be more than half and less than twice the number of the chosen list. A list is refused if one number is at most half or at least twice of the old one. For example, if the chosen list has 1000 IPv4 ranges, a list with 500 or fewer, or with 2000 or more, is refused, and one with 501 to 1999 meets the condition for this number. The other three numbers must meet theirs too. If a number was 0 and is not any more, or the reverse, the list is refused too (for example, a provider that adds IPv6 networks to a list that had IPv4 only). If both are 0, the number is not compared. The numbers are those after the entries are merged, so blank lines, repeated entries, comments, and entries inside other entries do not change them. The addresses themselves are not compared. A small list has little room: from 1 range, a list with 2 ranges is already refused.
+  - The chosen list is the one that is chosen when the command takes the lock, whether `fetch` or `import` chose it. After you import a list by hand, the next fetch is compared with that list.
+  - With no list chosen yet, the first list that is whole is chosen, with no difference check. This is so also after the store has been lost (see "The Reputation Store" below), so do not remove the store as a way to repair it. Import a list that you have checked.
+  - A chosen list that cannot be read stops the command before any connection is made: it does not give up the list in use for one that it cannot compare. This includes a store that has a list and no record of the chosen one, which a first run that was stopped partway can leave. Import a list that you have checked by hand to repair it (see "When the List Is Old or Broken" above).
+  - The check does not show that the provider is genuine or that the addresses are right. A list that is changed in a small way meets it.
+- **When the list is refused as too different.** Look at the list before you use it: get it from the provider, check that it is the list that you mean, and compare its size and its content with the list in use. If you are sure that it is right, import it by hand (`reputation import` has no difference check). The next fetch is compared with the list that you imported. If the provider changed the list for good, nothing more is needed. If you are not sure, leave the list in use as it is, and ask the provider.
+
+#### When Many Clients Are Refused
+
+In this order, the quickest first:
+
+1. Turn IP reputation off: set `reputation` to `false` globally and in every host policy that has `true`, and reload (with `managed`, in the version: save and apply it, or `managed import` and `managed activate`, and reload). Turning it off only globally leaves it on in the host policies that have `true`.
+2. If `systemctl reload` stops at `config check` because of the store, apply from the admin screens (see "Applying" under "Managed Configuration" above), or send SIGHUP to the proxy directly (see "SIGHUP (Configuration Reload)" above). Neither checks the store.
+3. If the cause is a wrong list, import the previous list again from your copy of its file. If you fetch the list, first stop the timer (`sudo systemctl disable --now tukuyomi-core-reputation.timer`) and wait for a running `tukuyomi-core-reputation.service` to end, before you import or change the settings: a running fetch holds the lock of the store, and the next fetch is compared with the list that you imported, and replaces it if the new list is near it. This holds also when a wrong list was imported by hand. Rolling back a managed version does not bring the previous list back: a version that has IP reputation on uses the list that is in use now.
+4. If the cause is an address that must be let through, write it in `exempt_cidrs`. This needs a restart (see "Addresses That Must Not Be Refused" above). Until then, the proxy goes on with the old exemptions.
+
+Deleting the list file or the store does not stop a running proxy from refusing, because it keeps the list in memory.
+
+#### The Reputation Store
+
+- The directory is created by the operator. The proxy and the command do not create it. If `reputation_store` names a directory that does not exist, start and `config check` refuse (`the reputation store cannot be read`).
+- Use a directory owned by the OS user of the service, with permissions exactly 0700. A symbolic link is refused. The files in it must be regular files owned by the same user, with permissions 0600 and no other hard link. `reputation import` and `reputation fetch` check every item in the directory before they write. At start, in `config check`, and in the state API of the admin process, `current` and the list that it names are checked (and, while there is no `current`, the names, the kinds, and the number of the items). While running, the proxy looks at the directory and `current` every second.
+- Use it only for the store. A name that is not the store's own makes the proxy refuse to start when no list has been imported yet, and makes `reputation import` and `reputation fetch` refuse. The store has `lock`, `current` (the record of the chosen list), `<64 hexadecimal digits>.list` (the list, named after its SHA-256), and the temporary `list.new` and `current.new`.
+- It keeps one list (two for a moment during an import), so it uses at most about 16 MiB. The list that was chosen before is not kept.
+- Do not put it on a network file system: if a read stops, the proxy stops looking at the store.
+- The proxy only reads the store. `reputation import` and `reputation fetch` are the only things that write in it, so run them as the OS user of the service where the directory can be written. Put the store in a place of its own, outside the directories that the rest of the service writes (the examples use `/var/lib/tukuyomi-reputation`), so that the service that fetches can write only there. While `fetch` is connected, it holds the lock of the store.
+- Backup: see "Backup Before an Update" below. The store holds only the list that is chosen, and the original file is yours, so keep it. Do not run `reputation import` or `reputation fetch` during a backup or a restore (stop the timer, and check that no fetch is running: see "Backup Before an Update" below). If the directory is empty, the proxy starts without a list. If you lost the directory, make it again (owned by the OS user of the service, permissions 0700) and import or fetch the list again. If it was restored from a backup, keep the owner and permissions (see above), and note that the age of the list is counted from the update time of `current`.
+
+#### What It Does Not Do
+
+- It does not fetch a list by itself. Only `reputation fetch` fetches, when it runs (from a timer, or by hand), from the one URL in the file of `feed.url_file`. It refuses a URL with a user name or a password, sends no `Authorization` header, follows no redirect, and fetches from no second address. The path and the query of the URL, with any token in them, go to the provider.
+- One list is shared by all hosts. There are no lists or exceptions for each host, and no other status code or body for the refusal.
+- The admin screens choose whether to use IP reputation (see "Host policy screen" in the [admin reference](admin-reference.md)), and the Overview screen shows the state of the list (see "IP Reputation" in the same document). They do not import or fetch a list, and do not show its addresses. The log and `/metrics` tell whether a list is in use, how old it is, and how many times it could not be taken up; whether the check is on, and whether the chosen list is the one that is loaded, are on the Overview screen and in `GET /api/reputation`.
 
 ### Country Database (`geo`)
 
@@ -2191,7 +2650,7 @@ Example (the `sha256` value is an example; write the value that `sha256sum` prin
   - With a database that has only IPv4 addresses (`ip_version` 4 in the metadata), all IPv6 clients become `UNKNOWN`.
 - Watch out for `UNKNOWN`. If you do not write `UNKNOWN` in `allow_countries`, clients with private addresses (such as monitoring on the same network) and IPv6 clients with an IPv4-only database are all refused. If you write `UNKNOWN` in `deny_countries`, they are refused.
 - Loading:
-  - The commands that read the whole configuration read and check the `geo` file. They are the proxy start, `config check`, a reload by SIGHUP or by `reload` on the control socket, `acme renew`, `managed import`, and `managed activate`. For all of them, the OS user of the service must be able to read the file. The commands that read only the configuration file (the `rules` commands, `managed list` and `managed remove`, the `admin` commands and the admin process, and the records shipper) check only the form of the `geo` values and do not read the file.
+  - The commands that read the whole configuration read and check the `geo` file. They are the proxy start, `config check`, a reload by SIGHUP or by `reload` on the control socket, `acme renew`, `rules deactivate`, `managed import`, and `managed activate`. For all of them, the OS user of the service must be able to read the file. The commands that read only the configuration file (the other `rules` commands, `managed list` and `managed remove`, `reputation import`, `reputation fetch`, the `notify` commands, the `admin` commands and the admin process, and the records shipper) check only the form of the `geo` values and do not read the file.
   - The proxy checks the following.
     - It is a regular file, not a symbolic link, and at most 256 MiB. It is read in full.
     - The SHA-256 matches `sha256`.
@@ -2204,7 +2663,7 @@ Example (the `sha256` value is an example; write the value that `sha256sum` prin
 
 ## Logs
 
-Logs are written to standard error, one JSON object per line (to the journal under systemd). If the configuration has `records`, the same lines are also written to files (except some of the first lines at start; see "Log Files (`records`)" below). If `records.ship` is also present, another process (the records shipper) sends the lines in the files to PostgreSQL or MySQL (see "Records Shipper" below). For each route, you can choose whether to let requests through or refuse them when logs cannot be kept (see "How Logs Are Kept (`keep` and the `records` of a Route)" below). The short-lived commands (`config check`, `rules`, `managed`, `acme`, `admin bootstrap`, `admin reset`) still write plain text lines for people to read.
+Logs are written to standard error, one JSON object per line (to the journal under systemd). If the configuration has `records`, the proxy also writes the same lines to files (except some of the first lines at start; see "Log Files (`records`)" below). The notification process writes its log only to its own standard error, not to these files. If `records.ship` is also present, another process (the records shipper) sends the lines in the files to PostgreSQL or MySQL (see "Records Shipper" below). For each route, you can choose whether to let requests through or refuse them when logs cannot be kept (see "How Logs Are Kept (`keep` and the `records` of a Route)" below). The short-lived commands (`config check`, `rules`, `managed`, `reputation import`, `reputation fetch`, `notify test`, `acme`, `admin bootstrap`, `admin reset`) still write plain text lines for people to read.
 
 Every log line starts with the following two fields. A field without a value is left out (it is not written as `null`).
 
@@ -2215,7 +2674,7 @@ Every log line starts with the following two fields. A field without a value is 
 
 ### Request Log (`request`)
 
-One line is written for each request whose response was written to the client. This includes header section refusals, redirects, and responses to ACME challenges. The line is written when the response has been sent (or cut off), so a streamed response is logged when it ends.
+One line is written for each request whose response was written to the client. This includes header section refusals, redirects, and responses to ACME challenges. The line is written when the response has been sent (or cut off), so a streamed response is logged when it ends. Some requests have no line: those that a route whose `records` is `security` does not keep, and the 503 of a `required` route when the records shipper is behind (see "How Logs Are Kept (`keep` and the `records` of a Route)" below).
 
 ```text
 {"ts":"2026-10-27T03:53:27.123Z","type":"request","id":"0186af5443bddbd9-1","conn":1,"listener":0,"proto":"h1","tls":false,"client":"192.0.2.10","method":"GET","host":"example.com","path":"/q","class":"blocked","status":403,"reason":"blocked by a rule","ms":3,"mode":"block","engine":"coraza","generation":"2f3bda9b9ca7db60","rule":949110,"rules":[941100,941110],"severity":2,"score":10,"sent":0}
@@ -2233,13 +2692,13 @@ One line is written for each request whose response was written to the client. T
 | `cut` | The names of the fields that were cut at their limit (example: `["path"]`) |
 | `class` | See the table below |
 | `status` | The status code of the response (0 if nothing was returned) |
-| `reason` | A fixed English phrase (examples: `malformed request head`, `body over the limit`, `inspection queue full`, `upstream connection failed`, `denied by access`, `too many requests`) |
+| `reason` | A fixed English phrase (examples: `malformed request head`, `body over the limit`, `inspection queue full`, `upstream connection failed`, `denied by access`, `denied by reputation`, `too many requests`) |
 | `ms` | The time taken (milliseconds) |
 | `upstream`, `server` | The upstream name and the address of the last server that the proxy tried to connect to (`server` is not present if it tried none) |
 | `mode`, `engine`, `generation` | The mode of the rule generation that made the decision (`block` or `detect`), its engine (`coraza` or `modsecurity`), and the first 16 digits of the generation's fingerprint. Not present for a request that was not inspected (including a request that a bypass route let through) |
-| `rule` | The ID of the rule that blocked the request, or that matched in detect-only mode |
-| `rules` | The IDs of the other rules that matched. Up to 16, in the order of evaluation. Rules that are not logged (`nolog`) and the rules added by the inspector process (4000001 to 4000011) are not included |
-| `rules_more` | `true` when more than 16 rules matched |
+| `rule` | The ID of the rule that blocked the request, or that would have blocked it in detect-only mode |
+| `rules` | The IDs of the other rules that matched. Up to 16, in the order of evaluation. Rules that are not logged (`nolog`) and the rules added by the inspector process (4000001 to 4000011) are not included. In a ModSecurity generation, the same ID can appear more than once (when one rule matches in several arguments, for example). The IDs of `X-WAF-RuleIDs` are made from these and from `rule` (see "WAF Detection Headers" above) |
+| `rules_more` | `true` when more than 16 rules matched. It does not tell whether an ID was left out of the WAF detection headers |
 | `severity` | The highest severity among the matched rules (the value of a rule's `severity`; 0 is the most severe) |
 | `score` | The CRS inbound anomaly score (`tx.blocking_inbound_anomaly_score`). Not present when it is 0 or when the rule set has no CRS |
 | `body` | The length of the body. `Content-Length` if there is one, otherwise the number of bytes read so far (for a gzip body, the gzip length). Not present for a request without a body, for a request refused by a route, and for a request whose body could not be read to the end of its first part |
@@ -2252,7 +2711,7 @@ One line is written for each request whose response was written to the client. T
 |---|---|
 | `forwarded` | The response of the upstream was returned |
 | `blocked` | A rule blocked the request |
-| `rejected` | The header section or the body was refused. This also includes the 403 and 429 of the global `access` and `rate_limit` and of the host policies, the 403, 404, and 421 that a route refused, the 421, 404, and 403 that the admin route refused, and the 404 of a redirect listener |
+| `rejected` | The header section or the body was refused. This also includes the 403 and 429 of the global `access`, `reputation`, and `rate_limit` and of the host policies, the 403, 404, and 421 that a route refused, the 421, 404, and 403 that the admin route refused, and the 404 of a redirect listener |
 | `redirected` | The request was redirected to https |
 | `answered` | The proxy responded to an ACME challenge |
 | `failed` | The proxy could not respond for a reason on its own side (busy, unable to inspect, an upstream failure) |
@@ -2261,7 +2720,7 @@ One line is written for each request whose response was written to the client. T
 The `reason` of `forwarded` is one of the following.
 
 - `forwarded`: allowed by the inspection
-- `detected by a rule`: matched a rule in detect-only mode
+- `detected by a rule`: an operator's rule would have blocked the request in detect-only mode, and it was let through
 - `bypassed by a route`: the request matched a bypass route
 - `closed while the response was sent`: the connection was cut before the response was completely sent
 
@@ -2283,8 +2742,10 @@ The `line` messages are as follows.
 
 | Message | Case |
 |---|---|
-| `start: ...` | The startup steps (`start: managed version <version>`; for each engine that starts, `start: rules generation <fingerprint>`, `start: rules engine <name>`, `start: rules mode block` (or `detect`), and `start: rules routes <count>` (the default engine first); for each upstream that points to an engine whose chosen generation is detect-only, `start: upstream <name>: engine <engine>, mode detect`; `start: rules store refused: <reason>`, `start: rules generation refused: <reason>`, `start: tls certificate not issued yet (<place>)`, `start: the kernel is ready`, `start: listening`, `start: record file refused: <reason>`, `start: control socket refused: <reason>`, and so on) |
+| `start: ...` | The startup steps (`start: managed version <version>`; for each engine that starts, `start: rules generation <fingerprint>`, `start: rules engine <name>`, `start: rules mode block` (or `detect`), and `start: rules routes <count>` (the default engine first); for each upstream that points to an engine whose chosen generation is detect-only, `start: upstream <name>: engine <engine>, mode detect`; `start: rules store refused: <reason>`, `start: rules generation refused: <reason>`, `start: tls certificate not issued yet (<place>)`, `start: the kernel is ready`, `start: listening`, `start: record file refused: <reason>`, `start: control socket refused: <reason>`, `start: reputation list <SHA-256>`, `start: reputation list is not chosen yet`, `start: reputation list is old`, `start: reputation store refused: <reason>`, and so on) |
 | `reload: ...` | Receipt of SIGHUP, SIGUSR1, SIGUSR2, and a `reload` request on the control socket (`reload: SIGHUP`, `reload: control reload <version>`, and so on). The stages and the result of a configuration reload (`reload: configuration replaced <sha256>`, `reload: configuration replaced <sha256> managed <version>` in a configuration with `managed`, `reload: configuration refused: <reason>`, `reload: tls certificate not issued yet (<place>)`, `reload: rate limit table started anew`, `reload: rate limit table of host policy <name> started anew`, `reload: upstream <name>: failure counts started anew, servers <number>` for each upstream that has servers that were in the old configuration and count from 0 at the reload, `reload: upstream <name>: drain and weight overrides dropped, servers <number>` for each upstream that had servers with a drain or a weight override that are not in the new configuration, `reload: upstream <name>: health state started anew, servers <number>` for each upstream that the new configuration has too and that had servers found unhealthy by its health check that do not stay so at the reload, `reload: upstream <name>: engine <engine>, mode detect` for each upstream that points to an engine whose chosen generation is detect-only, and so on; see "SIGHUP (Configuration Reload)" above). A switch (SIGUSR1 and the control socket; for each engine, `reload: starting generation <fingerprint>`, `reload: rules engine <name>`, `reload: rules mode block` (or `detect`), and `reload: rules routes <count>` when it starts, `reload: generation <fingerprint> is ready, switched` when it is ready, `reload: generation <fingerprint> retired, engine <engine>, clean true` (or `false`) when the previous generation was stopped, `reload: generation <fingerprint> is already running` for a generation that is already running, `reload: generation <fingerprint> failed to start: <reason>` when it failed to start, `reload: a switch is in progress, ignored` when a switch is in progress, and `reload: rules store refused: <reason>` when it was refused), and the result of a certificate replacement |
+| `reputation: ...` | The list of IP reputation while the proxy runs: `reputation: list <SHA-256>` when a new list is in use, `reputation: list is old` and `reputation: list is not old`, `reputation: <reason>` when the store or the chosen list cannot be taken up, and `reputation: the store is read again` after that (see "When the List Is Old or Broken" under "IP Reputation" above). `<SHA-256>` here is that of the list, not of the configuration file |
+| `notifications: ...` | The log of the notification process, which writes to its own standard error (see "The Notification Process" under "Notifications" below): `notifications: ready`, `notifications: stopped`, `notifications: a notice was not delivered: <kind>`, `notifications: the notification state cannot be written`, and the lines for a start that is refused. It does not write to the log files of the proxy |
 | `control: switch ...`, `control: reload ...`, `control: drain ...`, `control: weight ...`, `control: clear ...` | The responses to the switch, reload, drain, weight, and clear requests on the control socket (`control: reload <version>: <result> (<reason>)`, `control: drain upstream <name> server <index> <address>: on (<result>[ <reason>])` and so on; see "Control Socket" above) |
 | `driver: inspector incarnation changed, engine <engine>, inc <count>, restarts <count>` | The inspector process restarted |
 | `driver: stop, engine <engine>, records <count>, held <count>, waiting <count>` | One line for each running engine, written when a stop begins (see "Stopping" above) |
@@ -2308,7 +2769,7 @@ The `line` messages are as follows.
 
 ### Log Files (`records`)
 
-When you write `records` in the configuration, the lines written to standard error are also written to files in a directory. If it is omitted, logs go only to standard error. The first lines at start, before the log files are opened (such as the `start: configuration accepted` and `start: rules …` lines), go only to standard error. The admin process searches the logs by reading these files.
+When you write `records` in the configuration, the proxy also writes the lines that it writes to standard error to files in a directory. If it is omitted, logs go only to standard error. The first lines at start, before the log files are opened (such as the `start: configuration accepted` and `start: rules …` lines), go only to standard error. The admin process searches the logs by reading these files.
 
 ```text
 {"dir", "file_bytes", "files", "keep"?, "sync_ms"?, "ship"?}
@@ -2358,7 +2819,7 @@ For each route, you can choose what to do when logs cannot be kept and which log
 |---|---|---|
 | `best_effort` | Discards the log and counts it, and lets the request through (see "When Logs Cannot Be Written" above) | All |
 | `required` | Refuses new requests on that route with 503 | All |
-| `security` | The same as `best_effort` | Only requests that a rule decided (blocks, and requests that matched in detect-only mode), requests that could not be inspected (including a 503 for a request that could not be passed to the inspector process), requests refused by the global `access` and `rate_limit` and by host policies, and requests cut after being accepted and before the response (below). Requests that were let through normally are not logged |
+| `security` | The same as `best_effort` | Only requests that a rule decided (blocks, and requests that a rule would have blocked in detect-only mode), requests that could not be inspected (including a 503 for a request that could not be passed to the inspector process), requests refused by the global `access`, `reputation`, and `rate_limit` and by host policies, and requests cut after being accepted and before the response (below). Requests that were allowed as usual are not logged, even if they matched a rule that does not block and their responses have the WAF detection headers |
 
 A route with `required` accepts a request only when all three of the following hold.
 
@@ -2377,7 +2838,7 @@ A route with `required` accepts a request only when all three of the following h
 
 The following requests are decided before the route is chosen, or responded to without reading the body. They are logged on a best-effort basis, regardless of the route's `records` and of `records.keep`. None of them sends anything to the upstream.
 
-- The 403 and 429 of the global `access` and `rate_limit` and of the host policies
+- The 403 and 429 of the global `access`, `reputation`, and `rate_limit` and of the host policies
 - The 421 for a request on a TLS connection whose certificate does not cover the `Host`
 - The 404 for a request that matches no route when there is no default upstream
 - Requests refused by the header section checks, redirects to https, and responses to ACME challenges
@@ -2401,7 +2862,7 @@ tukuyomi-records-ship <config>
 ```
 
 - `<config>` is the same configuration file as the proxy's, written as an absolute path. It is read with the same checks as the proxy, and `records.ship` is required. If it is missing, the records shipper writes a `records-ship: configuration refused: there is no records.ship object` line and exits.
-- It reads only the configuration file, not the versions in the managed store or the country database. It rejects a configuration file with unknown setting keys, so before you write a new setting key (`managed`, `host_policies`, `kernel.default_engine`, the `engine` of an upstream, `http3`, and so on) in the configuration, replace the records shipper with the same build as the proxy (see "Records Shipper Unit" in the [build and deployment guide](../build/binary-deployment.md)).
+- It reads only the configuration file, not the versions in the managed store or the country database. It rejects a configuration file with unknown setting keys, so before you write a new setting key (`managed`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `reputation_store`, `reputation`, `notifications`, `kernel.default_engine`, the `engine` of an upstream, `http3`, and so on) in the configuration, replace the records shipper with the same build as the proxy (see "Records Shipper Unit" in the [build and deployment guide](../build/binary-deployment.md)).
 - Run it as the same OS user as the proxy. It does not run as root (it does not start if any of its four user IDs is 0). Because it writes `ship.state` in the log directory, it also checks that the directory belongs to this OS user, is not a symbolic link, and has no permissions for the group and other users.
 - The file system of the log directory must return the creation time of files (the btime of `statx`). The records shipper identifies log files by their inode and creation time together (a file system reuses the inode number of a deleted file right away). With a file system that does not return it, the records shipper does not start, and the proxy treats the delay as "unknown" and refuses `required` requests.
 - At start, it handles the configuration, the log directory, the connection string file (below), signal handling, and `READY=1` (if there is `NOTIFY_SOCKET`), in this order. It connects to the DB in its first round of work. If the DB cannot be reached, the records shipper waits and retries, just as when the DB stops while it is running.
@@ -2480,6 +2941,17 @@ When the records shipper connects to the DB, it looks for the tables and creates
 
 - The indexes are on `ts`, `(type, ts)`, `request_id`, and `rule`.
 - If all the tables exist and the version table has a row, nothing is created, so the records shipper's DB user does not need the privilege to create tables. If you do not want to grant that privilege, run the records shipper once as a user that has it, let it create the tables, and then switch the records shipper to the other user. When you create the tables by hand, create them exactly as the records shipper does (the `CREATE TABLE` in `records-ship/src/store/pgsql.rs` and `records-ship/src/store/mysql.rs`), and also insert a row with 1 into the version table. Without a version row, the records shipper tries to create the tables and needs the privilege to do so.
+- The DB user that the records shipper connects as can also be limited to adding rows. This has been checked with PostgreSQL 16 and 18, and not with MySQL. Create the tables first, with another user that has the privilege to create them (run the records shipper once as that user, as described above), and set `retention_days` to 0. With PostgreSQL, these privileges are enough (`tukuyomi_ship` is the user in the example connection string above). Run the `GRANT` statements as the user that created the tables (or an administrator), connected to the DB that has the tables:
+
+```sql
+GRANT INSERT, SELECT (line_hash) ON tukuyomi_records TO tukuyomi_ship;
+GRANT SELECT, INSERT, UPDATE ON tukuyomi_records_state TO tukuyomi_ship;
+GRANT SELECT ON tukuyomi_records_schema TO tukuyomi_ship;
+```
+
+- If the tables are in the `public` schema, that is all. If they are in a schema of their own, also grant `USAGE` on that schema, and write `options='-c search_path=<schema>'` in the connection string (write the same in the connection string of the user that creates the tables). `id` is an identity column, so `USAGE` on a sequence is not needed. The three `GRANT` statements above are the minimum: if any one of them is missing, the records shipper cannot send (`SQLSTATE 42501`).
+- This user cannot rewrite a row after it was sent (`UPDATE`, `INSERT ... ON CONFLICT DO UPDATE`), cannot delete one (`DELETE`, `TRUNCATE`), and cannot `DROP` or `ALTER`. It cannot read `raw` either: only `line_hash` can be read. What these privileges prevent is the rewriting and deleting of rows after they were sent. What they do not prevent is adding rows that are not in the real logs, rewriting the position table (`tukuyomi_records_state`), rewriting the log files before they are sent, and stopping the shipping.
+- If you set `retention_days` to 1 or more, the `DELETE` that removes old rows fails for lack of privilege. Once a minute, a line `records-ship: the database refused or failed a request (SQLSTATE 42501)` is written, and the records shipper connects again each time. Shipping does not stop, and old rows are not removed. To keep the DB append-only, leave the removal of old rows to another user on the DB side.
 - If `tukuyomi_records_schema` has a version newer than this records shipper, the records shipper does not send logs to that DB (`the schema of the database is newer than this program`).
 - Run only one records shipper per log directory. The position is kept for each `records.dir` path, so when proxies on different hosts send to the same tables, give them different `records.dir` paths, or use a different schema or DB.
 - PostgreSQL: it takes an advisory lock while it creates the tables.
@@ -2517,26 +2989,31 @@ When you write `status` in the configuration, the proxy responds to the followin
 | Request | Response |
 |---|---|
 | `GET /healthz` | 200 `ok`. It shows only that the proxy can respond |
-| `GET /readyz` | 200 `ready` if the proxy is ready. Otherwise 503 and a word for the reason: `starting` (before the listeners are bound), `inspector down` (the inspector process of a started engine is not running, including during a restart), `stopping` (after a stop has begun) |
+| `GET /readyz` | 200 `ready` if the proxy is ready. Otherwise 503 and a word for the reason: `starting` (before the listeners are bound), `inspector down` (the inspection kernel of an engine that has started is not ready, for example while its inspector process restarts), `stopping` (after a stop has begun) |
 | `GET /metrics` | 200 and the metrics in the table below (Prometheus text format, `text/plain; version=0.0.4`) |
 
-- The proxy is ready when the inspector processes of all the engines that have started are running, all the listeners are bound, and a stop has not begun. During a generation switch, the old generation responds, so the proxy stays ready.
+- The proxy is ready when the inspection kernels of all the engines that have started are ready, all the listeners are bound, and a stop has not begun. During a generation switch, the old generation responds, so the proxy stays ready.
 - `HEAD` returns the same status code without a body. Other methods get 405, other request targets (including those with a query) get 404, and a request that is not HTTP/1.1 and a header section that does not fit in 4 KiB get 400.
 - It serves one request on each connection and closes the connection after responding. At most 8 connections are served at the same time, counted separately from the `max_conns` for forwarding. A connection beyond that is closed immediately after it is accepted. It waits at most 2 seconds for the header section and at most 2 seconds to write the response.
-- Monitoring requests are neither inspected nor forwarded, and are not recorded in the logs. The global `access` and `rate_limit` and the host policies do not apply to them either.
+- The notification process (see "Notifications" below) reads `/readyz` and then `/metrics` of this listener every 10 seconds, each on its own connection. Both together take at most 5 seconds: if no time is left after `/readyz`, it does not connect for `/metrics`.
+- Monitoring requests are neither inspected nor forwarded, and are not recorded in the logs. The global `access`, `rate_limit`, and `reputation` and the host policies do not apply to them either.
 - The monitoring listener is bound before the inspector processes and is closed after step 3 of the stop. Until then, `/healthz` returns 200.
 
 ### Metrics (`/metrics`)
 
-The metric values are kept in the proxy's memory and start again from 0 after a restart. Label values are only fixed words, names from the configuration, or the place of a server in its upstream, in decimal digits (values that come from requests are not used as labels).
+The metric values are kept in the proxy's memory. The counters start again from 0 after a restart, and the gauges show the state at the time. Label values are only fixed words, names from the configuration, or the place of a server in its upstream, in decimal digits (values that come from requests are not used as labels).
 
 | Name | Type | Labels | Content |
 |---|---|---|---|
 | `tukuyomi_requests_total` | `counter` | `class` | The number of requests. Requests whose logs are not written are also counted (`class` has the same 7 values as in the log) |
-| `tukuyomi_waf_rule_hits_total` | `counter` | `decision` (`block`, `detect`) | Requests that a rule blocked, and requests that matched a rule in detect-only mode |
+| `tukuyomi_waf_rule_hits_total` | `counter` | `decision` (`block`, `detect`) | `block` is the requests that a rule blocked. `detect` is the requests that a rule would have blocked in detect-only mode and whose upstream response the proxy returned. Neither is the number of responses that have the WAF detection headers |
 | `tukuyomi_uninspectable_total` | `counter` | `reason` | Requests that could not be inspected (`invalid`, `queue_full`, `unavailable`, `wait_deadline`, `verdict_deadline`, `inspector_lost`, `protocol`, `inspector_error`, `not_created`, `cancelled`) |
-| `tukuyomi_policy_refusals_total` | `counter` | `policy` (`access`, `rate_limit`) | Requests refused by the access control and the rate limit (the 403 of the access control and the 429 of the rate limit, for the global settings and the host policies). A 403 from the `access` of a route or from `admin.route.access` is not counted |
+| `tukuyomi_policy_refusals_total` | `counter` | `policy` (`access`, `reputation`, `rate_limit`) | Requests refused by the access control, IP reputation, and the rate limit (the 403 of the access control, the 403 of IP reputation, and the 429 of the rate limit, for the global settings and the host policies). A 403 from the `access` of a route or from `admin.route.access` is not counted |
 | `tukuyomi_proxy_protocol_refusals_total` | `counter` | `reason` (`untrusted`, `invalid`, `timeout`, `closed`) | Connections of a listener with `proxy_protocol` that were closed before they had a request: the peer is not in `trusted_cidrs`, the header is not accepted, it was not whole in time, and the connection closed before it was whole (see "PROXY Protocol (`proxy_protocol`)" above). It is not divided by listener |
+| `tukuyomi_reputation_loaded` | `gauge` | | 1 if the proxy has a list of IP reputation in use, 0 if not (no list chosen yet, or no list could be taken up). It is 1 also when IP reputation is off for every host. Exposed only when the configuration has `reputation_store` |
+| `tukuyomi_reputation_age_seconds` | `gauge` | | The whole seconds from the time that the list in use was last imported or fetched (the update time of `current`) to now, also right after a restart. It has no value while there is no list in use, and while the clock is before that time. Exposed only when the configuration has `reputation_store` |
+| `tukuyomi_reputation_stale` | `gauge` | | 1 if the list in use is as old as `max_age_ms` or older, 0 if not. It does not stop the refusals. No value in the same cases as the age. Exposed only when the configuration has `reputation_store` |
+| `tukuyomi_reputation_reload_errors_total` | `counter` | | The number of times that the proxy, while running, could not take up the list that is chosen (see "When the List Is Old or Broken" under "IP Reputation" above). Exposed only when the configuration has `reputation_store` |
 | `tukuyomi_rate_limit_keys` | `gauge` | | The number of clients that the rate limit is counting now. The total over the global table and all the tables of host policies (the part of `keys` that is in use). 0 if there is no rate limit |
 | `tukuyomi_rate_limit_evicted_total` | `counter` | | The number of clients that were removed from a table to make room although their count was still left. The total over all tables, and it does not decrease even when a configuration reload replaces the tables. 0 if there is no rate limit |
 | `tukuyomi_connections_accepted_total` | `counter` | | Accepted connections (QUIC connections included) |
@@ -2572,6 +3049,243 @@ The metric values are kept in the proxy's memory and start again from 0 after a 
 | `tukuyomi_start_time_seconds` | `gauge` | | The start time (Unix time in seconds) |
 
 - The five `tukuyomi_upstream_server_*` metrics have a line for each server of each upstream of the configuration, so with 64 upstreams of 64 servers each there are 64 × 64 × 5 lines. The upstream that the proxy makes for the admin route is not shown.
+
+### Notifications
+
+Notifications send a short message to a webhook when something needs an operator's attention: the number of refused requests in a time window reaches a threshold, the inspection becomes unavailable, the proxy is starting or stopping, or its status cannot be read (and when each of these recovers). A separate process of the same executable, the notification process (`tukuyomi-proxy notify <config>`; see "`notify`" under "Commands" above), reads `/readyz` and `/metrics` of the monitoring listener (`status`) every 10 seconds, and sends the message by HTTPS to the URL that you give. A signed JSON message has the kind, the state, the state before, an event ID, and a time, and, for the refusals, the count and the two thresholds. A Slack message is one English sentence. A message has no path, client address, host name, or rule ID. These are not the notifications to systemd that follow this section.
+
+**Delivery is not guaranteed, and the notification process is not a monitor of the proxy.** A message can be lost, can arrive more than once, and is not sent later if it happens while the notification process is not running (see "What Is Not Guaranteed" below). Do not rely on notifications alone to know that the proxy is down.
+
+**Before you start, read "Requirements" below.** The notification process sends to a URL, so the egress rules of the host must keep it from sending to your own public address and to the way into the admin screens. The whole URL can be a secret.
+
+#### What Is Notified
+
+| `kind` | States | Notified when |
+|---|---|---|
+| `refusals` | `quiet`, `active`, `escalated` | The number of refusals in the window (`window_ms`) reaches `active` or `escalated`, or falls back. It is also repeated while it stays high |
+| `status` | `normal`, `starting`, `stopping`, `unreadable` | `/readyz` returns `starting` or `stopping`, the status of the proxy cannot be read, or it can be read again. It is also repeated while the state is `starting`, `stopping`, or `unreadable` |
+| `inspector` | `up`, `down` | `/readyz` returns `inspector down` (the inspection kernel of one or more of the engines that have started is not ready), or the inspection is available again. It is also repeated while it stays down |
+
+- The refusals are the requests that a rule blocked (not those that a rule only detected in a generation in detect-only mode), the 403 of the access control (`access`, global and of the host policies), the 403 of IP reputation, and the 429 of the rate limit. The count is the sum, over the window, of the increases of `tukuyomi_waf_rule_hits_total{decision="block"}` and of the three `tukuyomi_policy_refusals_total` series (see "Metrics (`/metrics`)" above). The 403 of the `access` of a route and of `admin.route.access`, requests that could not be inspected, the other refusals (404, 413, 415, 421, and so on), the refusals of the PROXY protocol, and upstream failures are not counted.
+- `unreadable` does not mean that the proxy has stopped. An observation reads `/readyz` and then `/metrics`, on separate connections (if no time is left after `/readyz`, it does not connect for `/metrics`). It fails if the notification process cannot read both within 5 seconds in all, or if the two disagree about the inspection. One failed observation says nothing: after two in a row, the status is `unreadable`. The cause can be a proxy that has stopped, a connection that cannot be made, a response that is broken or late, or a wrong `status.listen`, and the notification process cannot tell them apart. `status` is `normal` when `/readyz` returns `ready` or `inspector down` and `/metrics` agrees with it about the inspection. `starting` and `stopping` also need a `/metrics` that can be read. The notification process itself decides `unreadable`. `stopping` means that the proxy has begun to stop: a notification does not tell that the stop has finished.
+- A test notification (`notify test`) has `kind` `test`.
+
+#### What Is Not Guaranteed
+
+- A notification that happens while the notification process is not running, or while it restarts, is not sent later. The notifications that are waiting are lost when it restarts (they are not kept in a file).
+- A notification is tried at most 3 times. If all of them fail, it is given up (see "Sending and Retrying" below).
+- Up to 32 notifications wait for their first try (the one that is being sent, or that waits for a retry, is not counted). When a state changes, the repeats of the same kind that are waiting are dropped first. If the queue is still full after the expired ones are removed, the oldest repeat (or, if there is none, the oldest notification) is dropped, and the new notification goes to the end. A new repeat is dropped when the queue is full. The one that is being sent, or that waits for a retry, is never pushed out. A notification that is still waiting 300 seconds after it was made, for its first try or for a retry, is dropped, and an attempt that is running ends at that time as well. If the destination is slow or down, a notification can take about 36 seconds to give up, and the ones behind it wait.
+- **The same notification can arrive more than once.** If the receiver has processed a request but the response does not reach the notification process in time, the notification process counts a failure and sends it again. The retry has the same body and the same `event_id` (only the time and the signature change). With `signed_json`, the receiver can recognize a retry by `event_id`. A notification with `event` `repeat` is not a retry: it is a new notification with a new `event_id` (see "The Webhook" below). The `slack` form has no ID, so a retry cannot be recognized.
+- The state is not kept over a restart of the notification process. After a restart, nothing is reported while all is well, and a problem that continues is reported again.
+
+#### Requirements
+
+- **Egress rules of the host.** The notification process refuses the addresses of the special-purpose ranges (see "The List" under "IP Reputation" above, and "The Destination Address" below), the IPv6 addresses outside `2000::/3` and in `2002::/16`, and a destination whose IP address and port 443 both match an entry of `proxy.listeners`, `status.listen`, or `admin.listen` in the configuration that it read at start. A listener on the same IP address at another port does not match. Restart the notification process after you change a listener address. It cannot know the public address of the host itself: if the proxy listens on all addresses (`0.0.0.0` or `::`) and the URL, or a name in it, resolves to a public address of this host, the notification process sends to the proxy itself. It does not refuse the host name of the admin screens (`admin.route`) either, so if that name is public, it can send to the admin screens. **Block, in the egress rules (the firewall) of the host, the connections to the public addresses of the host itself and to the admin screens on port 443, in a form that covers both `notify test` and the notification process.** If you write the rule for the OS user of the service, it also applies to the connections on port 443 that the proxy (the same user) makes to its upstreams that `acme renew` makes to the certificate authority, and that `reputation fetch` makes to the provider, when the destination matches the rule. The notification process connects only to `status.listen` (loopback), to the name servers (to resolve the name), to the destination on port 443, and to `NOTIFY_SOCKET`.
+- **The URL is a secret.** A Slack-compatible URL lets anyone who knows it post. The URL is kept in a file (`webhook.url_file`), not in the configuration, and the notification process does not write the URL or the key to any message or log. Do not write the URL on a command line, where it stays in the shell history: prepare it in a file that only root can read (see "Getting Started" below). The path of the URL can remain in the access logs of the receiver and of any relay. Make the file owned by the OS user of the service, with permissions 0600.
+- **Where the files go.** The URL file, the key file, and the CA file are not in the configuration: `notifications` has only their paths. Put them in a directory that the proxy, the admin process, and the other units cannot read (for example `/etc/tukuyomi-notifications`, with `InaccessiblePaths=-/etc/tukuyomi-notifications` in the other units; see "Notifications Unit" in the [build and deployment guide](../build/binary-deployment.md)). None of these files can be inside a working directory (the rules store, `kernel.tmp_root`, `records.dir`, the admin store, the directory of the control socket, `managed.dir`, `acme.challenge_dir`, and the reputation store), or inside `notifications.dir`. The URL file and the key file cannot be inside `admin.crs_dir` either: an import of the CRS puts the `.data` files in it into a generation, which the users of the admin screens can read. Keep the CA file out of `admin.crs_dir` too. The check of the configuration allows it, but the import of a CRS refuses a CRS directory that holds a file that is not part of the CRS (a `roots.pem`, for example). Certificates, private keys, the DSN file, the country database, the ACME account key, and the other CA files cannot be inside `notifications.dir`. The CA file can be the same file as a CA file that an upstream, ACME, or the `feed` of the reputation store uses. In that case, put it where they can read it, not in the hidden directory.
+- **A directory of its own.** `notifications.dir` is only for the notification process. It keeps `lock`, `notify.state`, and `notify.state.new` only. It cannot be the same directory as a working directory, inside one, or contain one, and must not have another purpose. `config check` checks only this relation. The notification process checks the directory itself at start (a real directory, owned by its user, permissions 0700).
+- **The same OS user.** Run the notification process as the same OS user as the proxy and the admin process. It does not run as root. If the admin process runs as another user, `GET /api/notifications` gives 503.
+- **`status` is required.** `notifications` needs the monitoring listener (`status`). The notification process reads it, and nothing else of the proxy.
+- **One process for each `dir`.** A second notification process with the same `dir` does not start.
+
+#### Getting Started
+
+Follow the steps in this order. If the configuration already has `status`, the proxy restarts only once in this order. The order also keeps the files out of reach of the other services from the moment they exist.
+
+1. Check `status`. If the configuration already has `status`, use its `listen`. If it has none, add it (see "`status`" under "Configuration File" above) and restart the proxy. Then read `/metrics` at the usual times, and decide the thresholds (see "Choosing the Thresholds" below).
+2. Make two empty directories, as root. The example uses the OS user `tukuyomi`. The directory of the files belongs to root, and the state directory to the service user.
+
+   ```bash
+   sudo install -d -m 0755 /etc/tukuyomi-notifications
+   sudo install -d -m 0700 -o tukuyomi -g tukuyomi /var/lib/tukuyomi-notifications
+   ```
+
+   Make them before step 4. `InaccessiblePaths=-...` skips a path that does not exist when the service starts, so a directory that you make later is not hidden from a service that is already running.
+3. Write `notifications` in the configuration file (see "Setting Keys" below), and run `config check` as the OS user of the service. It checks the values and the places of the paths. The files need not exist yet.
+4. Save the example unit of the notification process as `/etc/systemd/system/tukuyomi-core-notifications.service` (as root), and add the lines that hide the files to each unit that you use, under `[Service]` (see "Notifications Unit" in the [build and deployment guide](../build/binary-deployment.md); for the certificate renewal, edit `tukuyomi-core-acme.service`, not the timer). Run `sudo systemctl daemon-reload`, and restart the proxy and, if you use them, the admin process and the records shipper. The restart is needed because a reload that adds `notifications` is refused as a whole (`notifications cannot change while running`). If a run of `tukuyomi-core-acme.service` or `tukuyomi-core-reputation.service` that started before you made the directories of the notifications is still running, wait for it to finish before step 5: a directory that did not exist when a service started is not hidden from it by `InaccessiblePaths=-`. Do not start the notification unit yet.
+5. Put the files. Write the URL in `/root/webhook.url` with an editor, as root, so that it is not on a command line. For `signed_json`, make the key (32 random bytes written as 64 lowercase hexadecimal digits) once, with the `openssl` line below, and set the same key on the receiver in a safe way. For `slack`, skip the two key lines. Then put the URL file and the key file, and put the PEM file with the certificate authority (CA) of the destination in `/etc/tukuyomi-notifications/roots.pem`, owned by root, so that the service user cannot change it (see "The CA File" below).
+
+   ```bash
+   sudo install -m 0600 -o tukuyomi -g tukuyomi /root/webhook.url /etc/tukuyomi-notifications/webhook.url
+   sudo sh -c 'umask 077; openssl rand -hex 32 > /root/webhook.key'
+   sudo install -m 0600 -o tukuyomi -g tukuyomi /root/webhook.key /etc/tukuyomi-notifications/webhook.key
+   sudo install -m 0644 -o root -g root roots.pem /etc/tukuyomi-notifications/roots.pem
+   ```
+
+   The files in `/root` still hold the URL and the key. Keep them in a safe place as your own copy, or delete them: the backup does not include the URL and the key (see "Backup Before an Update" below).
+6. In the egress rules of the host, block the connections to the public addresses of the host itself and to the admin screens on port 443 (see "Requirements" above).
+7. Send a test notification to the real destination, as the OS user of the service, and check that it arrives.
+
+   ```bash
+   sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy notify test /etc/tukuyomi-core/config.json
+   ```
+
+8. Enable and start the unit of the notification process.
+
+   ```bash
+   sudo systemctl enable --now tukuyomi-core-notifications.service
+   ```
+
+   The log has `notifications: ready`. If you use the admin process, open `GET /api/notifications` (see the [admin reference](admin-reference.md)) or the "Notifications" card of the admin screen again after the first observation. `phase` is `running`. `status` is `normal` when `/readyz` and `/metrics` can be read and agree, and `inspector` shows the state of the inspection separately (it can be `down` while `status` is `normal`).
+
+#### Setting Keys
+
+```text
+{"notifications": {"dir", "window_ms"?, "active", "escalated", "cooldown_ms"?, "webhook": {"format", "url_file", "ca_file", "secret_file"?}}}
+```
+
+| Setting key | Range | Meaning |
+|---|---|---|
+| `dir` | Required. An absolute path of at most 3840 bytes, written as the other directories are | The directory of the notification process (see "A directory of its own" above) |
+| `window_ms` | 10000 to 3600000, a multiple of 10000. 60000 if omitted | The length of the window in which the refusals are counted |
+| `active` | Required. 1 to 1000000000 | The refusals in the window at which the alert becomes `active` |
+| `escalated` | Required. 1 to 1000000000, greater than `active` | The refusals in the window at which the alert becomes `escalated` |
+| `cooldown_ms` | 10000 to 86400000. 900000 (15 minutes) if omitted | How long to wait before the same state is sent again (see "When a Notification Is Sent" below) |
+| `webhook.format` | `"signed_json"` or `"slack"`, in lowercase | The form of the message (see "The Webhook" below) |
+| `webhook.url_file` | Required. An absolute path, as for `dir` | The file that has the URL of the destination, and nothing else |
+| `webhook.ca_file` | Required. An absolute path, as for `dir` | The file of the certificate authorities that the destination is checked against |
+| `webhook.secret_file` | Required for `signed_json`. An absolute path, as for `dir`. Not allowed for `slack` (not even `""`) | The file that has the key of the signature |
+
+- `notifications` is a setting key of the configuration file, with or without `managed`. A version cannot have it.
+- `notifications` needs `status` (`notifications requires status`). The other checks have their own fixed sentences (for example, `notifications escalated is not greater than active`). A sentence has no value of the file.
+- `config check` checks the values and the places (see "Requirements" above). It does not open `dir`, the URL file, the key file, or the CA file (a CA file that is also the `ca_file` of an upstream is opened for the check of the upstream). `notify test` and the start of the notification process check these files, and the start also checks `dir`.
+- The notification process reads the configuration and the files once, at start. To change them, restart the notification process.
+- Adding, changing, or removing `notifications` needs a restart of the proxy: a reload is refused as a whole (`notifications cannot change while running`), also from the admin screens. `config check` accepts the change, so it does not warn you. Restart the admin process too, if you use it. It takes the directory for `/api/notifications` at its start. If you change `status` at the same time, the refusal for `status` comes first. When you remove `notifications`, first stop and disable the notification service (`sudo systemctl disable --now tukuyomi-core-notifications.service`): without `notifications`, `notify` ends with exit 2.
+- `GET /api/config` shows `notifications`. The paths are shown as `true`, or `null` if they are not written.
+
+Example (the key is for `signed_json`; the configuration already has `status`):
+
+```json
+"notifications": {
+  "dir": "/var/lib/tukuyomi-notifications",
+  "window_ms": 60000,
+  "active": 100,
+  "escalated": 500,
+  "cooldown_ms": 900000,
+  "webhook": {
+    "format": "signed_json",
+    "url_file": "/etc/tukuyomi-notifications/webhook.url",
+    "ca_file": "/etc/tukuyomi-notifications/roots.pem",
+    "secret_file": "/etc/tukuyomi-notifications/webhook.key"
+  }
+}
+```
+
+For the Slack-compatible form, write `"format": "slack"` and leave out `secret_file`. The values 100 and 500 are only examples.
+
+#### Choosing the Format
+
+- `signed_json` is for a receiver that you write or run. The body is a JSON object with an ID and a time, and the request has a signature that the receiver checks (see "The Webhook" below). The receiver can recognize a retry by the ID.
+- `slack` is for a Slack-compatible incoming webhook. The body is `{"text": "..."}` with one English sentence. There is no signature and no ID: anyone with the URL can post, and the receiver cannot verify the sender or recognize a retry. Treat the whole URL as a secret.
+
+#### Choosing the Thresholds
+
+- `active` and `escalated` are numbers of refusals in one window (`window_ms`, 60 seconds by default). First look at your site in normal times: read `/metrics` and total the increase of `tukuyomi_waf_rule_hits_total{decision="block"}` and of `tukuyomi_policy_refusals_total` (the three `policy` values) over the length of the window, including the busiest times and the days when a scan runs. Set `active` above that, and `escalated` well above `active`. A threshold that is too low causes frequent alerts, and one that is too high may cause none.
+- The refusals include the 403 and 429 that your own settings make on purpose (the access control, IP reputation, the rate limit). If you change them, check the numbers again.
+- `cooldown_ms` is how often a state that lasts is repeated. A shorter time sends more messages.
+
+#### When a Notification Is Sent
+
+- The notification process looks at `/readyz` and `/metrics` every 10 seconds, and counts the increase from the look before. The count of the refusals is the sum of the increases of the last `window_ms / 10000` looks. The first look is only a base. The state of the refusals is decided when the window is whole (60 seconds after the base by default).
+- The refusals are `quiet` below `active`, `active` from `active` to below `escalated`, and `escalated` from `escalated`. A change between them queues a notification at once (`quiet` to `active`, `quiet` to `escalated`, `active` to `escalated`, `escalated` to `active`, and back to `quiet`). The same state is not sent again while it stays `quiet`.
+- A state that stays wrong (`active`, `escalated`, `starting`, `stopping`, `unreadable`, and `down`) is sent again at the first look that is at least `cooldown_ms` after the last notification of that kind was queued. The check is made every 10 seconds. A repeat is not queued while a notification of the same kind and state is waiting or being sent.
+- **When a state is first known, only a problem is reported.** If the first state is `normal`, `up`, and (when the window is whole) `quiet`, nothing is sent, but the state is remembered, and the next notification of that kind has it as `previous`. If it is `starting`, `stopping`, `unreadable`, or `down`, it is sent. The notification process sends nothing when it starts.
+- The window is thrown away, and a new base is taken, when the proxy has started again, a counter went back, a series of IP reputation has appeared or gone, a look failed or was missed (it came 10 seconds or more late, or the time of the next look came while the look before was still under way: the result of the look before is then thrown away, even if it has arrived), or the proxy is starting or stopping. The state of the alert before is kept, and compared when the window is whole again.
+- `inspector` and `refusals` are known only while `status` is `normal`.
+- Only the changes that the notification process observes are reported. A short restart of the proxy can end between two looks, with no notification at all. When a restart is observed, you can get, in order, `stopping`, `unreadable` (after two failed looks, once the listener is closed), `starting`, and `normal` ("readable again"), and some of them can be skipped. If the refusals were `active` before the restart, `quiet` is sent when the window is whole again and the refusals are low. If the notification process starts before the proxy (at boot, for example) and cannot read for two looks (about 10 seconds), it sends `unreadable`. The `After=` of the example unit orders the two services when both are started, which avoids this at boot (see the [build and deployment guide](../build/binary-deployment.md)).
+
+#### Sending and Retrying
+
+- Notifications wait in a queue (at most 32) and are sent one at a time, in order. A notification is tried at most 3 times: at once, 1 second after the first failure, and 5 seconds after the second. One try takes at most 10 seconds: the name lookup, the connection, the TLS handshake, and a read or write that makes no progress are each limited to 3 seconds. A notification expires 300 seconds after it was made: if it is still waiting then, it is dropped, and an attempt that is running ends at that time.
+- The failures that are tried again are `dns`, `connect`, `timeout`, and the HTTP statuses 408, 429, and 500 to 599. The others (`address`, `tls`, `invalid_response`, `local`, and the other HTTP statuses) end the notification at once. `Retry-After` is not read.
+- The kinds are as follows. `dns`: the name could not be resolved (if the previous lookup is still running, the next try ends at once with `dns`). `address`: the address is not allowed (see "The Destination Address" below). `connect`: the connection failed. `tls`: the certificate or the protocol is not accepted (the certificate must fit the name in the URL, and the authority must be in `ca_file`). `timeout`: it took too long. `http`: the destination answered with a status from 300 to 599 (3xx too: a redirect is not followed). `invalid_response`: the response is not a valid HTTP response, its status is outside 200 to 599, or it is too large (headers over 64 KiB or 64 fields, or more than 192 KiB read in all). `local`: the sending side failed, for example the time or the ID could not be obtained, or the body could not be made or is over 4096 bytes.
+- The response is judged by its status code only. A 2xx is the delivery; the body of the response is not read.
+- The notification process does not use an HTTP proxy, cookies, or credentials, and makes one connection for each try (HTTP/1.1, `Connection: close`). It trusts only the authorities in `ca_file` (not those of the OS). TLS is 1.2 or 1.3, and no client certificate is sent.
+- A delivery that fails for good during normal operation is logged as `notifications: a notice was not delivered: <kind>`, and `failed` is increased. This happens when the failure is not one that is retried, when all 3 tries fail, and when the next try cannot begin before the 300 seconds are over. `failed` also counts a notification whose body could not be made and one whose try was cut off while the process stopped, and these write no such line. `dropped` counts what was thrown away before its delivery ended: a notification that was still waiting 300 seconds after it was made, a repeat that a change of state made out of date, what a full queue pushed out, and the ones that waited when the process stopped. They start from 0 at each start of the notification process. For the numbers, see "The State File and the Admin API" below.
+
+#### The Webhook
+
+With `signed_json`, the body is one JSON object without spaces, at most 4096 bytes, with the keys in this order. It is sent with `POST`, `Content-Type: application/json`, and the two headers below.
+
+| Key | Content |
+|---|---|
+| `version` | `1` |
+| `event_id` | 32 lowercase hexadecimal digits. The same for the retries of a notification |
+| `occurred_at` | The UNIX time (seconds) at which the body was made |
+| `kind` | `refusals`, `status`, `inspector`, or `test` |
+| `event` | `transition` (the state changed), `repeat` (the same state again, as a new notification), or `test` |
+| `previous` | The state before. `null` if it is not known: when the first state of that kind that the notification process sees is already a problem (`status` and `inspector`), and for a test. For a `repeat`, it is the same as `state` |
+| `state` | The state now (`test` for a test) |
+| `window_ms`, `count`, `active`, `escalated` | Only for `refusals`: the window, the refusals in it, and the two thresholds of the configuration |
+
+```json
+{"version":1,"event_id":"0123456789abcdef0123456789abcdef","occurred_at":1800000000,"kind":"refusals","event":"transition","previous":"quiet","state":"active","window_ms":60000,"count":120,"active":100,"escalated":500}
+{"version":1,"event_id":"89abcdef0123456789abcdef01234567","occurred_at":1800000600,"kind":"status","event":"transition","previous":"normal","state":"stopping"}
+{"version":1,"event_id":"fedcba9876543210fedcba9876543210","occurred_at":1800000900,"kind":"inspector","event":"transition","previous":"up","state":"down"}
+```
+
+- The headers: `X-Tukuyomi-Timestamp` (the UNIX time in seconds of the try, in decimal digits) and `X-Tukuyomi-Signature` (`v1=` and 64 lowercase hexadecimal digits). The `slack` form does not have them. The request also has `Host`, `User-Agent: tukuyomi-proxy`, `Connection: close`, and `Content-Length`. Do not depend on the order of the headers.
+- The signature is the HMAC-SHA256 of `v1.`, the time, `.`, and the raw bytes of the body, in this order. The key is the 32 bytes that the 64 hexadecimal digits of the key file stand for (not the 64 characters themselves). The time and the signature are made again at each try, after the name is resolved. The body and `event_id` do not change. `occurred_at` is the time of the body, not of the delivery.
+
+**To check the signature, the receiver does the following.**
+
+1. Keep the body as the raw bytes, before you read it as JSON.
+2. Take `X-Tukuyomi-Timestamp` and `X-Tukuyomi-Signature` from the headers. Accept a request that has each of them exactly once, and reject one that has none or more than one (check this where you read the headers). The time is decimal digits, and the signature is `v1=` and 64 lowercase hexadecimal digits.
+3. Turn the 64 digits of the key into 32 bytes, and compute the HMAC-SHA256 of `v1.`, the time as it is written, `.`, and the body.
+4. Compare the computed value with the value that arrived, in constant time.
+5. Check that the time is not too far from the clock of the receiver. We recommend 300 seconds in either direction. The notification process does not check it for you. A retry carries a new time, so apply the same check to it.
+6. After the signature and the time are checked, remember `event_id`. If the same `event_id` comes again, answer with a success without processing it again. A `repeat` is a different notification with a new `event_id`.
+
+```python
+import hashlib, hmac, re
+
+def verify(key_hex, timestamp, body: bytes, signature_header, now, allowed=300):
+    if not re.fullmatch(r"[0-9]{1,20}", timestamp or ""):
+        return False
+    if not re.fullmatch(r"v1=[0-9a-f]{64}", signature_header or ""):
+        return False
+    message = b"v1." + timestamp.encode("ascii") + b"." + body
+    expect = hmac.new(bytes.fromhex(key_hex), message, hashlib.sha256).hexdigest()
+    return (hmac.compare_digest("v1=" + expect, signature_header)
+            and abs(now - int(timestamp)) <= allowed)
+```
+
+To check your own code, use the key `000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f`, the time `1800000000`, and the first body above (without a line break at its end), and set `now` to `1800000000`. The signature is `X-Tukuyomi-Signature: v1=0313af002a9cee77e65ec999bf4498a0603416bb3472061fb65c8e9121a2307f`. If you use the real clock as `now`, the time check refuses the time `1800000000`, because it is more than 300 seconds away from the real clock.
+
+With `slack`, the body is `{"text":"<one English sentence>"}` only, such as `{"text":"Tukuyomi recorded 120 refusals in 60 seconds and the alert is active."}`. The sentences are fixed (`{C}` is the refusals in the window and `{S}` is the window in seconds).
+
+- Refusals: `Tukuyomi recorded {C} refusals in {S} seconds and the alert is active.` (or `escalated`), `The Tukuyomi alert escalated with {C} refusals in {S} seconds.`, `The Tukuyomi alert eased to active with {C} refusals in {S} seconds.`, `The Tukuyomi refusal alert cleared with {C} refusals in {S} seconds.`, and `The Tukuyomi alert remains active with {C} refusals in {S} seconds.` (or `escalated`).
+- Status: `Tukuyomi proxy status is readable again.`, `The Tukuyomi proxy is starting.`, `The Tukuyomi proxy is stopping.`, `Tukuyomi proxy status cannot be read.`, and `The Tukuyomi proxy is still starting.` (or `stopping`; `Tukuyomi proxy status still cannot be read.`).
+- Inspection: `Tukuyomi inspection is unavailable.`, `Tukuyomi inspection is still unavailable.`, and `Tukuyomi inspection is available again.`
+- Test: `This is a Tukuyomi test notification.`
+
+#### The Destination Address
+
+- The URL starts with `https://` in lowercase. The port is not written, or is `:443`; the notification process always connects to port 443. A user name and password, a fragment (`#`), and `\` are refused. The URL has 1 to 2048 bytes, each from `0x21` to `0x7e`. The path and the query are used as they are (`%` must have two hexadecimal digits). `http://` and the other forms are refused with `the webhook URL is invalid`, which does not tell what is wrong.
+- A host name uses letters, digits, and `-` (an internationalized name in the `xn--` form). Letters in either case are accepted, and the name is changed to lowercase when it is used. A name has at most 253 bytes, each label between the dots has 1 to 63 bytes, and a name does not end with a `.`. An IPv4 address is written as four decimal numbers (`127.1` and `0x7f.0.0.1` are refused), and an IPv6 address is written in `[` `]` without a zone. An address that is the IPv4-mapped form of IPv6 is treated as that IPv4 address.
+- A name is resolved with the OS at each try (the answer is not kept), and the notification process connects to the first address of the answer. If any address in the answer is refused (see below), or there are more than 16 addresses, the try ends with `address` and is not tried again.
+- **Addresses that are never sent to:** the IPv4 ranges `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.0.0.0/24`, `192.0.2.0/24`, `192.88.99.0/24`, `192.168.0.0/16`, `198.18.0.0/15`, `198.51.100.0/24`, `203.0.113.0/24`, and `224.0.0.0/3`; the IPv6 ranges `::/127`, `64:ff9b:1::/48`, `100::/63`, `2001::/23`, `2001:db8::/32`, `3fff::/20`, `5f00::/16`, `fc00::/7`, `fe80::/10`, `fec0::/10`, and `ff00::/8`; all of IPv6 outside `2000::/3`, and `2002::/16`; and a destination whose IP address and port 443 both match an entry of `proxy.listeners`, `status.listen`, or `admin.listen` (as read when the notification process started). The addresses reserved for documentation (`192.0.2.0/24` and the others) are refused too, so an address from the examples of this document cannot be a destination. A URL that is an address in this list is refused at start.
+- A redirect is not followed.
+
+#### The CA File
+
+- `ca_file` is a PEM file with 1 to 100 certificates, at most 1 MiB. The destination is trusted only through these certificates: the certificates of the OS are not used. The certificate that the destination shows must fit the name in the URL (the address, for an IP address).
+- Do not give the bundle of the OS: a bundle with more than 100 certificates is refused. Give the root certificate authority (or the few) that the destination's chain needs. Which one it is depends on the destination, so check it with the destination. On Debian-based systems, `/usr/share/ca-certificates/mozilla/` has one file for each root.
+- The file is followed if it is a link, and its owner and permissions are not checked. Put the file, and the directory that holds it, where the service user cannot change them: if they can be changed, the check of the destination is no longer reliable. If the file cannot be used (it cannot be read, is too large, is not PEM, has none or more than 100 certificates), the message is `the webhook ca_file cannot be used`.
+- The URL file and the key file are read as follows: no link in the last component, a regular file with one name, owned by the user of the process (not root), permissions exactly 0600, at most 2048 bytes for the URL and exactly 64 lowercase hexadecimal digits for the key (a trailing line end is taken off once). Otherwise the message is `the webhook url_file cannot be used` or `the webhook secret_file cannot be used`, without the reason. Change a file by replacing it (`rename`), not by writing into it.
+
+#### The State File and the Admin API
+
+- The notification process writes `notify.state` in `dir` (one line of JSON, 0600) about every 10 seconds and when something changes, by writing `notify.state.new` and renaming it. Changes that come while a write is under way are combined into the next write. It does not read the file back, and does not keep the state over a restart.
+- `GET /api/notifications` of the admin process reads the file and shows `configured`, `phase` (`running`, `stopping`, `stopped`, `stale`, `unconfirmed`), `updated_at_ms`, `status`, `inspector`, `refusals`, `last_at_ms`, `last_result` (`success`, or a kind of failure), `waiting`, `failed`, and `dropped` (see the [admin reference](admin-reference.md)). `updated_at_ms` is the time at which the content of the state was prepared, and `last_at_ms` is the time at which the last delivery was settled, both in UNIX milliseconds. `stale` is shown when the file has not been updated for 30 seconds while `phase` is `running` or `stopping`; then only the time of the last update is shown, and not the observations and the counts. A `stopped` state is shown as it is, however old. `unconfirmed` is shown when there is no state file yet, or when its time is later than the time of the admin process. `waiting` is the number that wait, `failed` the number that could not be shown to have reached the destination, and `dropped` the number thrown away before their delivery ended (what waited for a retry included). `failed` and `dropped` start from 0 each time the notification process starts. The admin screens show this information on the "Notifications" card of the Overview screen.
+- The admin process checks the directory and `notify.state` when it reads them: the directory is real, owned by the user of the admin process, 0700; the file is a regular file (not a link) owned by that user, with permissions 0600 and one name, at most 8 KiB including the line break at its end, one line, and a form that the notification process could have written (a JSON object; a list of values is refused too). Otherwise the API gives 503, also for a file with another owner and for a file without the final line break. The notification process checks `lock` at its start.
+
+#### The Notification Process
+
+- At start, it checks that it does not run as root, reads the configuration, opens `dir` (a real directory, its own, permissions exactly 0700) and takes the lock, reads and checks the URL, the key, and the CA file, and writes the first state. If any of them fails, it exits with 1 (2 for the configuration). Then it sends `READY=1` and writes `notifications: ready`.
+- It stops on SIGTERM, SIGINT, or SIGHUP (SIGHUP does not reload anything), with exit code 0. It throws away the notifications that wait, sends `STOPPING=1` to systemd, and writes the state with `phase` `stopping`. It waits up to 5 seconds, at the same time, for that write and for the attempt that is being sent (it is not tried again). If the write has ended, it writes the state with `phase` `stopped`, which gets up to 5 seconds more. A write that has waited for its turn and has not begun when its time is over is not started. If a write has not ended in its time, the process does not begin another write and ends, and the line `notifications: the notification state cannot be written` is written (once, while the state cannot be written). The lock of `dir` is not given back until a write that is still running has ended (or the process has ended), so a new notification process cannot take `dir` in the middle of a write. It ends in about 10 seconds at most, and the unit gives it about 15 seconds.
+- It writes its log to standard error, one JSON line each, and most lines start with `notifications: `. Other lines can appear: `start: NOTIFY_SOCKET ...`, `notify: READY=1 not sent ...`, `notify: STOPPING=1 not sent ...`, and `panic: ...`. The two usage lines that follow an argument error of `notify <config>` (see "`notify`" above) do not start with `notifications: ` either. `notifications: the notification state cannot be written` is written once while the state file cannot be written.
+- It does not listen on a port, does not start another process, and does not need a capability. It reads the configuration file, the URL file, the CA file, the key file (for `signed_json`), and the files that the OS needs to resolve names; it writes only in `dir`.
 
 ### Notifications to systemd
 
@@ -2614,7 +3328,7 @@ If the environment has `NOTIFY_SOCKET`, the proxy sends `READY=1` to that socket
    ```
 
    Lines like `2.1 renewed` are written (with `managed`, lines like `admin route renewed` and `site www renewed`).
-4. Send SIGUSR2 (`systemctl kill -s SIGUSR2 --kill-whom=main tukuyomi-core.service`), and the proxy starts to use the certificate.
+4. Send SIGUSR2 (`sudo systemctl kill -s SIGUSR2 --kill-whom=main tukuyomi-core.service`), and the proxy starts to use the certificate.
 5. When it works with the test CA, switch to the production CA.
    - The certificate from the test CA has not expired, so `acme renew` leaves it as it is (`valid`). Delete that certificate's files: `cert_file` and `key_file` for listeners and the admin route, and `chain` and `key` in `acme/<hosts-sha256>/` in the managed store for an ACME site.
    - Change `directory_url` to that of the production CA. If the server certificate of the production CA's API comes from a different root certificate, also change `ca_file`.
@@ -2645,16 +3359,30 @@ Before an update, back up the following:
 - The rules store (`rules.store.dir`)
 - The managed store (`managed.dir`, when you use the managed configuration)
 - The admin store (`admin.store.dir`, when you use the admin process)
+- The reputation store (`reputation_store.dir`, when you use IP reputation). It holds only the list that is chosen, so if you lose it, you can import the list again
 
-While you take the backup, keep the admin process, the proxy, the records shipper, and the certificate renewal timer stopped. Keep the owners and permissions as they are (the rules store and the other stores are checked for them). The backup also holds the admin store's password hashes and API tokens, the managed store's private keys, and so on, so put it in a directory that only root can read. The following commands back up the example directories and units from the [build and deployment guide](../build/binary-deployment.md). Leave out of the command any directory that you do not use.
+While you take the backup, keep the admin process, the proxy, and the records shipper stopped. Keep the owners and permissions as they are (the rules store and the other stores are checked for them). The backup also holds the password hashes, the two-factor authentication secrets, and the SHA-256 of the secret of each API token in the admin store, and the private keys in the managed store, so put it in a directory that only root can read. The following commands are for the example units and directories in the [build and deployment guide](../build/binary-deployment.md). Leave out of the commands any unit and any directory that you do not use.
+
+First, stop the units. Stop the certificate renewal timer, and, if you fetch the reputation list, its timer. If you use notifications, stop the notification process before the proxy, or the stop of the proxy may be reported.
 
 ```bash
-sudo systemctl stop tukuyomi-core-admin.service tukuyomi-core.service tukuyomi-core-records-ship.service tukuyomi-core-acme.timer
-sudo install -d -m 0700 /var/backups/tukuyomi-core
-sudo tar -C / -cpf /var/backups/tukuyomi-core/before-update.tar etc/tukuyomi-core/config.json var/lib/tukuyomi-core/store var/lib/tukuyomi-core/managed var/lib/tukuyomi-core/admin
+sudo systemctl stop tukuyomi-core-notifications.service tukuyomi-core-admin.service tukuyomi-core.service tukuyomi-core-records-ship.service tukuyomi-core-acme.timer tukuyomi-core-reputation.timer
 ```
 
-The log directory (`records.dir`), the certificates and keys, and the work directory (`kernel.tmp_root`) are not backed up.
+Next, check that nothing is writing. A run of `tukuyomi-core-acme.service` or `tukuyomi-core-reputation.service` goes on after its timer is stopped. A `reputation import` or `reputation fetch` that you started by hand may be running too. Wait for them to end: a service that is running shows `activating`, and one that is not shows `inactive` (or `failed`, if its last run failed).
+
+```bash
+systemctl is-active tukuyomi-core-acme.service tukuyomi-core-reputation.service
+```
+
+Then take the backup.
+
+```bash
+sudo install -d -m 0700 /var/backups/tukuyomi-core
+sudo tar -C / -cpf /var/backups/tukuyomi-core/before-update.tar etc/tukuyomi-core/config.json var/lib/tukuyomi-core/store var/lib/tukuyomi-core/managed var/lib/tukuyomi-core/admin var/lib/tukuyomi-reputation
+```
+
+The log directory (`records.dir`) and the work directory (`kernel.tmp_root`) are not backed up. The certificates and private keys in the managed store are in the backup, but those outside it (the files that the listeners and the other settings name) are not: back them up separately. The files of the notifications (the URL file, the key file, the CA file, and `notifications.dir`) and the two files of the `feed` of the reputation store are not in the backup either: keep a copy of the URLs, the key, and the CA files in a safe place (the state file need not be kept).
 
 ### Updating from 0.1.0
 
@@ -2669,26 +3397,56 @@ The log directory (`records.dir`), the certificates and keys, and the work direc
   - The records shipper rejects unknown setting keys in the configuration file. Before you write `kernel.default_engine` or the `engine` of an upstream, replace the records shipper with the same build. The 0.1.0 proxy also rejects a configuration file that has `kernel.default_engine`, with `configuration has an unknown key` (exit 2).
   - Replace all the executables with those of the same release, and then restart the admin process, the proxy, and the records shipper in this order (the same order as step 8 of "Moving to the Managed Configuration"). If you restart the admin process first, then while the replacement is in progress, the updated admin process only refuses generation choices and rollbacks for the earlier proxy with 409, and the rules store and the switch history do not change.
 
+### Updating from 0.3.0
+
+- Before you update, check the chosen Coraza generation for rules of your own that use the ID 4000004 or contain the string `reserved_xml_error` (also in `msg`). The new inspector process cannot build such a generation (exit 11), so the proxy does not start with it, and a switch to it fails. If you find one, correct the rules, import the generation again, and choose it with `rules activate` before you update.
+- In the same way, check your own rules for a `setvar` without a value (`setvar:tx.name` or `setvar:!tx.name`) and for the macro `%{JSON}`. 0.3.0 also accepts these rules, but when one runs, the inspector process terminates abnormally, and the requests that are waiting for a verdict from that process get 503. The new inspector process rejects the rule when it reads the rule set (exit 11). Change `setvar:tx.name` to `setvar:tx.name=1` and `setvar:!tx.name` to `setvar:!tx.name=1`, and remove `%{JSON}`. Then take the backup described in "Backup Before an Update" above, and replace the executables.
+- The configuration file, the rules store, and the managed store are read as they are, and XML needs no setting key. A route to a Coraza generation now inspects the XML bodies that it refused with 415, and forwards them if they pass (see "Inspection of XML Bodies" above). A route to a ModSecurity generation still refuses them with 415.
+- To go on refusing XML, prepare a generation in block mode with a rule of your own that refuses the type, for example the following one, and choose it with `rules activate` before the new proxy starts.
+
+  ```text
+  SecRule REQUEST_HEADERS:Content-Type "@rx (?i)^\s*(?:text/xml|application/(?:[a-z0-9][a-z0-9.-]*\+)?xml)\s*(?:;|$)" "id:100020,phase:1,deny,status:415,msg:'XML bodies are not accepted'"
+  ```
+
+  - The rule works on inspected routes of a generation in block mode, and only if no earlier rule skips it. In a detect-only generation it only reports the match, and a bypass route does not run it.
+  - It checks the `Content-Type` header, so it matches an empty body with one of these types too, and it does not tell from the body whether it is XML. Its 415 is logged with the `reason` `blocked by a rule`, and it can have the body of `block_response`.
+  - With the executables of 0.3.0, the trial of the import has no XML request. With the new executables, the rule also blocks the XML request of the trial, and the import fails. Check in the output that rule 100020 blocks `POST / with an XML body`, and import again with `--accept-block` (`accept_block` in the admin API). This option accepts the blocks of all the trial requests, so check every `rules import: accepted a block:` line (for example, `rules import: accepted a block: POST / with an XML body: rule 100020 in phase 1, status 415`).
+  - The same happens when you import again a generation whose `tx.allowed_request_content_type` in `crs-setup.conf` does not include `application/xml` (the XML request of the trial has this type) and the CRS blocks that request.
+  - A generation that you go on using without importing it again is not tried again. The trial runs only at an import.
+- Use the same build for the proxy and the inspector process (`tukuyomi-inspector`). With the new proxy and the inspector process of 0.3.0, the XML request of the trial cannot be inspected, unless a rule blocks it first. Then `rules import` of a Coraza generation fails, even for a rule set that does not use XML (`rules import: the trial failed: POST / with an XML body: could not be inspected`, followed by the reason in parentheses), and `--accept-block` does not accept a failure to inspect. If a rule blocks the request first, passing the trial does not show that the builds match, and an XML body sent to the running proxy can get 503. With the old proxy and a new inspector process, the proxy still refuses XML with 415, but what the new inspector process does not accept in a rule (the rule ID, the variable name, a `setvar` without a value, and `%{JSON}` above) still applies.
+- IP reputation (`reputation_store` and `reputation`) is new and optional. If you do not use it, you need not change anything. Do not write these setting keys until the proxy, the admin process, and the records shipper are all replaced: an earlier build rejects them (`configuration has an unknown key`). To use it, see "IP Reputation" under "Access Control and Rate Limits" above. To go back to the earlier version after you have written them, see "Going Back to the Previous Version" below.
+  - To fetch the list (`feed` in `reputation_store`, and `reputation fetch`), follow the order in "Fetching the List" under "IP Reputation" above.
+  - If you fetch the list, run `sudo systemctl disable --now tukuyomi-core-reputation.timer` and wait for a running `tukuyomi-core-reputation.service` to end, and then remove the setting keys that the version you go back to does not accept.
+  - Setting `reputation` to `false` does not stop the fetches. Stop the timer.
+- Notifications (`notifications`, and the notification process) are new and optional. If you do not use them, you need not change anything. Do not write `notifications` until the proxy, the admin process, and the records shipper are all replaced: an earlier build rejects it (`configuration has an unknown key`). The notification process is the same executable as the proxy. To use notifications, see "Notifications" under "Monitoring" above, and to go back after you have written `notifications`, see "Going Back to the Previous Version" below.
+
 ### Going Back to the Previous Version
 
 Restore the backup taken before the update, and start the executables of the previous version. The steps are the same for every version.
 
-1. Stop the admin process, the proxy, the records shipper, and the certificate renewal timer.
+1. If you use notifications, run `sudo systemctl disable --now tukuyomi-core-notifications.service` first: it stops the notification process, and keeps it from starting at the next boot with the executable of the previous version. If you fetch the reputation list, run `sudo systemctl disable --now tukuyomi-core-reputation.timer` too. Then stop the admin process, the proxy, the records shipper, and the certificate renewal timer (and wait for a running `tukuyomi-core-acme.service` and `tukuyomi-core-reputation.service` to end).
 2. Move the current configuration file and the directories you backed up aside to other names (keep them; do not delete them).
 3. Restore the backup.
 4. Put back the executables of the previous version, and check that the previous version's `config check` writes `accepted`.
-5. Start the admin process, the proxy, and the records shipper in this order, and start the certificate renewal timer.
+5. Start the admin process, the proxy, and the records shipper in this order, and start the certificate renewal timer. Only if the restored executables and the restored configuration both support notifications, run `sudo systemctl enable --now tukuyomi-core-notifications.service` after the proxy. In the same way, enable `tukuyomi-core-reputation.timer` again only if they support the `feed`.
 
-For the backup in the example in "Backup Before an Update" above, steps 2 and 3 are as follows.
+For the backup in the example in "Backup Before an Update" above, steps 2 and 3 are as follows. Leave out the lines for the directories that you did not back up, and do not run `reputation import` or `reputation fetch` meanwhile.
 
 ```bash
 sudo mv /etc/tukuyomi-core/config.json /etc/tukuyomi-core/config.json.after-update
 sudo mv /var/lib/tukuyomi-core/store /var/lib/tukuyomi-core/store.after-update
 sudo mv /var/lib/tukuyomi-core/managed /var/lib/tukuyomi-core/managed.after-update
 sudo mv /var/lib/tukuyomi-core/admin /var/lib/tukuyomi-core/admin.after-update
+sudo mv /var/lib/tukuyomi-reputation /var/lib/tukuyomi-reputation.after-update
 sudo tar -C / -xpf /var/backups/tukuyomi-core/before-update.tar
 ```
 
 - What you changed after the update is lost: the generations you imported or chose, the managed configuration versions and applies, the users, API tokens, and sessions you made, and the audit log lines in the admin store. The audit log lines were also written to standard error (the journal).
+- The selected list of IP reputation goes back to the list at the time of the backup only if you restore the reputation store too (the `reputation` lines in steps 2 and 3). The store before the restore stays under the name that you moved it to.
 - The log directory is not restored. Logs written after the update remain.
+- An earlier build rejects the setting keys `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `reputation_store`, `reputation`, and `notifications`, whatever their values (`false` and `{}` too). The backup taken before the update does not have the keys that you did not use then, so restoring it needs none of the following. To go back and keep the settings that you changed after the update, remove all these keys, and do the following instead of steps 2 and 3.
+  1. With `managed`, use the executables of the new version to make a version that the earlier build can read. Delete the keys from the document, in the top level and in every host policy. Delete a host policy that is left with only `name` and `hosts`, and check how this changes the policies that apply to its hosts. Then `managed import` the document and `managed activate` the new version (or `managed activate` an existing version that has none of these keys). A saved version does not change, and the admin screens keep a top-level `false` that the version already has (`expose_waf_debug_headers`, `reputation`), so the admin screens cannot do this.
+  2. Delete these keys from the configuration file: `reputation_store`, `notifications`, and the others if you wrote them there (without `managed`, clean the host policies in the same way).
+  3. Put back the executables of the previous version, and check that the previous version's `config check` writes `accepted`.
+  An earlier build does not read the reputation store, so you can leave the directory as it is. A list is not part of a version, so going back to another version does not change the list. If you restore the reputation store from the backup, the list returns to the one at the time of the backup. The earlier build does not have the notification process: the unit was disabled in step 1, and you can remove its file.
 - The ACME site certificates in `acme/` in the managed store go back to those at the time of the backup. The next `acme renew` renews them depending on how much validity they have left (see "ACME" above).

@@ -25,14 +25,19 @@
 //! without `engines` is the answer of a proxy of an older version, which runs one engine for everything. The same
 //! object holds the figures of the proxy: `uptime_ms` (the milliseconds since the proxy started), `requests` (the
 //! requests of every class of the records, `closed` included, which got no answer, and those of a route that writes no
-//! record for them), `blocked` (the requests a rule blocked), `policy_refused` (the requests the access list or the
-//! rate limit turned away), `upstream_failures` (the failures of the servers of every upstream group of the
+//! record for them), `blocked` (the requests a rule blocked), `policy_refused` (the requests the access list, the list of the
+//! reputation store or the rate limit turned away), `upstream_failures` (the failures of the servers of every upstream group of the
 //! configuration in force; they start from 0 when a reading of the configuration file again replaces it, as they do in
 //! `/metrics`), `config` (the 64 digits of the SHA-256 of the configuration file in force), `managed` (the 64 digits of
 //! the name of the managed version in force, or `null` for a file without `managed`), `resolve_timeout_ms` (the
 //! `forward.resolve_timeout_ms` of the configuration in force) and `config_reloads` (`{"replaced":..,"refused":..}`,
 //! the readings of the configuration file again by how they ended). The counts are those that `/metrics` shows; an
-//! answer without the figures is the answer of an older proxy.
+//! answer without the figures is the answer of an older proxy. A proxy whose configuration has a `reputation_store`
+//! adds `reputation` after them (`{"enabled":..,"applied":..,"age_ms":..,"stale":..}`): whether the configuration or
+//! some host policy has `reputation` on, the 64 digits of the SHA-256 of the list in use (`null` while none is in use),
+//! and the milliseconds since the store said that this list is the chosen one and whether that is `max_age_ms` or more
+//! (`null` and `null` when no list is in use or the clock is before that time); a proxy without a `reputation_store`
+//! leaves the key out.
 //! `{"op":"switch","engine"?:"<engine>","expect":"<64 digits>"}` reads the rules store for the engine (the default
 //! engine if the order names none), and if the generation it chooses is not `expect` it does nothing and answers
 //! `refused` (`current changed`). Otherwise it does what SIGUSR1 does for that engine, which starts the engine if it
@@ -177,7 +182,7 @@ mod answer;
 mod operate;
 mod order;
 
-pub(super) use self::answer::{Answer, Figures, Mark, Outcome, Reloaded};
+pub(super) use self::answer::{Answer, Figures, Mark, Outcome, Reloaded, ReputationFigures};
 pub(super) use self::operate::{OperateOrder, Operated};
 // For the tests of `reload`, which make orders by the name of a group and operations on its servers.
 #[cfg(test)]

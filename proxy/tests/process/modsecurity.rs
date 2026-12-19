@@ -97,6 +97,34 @@ fn a_chosen_generation_of_modsecurity_passes_config_check_and_the_proxy_blocks_w
 
 #[test]
 #[ignore = "needs a built inspector"]
+fn a_body_of_xml_is_refused_with_415_for_modsecurity_and_inspected_for_coraza() {
+    // Only the engine of Coraza parses XML: the same body that its group takes is refused before the inspection for
+    // the group of ModSecurity, which still takes the types it did.
+    let proxy = Proxy::start_with("modsec_xml", Knobs::quick(), |root| {
+        let name = add_modsecurity(root);
+        choose(root, "modsecurity", &name);
+    });
+    let xml = post_typed("/api", XML, CLEAN_XML.as_bytes());
+    assert_empty_answer(&exchange(proxy.port, &xml), 415);
+    proxy.records.conn("the record of the XML body", |l| {
+        is_answer(l, "rejected", 415, "body type not supported")
+    });
+    // A chunked body is read before its type is judged: the answer is the same, and nothing was asked of the inspector.
+    let chunked = chunked_typed("/chunked", XML, &chunked_body(&[b"<a>", b"1</a>"], b""));
+    assert_empty_answer(&exchange(proxy.port, &chunked), 415);
+    proxy
+        .records
+        .conn("the record of the chunked XML body", |l| {
+            l["path"] == "/chunked" && is_answer(l, "rejected", 415, "body type not supported")
+        });
+    let json = post_typed("/api", JSON, CLEAN_JSON.as_bytes());
+    assert_eq!(exchange(proxy.port, &json).status(), 200);
+    assert_eq!(proxy.upstream.requests().len(), 1);
+    proxy.finish(1);
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
 fn sigusr1_switches_the_engines_one_after_the_other_and_each_group_follows_the_generation_of_its_engine()
  {
     let knobs = Knobs {

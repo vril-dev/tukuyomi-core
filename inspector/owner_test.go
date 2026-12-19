@@ -603,6 +603,17 @@ func TestRequestComplete(t *testing.T) {
 			t.Errorf("%s set, cut %v: complete %v, want %v", c.v.Name(), c.cut, got, c.want)
 		}
 	}
+	// The failure of the parse of a body of XML that was cut is a flag too: the
+	// processor reads it as far as it goes.
+	for _, c := range []struct {
+		proc string
+		want bool
+	}{{"XML", false}, {"JSON", true}} {
+		f := &fakeTx{reqAccess: true, flags: map[variables.RuleVariable]string{variables.ReqbodyError: "1", variables.ReqbodyProcessor: c.proc}}
+		if got := requestComplete(f, true, 1, c.proc, true); got != c.want {
+			t.Errorf("%s cut, parse failure: complete %v, want %v", c.proc, got, c.want)
+		}
+	}
 	// A type that is not the expected one is incomplete.
 	if requestComplete(plainTx{tx}, true, 1, "URLENCODED", false) || requestComplete(noFlags{tx.(realTx)}, true, 1, "URLENCODED", true) ||
 		requestComplete(noProcessor{&fakeTx{reqAccess: true}}, true, 1, "URLENCODED", false) {
@@ -736,6 +747,14 @@ func TestBeginSetsJSONProcessor(t *testing.T) {
 		{"json after urlencoded: only the first selects", []string{form, js}, 5, good, nil, "URLENCODED", 0, "continue"},
 		{"vnd.api+json with charset", []string{"application/vnd.api+json; charset=UTF-8"}, 5, good, nil, "JSON", 1, "continue"},
 		{"+json only after the semicolon", []string{"application/x; y=+json"}, 5, good, nil, "", 0, "continue"},
+		{"xml", []string{"application/xml"}, 5, good, nil, "XML", 1, "continue"},
+		{"text/xml with a charset, in capitals", []string{" Text/XML; charset=UTF-8"}, 5, good, nil, "XML", 1, "continue"},
+		{"soap+xml", []string{"application/soap+xml; action=\"a\""}, 5, good, nil, "XML", 1, "continue"},
+		{"xml+json is JSON", []string{"application/xml+json"}, 5, good, nil, "JSON", 1, "continue"},
+		{"json+xml is JSON", []string{"application/json+xml"}, 5, good, nil, "JSON", 1, "continue"},
+		{"a form with +xml is a form", []string{"application/x-www-form-urlencoded+xml"}, 5, good, nil, "URLENCODED", 0, "continue"},
+		{"svg is none", []string{"image/svg+xml"}, 5, good, nil, "", 0, "continue"},
+		{"xml, no body", []string{"application/xml"}, 0, good, nil, "XML", 0, "continue"},
 		{"phase 1 block", []string{js}, 5, func() *fakeTx { return &fakeTx{reqAccess: true, phase1: blockIt(1001, 403)} }, nil, "JSON", 0, "block"},
 		{"processor without Set", []string{js}, 5, func() *fakeTx { return &fakeTx{reqAccess: true, plainProc: true} }, nil, "JSON", 0, "error"},
 		{"not a TransactionState", []string{js}, 5, good, plain, "JSON", 0, "error"},
@@ -756,8 +775,8 @@ func TestBeginSetsJSONProcessor(t *testing.T) {
 			if o.wantProc != c.wantProc {
 				t.Errorf("expected processor %q, want %q", o.wantProc, c.wantProc)
 			}
-			if got := f.sets(); len(got) != c.sets || (c.sets == 1 && got[0] != "JSON") {
-				t.Errorf("Set called with %q, want %d call of JSON", got, c.sets)
+			if got := f.sets(); len(got) != c.sets || (c.sets == 1 && got[0] != c.wantProc) {
+				t.Errorf("Set called with %q, want %d call of %s", got, c.sets, c.wantProc)
 			}
 			switch c.reply {
 			case "continue":

@@ -16,13 +16,16 @@ mod config;
 mod fixed;
 
 use std::sync::mpsc::SyncSender;
+use std::time::SystemTime;
 
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use tukuyomi_kernel::Engine;
 
-use super::control::{Answer, Figures, Mark, OperateOrder, Operated, Order, Outcome};
+use super::control::{
+    Answer, Figures, Mark, OperateOrder, Operated, Order, Outcome, ReputationFigures,
+};
 use super::signals::Waits;
 use crate::forward::group::Missing;
 use crate::inbound::conn::{Setup, Shared};
@@ -316,7 +319,9 @@ fn mark(shared: &Shared, setup: &Setup) -> Mark {
 }
 
 /// The figures of a status answer, read where `/metrics` reads them: the counters of the process and the upstream
-/// groups, and the SHA-256, the managed version and the `resolve_timeout` of the configuration in force.
+/// groups, and the SHA-256, the managed version and the `resolve_timeout` of the configuration in force; and, for a
+/// configuration that has a reputation store, whether the configuration in force asks the list of any request, and
+/// the list in use.
 fn figures(shared: &Shared) -> Figures {
     let counters = &shared.counters;
     let setup = shared.setup.current();
@@ -334,6 +339,17 @@ fn figures(shared: &Shared) -> Figures {
         resolve_timeout_ms: u64::try_from(setup.resolve_timeout.as_millis()).unwrap_or(u64::MAX),
         config_replaced: counters.config_reloaded(ReloadResult::Replaced),
         config_refused: counters.config_reloaded(ReloadResult::Refused),
+        reputation: shared.reputation.as_ref().map(|reputation| {
+            let (applied, standing) = reputation.applied_standing(SystemTime::now());
+            ReputationFigures {
+                enabled: setup.scope(None).reputation(),
+                applied,
+                age_ms: standing
+                    .age
+                    .map(|age| u64::try_from(age.as_millis()).unwrap_or(u64::MAX)),
+                stale: standing.stale,
+            }
+        }),
     }
 }
 

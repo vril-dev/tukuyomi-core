@@ -76,7 +76,7 @@ pub(in crate::run) struct Figures {
     pub(in crate::run) requests: u64,
     /// The requests that a rule blocked.
     pub(in crate::run) blocked: u64,
-    /// The requests that the access list or the rate limit turned away.
+    /// The requests that the access list, the list of the reputation store or the rate limit turned away.
     pub(in crate::run) policy_refused: u64,
     /// The failures of the servers of every upstream group of the configuration in force.
     pub(in crate::run) upstream_failures: u64,
@@ -89,6 +89,38 @@ pub(in crate::run) struct Figures {
     /// The readings of the configuration file again, by how they ended.
     pub(in crate::run) config_replaced: u64,
     pub(in crate::run) config_refused: u64,
+    /// The list of the reputation store, for a configuration that has a reputation store; none for one that has not.
+    pub(in crate::run) reputation: Option<ReputationFigures>,
+}
+
+/// What a status answer says of the list of the reputation store. The digest, the age and whether the list is old are
+/// of the same list (see `Reputation::applied_standing`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::run) struct ReputationFigures {
+    /// The configuration or some host policy has `reputation` on.
+    pub(in crate::run) enabled: bool,
+    /// The SHA-256 of the list in use; none while no list is in use.
+    pub(in crate::run) applied: Option<[u8; 32]>,
+    /// The milliseconds since the store said that the list in use is the chosen one, and whether that is as old as
+    /// `max_age_ms` or older; both none when no list is in use or the clock is before that time.
+    pub(in crate::run) age_ms: Option<u64>,
+    pub(in crate::run) stale: Option<bool>,
+}
+
+impl ReputationFigures {
+    /// The key `reputation` of a status answer with its value, after a comma.
+    fn member(&self) -> String {
+        format!(
+            ",\"reputation\":{{\"enabled\":{},\"applied\":{},\"age_ms\":{},\"stale\":{}}}",
+            self.enabled,
+            self.applied
+                .map_or_else(|| "null".to_owned(), |name| format!("\"{}\"", hex(&name))),
+            self.age_ms
+                .map_or_else(|| "null".to_owned(), |ms| ms.to_string()),
+            self.stale
+                .map_or_else(|| "null".to_owned(), |stale| stale.to_string()),
+        )
+    }
 }
 
 /// Which configuration an answer about the groups was read from: the SHA-256 of the main file and the managed version
@@ -334,7 +366,7 @@ impl Answer {
                 figures,
                 engines,
             } => format!(
-                "{{\"generation\":\"{}\",\"mode\":\"{mode}\",\"engine\":\"{engine}\",\"phase\":\"{phase}\",\"switching\":{switching},\"reloading\":{reloading},\"ready\":{ready},\"uptime_ms\":{},\"requests\":{},\"blocked\":{},\"policy_refused\":{},\"upstream_failures\":{},\"config\":\"{}\",\"managed\":{},\"resolve_timeout_ms\":{},\"config_reloads\":{{\"replaced\":{},\"refused\":{}}},\"engines\":[{}]}}\n",
+                "{{\"generation\":\"{}\",\"mode\":\"{mode}\",\"engine\":\"{engine}\",\"phase\":\"{phase}\",\"switching\":{switching},\"reloading\":{reloading},\"ready\":{ready},\"uptime_ms\":{},\"requests\":{},\"blocked\":{},\"policy_refused\":{},\"upstream_failures\":{},\"config\":\"{}\",\"managed\":{},\"resolve_timeout_ms\":{},\"config_reloads\":{{\"replaced\":{},\"refused\":{}}}{},\"engines\":[{}]}}\n",
                 generation.hex(),
                 figures.uptime_ms,
                 figures.requests,
@@ -348,6 +380,9 @@ impl Answer {
                 figures.resolve_timeout_ms,
                 figures.config_replaced,
                 figures.config_refused,
+                figures
+                    .reputation
+                    .map_or_else(String::new, |reputation| reputation.member()),
                 engines
                     .iter()
                     .map(|line| format!(

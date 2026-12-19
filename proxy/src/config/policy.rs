@@ -1,6 +1,9 @@
-//! The `access`, `rate_limit`, `host_policies` and `geo` objects at the top of the configuration: what turns a
-//! request away before a
-//! route is looked for (see `policy`; `inbound::conn` and the listener that redirects to https apply them).
+//! The `access`, `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`,
+//! `upstream_error_response`, `reputation` and `geo` objects at the top of the
+//! configuration: what turns a request away before a
+//! route is looked for (see `policy`; `inbound::conn` and the listener that redirects to https apply them), whether
+//! the responses of the requests that were let through, with a number of a rule to tell, carry `X-WAF-Hit` and
+//! `X-WAF-RuleIDs`, and the bodies of the responses that a rule or a failure of the upstream gives (see `response`).
 //!
 //! Each may be left out. `access` is `{"deny_cidrs"?, "allow_cidrs"?, "deny_countries"?, "allow_countries"?}`, read
 //! exactly as the `access` of a route is (see `rewrite`): lists of at most 256 networks and of at most 256 countries
@@ -14,22 +17,43 @@
 //! - `exempt_cidrs` is a list of at most 256 networks (written as for `trusted_proxies`) whose requests are not
 //!   counted at all, such as a monitoring tool; left out, it is empty.
 //!
-//! `host_policies` is a list of 0 to 64 host policies `{"name", "hosts", "access"?, "rate_limit"?}`: what holds for the
-//! requests whose `Host` is one of `hosts` in the place of the `access` and the `rate_limit` of the configuration, each
-//! of the two on its own. The name is written as the name of an upstream group is, and no two policies have the same.
-//! A policy has 1 to 64 hosts, and all the policies together at most 1024. A host is written as the host of a route is,
-//! but without a port (a name, or `*.` and a name, see `route`); no host is in two places, and none is the host of the
-//! way to the admin process (`admin.route`, see `admin`), which a `*.` host may cover, for the way to the admin
-//! process is looked for before the policy. A
-//! request is matched to a policy as it is to a route (see `route::Table`): by its `Host`, whose case and one `.` at
-//! its end do not count and whose port is not looked at, a name before a `*.` host and a longer `*.` host before a
-//! shorter one. A policy has `access`, `rate_limit` or both. A key that a policy leaves out is the one of the
-//! configuration, which goes on for its hosts: their requests are counted in the table of the configuration. Its
-//! `access` is written as the `access` of the configuration is and holds instead of that one; `{}` turns nobody away.
-//! Its `rate_limit` is `{}`, and then the requests of its hosts are not counted, or `rate`, `burst` and `keys` with
-//! `exempt_cidrs` or without, checked as the `rate_limit` of the configuration is, and then they are counted in a
-//! table of the policy's own; any other form is refused. The `keys` of the configuration and of the policies with a
-//! table of their own are at most 1048576 together, as many as one table may hold.
+//! `host_policies` is a list of 0 to 64 host policies `{"name", "hosts", "access"?, "rate_limit"?,
+//! "expose_waf_debug_headers"?, "block_response"?, "upstream_error_response"?, "reputation"?}`: what holds for the
+//! requests whose `Host` is one of `hosts` in the place of the `access`, the `rate_limit`, the
+//! `expose_waf_debug_headers`, the `block_response`, the `upstream_error_response` and the `reputation` of the
+//! configuration, each of the six on its own.
+//! The name is written as the name of an upstream group is, and no two policies have the same. A policy has 1 to 64
+//! hosts, and all the policies together at most 1024. A host is written as the host of a route is, but without a port
+//! (a name, or `*.` and a name, see `route`); no host is in two places, and none is the host of the way to the admin
+//! process (`admin.route`, see `admin`), which a `*.` host may cover, for the way to the admin process is looked for
+//! before the policy. A request is matched to a policy as it is to a route (see `route::Table`): by its `Host`, whose
+//! case and one `.` at its end do not count and whose port is not looked at, a name before a `*.` host and a longer
+//! `*.` host before a shorter one. A policy has at least one of `access`, `rate_limit`, `expose_waf_debug_headers`,
+//! `block_response`, `upstream_error_response` and `reputation` (`false` and `{}` count as written). A key that a
+//! policy leaves out
+//! is the one of the configuration, which goes on for its hosts: their requests are counted in the table of the
+//! configuration. Only one policy is chosen for a request: a
+//! policy that has no `access`, say, takes the `access` of the configuration, and not that of another policy whose
+//! hosts the request matches as well. Its `access` is written as the `access` of the configuration is and holds instead
+//! of that one; `{}` turns nobody away. Its `rate_limit` is `{}`, and then the requests of its hosts are not counted,
+//! or `rate`, `burst` and `keys` with `exempt_cidrs` or without, checked as the `rate_limit` of the configuration is,
+//! and then they are counted in a table of the policy's own; any other form is refused. The `keys` of the configuration
+//! and of the policies with a table of their own are at most 1048576 together, as many as one table may hold.
+//!
+//! `expose_waf_debug_headers` is `true` or `false`, and may be left out, which is `false`. When it is `true` for the
+//! `Host` of a request, the response of a request that was inspected and passed on has `X-WAF-Hit` and `X-WAF-RuleIDs`
+//! if there is at least one number of a rule to tell (see `inbound::session`). A host policy may have it as well, and
+//! then it holds for the hosts of the policy in the place of the one of the configuration. A file with `managed` does
+//! not have it: the version has it (see `managed::version`). `block_response` and `upstream_error_response` are written
+//! and held in the same way (`{}` in a host policy turns the body off for its hosts), and a file with `managed` does
+//! not have them either.
+//!
+//! `reputation` is `true` or `false`, and may be left out, which is `false`. When it is `true` for the `Host` of a
+//! request, the request is refused if its client is in the list of addresses that the reputation store has chosen
+//! (see `policy::reputation`), unless the client is in `reputation_store.exempt_cidrs`. A host policy may have it as
+//! well, and then it holds for the hosts of the policy in the place of the one of the configuration, `false`
+//! included; a policy that leaves it out takes the one of the configuration. A file with `managed` does not have it:
+//! the version has it. It needs the `reputation_store` object (see `config`) wherever it is `true`.
 //!
 //! `geo` is `{"country_db", "sha256"}`, both present: the country database that the lists of countries need
 //! (see `policy::country`). `country_db` is an absolute clean path of a file in the MaxMind DB format, and
@@ -45,10 +69,12 @@
 //! The address that counts is the client of the request, as `forward::client_ip` finds it: the peer, or what a
 //! trusted proxy says in `X-Forwarded-For`.
 //!
-//! The objects are checked in the order `access`, `rate_limit`, `host_policies`, `geo`, and the host policies one by
-//! one, each its `name`, its `hosts`, its `access` and its `rate_limit`; then, over all of them, that no host is
-//! written twice, that none is the host of the way to the admin process, the count of all the hosts and the sum of the
-//! `keys`.
+//! The objects are checked in the order `access`, `rate_limit`, `host_policies`, `block_response`,
+//! `upstream_error_response`, `geo`, and the host policies one by
+//! one, each its `name`, its `hosts`, that it has one of the six keys, its `access`, its `rate_limit`, its
+//! `block_response` and its `upstream_error_response`; then, over all of
+//! them, that no host is written twice, that none is the host of the way to the admin process, the count of all the
+//! hosts and the sum of the `keys`.
 //! A refusal of the check of a managed version (`routed`) tells the place it is about (see `forward::At`); the main
 //! file takes the sentence alone (`check`).
 
@@ -58,6 +84,7 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 
+use self::response::{BLOCK, UPSTREAM};
 use super::rewrite::{self, RawAccess};
 use super::{
     At, ConfigError, ForwardSettings, Loaded, Object, clean_abs, ensure, name_ok, networks,
@@ -67,6 +94,15 @@ use crate::policy::country::Geo;
 use crate::route::{Rule, Table};
 use crate::rules::bundle::{Fingerprint, sha256};
 use crate::rules::file_store::read_regular;
+
+mod reputation;
+mod response;
+
+pub(super) use reputation::RawReputationStore;
+pub(super) use reputation::check as reputation_store;
+pub use reputation::{Feed, ReputationStore};
+pub use response::{ContentType, HostResponse, ID_PLACE, MAX_BODY, MAX_ID, ResponseConfig};
+pub(crate) use response::{RawHostResponse, RawResponse};
 
 /// The most requests a second that `rate` takes, and the most that `burst` takes.
 const MAX_RATE: u32 = 100_000;
@@ -94,6 +130,17 @@ pub struct PolicyConfig {
     /// The hosts of the host policies, each with the index of its policy in `host_policies`: the table that a request
     /// is looked up in by its `Host`, as the table of the routes is.
     pub by_host: Table<usize>,
+    /// Whether the responses of the requests that were inspected and passed on carry `X-WAF-Hit` and `X-WAF-RuleIDs`,
+    /// when there is at least one number of a rule to tell, for the requests that no host policy holds for. `false` if
+    /// the key is left out.
+    pub expose_waf_debug_headers: bool,
+    /// The body of the response of a request that a rule blocked, for the requests that no host policy holds for.
+    pub block_response: Option<ResponseConfig>,
+    /// The body of the response of a request that failed at the upstream, for the same.
+    pub upstream_error_response: Option<ResponseConfig>,
+    /// Whether the requests whose client is in the chosen list of addresses are refused, for the requests that no host
+    /// policy holds for. `false` if the key is left out.
+    pub reputation: bool,
     /// There if the file has the `geo` object.
     pub geo: Option<GeoConfig>,
     /// The country database that `geo` names, read and checked. `config::load` sets it, and only if some list of
@@ -122,6 +169,12 @@ pub struct HostPolicyConfig {
     /// with no list (`{}`) turns nobody away.
     pub access: Option<Access>,
     pub rate_limit: HostRateLimit,
+    /// The value that holds in the place of the one of the configuration; none if that one goes on.
+    pub expose_waf_debug_headers: Option<bool>,
+    pub block_response: HostResponse,
+    pub upstream_error_response: HostResponse,
+    /// The value that holds in the place of the one of the configuration; none if that one goes on.
+    pub reputation: Option<bool>,
 }
 
 /// The `rate_limit` of a host policy.
@@ -163,6 +216,14 @@ pub(crate) struct RawHostPolicy {
     access: Option<Object<RawAccess>>,
     #[serde(default, deserialize_with = "super::present")]
     rate_limit: Option<Object<RawHostRate>>,
+    #[serde(default, deserialize_with = "super::present")]
+    expose_waf_debug_headers: Option<bool>,
+    #[serde(default, deserialize_with = "super::present")]
+    block_response: Option<Object<RawHostResponse>>,
+    #[serde(default, deserialize_with = "super::present")]
+    upstream_error_response: Option<Object<RawHostResponse>>,
+    #[serde(default, deserialize_with = "super::present")]
+    reputation: Option<bool>,
 }
 
 /// The `rate_limit` of a host policy as it is written: every key may be left out, for `{}` is one of its forms.
@@ -188,27 +249,52 @@ pub(super) struct RawGeo {
 
 /// Checks the objects of a main file. A file with `managed` has none of them but `geo`, and a file without it has no
 /// way to the admin process of its own (see `admin`), so no host is the host of one.
+// One argument for each object of the file; a struct of them would only repeat their names.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn check(
     access: Option<Object<RawAccess>>,
     rate_limit: Option<Object<RawRateLimit>>,
     host_policies: Option<Vec<Object<RawHostPolicy>>>,
+    expose_waf_debug_headers: Option<bool>,
+    block_response: Option<Object<RawResponse>>,
+    upstream_error_response: Option<Object<RawResponse>>,
+    reputation: Option<bool>,
     geo: Option<Object<RawGeo>>,
 ) -> Result<PolicyConfig, ConfigError> {
-    let policy = routed(access, rate_limit, host_policies, None, None).map_err(|(e, _)| e)?;
+    let policy = routed(
+        access,
+        rate_limit,
+        host_policies,
+        expose_waf_debug_headers,
+        block_response,
+        upstream_error_response,
+        reputation,
+        None,
+        None,
+    )
+    .map_err(|(e, _)| e)?;
     Ok(PolicyConfig {
         geo: geo.map(|Object(raw)| located(raw)).transpose()?,
         ..policy
     })
 }
 
-/// Checks the `access`, the `rate_limit` and the `host_policies` of a managed version, which goes with the `geo` of its
-/// main file, checked already, and with the host of the way to the admin process that the main file writes, `admin`. A
-/// refusal comes with the place it is about: `access`, `rate_limit` (the key in it is for the caller to find by the
-/// sentence) or a place in `host_policies`.
+/// Checks the `access`, the `rate_limit`, the `host_policies`, the `expose_waf_debug_headers`, the `block_response`,
+/// the `upstream_error_response` and the `reputation` of a managed version,
+/// which goes with the `geo` of its main file, checked already, and with the host of the way to the admin process that
+/// the main file writes, `admin`. A refusal comes with the place it is about: `access`, `rate_limit` (the key in it is
+/// for the caller to find by the sentence), `block_response` and `upstream_error_response` with the key in them, or a
+/// place in `host_policies`.
+// One argument for each object of the version; a struct of them would only repeat their names.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn routed(
     access: Option<Object<RawAccess>>,
     rate_limit: Option<Object<RawRateLimit>>,
     host_policies: Option<Vec<Object<RawHostPolicy>>>,
+    expose_waf_debug_headers: Option<bool>,
+    block_response: Option<Object<RawResponse>>,
+    upstream_error_response: Option<Object<RawResponse>>,
+    reputation: Option<bool>,
     geo: Option<GeoConfig>,
     admin: Option<&str>,
 ) -> Result<PolicyConfig, (ConfigError, At)> {
@@ -219,11 +305,23 @@ pub(crate) fn routed(
         .map_err(|e| (e, At::Top("rate_limit", None)))?;
     let keys = rate_limit.as_ref().map_or(0, |limit| limit.keys);
     let (host_policies, by_host) = hosted(host_policies.unwrap_or_default(), keys, admin)?;
+    let block_response = block_response
+        .map(|Object(raw)| response::whole(raw, &BLOCK))
+        .transpose()
+        .map_err(|(e, key)| (e, At::Top("block_response", Some(key))))?;
+    let upstream_error_response = upstream_error_response
+        .map(|Object(raw)| response::whole(raw, &UPSTREAM))
+        .transpose()
+        .map_err(|(e, key)| (e, At::Top("upstream_error_response", Some(key))))?;
     Ok(PolicyConfig {
         access,
         rate_limit,
         host_policies,
         by_host,
+        expose_waf_debug_headers: expose_waf_debug_headers.unwrap_or(false),
+        block_response,
+        upstream_error_response,
+        reputation: reputation.unwrap_or(false),
         geo,
         country: None,
     })
@@ -328,8 +426,13 @@ fn hosted(
             places.push(At::PolicyHost(at, host));
         }
         ensure(
-            policy.access.is_some() || policy.rate_limit.is_some(),
-            "a host policy has neither access nor rate_limit",
+            policy.access.is_some()
+                || policy.rate_limit.is_some()
+                || policy.expose_waf_debug_headers.is_some()
+                || policy.block_response.is_some()
+                || policy.upstream_error_response.is_some()
+                || policy.reputation.is_some(),
+            "a host policy has none of access, rate_limit, expose_waf_debug_headers, block_response, upstream_error_response and reputation",
         )
         .map_err(|e| (e, At::HostPolicy(at, None, None)))?;
         let access = policy
@@ -341,10 +444,23 @@ fn hosted(
             Some(Object(raw)) => host_limit(raw).map_err(key("rate_limit"))?,
             None => HostRateLimit::Inherited,
         };
+        let block_response = response::host(policy.block_response, &BLOCK)
+            .map_err(|(e, inner)| (e, At::HostPolicy(at, Some("block_response"), inner)))?;
+        let upstream_error_response = response::host(policy.upstream_error_response, &UPSTREAM)
+            .map_err(|(e, inner)| {
+                (
+                    e,
+                    At::HostPolicy(at, Some("upstream_error_response"), inner),
+                )
+            })?;
         policies.push(HostPolicyConfig {
             name: policy.name,
             access,
             rate_limit,
+            expose_waf_debug_headers: policy.expose_waf_debug_headers,
+            block_response,
+            upstream_error_response,
+            reputation: policy.reputation,
         });
     }
     // Two of the same host would be refused by `Table::new` with the sentence of the routes.
@@ -440,6 +556,19 @@ pub(crate) fn read_countries(loaded: &mut Loaded) -> Result<(), ConfigError> {
 /// Whether the `access` of the configuration, of some host policy or of some route has a list of countries.
 pub(crate) fn uses_countries(policy: &PolicyConfig, forward: &ForwardSettings) -> bool {
     countries_at(policy, forward).is_some()
+}
+
+/// The first place where `reputation` is `true`: the one of the configuration, then the one of a host policy, each in
+/// the order they are written; none if it is `true` nowhere.
+pub(crate) fn reputation_at(policy: &PolicyConfig) -> Option<At> {
+    if policy.reputation {
+        return Some(At::Top("reputation", None));
+    }
+    policy
+        .host_policies
+        .iter()
+        .position(|policy| policy.reputation == Some(true))
+        .map(|at| At::HostPolicy(at, Some("reputation"), None))
 }
 
 /// The first `access` with a list of countries: the one of the configuration, then the one of a host policy, then the

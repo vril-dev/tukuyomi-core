@@ -27,7 +27,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::Poll;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use crate::inbound::conn::Shared;
 use crate::inbound::session::send_and_close;
@@ -164,6 +164,10 @@ impl Source for View {
             records_healthy: shared.log.healthy(),
             records_admitting: shared.log.admitting(),
             records_unshipped: shared.log.unshipped(),
+            reputation: shared
+                .reputation
+                .as_ref()
+                .map(|reputation| reputation.standing(SystemTime::now())),
         })
     }
 }

@@ -97,7 +97,7 @@ fn path(text: String) -> Result<PathBuf, ConfigError> {
 }
 
 /// The certificates of the TLS listeners, and that of the way to the admin process.
-fn certificates<'a>(
+pub(super) fn certificates<'a>(
     listeners: &'a [ListenerConfig],
     route: Option<&'a AdminRoute>,
 ) -> impl Iterator<Item = &'a CertificateConfig> {

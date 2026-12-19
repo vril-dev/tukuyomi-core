@@ -1285,3 +1285,443 @@ test('the lines of what a change does name the host policies that are added, tak
   // A version that leaves them out has none.
   assert.deepEqual(changesBetween(sampleVersion(), { ...sampleVersion(), host_policies: [] }), []);
 });
+
+/** A version whose global WAF detection headers are written as `false`: three host policies inherit the global setting, one enables the headers and one disables them. */
+function exposedVersion() {
+  const version = hostedVersion();
+  version.expose_waf_debug_headers = false;
+  version.host_policies.push(
+    { name: 'on', hosts: ['on.example'], expose_waf_debug_headers: true },
+    { name: 'off', hosts: ['off.example'], expose_waf_debug_headers: false },
+  );
+  return version;
+}
+
+test('the WAF detection headers are built back as the version held them: left out stays out, false stays, and a draft that was only opened holds no change', () => {
+  const version = sampleVersion();
+  const draft = draftOf(version);
+  assert.deepEqual([draft.expose.on, draft.changed], [false, false]);
+  assert.equal(Object.hasOwn(draft.build().version, 'expose_waf_debug_headers'), false);
+  // On is written as `true`; off again is as the version had it, which is no key.
+  draft.write(draft.expose, 'on', true);
+  assert.equal(draft.build().version.expose_waf_debug_headers, true);
+  assert.equal(draft.changed, true);
+  draft.write(draft.expose, 'on', false);
+  assert.deepEqual(draft.build().version, version);
+  assert.equal(draft.changed, false);
+  // A version that wrote `false` keeps it when it is opened and when the switch is turned on and off again; a version that wrote `true` loses the key when it is turned off.
+  const written = { ...version, expose_waf_debug_headers: false };
+  const kept = draftOf(written);
+  assert.deepEqual([kept.expose.on, kept.changed], [false, false]);
+  assert.deepEqual(kept.build().version, written);
+  kept.write(kept.expose, 'on', true);
+  assert.equal(kept.build().version.expose_waf_debug_headers, true);
+  kept.write(kept.expose, 'on', false);
+  assert.deepEqual(kept.build().version, written);
+  assert.equal(kept.changed, false);
+  const live = draftOf({ ...version, expose_waf_debug_headers: true });
+  assert.equal(live.expose.on, true);
+  live.write(live.expose, 'on', false);
+  assert.equal(Object.hasOwn(live.build().version, 'expose_waf_debug_headers'), false);
+  // Another field edited in a version that does not have the key does not add it, and a new base changes neither what the draft carries nor what it holds.
+  draft.write(groupNamed(draft, 'app'), 'engine', 'coraza');
+  assert.equal(Object.hasOwn(draft.build().version, 'expose_waf_debug_headers'), false);
+  kept.rebase(OTHER, sampleVersion());
+  assert.equal(kept.build().version.expose_waf_debug_headers, false);
+  forgetDraft();
+});
+
+test('a version whose WAF detection headers are not a boolean is not edited', () => {
+  const version = exposedVersion();
+  assert.equal(readableVersion(version), true);
+  for (const value of [null, 'false', 'true', 0, 1, {}, []]) {
+    assert.equal(readableVersion({ ...version, expose_waf_debug_headers: value }), false, JSON.stringify(value));
+    const hosts = version.host_policies.map((policy, at) => (at === 3 ? { ...policy, expose_waf_debug_headers: value } : policy));
+    assert.equal(readableVersion({ ...version, host_policies: hosts }), false, JSON.stringify(value));
+  }
+});
+
+test('a host policy chooses to inherit the WAF detection headers, to turn them on or to turn them off, and a policy that says only that is built whole', () => {
+  const version = exposedVersion();
+  const draft = draftOf(version);
+  assert.deepEqual(draft.hostPolicies.map((policy) => policy.expose), ['inherit', 'inherit', 'inherit', 'on', 'off']);
+  assert.deepEqual(draft.build().version, version);
+  assert.equal(draft.changed, false);
+  const [open, , , on, off] = draft.hostPolicies;
+  // Each state is written as it is: `false` is a value and not a key that is left out.
+  draft.write(open, 'expose', 'off');
+  draft.write(on, 'expose', 'inherit');
+  draft.write(off, 'expose', 'on');
+  const hosts = draft.build().version.host_policies;
+  assert.equal(hosts[0].expose_waf_debug_headers, false);
+  assert.equal(Object.hasOwn(hosts[3], 'expose_waf_debug_headers'), false);
+  assert.equal(hosts[4].expose_waf_debug_headers, true);
+  assert.deepEqual([open, on, off].map((policy) => draft.hostPolicyChanged(policy)), [true, true, true]);
+  // Back to what they were: no change, and the policy that had nothing else is not changed either.
+  draft.write(open, 'expose', 'inherit');
+  draft.write(on, 'expose', 'on');
+  draft.write(off, 'expose', 'off');
+  assert.deepEqual(draft.build().version, version);
+  assert.deepEqual([open, on, off].map((policy) => draft.hostPolicyChanged(policy)), [false, false, false]);
+  // A word that is none of the three is not read as `true`: the policy inherits.
+  draft.write(open, 'expose', 'false');
+  assert.equal(Object.hasOwn(draft.build().version.host_policies[0], 'expose_waf_debug_headers'), false);
+  // A new policy inherits, and one that is turned on holds a key of its own.
+  const fresh = draft.addHostPolicy();
+  assert.equal(fresh.expose, 'inherit');
+  draft.write(fresh, 'name', 'new');
+  draft.write(fresh, 'hosts', 'new.example');
+  draft.write(fresh, 'expose', 'on');
+  assert.deepEqual(draft.build().version.host_policies[5], { name: 'new', hosts: ['new.example'], expose_waf_debug_headers: true });
+  forgetDraft();
+});
+
+test('the warning about a change of the global WAF detection headers lists the per-host overrides of the version after the change, and only when the global headers switch on or off', () => {
+  const before = exposedVersion();
+  // Left out and `false` are the same for the requests: no change, and no warning.
+  const omitted = { ...exposedVersion() };
+  delete omitted.expose_waf_debug_headers;
+  assert.deepEqual(notReached(before, omitted, 'expose_waf_debug_headers'), []);
+  // Turned on, it does not reach the host policies that say `true` or `false`, and does reach those that say nothing. The hosts that are listed are those of the version after: one that was taken away is not, and one that was added is.
+  const turnedOn = { ...exposedVersion(), expose_waf_debug_headers: true };
+  turnedOn.host_policies = [...turnedOn.host_policies.filter((policy) => policy.name !== 'off'), { name: 'added', hosts: ['added.example'], expose_waf_debug_headers: false }];
+  assert.deepEqual(notReached(before, turnedOn, 'expose_waf_debug_headers'), ['on', 'added']);
+  assert.deepEqual(notReached(before, turnedOn, 'access'), []);
+  // The draft gives the same answer for what it holds now.
+  const draft = draftOf(exposedVersion());
+  assert.deepEqual(draft.unreached('expose_waf_debug_headers'), []);
+  draft.write(draft.expose, 'on', true);
+  assert.deepEqual(draft.unreached('expose_waf_debug_headers'), ['on', 'off']);
+  draft.write(draft.hostPolicies[4], 'expose', 'inherit');
+  assert.deepEqual(draft.unreached('expose_waf_debug_headers'), ['on']);
+  // The lines of a saving tell a key that is left out and a `false` apart, though the requests do not tell them apart.
+  assert.deepEqual(changesBetween(before, omitted).map((line) => [line.area, line.action]), [['waf_headers', 'remove']]);
+  assert.deepEqual(changesBetween(omitted, before).map((line) => [line.area, line.action]), [['waf_headers', 'add']]);
+  assert.deepEqual(changesBetween(before, turnedOn).map((line) => [line.area, line.action]), [['waf_headers', 'change'], ['host_policy', 'remove'], ['host_policy', 'add']]);
+  // A draft made from a version that wrote `false`, on a base that left the key out: it holds a change and the lines say that the key is added, but no warning says that the change does not reach, for the headers are off in both (the confirmation asks `notReached` as it is asked here).
+  const fromVersion = new Draft({ base: FP, baseVersion: omitted, source: before, fromVersion: true });
+  assert.equal(fromVersion.changed, true);
+  assert.deepEqual(changesBetween(omitted, fromVersion.build().version).map((line) => [line.area, line.action]), [['waf_headers', 'add']]);
+  assert.deepEqual(notReached(omitted, fromVersion.build().version, 'expose_waf_debug_headers'), []);
+  assert.deepEqual(fromVersion.unreached('expose_waf_debug_headers'), []);
+  forgetDraft();
+});
+
+test('a refusal about the WAF detection headers is found at the note of the global part, at the note of its policy, or at its choice', () => {
+  const draft = draftOf(exposedVersion());
+  const { map } = draft.build();
+  const policy = draft.hostPolicies[3];
+  assert.deepEqual(locate('expose_waf_debug_headers', map), { screen: 'policy', panel: null, cid: 'expose', field: 'notice' });
+  assert.deepEqual(locate('host_policies[3]', map), { screen: 'policy', panel: policy.cid, cid: policy.cid, field: 'notice' });
+  assert.deepEqual(locate('host_policies[3].expose_waf_debug_headers', map), { screen: 'policy', panel: policy.cid, cid: policy.cid, field: 'expose' });
+  assert.equal(locate('host_policies[5].expose_waf_debug_headers', map), null);
+});
+
+/** A version with both response bodies at the top, and host policies that inherit, turn off and write their own: a body with the spaces, the three kinds of line break, a letter of four bytes and the text of markup that a body may have. */
+function bodiedVersion() {
+  const version = hostedVersion();
+  version.block_response = { content_type: 'text/html', body: '  <p>Blocked 😀</p>\r\n<!-- ::REQUEST_ID:: -->\r<br>\n  ' };
+  version.upstream_error_response = { content_type: 'application/json', body: '{"id":"::REQUEST_ID::"}' };
+  version.host_policies.push(
+    { name: 'quiet', hosts: ['quiet.example'], block_response: {}, upstream_error_response: {} },
+    { name: 'api', hosts: ['api.example'], block_response: { content_type: 'application/json', body: '{"error":"blocked"}' } },
+  );
+  return version;
+}
+
+/** The faults of what `draft` builds, as `[panel, cid, field, words]`. */
+const faultsOf = (draft) => (draft.build().faults ?? []).map((one) => [one.panel, one.cid, one.field, String(one.words)]);
+
+test('a response body is built back as the version held it, the body byte for byte, and a key that was left out stays out', () => {
+  setLanguage('en');
+  const version = bodiedVersion();
+  assert.equal(readableVersion(version), true);
+  const draft = draftOf(version);
+  assert.deepEqual(draft.hostPolicies.map((policy) => [policy.block.mode, policy.upstreamError.mode]), [['inherit', 'inherit'], ['inherit', 'inherit'], ['inherit', 'inherit'], ['off', 'off'], ['own', 'inherit']]);
+  // The spaces, the three kinds of line break and the markup are not trimmed, changed or made into anything.
+  assert.deepEqual(draft.build().version, version);
+  assert.equal(draft.changed, false);
+  // The same when the draft is made from another version, and when its base alone is another.
+  const other = sampleVersion();
+  const carried = new Draft({ base: FP, baseVersion: other, source: version, fromVersion: true });
+  assert.deepEqual(carried.build().version, version);
+  assert.equal(carried.changed, true);
+  const rebased = draftOf(version);
+  rebased.rebase(OTHER, other);
+  assert.deepEqual(rebased.build().version, version);
+  assert.equal(Object.hasOwn(draftOf(hostedVersion()).build().version, 'block_response'), false);
+  // Turned off, a global body is taken out of the version, and turned on again it is as it was.
+  draft.write(draft.block, 'on', false);
+  assert.equal(Object.hasOwn(draft.build().version, 'block_response'), false);
+  assert.equal(draft.changed, true);
+  draft.write(draft.block, 'on', true);
+  assert.deepEqual(draft.build().version, version);
+  assert.equal(draft.changed, false);
+  // One that the version left out is turned on with plain text and no body, which is told at the body until it has one.
+  const bare = draftOf(hostedVersion());
+  assert.deepEqual([bare.block.on, bare.block.content_type, bare.block.body], [false, 'text/plain', '']);
+  bare.write(bare.block, 'on', true);
+  assert.deepEqual(faultsOf(bare), [[null, 'block', 'body', 'Fill in this field.']]);
+  bare.write(bare.block, 'body', 'Blocked');
+  assert.deepEqual(bare.build().version.block_response, { content_type: 'text/plain', body: 'Blocked' });
+  forgetDraft();
+});
+
+test('a version whose response body is not a type and a body, or not {} for a host policy, is not edited', () => {
+  const version = bodiedVersion();
+  const hosts = (key, value) => version.host_policies.map((policy, at) => (at === 4 ? { ...policy, [key]: value } : policy));
+  for (const value of [null, 'text', 7, [], { body: 'x' }, { content_type: 'text/plain' }, { content_type: 'text/xml', body: 'x' }, { content_type: 'text/plain', body: 1 }]) {
+    assert.equal(readableVersion({ ...version, block_response: value }), false, JSON.stringify(value));
+    assert.equal(readableVersion({ ...version, upstream_error_response: value }), false, JSON.stringify(value));
+    assert.equal(readableVersion({ ...version, host_policies: hosts('upstream_error_response', value) }), false, JSON.stringify(value));
+  }
+  // `{}` is not to use it, for a host policy and not for the whole proxy.
+  assert.equal(readableVersion({ ...version, host_policies: hosts('upstream_error_response', {}) }), true);
+  assert.equal(readableVersion({ ...version, upstream_error_response: {} }), false);
+});
+
+test('a body is checked as the API checks it: its bytes in UTF-8, the one mark of the ID of a request, and the form of JSON', () => {
+  setLanguage('en');
+  const mark = '::REQUEST_ID::';
+  const draft = draftOf(hostedVersion());
+  draft.write(draft.block, 'on', true);
+  const told = (type, body) => {
+    draft.write(draft.block, 'content_type', type);
+    draft.write(draft.block, 'body', body);
+    const [only] = faultsOf(draft);
+    return only === undefined ? null : only[3];
+  };
+  const size = 'The body of the block response must be 1 to 4096 bytes.';
+  const longest = 'The body of the block response is over 4096 bytes when ::REQUEST_ID:: is replaced by the longest request ID (33 bytes). When you use ::REQUEST_ID::, keep the body to 4077 bytes or less.';
+  // The size is the bytes and not the characters: a body of 1366 characters of 3 bytes is over, one of 1365 characters is not.
+  assert.equal(told('text/plain', 'a'.repeat(4096)), null);
+  assert.equal(told('text/plain', 'a'.repeat(4097)), size);
+  assert.equal(told('text/plain', 'あ'.repeat(1365)), null);
+  assert.equal(told('text/plain', 'あ'.repeat(1366)), size);
+  assert.equal(told('text/plain', '😀'.repeat(1024)), null);
+  assert.equal(told('text/plain', '😀'.repeat(1025)), size);
+  // With a mark the limit is 4077 bytes, for the longest ID has 19 bytes more than the mark.
+  assert.equal(told('text/plain', mark + 'a'.repeat(4077 - mark.length)), null);
+  assert.equal(told('text/plain', mark + 'a'.repeat(4078 - mark.length)), longest);
+  assert.equal(told('text/plain', `${mark} ${mark}`), 'The body of the block response can have ::REQUEST_ID:: only once.');
+  // Two marks that share their colons are two.
+  assert.equal(told('text/plain', '::REQUEST_ID::REQUEST_ID::'), 'The body of the block response can have ::REQUEST_ID:: only once.');
+  // What is empty is the only body that is told as a field to fill in, and a letter that UTF-8 cannot write is told as it is.
+  assert.equal(told('text/plain', ''), 'Fill in this field.');
+  assert.equal(told('text/plain', 'a\ud800b'), 'The body has a character that cannot be written in UTF-8.');
+  // JSON is read as JSON; the mark may be in a value and not in a key; a key that is written twice only the API can tell.
+  const json = 'The body of the block response must be valid JSON. An object cannot have the same key twice, and ::REQUEST_ID:: can be written only inside a string value.';
+  assert.equal(told('application/json', `{"id":"${mark}","n":[1,true,null]}`), null);
+  assert.equal(told('application/json', `["${mark}"]`), null);
+  for (const body of [`{"id":${mark}}`, `{"${mark}":"x"}`, `{"\\u003a\\u003aREQUEST_ID\\u003a\\u003a":"x"}`, '{"a":1', '', 'text', '{"a":1}{"b":2}']) {
+    assert.equal(told('application/json', body), body === '' ? 'Fill in this field.' : json, body);
+  }
+  // The same body as plain text or HTML is not read as JSON.
+  assert.equal(told('text/html', '{"a":1'), null);
+  // A type that is none of the three is told at its field, whatever the body is.
+  draft.write(draft.block, 'content_type', 'text/xml');
+  draft.write(draft.block, 'body', 'Blocked');
+  assert.deepEqual(faultsOf(draft), [[null, 'block', 'content_type', 'The content type of the block response must be HTML, plain text or JSON.']]);
+  // What is told at a body is judged again for the type that is chosen, and nothing is told for a body that was not.
+  draft.write(draft.block, 'content_type', 'application/json');
+  draft.write(draft.block, 'body', 'hello');
+  draft.putFaults(draft.build().faults);
+  assert.deepEqual(draft.faults.map((one) => one.field), ['body']);
+  draft.setResponseType(draft.block, 'text/plain');
+  assert.deepEqual(draft.faults, []);
+  draft.setResponseType(draft.block, 'application/json');
+  assert.deepEqual(draft.faults, []);
+  forgetDraft();
+});
+
+test('a host policy chooses to inherit a response body, to use its own or to turn it off, and what was typed stays while it is not used', () => {
+  setLanguage('en');
+  const version = bodiedVersion();
+  const draft = draftOf(version);
+  const [open, , , quiet, api] = draft.hostPolicies;
+  const hostOf = (policy) => draft.build().version.host_policies.find((one) => one.name === policy.name);
+  // Each state is written as it is: left out, `{}` or the type and the body.
+  draft.setHostMode(open, 'block', 'off');
+  draft.setHostMode(quiet, 'block', 'inherit');
+  assert.deepEqual(hostOf(open).block_response, {});
+  assert.equal(Object.hasOwn(hostOf(quiet), 'block_response'), false);
+  assert.deepEqual(hostOf(quiet).upstream_error_response, {});
+  draft.setHostMode(api, 'upstreamError', 'own');
+  // A body of its own with no body is told at the part, and its fields are not checked while it is not its own.
+  assert.deepEqual(faultsOf(draft), [[api.cid, `${api.cid}.upstream_error`, 'body', 'Fill in this field.']]);
+  draft.write(api.upstreamError, 'body', 'Down');
+  draft.write(api.upstreamError, 'content_type', 'text/html');
+  assert.deepEqual(hostOf(api).upstream_error_response, { content_type: 'text/html', body: 'Down' });
+  draft.setHostMode(api, 'block', 'inherit');
+  draft.write(api.block, 'body', '');
+  assert.deepEqual(faultsOf(draft), []);
+  draft.setHostMode(api, 'block', 'own');
+  assert.deepEqual(faultsOf(draft), [[api.cid, `${api.cid}.block`, 'body', 'Fill in this field.']]);
+  // What was typed, which is not what was read, stays when the state goes and comes back.
+  draft.write(api.block, 'content_type', 'text/html');
+  draft.write(api.block, 'body', '<p>blocked</p>');
+  draft.setHostMode(api, 'block', 'off');
+  assert.deepEqual(draft.build().version.host_policies[4].block_response, {});
+  draft.setHostMode(api, 'block', 'own');
+  assert.deepEqual(draft.build().version.host_policies[4].block_response, { content_type: 'text/html', body: '<p>blocked</p>' });
+  // What was read is written as it was read once it is typed again.
+  draft.write(api.block, 'content_type', 'application/json');
+  draft.write(api.block, 'body', '{"error":"blocked"}');
+  draft.setHostMode(open, 'block', 'inherit');
+  draft.setHostMode(quiet, 'block', 'off');
+  draft.setHostMode(api, 'upstreamError', 'inherit');
+  assert.deepEqual(draft.build().version, version);
+  assert.deepEqual(draft.hostPolicies.map((policy) => draft.hostPolicyChanged(policy)), [false, false, false, false, false]);
+  // A change of the type alone, or of a body by a letter of the same size, is a change of the policy.
+  draft.write(api.block, 'content_type', 'text/plain');
+  assert.equal(draft.hostPolicyChanged(api), true);
+  draft.write(api.block, 'content_type', 'application/json');
+  draft.write(api.block, 'body', '{"error":"blockeD"}');
+  assert.equal(draft.hostPolicyChanged(api), true);
+  // A new policy inherits both, and one that has only a body of its own is built whole.
+  const fresh = draft.addHostPolicy();
+  assert.deepEqual([fresh.block.mode, fresh.upstreamError.mode], ['inherit', 'inherit']);
+  draft.write(fresh, 'name', 'new');
+  draft.write(fresh, 'hosts', 'new.example');
+  draft.setHostMode(fresh, 'upstreamError', 'own');
+  draft.write(fresh.upstreamError, 'body', 'Please wait');
+  assert.deepEqual(draft.build().version.host_policies[5], { name: 'new', hosts: ['new.example'], upstream_error_response: { content_type: 'text/plain', body: 'Please wait' } });
+  forgetDraft();
+});
+
+test('a refusal about a response body is found at its type, its body or the note of its part, at the top and in a host policy', () => {
+  const draft = draftOf(bodiedVersion());
+  const { map } = draft.build();
+  const api = draft.hostPolicies[4];
+  assert.deepEqual(locate('block_response', map), { screen: 'policy', panel: null, cid: 'block', field: 'notice' });
+  assert.deepEqual(locate('block_response.content_type', map), { screen: 'policy', panel: null, cid: 'block', field: 'content_type' });
+  assert.deepEqual(locate('upstream_error_response.body', map), { screen: 'policy', panel: null, cid: 'upstream_error', field: 'body' });
+  assert.deepEqual(locate('host_policies[4].block_response', map), { screen: 'policy', panel: api.cid, cid: `${api.cid}.block`, field: 'notice' });
+  assert.deepEqual(locate('host_policies[4].block_response.body', map), { screen: 'policy', panel: api.cid, cid: `${api.cid}.block`, field: 'body' });
+  assert.deepEqual(locate('host_policies[4].upstream_error_response.content_type', map), { screen: 'policy', panel: api.cid, cid: `${api.cid}.upstream_error`, field: 'content_type' });
+  // A key that is not one of the two, and a number past what the request held, are no place of a body.
+  for (const at of ['block_response.length', 'upstream_error_response.', 'host_policies[4].block_response.x', 'host_policies[9].block_response.body']) assert.equal(locate(at, map), null, at);
+  forgetDraft();
+});
+
+test('the lines of a saving tell a change of a body, of its type or of one letter of it, and never show the body; the warning names the host policies that do not inherit it', () => {
+  const before = bodiedVersion();
+  // One letter is put in the place of another of the same size.
+  const letter = { ...bodiedVersion(), upstream_error_response: { content_type: 'application/json', body: '{"iD":"::REQUEST_ID::"}' } };
+  assert.deepEqual(changesBetween(before, letter).map((line) => [line.area, line.action, line.label]), [['upstream_error_response', 'change', '']]);
+  const retyped = { ...bodiedVersion(), block_response: { ...before.block_response, content_type: 'text/plain' } };
+  assert.deepEqual(changesBetween(before, retyped).map((line) => [line.area, line.action]), [['block_response', 'change']]);
+  const none = { ...bodiedVersion() };
+  delete none.block_response;
+  assert.deepEqual(changesBetween(before, none).map((line) => [line.area, line.action]), [['block_response', 'remove']]);
+  assert.deepEqual(changesBetween(none, before).map((line) => [line.area, line.action]), [['block_response', 'add']]);
+  // `quiet` has {} and `api` has a body of its own: the change of the global body does not reach them; `upstream_error_response` is held by `quiet` only.
+  assert.deepEqual(notReached(before, retyped, 'block_response'), ['quiet', 'api']);
+  assert.deepEqual(notReached(before, letter, 'upstream_error_response'), ['quiet']);
+  assert.deepEqual(notReached(before, before, 'block_response'), []);
+  const draft = draftOf(bodiedVersion());
+  assert.deepEqual(draft.unreached('block_response'), []);
+  draft.write(draft.block, 'body', '<p>Blocked</p>');
+  assert.deepEqual(draft.unreached('block_response'), ['quiet', 'api']);
+  // The same for the draft: a body of the same size is a change, and the host policies that it does not reach are named.
+  draft.write(draft.upstreamError, 'body', '{"iD":"::REQUEST_ID::"}');
+  assert.equal(draft.changed, true);
+  assert.deepEqual(draft.unreached('upstream_error_response'), ['quiet']);
+  // The global body that does not have the form of one is told as a change, whatever it holds.
+  draft.write(draft.upstreamError, 'body', '');
+  assert.deepEqual(draft.unreached('upstream_error_response'), ['quiet']);
+  forgetDraft();
+});
+
+/** A version whose global IP reputation is written as `false`: three host policies inherit it, one turns it on and one turns it off, and the last has nothing else. */
+function reputedVersion() {
+  const version = hostedVersion();
+  version.reputation = false;
+  version.host_policies.push({ name: 'on', hosts: ['on.example'], reputation: true }, { name: 'off', hosts: ['off.example'], reputation: false });
+  return version;
+}
+
+test('the IP reputation is built back as the version held it: left out stays out, false stays, true goes when it is turned off, and a value that is not a boolean is not edited', () => {
+  const version = sampleVersion();
+  const draft = draftOf(version);
+  assert.deepEqual([draft.reputation.on, draft.changed], [false, false]);
+  assert.equal(Object.hasOwn(draft.build().version, 'reputation'), false);
+  draft.write(draft.reputation, 'on', true);
+  assert.equal(draft.build().version.reputation, true);
+  draft.write(draft.reputation, 'on', false);
+  assert.deepEqual(draft.build().version, version);
+  assert.equal(draft.changed, false);
+  // A version that wrote `false` keeps it, and one that wrote `true` loses the key when it is turned off; the other switch of the screen is not touched.
+  const written = { ...version, reputation: false, expose_waf_debug_headers: true };
+  const kept = draftOf(written);
+  assert.deepEqual(kept.build().version, written);
+  kept.write(kept.reputation, 'on', true);
+  kept.write(kept.reputation, 'on', false);
+  assert.deepEqual([kept.build().version, kept.changed], [written, false]);
+  const live = draftOf({ ...version, reputation: true });
+  live.write(live.reputation, 'on', false);
+  assert.equal(Object.hasOwn(live.build().version, 'reputation'), false);
+  // Made from another version, or with another base, it holds what that version wrote.
+  const carried = new Draft({ base: FP, baseVersion: version, source: written, fromVersion: true });
+  assert.deepEqual([carried.build().version.reputation, carried.changed], [false, true]);
+  kept.rebase(OTHER, version);
+  assert.equal(kept.build().version.reputation, false);
+  for (const value of [null, 'false', 'true', 0, 1, {}, []]) {
+    assert.equal(readableVersion({ ...version, reputation: value }), false, JSON.stringify(value));
+    const hosts = reputedVersion().host_policies.map((policy, at) => (at === 3 ? { ...policy, reputation: value } : policy));
+    assert.equal(readableVersion({ ...reputedVersion(), host_policies: hosts }), false, JSON.stringify(value));
+  }
+  forgetDraft();
+});
+
+test('a host policy chooses to inherit the IP reputation, to turn it on or to turn it off; a change of the global one names the host policies that hold a value, and a refusal is found at its place', () => {
+  const version = reputedVersion();
+  assert.equal(readableVersion(version), true);
+  const draft = draftOf(version);
+  assert.deepEqual(draft.hostPolicies.map((policy) => policy.reputation), ['inherit', 'inherit', 'inherit', 'on', 'off']);
+  assert.deepEqual([draft.build().version, draft.changed], [version, false]);
+  const [open, , , on, off] = draft.hostPolicies;
+  // Each state is written as it is: `false` is a value, and inheriting is no key.
+  draft.write(open, 'reputation', 'off');
+  draft.write(on, 'reputation', 'inherit');
+  draft.write(off, 'reputation', 'on');
+  const hosts = draft.build().version.host_policies;
+  assert.deepEqual([hosts[0].reputation, Object.hasOwn(hosts[3], 'reputation'), hosts[4].reputation], [false, false, true]);
+  assert.deepEqual([open, on, off].map((policy) => draft.hostPolicyChanged(policy)), [true, true, true]);
+  draft.write(open, 'reputation', 'inherit');
+  draft.write(on, 'reputation', 'on');
+  draft.write(off, 'reputation', 'off');
+  assert.deepEqual(draft.build().version, version);
+  assert.deepEqual([open, on, off].map((policy) => draft.hostPolicyChanged(policy)), [false, false, false]);
+  // A word that is none of the three is not read as `true`, and a new policy inherits and, with only this choice, is built whole.
+  draft.write(open, 'reputation', 'false');
+  assert.equal(Object.hasOwn(draft.build().version.host_policies[0], 'reputation'), false);
+  const fresh = draft.addHostPolicy();
+  assert.equal(fresh.reputation, 'inherit');
+  draft.write(fresh, 'name', 'new');
+  draft.write(fresh, 'hosts', 'new.example');
+  draft.write(fresh, 'reputation', 'on');
+  assert.deepEqual(draft.build().version.host_policies[5], { name: 'new', hosts: ['new.example'], reputation: true });
+  forgetDraft();
+  // Turned on, the global switch does not reach the host policies that say `true` or `false`; left out and `false` are the same for the requests.
+  const before = reputedVersion();
+  const omitted = { ...reputedVersion() };
+  delete omitted.reputation;
+  const turnedOn = { ...reputedVersion(), reputation: true };
+  assert.deepEqual(notReached(before, omitted, 'reputation'), []);
+  assert.deepEqual(notReached(before, turnedOn, 'reputation'), ['on', 'off']);
+  assert.deepEqual(changesBetween(before, omitted).map((line) => [line.area, line.action]), [['reputation', 'remove']]);
+  assert.deepEqual(changesBetween(before, turnedOn).map((line) => [line.area, line.action]), [['reputation', 'change']]);
+  const now = draftOf(reputedVersion());
+  assert.deepEqual(now.unreached('reputation'), []);
+  now.write(now.reputation, 'on', true);
+  assert.deepEqual(now.unreached('reputation'), ['on', 'off']);
+  // The top is told at the note of its panel, a policy at its note, and the choice of a policy at its choice.
+  const { map } = now.build();
+  const policy = now.hostPolicies[3];
+  assert.deepEqual(locate('reputation', map), { screen: 'policy', panel: null, cid: 'reputation', field: 'notice' });
+  assert.deepEqual(locate('host_policies[3]', map), { screen: 'policy', panel: policy.cid, cid: policy.cid, field: 'notice' });
+  assert.deepEqual(locate('host_policies[3].reputation', map), { screen: 'policy', panel: policy.cid, cid: policy.cid, field: 'reputation' });
+  assert.equal(locate('host_policies[5].reputation', map), null);
+  forgetDraft();
+});

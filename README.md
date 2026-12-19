@@ -14,9 +14,13 @@ Main features:
 
 - Receiving HTTP/1.1 requests, and HTTP/2 and HTTP/3 requests over TLS, and forwarding them to upstreams
 - Request inspection with Coraza or ModSecurity v3 (rule set generations and a detect-only mode)
+- Optional response headers that report the IDs of the matched rules (`X-WAF-Hit` and `X-WAF-RuleIDs`; disabled by default)
+- Optional bodies for rule-blocked responses and for the 502 on upstream failures (disabled by default)
 - Access control by IP address and country, and rate limiting (global and per host)
+- Optional IP reputation: requests from IP addresses on a list that the operator imports or fetches (with a command that a timer can run) are refused with 403 (disabled by default)
+- Optional notifications: a separate process sends a webhook message when the refused requests in a time window reach a threshold, when the inspection becomes unavailable, when the proxy is starting or stopping, or when its status cannot be read (delivery is not guaranteed; disabled by default)
 - Certificate issuance and renewal with ACME (HTTP-01)
-- Admin API and admin UI (editing the managed configuration and applying it without stopping the proxy, rule set generations, log search, audit log)
+- Admin API and admin UI (editing the managed configuration and applying it without stopping the proxy, rule set generations, log search, summarizing possible false positives and making exclusions from them, audit log)
 - Log files, and log shipping to PostgreSQL / MySQL
 
 For what is and is not implemented, see "Current Status" in the [system overview](docs/detailed-design/00_overview/system-overview.md).
@@ -35,11 +39,11 @@ Requirements:
 Download the tarball and its checksum file from the [GitHub releases](https://github.com/vril-dev/tukuyomi-core/releases), verify the checksum, and extract the tarball.
 
 ```bash
-sha256sum -c tukuyomi-core_v0.3.0_linux_amd64.tar.gz.sha256
-tar -xzf tukuyomi-core_v0.3.0_linux_amd64.tar.gz
+sha256sum -c tukuyomi-core_v0.4.0_linux_amd64.tar.gz.sha256
+tar -xzf tukuyomi-core_v0.4.0_linux_amd64.tar.gz
 ```
 
-The CRS is not bundled. Fetch it with `scripts/fetch-crs.sh`.
+The CRS is not bundled. In the extracted directory, run `scripts/fetch-crs.sh <new-dir>` as the OS user of the service. `<new-dir>` is a directory that does not exist yet (see "Fetching the CRS" in [docs/build/binary-deployment.md](docs/build/binary-deployment.md)).
 
 For deployment, the first start, and building from source (which requires Rust 1.94.1 and Go 1.27.2), see [docs/build/binary-deployment.md](docs/build/binary-deployment.md).
 
@@ -49,6 +53,7 @@ The documentation is available in English and Japanese.
 
 - Documentation index: [docs/README.md](docs/README.md)
 - Build and deployment: [docs/build/binary-deployment.md](docs/build/binary-deployment.md)
+- Operations guide (a book to read from the start): [docs/guide/en/index.md](docs/guide/en/index.md)
 - Operator reference: [docs/operations/operator-reference.md](docs/operations/operator-reference.md)
 - Admin reference: [docs/operations/admin-reference.md](docs/operations/admin-reference.md)
 - System overview: [docs/detailed-design/00_overview/system-overview.md](docs/detailed-design/00_overview/system-overview.md)

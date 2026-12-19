@@ -87,7 +87,6 @@ TLS のリスナーはチャレンジに応答しません。
 ```
 
 この例は設定ファイルの抜粋で、`proxy` の `listeners` 以外の設定キーと、`forward`、`kernel`、`rules` などは省略しています。
-設定の値にはデフォルト値がありません。
 省略できると決まっている設定キーを除いて、実際の設定ファイルにはすべて書きます。
 設定キーの一覧は、付録A 運用リファレンスの「設定ファイル」を参照してください。
 
@@ -137,7 +136,7 @@ TLS のリスナーはチャレンジに応答しません。
 
    `2.1 renewed` のような行が出ます。
    `managed` のある設定では、`admin route renewed` や `site www renewed` のような行です。
-4. `systemctl kill -s SIGUSR2 --kill-whom=main tukuyomi-core.service` で SIGUSR2 を送ると、プロキシが証明書を使い始めます。
+4. `sudo systemctl kill -s SIGUSR2 --kill-whom=main tukuyomi-core.service` で SIGUSR2 を送ると、プロキシが証明書を使い始めます。
 5. テスト用の CA で発行できたら、本番の CA に切り替えます。
    - テスト用の CA の証明書は有効期限が来ていないので、そのままでは置き換わりません（`valid`）。
      本番の CA で発行し直すために、その証明書のファイルを削除します。
@@ -287,6 +286,6 @@ CA はどのアドレスからも来るため、`admin.route.access` はチャ�
 - ディレクトリの重なりの検証では、書いたままのパスを比較します。
   `acme.challenge_dir` と managed ストアには、シンボリックリンクを使わないでください。
 - `acme renew` は `acme.account_key_file` と、管理画面のルートが使う証明書と秘密鍵のファイルを書き換えます。
-  これらのファイルは、ルールストア、`records.dir`、管理データの保存先、managed ストアの中に置かないでください。
+  これらのファイルは、ルールストア、`records.dir`、管理データの保存先、managed ストア、レピュテーションリストの保管場所の中に置かないでください。
 
 ここで説明しなかった条件は、付録A 運用リファレンスの「ACME」と「ACME のサイト」にあります。

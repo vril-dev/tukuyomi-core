@@ -32,7 +32,7 @@ tukuyomi-proxy <config>
   2. 設定ファイル（`managed` があれば、managed ストアの選択中のバージョンと、それが指すファイルも含みます。`geo` があれば、国のデータベースも読み込んで検証します）
   3. アップストリームのサーバーの名前解決と、アップストリームの CA のファイル
   4. TLS のリスナーの証明書と鍵
-  5. ルールストアと、エンジンごとの選択中の世代
+  5. ルールストアと、エンジンごとの選択中の世代。設定に `reputation_store` があるときは、レピュテーションストアと、その選択中のリストも
   6. ログファイルを開く（設定に `records` があるとき）
   7. 監視用のリスナーのバインド（設定に `status` があるとき）
   8. 制御ソケットのバインド（設定に `admin` があるとき）
@@ -63,7 +63,7 @@ tukuyomi-proxy <config>
 | 終了コード | 意味 |
 |---|---|
 | 0 | シグナルで停止し、検査カーネルの停止（検査プロセスの終了と作業ディレクトリの削除）まで確認できたとき |
-| 1 | それ以外の終了です。root での起動、起動前の検証の失敗、名前解決できないアップストリームの名前、使えない CA のファイル、受け付けない証明書や鍵、受け付けないルールストアや世代、選択中の世代が無いデフォルトのエンジンやアップストリームのエンジン、受け付けない managed ストアやバージョン、開けないログファイル、バインドできない監視用のリスナーや制御ソケットを含みます。これらの場合は何も起動していません |
+| 1 | それ以外の終了です。root での起動、起動前の検証の失敗、名前解決できないアップストリームの名前、使えない CA のファイル、受け付けない証明書や鍵、受け付けないルールストアや世代、受け付けないレピュテーションストアやリスト、選択中の世代が無いデフォルトのエンジンやアップストリームのエンジン、受け付けない managed ストアやバージョン、開けないログファイル、バインドできない監視用のリスナーや制御ソケットを含みます。これらの場合は何も起動していません |
 | 2 | 引数のエラー、または設定ファイルを受け付けなかったとき |
 
 ### `config check`
@@ -94,6 +94,10 @@ tukuyomi-proxy config check <config>
   選択中のバージョンが無ければ、`config check: managed store refused: no managed version is chosen` の行を出して exit 1 になります（下の「managed 設定」）。
   読んでいる間は、そのバージョンの削除を拒否します。
 - `geo` があれば、国のデータベースも起動のときと同じように読み込んで検証します（「アクセス制御とレート制限」の `geo`）。
+- `reputation_store` があれば、レピュテーションストアも起動のときと同じように調べ、選択中のリストを読みます（下の「アクセス制御とレート制限」の「IP レピュテーション」）。
+  ストアは読むだけで、ディレクトリもその中のファイルも作りません。
+  `feed` があれば、その値と 2 つのファイルの置き場を検査しますが、URL のファイルも CA のファイルも開かず、配布元にも接続しません（アップストリームの `ca_file` と同じファイルなら、アップストリームの検査で開きます）。
+- `notifications` があれば、その値と、ファイルを置く場所を検査します。ディレクトリ、URL のファイル、鍵のファイル、CA のファイルは開きません（アップストリームの `ca_file` と同じファイルなら、アップストリームの検査で開きます。`acme.ca_file` と同じファイルなら、`acme renew` が認証局へ接続するときに開きます）。ファイルが無いことは、`notify test` と通知プロセスの起動時に分かります（下の「監視」の「通知」）。
 - 次のものは検証しません。
   - SIGCHLD とファイルディスクリプター（上の 1 のうち、root でないこと以外）
   - 作業ディレクトリ（`kernel.tmp_root`。検査プロセスを起動するときに検証します）
@@ -145,7 +149,7 @@ API は、[管理リファレンス](admin-reference.ja.md) を、依頼の仕�
 | `--rules-before <file>` | CRS のルールより前に読み込む、運用者のルールのファイル。`crs/crs-setup.conf` の直後に、指定した順に読み込みます（下の「CRS の前に読むルール」）。何度でも指定できます。`--crs` が必要です |
 | `--routes <file>` | 検査除外のルート（bypass）のファイル（下の「検査除外のルート」）。`--base` を付けたときは、元の世代のルートを置き換えます。`[]` だけのファイルを渡すと、ルートの無い世代になります |
 | `--engine <name>` | 世代の検査エンジンの名前で、`coraza` か `modsecurity`（小文字）です。省略すると、設定の `kernel.default_engine` に書いたエンジンになります。`kernel.default_engine` を書いていなければ `coraza` になります。`--base` と一緒に書くこともでき、省略すると元の世代のエンジンのままです。これ以外の名前は、何も置かずに受け付けません（exit 2）。設定の `kernel.engines` に検査プロセスが無いときの `modsecurity` も同じです |
-| `--accept-block` | 事前検証のリクエストがブロックされても、事前検証を失敗にしません。一致したルールは出力されます |
+| `--accept-block` | 事前検証のリクエストがブロックされても、事前検証を失敗にしません。事前検証のすべてのリクエストのブロックを受け入れるので、リクエストとルールを示す `rules import: accepted a block:` の行をすべて確かめてください。検査できなかったことは受け入れません |
 | `--detect-only` | 検知のみの世代にします（下の「検知のみのモード」）。`--base` を付けたときは、これか `--block` を付けない限り、元の世代のモードのままです |
 | `--block` | ブロックする世代にします。`--detect-only` を付けない `import` は、もともとブロックする世代を作ります。`--base` と一緒に使うと、検知のみの世代からブロックする世代を作れます。`--detect-only` とは一緒に指定できません |
 | `--base <fingerprint>` | ファイルではなく、このフィンガープリントの世代からルールセットを作ります（下の「元の世代から世代を作る」） |
@@ -165,13 +169,16 @@ API は、[管理リファレンス](admin-reference.ja.md) を、依頼の仕�
   マニフェストは 64 KiB までで、この中にファイルの一覧と検査除外のルートが入ります。
 - ルールが読めるファイル（`@pmFromFile` など）はルールセットの中のファイルだけです。
   ルールには、そのファイルをルールセットの中のパス（`rules/<name>` など）で書きます。
-- 事前検証では、検査プロセスを 1 つ起動し、決まった 3 つのリクエストを検査します。
-  3 つのリクエストは、`GET /`、フォームのボディ `a=b` を持つ `POST /`、JSON のボディ `{"a":"b"}` を持つ `POST /` です。
+- 事前検証では、検査プロセスを 1 つ起動し、決まったリクエストを検査します。
+  どちらの世代でも、`GET /`、フォームのボディ `a=b` を持つ `POST /`、JSON のボディ `{"a":"b"}` を持つ `POST /` の 3 つを検査します。
+  Coraza の世代では、さらに XML のボディ `<a>b</a>` を持つ `POST /` を検査します。
   - 検査プロセスが `ready_wait` 以内に準備でき、どのリクエストも `inspect_wait` 以内に許可され、検査プロセスが正常に終了すれば、事前検証に通ります。
   - ブロックする世代では、事前検証のリクエストが 1 つでもブロックされると失敗にします。
     `--accept-block` を付けたときは、ブロックされても失敗にしません。
     検知のみの世代では、ルールに一致しても失敗にしません。
-  - 事前検証で分かるのは、ルールセットが起動して通常の形のリクエストを通すことだけです。ルールが正しいかどうかは分かりません。
+  - 事前検証は、インポートのたびに行います。`--base` を付けて元の世代から作るときも同じです。
+    Coraza のブロックする世代では、XML を断る自分のルールや、`application/xml` を許可しない CRS の設定が、事前検証の XML のリクエストもブロックします（下の「0.3.0 からの更新」）。
+  - 事前検証で分かるのは、ルールセットで検査プロセスが起動し、決まったリクエストを検査できることです。ルールが正しいかどうかは分かりません。
 - 事前検証の間に SIGINT（Ctrl-C）か SIGTERM を受けると、事前検証を止めます。
   検査プロセスと作業ディレクトリを片付けて、世代を作らずに終了します。
   事前検証が終わった後は、この 2 つのシグナルではコマンドは止まりません。
@@ -195,6 +202,7 @@ SecRule REQUEST_URI "@beginsWith /legacy/" \
 ```
 
 ルール ID は、ほかのルールが使っていない番号にします（検査プロセスが使う ID は、下の「検査プロセスが追加する設定とルール」にあります）。
+4001001〜4001999 は、管理画面の「誤検知の候補」が作る除外が使うので、手で書くルールでは避けてください（[管理リファレンス](admin-reference.ja.md) の「誤検知の候補の画面」）。
 検査プロセスが受け付けないものは、これらのファイルでも受け付けません。
 
 ルールを読み込むときに決める除外（`SecRuleRemoveById 911100` など）は、CRS の後に読み込むファイル（`--rules`）に書きます。
@@ -307,6 +315,93 @@ managed 設定のバージョン（下の「managed 設定」）を扱うコマ�
 - 1: それ以外の終了です。受け付けない managed ストア・文書・ファイル、使用中の managed ストア、`activate` で名前解決できない名前や使えないファイル、`activate` が受け付けないバージョン、`remove` が拒否したバージョン、`list` で `current` が読めないか `current` が指すバージョンが無い managed ストア、root での実行を含みます
 - 2: 引数のエラーか、受け付けない設定ファイル（`managed` の無い設定ファイルを含みます）
 
+### `reputation`
+
+```text
+tukuyomi-proxy reputation import <config> <file>
+tukuyomi-proxy reputation fetch <config>
+```
+
+IP レピュテーションのリストをレピュテーションストアに置き、選択する短時間のコマンドです（下の「アクセス制御とレート制限」の「IP レピュテーション」）。
+`import` はファイルから、`fetch` は `reputation_store` の `feed` が指すファイルに書いた 1 つの HTTPS の URL から、リストを取ります（下の「IP レピュテーション」の「リストの取得」）。
+どちらも、動作中のプロキシとは別のプロセスで動きます。
+設定ファイルに `reputation_store` が必要で、`fetch` にはその `feed` も必要です。
+
+- `<file>` はリストで、8 MiB までの通常のファイルです（シンボリックリンクは受け付けません）。
+  パスは、カレントディレクトリからの相対パスでも指定できます。
+  形式は、下の「IP レピュテーション」の「リスト」を参照してください。
+  `fetch` は、`<config>` のほかに引数を取りません。
+- サービスと同じ OS ユーザーで実行してください。
+  コマンドは、ストアのディレクトリを作りません（下の「レピュテーションストア」）。
+  ディレクトリの中に、プロキシが想定しない状態のファイル（所有者や権限が違う、ストアのものではない名前など）があれば、実行を拒否します。
+  コマンドがそのようなファイルを削除したり直したりすることはないので、手で直してください。
+- リストは、書いた時点で選択されます。選択のための別の手順はありません。
+  コマンドは、動作中のプロキシに通知せず、待ちません。
+  プロキシは 1 秒ごとにストアを見るので、シグナルもリロードも要らず、1 秒ほどで新しいリストを取り込みます（大きなリストでは、読む時間を足した時間です）。
+- リストは、何かを書く前に検査します。受け付けないリストは、選択中のリストを変えません。
+  理由は標準エラーに出て、行に関わる理由には行の番号が付きます（`reputation import: <理由> (line N)`）。
+  最初の実行では、ストアに `lock` のファイルが残ることがあります。
+- `fetch` は、1 回だけ試し、やり直しません。次の試行は次の実行で、それは timer の仕事です。
+  プロキシが動いている必要はありません。
+  ロックを取った後で選択中のリストを読み、そのリストを読めないときは、接続しません。
+  取得したリストは、選択中のリストに近いときだけ選択します（下の「IP レピュテーション」の「取得に失敗したとき」）。
+  `import` にはこの検査がありません。選択中のリストから離れたリストを置くときは、`import` を使います。
+- 書き始めた後に exit 1 で終わったとき（たとえば、前のリストを消せなかったとき）は、新しいリストがすでに選択されていることがあります。
+  `config check`、動作中のプロキシのログ、概要の画面で、どのリストが選択されているかと、その確認時刻を確かめてください。
+- ストアが持つリストは 1 つで、すべてのホストが共有します。
+  前に選択していたリストはすぐに消え、そのリストへ戻すコマンドもありません。戻したいときは、そのファイルをもう一度インポートします。使ったリストのファイルは、取っておいてください。
+  拒否の動作を試すときは、別のプロキシと、その専用のストアを使います。
+- 同じファイルをもう一度インポートしたとき、または同じリストをもう一度取得したときは、もう一度検査して、リストの古さの数え始めを今に戻します（下の「IP レピュテーション」の「リストが古い、または壊れているとき」）。同じ SHA-256 なら、動作中のプロキシは `reputation: list <SHA-256>` の行を出しません。古さが解消されたときの `reputation: list is not old` の行や、書いていたストアの障害から戻ったときの `reputation: the store is read again` の行は、出ることがあります。
+- コマンドは、ストアのロックを待ちません。
+  ほかの `reputation import` か `reputation fetch` が動いていれば、リストを読む前、接続する前に `reputation import: the reputation store is in use`（`fetch` では `reputation fetch: ...`）の行を出して、exit 1 で終わります。
+  `fetch` は、接続している間（長くても 30 秒）ロックを持つので、その間に始めた `import` は拒否されます。
+- コマンドが途中で止まったとき（たとえば停電）は、`reputation import` をもう一度実行してください（下の「IP レピュテーション」の「リストが古い、または壊れているとき」）。最初の実行が、リストを書いた後、選択の記録を書く前に止まると、リストはあるのに選択中のリストの記録が無いストアが残ります。そこでは `fetch` が、接続する前に拒否されます。確認したリストをインポートしてください。
+
+| 出力 | 内容 |
+|---|---|
+| 標準出力の 1 行目 | リストの SHA-256 と、`created`、`existing`（ストアに同じリストがすでにあり、コピーも正しかった）、`repaired, the stored copy was broken`（コピーが壊れていたので書き直した）のどれか |
+| 標準出力の 2 行目 | リストの中身の数。`entries`（空行とコメントを除いた行）、`blocked`（`!` で始まらない項目。重複と `special` の項目も含みます）、`allowed`（`!` で始まる行）、`special`（拒否する項目のうち、全部が特別な用途のアドレス範囲に入るため、使わないもの）、`ipv4_ranges`・`ipv6_ranges`（まとめた後の表の範囲の数）、`ipv4_addresses`・`ipv6_addresses`（表が持つアドレスの数） |
+| 標準エラー | ほかの行。どれも `reputation import:` か `reputation fetch:` で始まります。`fetch` が出す行は、下の「IP レピュテーション」の「取得に失敗したとき」を参照してください。引数のエラーのときだけは `reputation:` で始まり、使い方の 2 行が続きます。引数から来たパスは、0x20〜0x7e 以外のバイトを `\xNN` にして出します |
+
+終了コードは次のとおりです。
+0 は成功です。
+1 はそれ以外の終了です（受け付けないストア、読めない、取得できない、または受け付けないリスト、選択中のリストから離れすぎたリスト、使用中のストア、root での実行）。
+2 は引数のエラー、または設定ファイルを受け付けなかったときです（`reputation_store` の無い設定ファイルも含みます。`reputation import: configuration refused: there is no reputation_store object`。`fetch` では、`feed` の無い設定ファイルも含みます。`reputation fetch: configuration refused: there is no reputation_store feed object`）。
+
+### `notify`
+
+```text
+tukuyomi-proxy notify <config>
+tukuyomi-proxy notify test <config>
+```
+
+`notify <config>` は、通知を webhook へ送る通知プロセスを動かします（下の「監視」の「通知」）。
+SIGTERM、SIGINT、SIGHUP を受けるまで動き続けます。
+`notify test <config>` は、試験の通知を 1 件送って終了します。
+どちらも、プロキシと同じ実行ファイルのコマンドで、別の実行ファイルではありません。
+設定ファイルに `notifications`（と `status`）が必要です。
+
+- `<config>` は設定ファイルの絶対パスで、`.`・`..`・空の要素・末尾の `/` を含みません。
+  引数が無いとき、多いとき、またはパスがこの条件を満たさないときは、どちらも exit 2 で終了します。
+  `notify` は、ログの行 `notifications: <理由>` と、続けて使い方の 2 行（どれもログの行）を出します。
+  `notify test` は、`notify test: <理由>` と、続けて使い方の 2 行を、文章で標準エラーに出します。
+- どちらのコマンドも、root では動きません。サービスの OS ユーザーで実行してください（下の「通知」）。
+- `notify <config>` は、サービスとして動かします（[ビルドと配置](../build/binary-deployment.ja.md) の「通知のユニット」）。
+  起動時に、設定を検証し、`notifications.dir` のロックを取り、URL・鍵・CA のファイルを読んで、最初の状態のファイルを書きます。
+  そのあと、systemd へ `READY=1` を送り、`notifications: ready` の行を出します。起動時に通知は送りません。
+- `notify test <config>` は、設定と、URL・鍵（`signed_json` のとき）・CA のファイルを同じように読み、実際の送信先へ試験の通知を 1 件だけ送ります（再試行はせず、10 秒まで）。
+  送信先での処理（たとえば、チャンネルへの書き込み）も実際に行われます。
+  `status` には接続せず、ロックを取らず、状態のファイルを書かず、systemd へも何も送らないので、通知プロセスが動いている間にも実行できます。
+  送信先が 2xx で応答したときは、標準出力に `sent` を出します。
+  送信に失敗したときは、標準エラーに `notify test: the test notification failed: <種類>` を出します（種類は、下の「通知」の「送信と再試行」。最終応答が 300〜599 のときは、`http` にステータスコードが続きます。200〜599 の外は `invalid_response` です）。
+  ファイルを使えないときと URL を受け付けないときは、対象の部分を示す固定のメッセージ（`notify test: the webhook url_file cannot be used`、`notify test: the webhook secret_file cannot be used`、`notify test: the webhook ca_file cannot be used`、`notify test: the webhook URL is invalid`）を出します。
+  `notifications` の無い設定ファイルでは、`notify test: there is no notifications object` を出します。
+- 終了コードは次のとおりです。
+  0 は、通知プロセスがシグナルで停止したとき、または試験を送れたときです。
+  1 は、実行できなかったとき（root で実行した、`notifications.dir` かファイルを使えない、別の通知プロセスがロックを持っている、最初の状態のファイルを書けない）と、試験を送れなかったときです。
+  2 は、引数のエラー、設定ファイルを受け付けなかったとき、設定ファイルに `notifications` が無いときです。
+- URL、鍵、ファイルの内容は、メッセージにもログにも出力しません。
+
 ### `acme renew`
 
 ```text
@@ -341,7 +436,7 @@ tukuyomi-proxy acme renew <config>
 - CA から受け取ったもののうち、標準エラーに出すのは、エラーの文書（problem document）の `type` だけです。
 - SIGINT と SIGTERM を受けると、チャレンジのファイルを削除して、すぐに終了します。
 - 動作中のプロキシは新しい証明書を検知しません。
-  新しい証明書を使わせるには、コマンドの後にプロキシへ SIGUSR2 を送ります（`systemctl kill -s SIGUSR2 --kill-whom=main tukuyomi-core.service`）。
+  新しい証明書を使わせるには、コマンドの後にプロキシへ SIGUSR2 を送ります（`sudo systemctl kill -s SIGUSR2 --kill-whom=main tukuyomi-core.service`）。
 - 終了コードは次のとおりです。
   - 0: すべてが `renewed` か `valid`（`managed` のある設定で、`acme` を持つ証明書が無いときも 0 です）
   - 1: 1 つでも `failed` がある、停止された、実行できない、root で実行した
@@ -420,13 +515,14 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
     アップストリームのサーバーの名前は、リロードのたびに名前解決をやり直します。
     アップストリームの `engine` は、変更後のエンジンが稼働していれば変更できます。
   - アップストリームの `ca_file`、リスナーの証明書と鍵、ACME のチャレンジ
-  - 全体の `access`・`rate_limit`、`host_policies`、`geo`（国のデータベースを読み込みます）
+  - 全体の `access`・`rate_limit`、`reputation`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`geo`（国のデータベースを読み込みます）。
+    IP レピュテーションのリストは、リロードでは読みません。新しいリストは、プロキシが自分で取り込みます（下の「アクセス制御とレート制限」の「IP レピュテーション」）
   - 管理画面のルートの証明書と `access`
   - `records.keep`
-- 動作中に変更できない設定キーは、`proxy.max_conns`、`max_buffered_bytes`、`drive_slice_ms`、`ready_wait_ms`、`stop_inspect_ms`、`stop_wait_ms`、`records`（`keep` を除くすべてと、有無）、`status`、`admin`、`admin.route.host`、`rules.store`、`managed`（有無と `dir`）、`kernel`（`default_engine` を含むすべて）です。
+- 動作中に変更できない設定キーは、`proxy.max_conns`、`max_buffered_bytes`、`drive_slice_ms`、`ready_wait_ms`、`stop_inspect_ms`、`stop_wait_ms`、`records`（`keep` を除くすべてと、有無）、`status`、`admin`、`admin.route.host`、`rules.store`、`reputation_store`（有無と中身のすべて）、`notifications`（有無と中身のすべて）、`managed`（有無と `dir`）、`kernel`（`default_engine` を含むすべて）です。
   どれかが起動のときと違えば、設定の全体を拒否します（`reload: configuration refused: <key> cannot change while running`）。
   これらを変更するときは、再起動してください。
-  - `records`・`status`・`admin`・`rules.store`・`managed`・`kernel` を変更できないのは、管理プロセスとログ送信プロセスも、起動のときに同じファイルからこれらを読み込むためです。
+  - `records`・`status`・`admin`・`rules.store`・`managed`・`kernel` を変更できないのは、管理プロセスとログ送信プロセスも、起動時に同じファイルからこれらを読み込むためです（通知プロセスは `status` と `notifications` を読み込みます）。
     プロキシだけが変更すると、値が一致しなくなります。
     `admin.route.host` を変更できないのは、管理プロセスが起動のときに読み込む `admin.origin` と合わせて使うためです。
 - 接続の扱いは次のとおりです。
@@ -567,10 +663,10 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 
 次のものは起動のときに読み込み、プロキシを再起動するまでそのままです。
 
-- 上の「SIGHUP（設定のリロード）」にある、動作中に変更できない設定キー（`records` の保存先とサイズ、`status`、`admin` の制御ソケットのパス、`admin.route.host`、`rules.store`、`managed`、`kernel` など）
-- 管理プロセスとログ送信プロセスは設定をリロードしません。
-  どちらも SIGHUP を受けると停止します。
-  設定を変更したら、この 2 つも再起動してください（[管理リファレンス](admin-reference.ja.md)、下の「ログ送信プロセス」）。
+- 上の「SIGHUP（設定のリロード）」にある、動作中に変更できない設定キー（`records` の保存先とサイズ、`status`、`admin` の制御ソケットのパス、`admin.route.host`、`rules.store`、`reputation_store`、`notifications`、`managed`、`kernel` など）
+- 管理プロセス、ログ送信プロセス、通知プロセスは設定をリロードしません。
+  どれも SIGHUP を受けると停止します。
+  設定を変更したら、この 3 つも再起動してください（[管理リファレンス](admin-reference.ja.md)、下の「ログ送信プロセス」と「監視」の「通知」）。
 
 ## 停止
 
@@ -608,14 +704,19 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 
 ### 全体の構成
 
+最上位の設定キーをすべて示します。`managed` のある設定ファイルには、`access`・`rate_limit`・`host_policies`・`expose_waf_debug_headers`・`block_response`・`upstream_error_response`・`reputation` は書けません（下の説明）。
+
 ```text
-{"proxy": {..}, "forward": {..}, "kernel": {..}, "rules": {"store": {..}}, "acme": {..}, "status": {..}, "records": {..}, "access": {..}, "rate_limit": {..}, "host_policies": [..], "geo": {..}, "admin": {..}, "managed": {..}}
+{"proxy": {..}, "forward": {..}, "kernel": {..}, "rules": {"store": {..}}, "acme": {..}, "status": {..}, "records": {..}, "access": {..}, "rate_limit": {..}, "host_policies": [..], "expose_waf_debug_headers": true, "block_response": {..}, "upstream_error_response": {..}, "reputation_store": {..}, "reputation": true, "notifications": {..}, "geo": {..}, "admin": {..}, "managed": {..}}
 ```
 
-- `acme`、`status`、`records`、`access`、`rate_limit`、`host_policies`、`geo`、`admin`、`managed` は省略できます（下のそれぞれの節）。
+- `acme`、`status`、`records`、`access`、`rate_limit`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation_store`、`reputation`、`notifications`、`geo`、`admin`、`managed` は省略できます（下のそれぞれの節）。
+  `notifications` は、下の「監視」の「通知」を参照してください。`managed` があっても設定ファイルの設定キーで、バージョンには書けません。
+  `reputation_store` と `reputation` は、下の「アクセス制御とレート制限」の「IP レピュテーション」を参照してください。
 
 - 設定ファイルは UTF-8 の JSON で、1 つのオブジェクトです。大きさは 256 KiB までです。
-- デフォルト値はありません。省略できると書いた設定キーのほかは、すべて書いてください。
+- 省略できると書いていない設定キーに、デフォルト値はありません。必ず書いてください。
+  省略できる設定キーを省略したときにどうなるかは、それぞれの設定キーの説明を参照してください。
 - 未知の設定キー、同じ設定キーの重複、型が違う値、オブジェクトの代わりの配列は受け付けません。
   省略できる設定キーに `null` を書くことも受け付けません。
   省略するか、値を書いてください。
@@ -633,8 +734,8 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 - `geo` は、国の指定（全体の `access`、`host_policies` の `access`、ルートの `access` の `deny_countries`・`allow_countries`）が 1 つでもあるときは、必ず書きます。
   `managed` のある設定では、バージョンの国の指定にも必要です。
 - `managed` のある設定ファイルでは、`forward` は `resolve_timeout_ms` だけになります。
-  TLS のリスナーの `certificates`、全体の `access`・`rate_limit`、`host_policies` も書けません。書くと受け付けません。
-  これらはバージョンに書きます。
+  TLS のリスナーの `certificates`、全体の `access`・`rate_limit`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation` も書けません。書くと受け付けません（`expose_waf_debug_headers` と `reputation` は `false` でも受け付けません）。
+  `reputation` を含め、これらはバージョンに書きます。`reputation_store` は、設定ファイルに残します。
   `admin` があれば、`admin.route` が必要です（下の「managed 設定」）。
 
 ### 例
@@ -825,7 +926,7 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 - `tls` も `redirect` も無いとき: 通常のリスナーです。HTTP で受け付け、アップストリームへ転送します。
 - `tls` があるとき: TLS を終端してから、通常のリスナーと同じことをします。
 - `redirect` があるとき: すべてのリクエストに、https へのリダイレクト（308）か 404 で応答し、何も転送しません。
-  全体の `access` と `rate_limit`、ホストごとの設定に拒否されたクライアントには、403 か 429 で応答します（下の「アクセス制御とレート制限」）。
+  全体の `access`・`reputation`・`rate_limit`、ホストごとの設定に拒否されたクライアントには、403 か 429 で応答します（下の「アクセス制御とレート制限」）。
 - `tls` と `redirect` は一緒に書けません。
 - `proxy_protocol` があるとき: ロードバランサーの接続だけを受け付けるリスナーです。
   ロードバランサーは、接続ごとの先頭に PROXY protocol のヘッダーを付けます（下の「PROXY protocol（`proxy_protocol`）」）。
@@ -863,7 +964,7 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 - `*.` と名前は、名前の前のちょうど 1 つのラベルに一致します（`*.a.example` は `www.a.example` に一致し、`a.example` と `x.y.a.example` には一致しません）。
   英字の大小は区別しません。
 - TLS の接続のリクエストでは、`Host` がハンドシェイクで使った証明書のホストに入っていなければ、421 で応答します。
-  この検証は、全体の `access` と `rate_limit`、ホストごとの設定の後、ルートを選ぶ前に行います。
+  この検証は、全体の `access`・`reputation`・`rate_limit`、ホストごとの設定の後、ルートを選ぶ前に行います。
 
 `http2` の 5 つの設定キーは、すべて書きます。
 
@@ -1054,7 +1155,7 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 - リダイレクトするのは、`Host` がどれかの TLS のリスナーにある証明書のホストに入っていて、ルート（またはデフォルトのアップストリーム）がリクエストに一致するときだけです。
 - `Host` が IP リテラルのとき、読めないとき、上の条件に当てはまらないときは、404 になります。
 - ボディは読み込みません。
-- 全体の `access` と `rate_limit`、ホストごとの設定に拒否されたクライアントには、リダイレクトも 404 も返さずに 403 か 429 で応答します（下の「アクセス制御とレート制限」）。
+- 全体の `access`・`reputation`・`rate_limit`、ホストごとの設定に拒否されたクライアントには、リダイレクトも 404 も返さずに 403 か 429 で応答します（下の「アクセス制御とレート制限」）。
   この判定は、ACME のチャレンジの後、リダイレクトの前に行います。
   管理画面のルート（`admin.route`）のホストは、これらの判定をせずにリダイレクトします。
 - ACME のチャレンジのリクエストには、リダイレクトより先に応答します（下の「ACME」）。
@@ -1074,7 +1175,7 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
 
 - `trusted_cidrs` に入るホストは、どれでも好きなアドレスをクライアントとして名乗れます。
   プロキシは、ヘッダーの送信元のアドレスの中身を確認しません（未指定のアドレスやマルチキャストのアドレスも受け付けます）。
-  クライアントのアドレスは、`access`、`rate_limit`、ログ、アップストリームへ送る `X-Forwarded-For` に使います。
+  クライアントのアドレスは、`access`、`rate_limit`、`reputation`、ログ、アップストリームへ送る `X-Forwarded-For` に使います。
   書くのはロードバランサーのネットワークだけにして、それより広くしないでください。
 - ロードバランサーが、プロキシへの接続の送信元にクライアントのアドレスをそのまま使う設定だと、`trusted_cidrs` でロードバランサーとクライアントを見分けられません。
   AWS の Network Load Balancer では、インスタンス型のターゲットで client IP preservation が既定で on です。
@@ -1512,7 +1613,7 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
   - ここまでがすべて同じ `path_regex` のルートが 2 つあるときは、先に書いたほうを使います。
 - デフォルトのアップストリームには `access`・`rewrite`・`stream`・`max_body`・`records` がありません。
   そこへ回るリクエストのログは `records.keep` に従います。
-- ルートを選ぶ前には、管理画面のルート、全体の `access`・`rate_limit` とホストごとの設定、TLS の接続の `Host` の検証があります（下の「アクセス制御とレート制限」の「リクエストの検証の順序」）。
+- ルートを選ぶ前には、管理画面のルート、全体の `access`・`rate_limit`・`reputation` とホストごとの設定、TLS の接続の `Host` の検証があります（下の「アクセス制御とレート制限」の「リクエストの検証の順序」）。
 - ルートを選んだ後は、ボディを読み込む前と検査の前に、次のように応答します。
   - どのルートにも一致せず、デフォルトのアップストリームも無い: 404
   - `access` に拒否されたクライアント: 403
@@ -1618,10 +1719,12 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
   - ボディの長さと型を伝えるヘッダー（`Content-Length`、`Content-Type`、`Content-Encoding`）
 - レスポンスヘッダーでは、接続ごとのヘッダー、`Set-Cookie`、`X-Request-ID`、ボディの長さと型と範囲を伝えるヘッダー（`Content-Length`、`Content-Type`、`Content-Encoding`、`Content-Range`）は書けません。
   プロキシが自分で作る応答は書き換えません。
+- `response_headers` に `X-WAF-Hit` や `X-WAF-RuleIDs` を書いても効きません（下の「WAF 検出ヘッダー」）。
 - 書き換えの順は、リクエストヘッダー、`Host`、リクエストターゲット（パス、次にクエリ）です。
   `X-Forwarded-Host` は、その前にクライアントが送った `Host` から作ります。
 - 書き換えはルートを選んで検査した後に 1 回だけ行います。
   WAF のルールと除外、検査除外のルート、`access` は、公開側（書き換えの前）のパスと `Host` で書きます。
+  ホストごとの設定も、その中の設定を含めて、書き換えの前の `Host` で選びます。
   2 つの公開側のプレフィックスが同じ内部のパスに書き換えられるときも、片方の公開側のパスに向けたルールは、もう片方には効きません。
 - フォームのボディの引数は、`query` の書き換えの対象ではありません。
 - 書き換えられないリクエスト（新しいリクエストターゲットが長すぎるなど）はアップストリームへ送らず、サーバーの失敗にもしません。
@@ -1676,6 +1779,7 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
   - クライアントへは、101 の代わりに 200 を返します。
     `Connection`・`Upgrade`・`Sec-WebSocket-Accept` と長さは付けず、アップストリームの `Sec-WebSocket-Protocol` と `Sec-WebSocket-Extensions` は、そのまま付けます。
     別のサーバーへの送り直し、`drain`、`sticky`、`hash` は HTTP/1.1 と同じです。`sticky` の `Set-Cookie` は 200 に付きます。
+    下の「WAF 検出ヘッダー」の条件を満たすと、この 200 にも WAF 検出ヘッダーを付けます。
   - `request` のログは、`method` が `GET`（検査して送った形）、`status` が 200、`proto` が `h2`（HTTP/3 では `h3`）です。
     `tunnel` のログは、HTTP/1.1 と同じです。
   - HTTP/2 では、トンネルはその接続のストリームの 1 つです。
@@ -1735,7 +1839,7 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
 - HTTP/3 の接続では、リクエストの相手のアドレスは、プロキシがそのリクエストのストリームを受け取ったときにクライアントが使っているアドレスです。
   クライアントは 1 本の接続の途中で別のアドレスに移ることがあるので、同じ接続のリクエストでも `client` が違うことがあります。
   `connection` のログの `client` は、接続が始まったときのアドレスです。
-- こうして決めたクライアントのアドレスを、検査、全体の `access`、`rate_limit`、国の判定、ルートの `access`、`balance` が `hash` で `hash_policy` が `client_ip` のアップストリームのキー、ログに使います。
+- こうして決めたクライアントのアドレスを、検査、全体の `access`、`rate_limit`、`reputation`、国の判定、ルートの `access`、`balance` が `hash` で `hash_policy` が `client_ip` のアップストリームのキー、ログに使います。
 
 アップストリームへ送るリクエストには、次のヘッダーを付けます。
 
@@ -1811,7 +1915,7 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
 - `account_key_file`、`ca_file`、`acme` を持つ証明書（管理画面のルートの証明書を含みます）の `cert_file`・`key_file` は、すべて別のファイルにします。
   `acme` を持たない証明書の `cert_file`・`key_file` も、これらのどれとも別のファイルにします。
 - `challenge_dir` の直下に、これらのファイルや、ほかの証明書の `cert_file`・`key_file` を置かないでください（下の「配置の注意」）。
-- `challenge_dir` は、ルールストア、`records.dir`、管理データの保存先（`admin.store.dir`）、制御ソケットのあるディレクトリ、managed ストアのどれとも同じにはできません。
+- `challenge_dir` は、ルールストア、`records.dir`、管理データの保存先（`admin.store.dir`）、制御ソケットのあるディレクトリ、managed ストア、レピュテーションストア（`reputation_store.dir`）、通知のディレクトリ（`notifications.dir`）のどれとも同じにはできません。
   互いの中に置くこともできません。`managed` の無い設定でも同じです。
   重なりは書いたままのパスで比べます。シンボリックリンクは使わないでください（下の「値どうしの関係」）。
 - `managed` のある設定では、`account_key_file` と `ca_file` を managed ストアの中に置けません。
@@ -1834,6 +1938,7 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
   リスナーのアドレスと同じく受け付けません。
 - 監視用のリスナーは、リスナーの数（1〜8）に数えません。
   通常のリスナーか TLS のリスナーが少なくとも 1 つ必要、という決まりでも数えません。
+- 通知プロセスは、このリスナーの `GET /readyz` と `GET /metrics` を 10 秒ごとに読みます（下の「監視」の「通知」）。`status` が無い設定には、`notifications` は書けません。
 
 ### `admin`
 
@@ -1867,7 +1972,8 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
 | `certificate` | `{"cert_file", "key_file", "acme"?}` | 管理画面のルートの証明書。リスナーの証明書（`hosts` が `host` だけのもの）と同じように、検証して読み込みます。`acme` を付けると `acme renew` が発行し、ファイルは起動のときに無くてもかまいません。`acme` を付けたときは、設定ファイルに `acme` が必要です |
 | `access` | ルートの `access` と同じ形。`allow_cidrs` は必ず書き、空にできません | 管理画面のルートに適用されるアクセス制御 |
 
-- 全体の設定（全体の `access`・`rate_limit`）も、ホストごとの設定も、管理画面のルートには適用されません。
+- 全体の設定（全体の `access`・`rate_limit`・`reputation`）も、ホストごとの設定も、管理画面のルートには適用されません。
+  管理画面のルートの応答には、WAF 検出ヘッダーも、`block_response` と `upstream_error_response` の本文も付けません。
   管理画面のルートに適用されるネットワークの制限は、`access` だけです（下の「リクエストの検証の順序」）。
   WAF の検査は、デフォルトのエンジンで受けます（下の「検査エンジンの選択」）。
 - TLS のリスナーは、管理画面のルートの証明書も、バージョンのサイトの証明書と一緒に SNI で選びます。
@@ -1879,7 +1985,7 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
 - 証明書と `access` は、設定のリロードで変更できます。
   `host` は動作中に変更できません。変更するときは、プロキシと管理プロセスを再起動してください。
 - `managed` の無い設定では、`admin.listen` を指すアップストリームとルートで、管理画面へ転送します（[管理リファレンス](admin-reference.ja.md) の「外部からの利用」）。
-  そのルートには、全体の設定とホストごとの設定が適用されます。
+  そのルートには、全体の設定とホストごとの設定が適用されます（`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation` も同じです）。
   検査するエンジンは、そのアップストリームのエンジンです。`engine` を省略したときは、デフォルトのエンジンで検査します。
 
 #### 制御ソケット
@@ -1914,7 +2020,7 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
 
 | 依頼 | 応答 |
 |---|---|
-| `{"op":"status"}` | `{"generation", "mode", "engine", "phase", "switching", "reloading", "ready", "uptime_ms", "requests", "blocked", "policy_refused", "upstream_failures", "config", "managed", "resolve_timeout_ms", "config_reloads", "engines"}`。前から順に、次の値です。デフォルトのエンジンで稼働中の世代のフィンガープリント（64 桁の 16 進数）、その世代のモード（`block`、`detect`）、エンジン（`coraza` か `modsecurity`）、検査カーネルの段階（`starting`、`ready`、`stopping`、`stopped`、`failed`）、切り替えの途中かどうか、設定のリロード（SIGHUP か `reload` の依頼）の途中かどうか、`/readyz` が `ready` と応答する状態かどうか。続く 9 つはプロキシの数と値です（下）。最後の `engines` は、起動しているエンジンごとの状態です。エンジンの名前の順に `[{"engine", "generation", "mode", "phase"}, ..]` の形で並びます |
+| `{"op":"status"}` | `{"generation", "mode", "engine", "phase", "switching", "reloading", "ready", "uptime_ms", "requests", "blocked", "policy_refused", "upstream_failures", "config", "managed", "resolve_timeout_ms", "config_reloads", "engines"}`。設定に `reputation_store` があるときは、`config_reloads` と `engines` の間に `reputation` が入ります。前から順に、次の値です。デフォルトのエンジンで稼働中の世代のフィンガープリント（64 桁の 16 進数）、その世代のモード（`block`、`detect`）、エンジン（`coraza` か `modsecurity`）、検査カーネルの段階（`starting`、`ready`、`stopping`、`stopped`、`failed`）、切り替えの途中かどうか、設定のリロード（SIGHUP か `reload` の依頼）の途中かどうか、`/readyz` が `ready` と応答する状態かどうか。続く 9 つはプロキシの数と値です（下）。最後の `engines` は、起動しているエンジンごとの状態です。エンジンの名前の順に `[{"engine", "generation", "mode", "phase"}, ..]` の形で並びます |
 | `{"op":"switch","engine"?:"<engine>","expect":"<fingerprint>"}` | `engine`（`coraza` か `modsecurity`。省略するとデフォルトのエンジン）について、ルールストアで選択中の世代が `expect` と同じときだけ、そのエンジンを SIGUSR1 と同じように切り替えます（稼働していないエンジンは起動します）。切り替えが終わってから、`{"result", "reason"?, "generation"}` で応答します。`generation` は、応答するときにそのエンジンで稼働中の世代です。稼働していなければ `null` です |
 | `{"op":"reload","managed":"<version>"}` | 設定ファイルと指定されたバージョンで、SIGHUP と同じように設定をリロードします。managed ストアの `current` は読み込みません。同じバージョンでもリロードします。リロードが終わってから応答します（下） |
 | `{"op":"upstreams","page":<n>}` | 稼働中の設定のアップストリームを、1 ページに 16 個ずつ返します（下） |
@@ -1925,22 +2031,24 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
 | ほかの行 | `{"result":"error","reason":..}`。`reason` は `line too long`、`malformed request`、`unknown op`、`bad expect`、`bad engine`、`bad managed`、`bad page`、`bad group`、`bad index`、`bad address`、`bad weight`、`unknown group` のどれかです |
 
 `status` の数と値は、応答を作るときに読み取ります。
-`uptime_ms`、`config`、`managed`、`resolve_timeout_ms` のほかは、`/metrics` が出力する値と同じです（下の「メトリクス（`/metrics`）」）。
+`uptime_ms`、`config`、`managed`、`resolve_timeout_ms`、`reputation` のほかは、`/metrics` が出力する値と同じです（下の「メトリクス（`/metrics`）」）。
 
 | 項目 | 内容 |
 |---|---|
 | `uptime_ms` | プロキシが起動してからのミリ秒 |
 | `requests` | リクエストの数。ログの 7 つの `class` のすべてを数えます（`tukuyomi_requests_total` の合計） |
 | `blocked` | ルールがブロックしたリクエストの数（`tukuyomi_waf_rule_hits_total` の `block`） |
-| `policy_refused` | アクセス制御とレート制限で拒否したリクエストの数。数えるのは、全体の設定とホストごとの設定による、アクセス制御の 403 とレート制限の 429 です。ルートの `access` と `admin.route.access` の 403 は数えません（`tukuyomi_policy_refusals_total` の合計） |
+| `policy_refused` | アクセス制御、IP レピュテーション、レート制限で拒否したリクエストの数。数えるのは、全体の設定とホストごとの設定による、アクセス制御の 403、IP レピュテーションの 403、レート制限の 429 です。ルートの `access` と `admin.route.access` の 403 は数えません（`tukuyomi_policy_refusals_total` の合計） |
 | `upstream_failures` | 稼働中の設定にある、すべてのアップストリームのサーバーで起きた失敗の数（`tukuyomi_upstream_failures_total` の合計）。設定のリロードで設定が切り替わると、`/metrics` と同じく 0 から数え直します |
 | `config` | 稼働中の設定ファイル（起動のときか、最後に切り替えたリロードで読み込んだファイル）の SHA-256（64 桁の小文字の 16 進数）。リロードで切り替えた後は、その `reload: configuration replaced` の行に出た値と同じです |
 | `managed` | 稼働中の managed 設定のバージョン（64 桁の小文字の 16 進数）。`managed` の無い設定では `null` |
 | `resolve_timeout_ms` | 稼働中の設定の `forward.resolve_timeout_ms` |
 | `config_reloads` | `{"replaced", "refused"}`。SIGHUP と `reload` の依頼による設定のリロードの数を、切り替えたか拒否したかで分けたもの（`tukuyomi_config_reloads_total`） |
+| `reputation` | 設定に `reputation_store` があるときだけ。`{"enabled", "applied", "age_ms", "stale"}`。`enabled` は、動作中の設定か、そのホストごとの設定のどれかで、`reputation` が有効かどうか。`applied` は、プロキシが使っているリストの SHA-256（小文字の 16 進数 64 桁）で、使っていないときは `null`。`age_ms` と `stale` は、`applied` と同じリストについて、ストアが「これが選択中」と確認してからのミリ秒と、その時間が `max_age_ms` 以上かどうか（リストを使っていないとき、または時計がその時刻より前のときは、どちらも `null`）。`/metrics` では、リストを使っているか、経過秒数、古いか、取り込めなかった回数が分かります（`tukuyomi_reputation_*`）。判定が有効かどうかと、選択中のリストが読み込み済みのものかどうかは、`GET /api/reputation` と概要の画面で確認します。`GET /api/status` は、この項目を返しません |
 
 - これらの値が無い応答は、前のビルドのプロキシが返したものです。
   管理プロセスは、無い値を `null` として扱います（[管理リファレンス](admin-reference.ja.md) の「一覧と内容」）。
+  `reputation` の無い応答は、前のビルドのプロキシが返したものか、設定に `reputation_store` が無いプロキシが返したものです（[管理リファレンス](admin-reference.ja.md) の「IP レピュテーション」）。
   `engines` の無い応答も、エンジンごとの状態を返さない前のビルドのプロキシが返したものです（[管理リファレンス](admin-reference.ja.md) の「選択とロールバック」）。
 
 `switch` の `result` は次のとおりです。
@@ -2113,6 +2221,11 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
 | `rules.store.dir`、`records.dir`、`admin.store.dir`、`admin.control` のあるディレクトリは、互いに同じでなく、どれも他の中にありません。`admin.control` 自身は、前の 3 つの中にありません | 一方のローテーションや書き換えが、他方の内容を置き換えないようにするためです |
 | `managed.dir` は、上の 4 つのディレクトリと同じでなく、どれの中にもなく、どれを含むこともありません | 同上 |
 | `acme.challenge_dir` は、上の 5 つ（`managed.dir` を含みます）と同じでなく、どれの中にもなく、どれを含むこともありません。`managed` の無い設定でも同じです | `acme renew` は、チャレンジのファイルを置き換えて削除します。チャレンジの応答で、ほかのディレクトリの中のファイルを返さないようにするためです |
+| `reputation_store.dir` は、ほかの作業ディレクトリ（`rules.store.dir`、`records.dir`、`admin.store.dir`、`admin.control` のあるディレクトリ、`managed.dir`、`acme.challenge_dir`、`kernel.tmp_root`、`notifications.dir`）のどれとも同じでなく、どれの中にもなく、どれを含むこともありません。`managed` の無い設定でも同じです | `reputation import` と `reputation fetch` は、レピュテーションストアのディレクトリの中の項目をすべて調べ、ストアのものではない名前を拒否します。起動、`config check`、状態の API は、`current` と、それが指すリストを調べ、`current` が無いときは、項目の名前、種類、数を調べます。そのため、ほかのディレクトリを、その中に置いたり、同じにしたり、それを含めたりできません |
+| `reputation_store` に `feed` があれば、`feed.url_file` と `feed.ca_file` は、作業ディレクトリ（`rules.store.dir`、`kernel.tmp_root`、`records.dir`、`admin.store.dir`、`admin.control` のあるディレクトリ、`managed.dir`、`acme.challenge_dir`、`reputation_store.dir`）の中にも、`notifications.dir` の中にもありません。`feed.url_file` は `admin.crs_dir` の中になく、`feed.ca_file` とも、設定のほかの秘密や置いておくファイル（通知の URL・鍵・CA のファイル、証明書と鍵、DSN のファイル、国のデータベース、ACME のアカウント鍵、ACME とアップストリームの CA のファイル）とも別です。`feed.ca_file` も、秘密や置いておくファイルとは別ですが、通知、ACME、アップストリームの CA のファイルとは、同じファイルにできます。証明書、鍵、DSN のファイル、国のデータベース、ACME のアカウント鍵、ACME とアップストリームの CA のファイルは、`reputation_store.dir` の中にもありません。`managed` の無い設定でも同じです | `reputation fetch` は、これらのファイルを読み、`reputation_store.dir` に書き込みます。プロキシと同じ OS ユーザーで動くので、ストアのディレクトリには、ほかの部分が秘密にしておくものを置けないようにします。URL も、インポートやストアが置き換えられる場所には置けないようにします。このパスの検査では、別のプロセスが読むことは防げません。ユニットの行で隠してください（[ビルドと配置](../build/binary-deployment.ja.md) の「レピュテーションリストの更新のタイマー」） |
+| `notifications` があれば、`status` もあります | 通知プロセスが、監視用のリスナーを読むためです |
+| `notifications.dir` は、ほかの作業ディレクトリ（`rules.store.dir`、`kernel.tmp_root`、`records.dir`、`admin.store.dir`、`admin.control` のあるディレクトリ、`managed.dir`、`acme.challenge_dir`、`reputation_store.dir`）のどれとも同じでなく、どれの中にもなく、どれを含むこともありません。URL・鍵・CA のファイルは、それらのディレクトリの中にも `notifications.dir` の中にもありません。URL のファイルと鍵のファイルは `admin.crs_dir` の中になく、互いに別のファイルで、CA のファイルとも、設定のほかのファイル（証明書と鍵、DSN のファイル、国のデータベース、ACME のアカウント鍵、CA のファイル）とも別です。これらのほかのファイルも `notifications.dir` の中にはありません。CA のファイルは、証明書、鍵、DSN のファイル、国のデータベース、ACME のアカウント鍵とは別ですが、設定のほかの CA のファイル（`acme.ca_file` やアップストリームの CA のファイル）と同じファイルにできます | URL と鍵は、ほかのサービスから隠します。読むのは通知プロセスと、サービスのユーザーで実行する `notify test` で、管理プロセスは状態のファイルを読みます。インポートが、これらのファイルや状態のディレクトリを読んだり置き換えたりしないようにするためです |
+| `reputation` が設定ファイル、バージョン、どれかのホストごとの設定で `true` なら、`reputation_store` もあります | 拒否の判定が読むリストは、レピュテーションストアに置くためです |
 | `managed` のある設定では、`acme.account_key_file`・`acme.ca_file`、`admin.route` の `cert_file`・`key_file` は `managed.dir` の中にありません | `acme renew` が、managed ストアの中の名前を上書きしないようにするためです |
 | `admin.listen` は、`proxy.listeners` と `status.listen` に重なりません | 同じポートを 2 つのリスナーでバインドできません |
 | ルートの `records` が `required` なら、`records` があります | 残す先のファイルが必要です |
@@ -2123,8 +2236,7 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
 ## リクエストボディの上限と検査する長さ
 
 - 推奨値は、`max_body` が 100 MiB、`inspect_body` が 16 KiB です。
-  `inspect_body` は検査の負荷を測定してから決め直す予定です。
-  - 1 vCPU のホストでは、1 MiB 近い JSON の検査に約 7 秒かかりました。
+  検査にかかる時間は、ルール、リクエストの内容、ホストの CPU によって変わり、`inspect_body` を大きくするほど長くなります。
   - 検査の時間が `verdict_wait_ms` を超えると、リクエストは 503 になります。
     503 を返した後も、検査プロセスはその検査が終わるまで CPU を使います。
   - さらに `stop_after_ms` を超えると、検査プロセスは停止され、再起動します。
@@ -2198,13 +2310,17 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
 
 ### 検知のみのモード
 
-- `rules import --detect-only` で作った世代は、ルールに一致したリクエストも通します。
-  リクエストのログは、`class` が `forwarded`、`reason` が `detected by a rule` になります。
-  `rule` には一致したルールの ID が入ります。
+- `rules import --detect-only` で作った世代は、運用者のルールがブロックするはずだったリクエストも通します。
+  このリクエストをアップストリームへ転送して応答を返すと、リクエストのログは、`class` が `forwarded`、`reason` が `detected by a rule` になり、`rule` にそのルールの ID が入ります。
+  ブロックしないルール（`pass,log` など）に一致しただけのリクエストは、通常どおり許可したものとして、`reason` が `forwarded` で、`rule` はありません。
+- `expose_waf_debug_headers` が有効なときは、このリクエストへのアップストリームの応答にも、知らせるルールの ID があれば WAF 検出ヘッダーが付きます。
+  ブロックするはずだったルールの ID は最後です（下の「WAF 検出ヘッダー」）。
 - ブロックする世代と同じルールのファイルを使い、違うのはブロックするかどうかだけです。
   最初はこの形で動かすことをおすすめします。
   誤検知を確認し、除外を追加してから、ブロックする世代をインポートし直します。
 - 検知のみの世代でも、下の「検査プロセスが追加する設定とルール」のルールはブロックします。
+  このブロックの応答には、`block_response` の本文が付くことがあります。
+  運用者のルールがブロックするはずだったリクエストは通すので、`block_response` は使いません（アップストリームの障害の 502 には、`upstream_error_response` の本文が付くことがあります）。
 - Coraza の検知のみの世代では、ルールの前と後に目印のルール（ID 4000010、4000011）を追加します。
   運用者のルールでこれを削除したりスキップしたりすると、そのリクエストは検査できないものとして 503 になります。
   知らせずにブロックしたり、そのまま通したりすることはありません。
@@ -2212,23 +2328,26 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
 
 ### 検査プロセスが追加する設定とルール
 
-運用者のルールの後に検査プロセスが追加する次の設定とルールは、運用者のルールでは変更できません。
+Coraza の世代で、運用者のルールの後に検査プロセスが追加する次の設定とルールは、運用者のルールでは変更できません（ModSecurity の世代は、下の「ModSecurity の世代」を参照してください）。
 
 - 検査エンジンは On で、ボディを読み、ボディの上限を超えたら拒否します。
   JSON の入れ子は 64 段までです。
-- ルール ID 4000001〜4000003 は、すべての世代で検査プロセスが使います。
-  順に、ボディの解析の失敗、引数の数の上限、URI の解析の失敗でブロックするルールです。
-  4000010・4000011 は、検知のみの世代で使います。
+- ルール ID 4000001〜4000004 は、検査プロセスが使います。
+  順に、ボディの解析の失敗、引数の数の上限、URI の解析の失敗、切った XML のボディの解析の失敗でブロックするルールです（下の「XML のボディの検査」）。
+  検知のみの世代では、4000010・4000011 も使います。
   運用者のルールで同じ ID を使うと、その世代のルールセットを組み立てられません。
-  ブロックする世代では 4000010・4000011 を使っても組み立てられますが、検知のみの世代としてインポートし直せなくなります。
-  これらの ID は使わないでください。
+  ブロックする世代では 4000010・4000011 を使っても組み立てられますが、検知のみの世代としてインポートし直せなくなるので、ブロックする世代でも使わないでください。
 - 次のものを含むルールは受け付けません。
+  最初の 2 つはディレクティブの名前で調べます。
+  残りは、空白と引用符を除いた文字の並びで、大文字と小文字を区別せずに調べるので、`msg` の中の語にも一致します。
   - `Include`、`SecIgnoreRuleCompilationErrors`（引数が `Off` でも）
   - 名前が `SecAuditLog`・`SecDebugLog`・`SecUpload` で始まるディレクティブ
   - `ctl:ruleEngine`・`ctl:requestBodyAccess`・`ctl:requestBodyLimit`
   - `@inspectFile`・`@rbl`・`setenv:`
-  - 変数の名前 `reserved_body_cut`
-- この判定は文字の並びだけで行うため、`msg` の中の語にも一致します。大文字と小文字は区別しません。
+  - 変数の名前 `reserved_body_cut` と `reserved_xml_error`
+  - 値の無い `setvar`（`setvar:tx.name`・`setvar:!tx.name`）と、マクロ `%{JSON}`（`%{JSON.name}` も）。どちらも、実行すると Coraza が異常終了します。
+    変数を消すときも、`setvar:!tx.name=1` のように値を付けます。
+    引用符の中のカンマも区切りと見るので、`setvar:'tx.a,b=1'` のように、名前にカンマがある `setvar` も受け付けません。
 - 運用者のルールがボディの処理（`ctl:requestBodyProcessor` など）を変更したり、上のルールを実行時に外したりして、検査が終わったと検証できないリクエストは 503 になります。
   ModSecurity の世代で、ほかに検査できないものとして扱うリクエストは、「ModSecurity の世代」を参照してください。
 
@@ -2237,19 +2356,22 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
 - ブロックするルールを `ctl:ruleRemoveById`、`SecRuleRemoveById` などで意図的に外すことは運用者の判断に任せ、拒否はしません。
 - ただし Coraza の世代では、`SecMarker` より後ろで `SecRuleRemoveByMsg` を使うと、Coraza が異常終了してルールセットを組み立てられません（exit 11）。
   CRS は `SecMarker` を多く使うので、`SecRuleRemoveByMsg` は CRS と一緒には使えません。
-- インポートと検査プロセスが検出するのは、マーカーの事故（存在しないマーカーや、前にあるマーカーへの `skipAfter`、名前の打ち間違い）だけです。
+- ルールを意図せず飛ばす書き方のうち、インポートと検査プロセスが検出するのは、マーカーの事故（存在しないマーカーや、前にあるマーカーへの `skipAfter`、名前の打ち間違い）だけです。
 - Coraza の推奨設定には、`REQBODY_ERROR`・`MULTIPART_STRICT_ERROR` を見るルール（200002、200003）があります。
   ボディを途中で切ると解析が失敗することがあるため、運用者がこれを追加すると、先頭で切ったボディもブロックします。
-  - 検査プロセスのルール 4000001 は、切ったボディの解析の失敗ではブロックしません。
+  - 検査プロセスのルール 4000001 は、切ったボディの解析の失敗ではブロックしません。切った XML のボディの解析の失敗は、ルール 4000004 がブロックします。
   - CRS 4.23.0 には、これに当たるルールはありません。
 - CRS はデフォルトでは `application/<name>+json` のボディをブロックします。
-  このボディを受け付けるには、インポートの前に、`crs-setup.conf` の受け付ける型にこのボディの型を追加します。
+  CRS 4.23.0 の既定の設定では、`application/soap+xml` は許可されますが、`application/atom+xml` など、ほかの `application/<name>+xml` はルール 920420 に一致します。
+  プロキシが受け付ける型を CRS でも許可するには、インポートの前に、`crs-setup.conf` の `tx.allowed_request_content_type`（ルール 900220）に追加します。
+  プロキシが 415 で拒否する型は、この設定では変更できません。
 
 ### ModSecurity の世代
 
 `rules import --engine modsecurity` で作る世代は、libmodsecurity（ModSecurity v3.0.17）でリクエストを検査します。
 検査プロセスは別の実行ファイル（`tukuyomi-inspector-modsecurity`）で、設定の `kernel.engines.modsecurity.inspector` に書きます（[ビルドと配置](../build/binary-deployment.ja.md)）。
-インポートの手順、事前検証、`--detect-only`、検査除外のルート、CRS のインポートは、Coraza の世代と同じです。
+インポートの手順、`--detect-only`、検査除外のルート、CRS のインポートは、Coraza の世代と同じです。
+事前検証では、XML の `POST /` を除く 3 つのリクエストを検査します。
 
 アップストリームごとにエンジンを選ぶ設定では、同じリクエストでも、エンジンによって結果が違うことがあります。
 違いはこの節の後半にまとめています。
@@ -2312,6 +2434,7 @@ Coraza の世代と同じく、ブロックするルールを `ctl:ruleRemoveByI
 
 1. 検知のみの世代では、運用者のルールがリクエストをブロックすると判定した後、ModSecurity はそのフェーズに残っているルールだけをスキップします。
    ログの `rules`（一致したルール）と `score` は、Coraza の世代より短く、小さくなることがあります。
+   そのため、`X-WAF-RuleIDs` に並ぶ ID の数も、Coraza の世代より少なくなることがあります。
 2. 検査する長さで切ったボディの解析が失敗したとき、ModSecurity は解析が止まった所から後のボディをルールに渡しません。
    `Content-Type` のパラメーターのせいで解析が始まらないときは、ボディを何も渡しません。たとえば、`Boundary=` を大文字で書いたときです。
    切っていないボディは、解析が失敗すれば 4000001 でブロックします。
@@ -2328,6 +2451,8 @@ Coraza の世代と同じく、ブロックするルールを `ctl:ruleRemoveByI
    パスの中に `%XX` でエンコードした攻撃があると、`REQUEST_URI` を見るルールは、Coraza の世代では一致しなくても ModSecurity の世代では一致することがあります。
 9. 終わりの境界が無い multipart のボディは、ModSecurity ではボディの解析の失敗として、4000001 でブロックします。切ったボディは除きます。
    Coraza は通します。
+10. 空でない XML の型のボディは、Coraza の世代では検査しますが、ModSecurity の世代へ向かうルートは 415 で拒否します（下の「XML のボディの検査」）。
+11. `ctl:ruleRemoveTargetById` で引数の値だけを外す除外（`ARGS:path` など）では、Coraza の世代は引数名の大文字と小文字を区別せず（`path` を外すと `Path` の値も外れます）、ModSecurity の世代は区別します（`Path` の値は外れません）。
 
 Coraza の世代と違い、ModSecurity の世代では次のリクエストが検査不能として扱われ、503 になります。
 
@@ -2353,7 +2478,7 @@ Coraza の世代と違い、ModSecurity の世代では次のリクエストが�
   使うのはそのエンジンの検査カーネルだけで、別のエンジンへは回しません。
   その検査カーネルが使えないときは、503 で応答します。
 - エンジンによって、同じリクエストでも検知の結果が違うことがあります（「ModSecurity の世代」を参照してください）。
-- あるエンジンで選択中の世代が検知のみのモードなら、そのエンジンを使うアップストリームでは、ルールに一致したリクエストもブロックしません。
+- あるエンジンで選択中の世代が検知のみのモードなら、そのエンジンを使うアップストリームでは、運用者のルールがブロックするはずだったリクエストもブロックしません。
   起動、リロード、`config check` のときに、そのアップストリームごとに `upstream <name>: engine <engine>, mode detect` の行を出します。行は `start:`・`reload:`・`config check:` で始まります。
 
 管理画面のルート:
@@ -2395,7 +2520,7 @@ Coraza の世代と違い、ModSecurity の世代では次のリクエストが�
     切り替えはプロキシ全体で同時に 1 つだけなので、増えるのは 1 つまでです。
     プロキシの子プロセスである検査プロセスの数は、最大でも起動したエンジンの数に 1 を加えた数です。
   - 事前検証（`rules import` と管理 API のインポート）は、検査プロセスを 1 つ起動します。
-- 管理プロセスとログ送信プロセスは、これとは別のプロセスです。
+- 管理プロセス、ログ送信プロセス、通知プロセスは、これとは別のプロセスです。
 
 メモリの目安は、検査プロセスを 1 つずつ測った値、それらを足し合わせた目安、2 つのエンジンを起動したときの測定値の 3 つに分けて書きます。
 単位は MiB で、値はホストとリクエストの内容によって変わります。
@@ -2414,7 +2539,7 @@ Coraza の世代と違い、ModSecurity の世代では次のリクエストが�
   上の値のうち同じ条件の値を足したもので、測った合計ではありません。プロキシは含みません。
   - 2 つのエンジンを起動しているときは、通常のリクエストで約 100〜112（Coraza の約 57〜69 と、ModSecurity の約 43 の合計）です。
     1 MiB のボディを流している間の最大は約 178 です。
-  - 世代の切り替え 1 回と事前検証 1 回が重なったときの最悪は、通常のリクエストで約 240、1 MiB のボディを流している間の最大で約 305 です。
+  - 世代の切り替え 1 回と事前検証 1 回が重なったときの目安は、通常のリクエストで約 240、1 MiB のボディを流している間の最大で約 305 です。
     約 240 と約 305 には、仮定した値が含まれます。
     事前検証を行うプロセスの本体は、プロキシの起動の直後と同じ約 9 と仮定しました（測っていません）。
 - 2 つのエンジンを起動したときの測定値です。
@@ -2557,12 +2682,13 @@ kill -HUP <proxy-pid>
 - `host` は省略できます。ほかの設定キーは受け付けません。
   `action` に書けるのは `bypass` だけです。
 - ルートに一致するリクエストは、検査せずにアップストリームへ転送します。
+  応答には、WAF 検出ヘッダーを付けません。
   - プロキシが自分で行う検証（ヘッダー部、ボディのサイズの上限）は、その前に行います。
     ボディの型は検証しません（下の「ボディの型」）。
   - アップストリームは、検査除外のルートではなく、`forward` のルートかデフォルトのアップストリームで選びます。
     次のリクエストは、検査除外のルートに一致しても、応答は変わりません。
     - そこで 404・403・421 になるリクエスト
-    - 全体の `access` と `rate_limit`、ホストごとの設定で拒否されるリクエスト（403・429）
+    - 全体の `access`・`reputation`・`rate_limit`、ホストごとの設定で拒否されるリクエスト（403・429）
     - 管理画面のルート（`admin.route`）で拒否されるリクエスト（421・404・403）
   - 検査のスロットを使わないので、検査が混んでいるときや、検査プロセスが止まっているときも通ります。
 - ルートはエンジンの世代ごとに効きます。
@@ -2585,7 +2711,7 @@ kill -HUP <proxy-pid>
 ## managed 設定
 
 managed 設定は、設定の一部を設定ファイルの外にある managed ストアに、バージョンとして保存する仕組みです。
-対象は、サイト（ホストと証明書）、アップストリーム、ルート、デフォルトのアップストリーム、全体のアクセス制御とレート制限、ホストごとの設定です。
+対象は、サイト（ホストと証明書）、アップストリーム、ルート、デフォルトのアップストリーム、全体のアクセス制御とレート制限、ホストごとの設定、WAF 検出ヘッダーの設定（`expose_waf_debug_headers`）、ブロック時とアップストリーム障害時の応答本文（`block_response`、`upstream_error_response`）、IP レピュテーションを使うかどうか（`reputation`）です。
 これらを管理画面と管理 API から編集して、動作中のプロキシに反映できます（[管理リファレンス](admin-reference.ja.md) の「managed 設定の操作」）。
 
 使い始めるには、設定ファイルに `managed` を書きます。
@@ -2608,8 +2734,8 @@ managed 設定でできることは、次のとおりです。
 その代わりに、次のことが必要になります。
 
 - **設定ファイルに書けなくなる設定キーがある**: `forward` に書けるのは `resolve_timeout_ms` だけになります。
-  TLS のリスナーの `certificates`、全体の `access`・`rate_limit`、`host_policies` も書けません。書くと、設定を受け付けません。
-  これらはバージョンに書きます。
+  TLS のリスナーの `certificates`、全体の `access`・`rate_limit`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation` も書けません。書くと、設定を受け付けません。
+  `reputation` を含め、これらはバージョンに書きます。IP レピュテーションのリストを置く場所を決める `reputation_store` は、設定ファイルに残します。
 - **設定に `admin` があれば、管理画面のルートが必須**: 管理画面のルート（`admin.route`。上の「`admin`」）はプロキシが作ります。
   このルートには、全体の設定もホストごとの設定も適用されません。
   適用されるネットワークの制限は、`admin.route.access` の `allow_cidrs` だけです。
@@ -2617,7 +2743,7 @@ managed 設定でできることは、次のとおりです。
   設定のリロードで変更しようとしても、拒否されます。
   変更するときは、プロキシと管理プロセスを再起動します。
 - **デフォルトのエンジンの世代に、検査除外のルートが必要**: 管理画面のルートへのリクエストも、デフォルトのエンジンで WAF の検査を受けます。
-  管理画面からの検証と保存のリクエストは証明書と秘密鍵を含むことがあるため、ブロックする世代ではブロックされるおそれがあります。
+  管理画面からの検証と保存のリクエストは、証明書と秘密鍵や、応答本文の HTML を含むことがあるため、ブロックする世代ではブロックされるおそれがあります。
   デフォルトのエンジンの世代には、この 2 つのパスを検査除外のルートにした世代を使います（[管理リファレンス](admin-reference.ja.md) の「managed 設定を使う場合の管理画面のルート」）。
   デフォルトのエンジンを変更するときは、新しいデフォルトのエンジンの世代にも、同じルートを入れます（上の「検査エンジンの選択」）。
 - **ACME のサイトの証明書を置く場所**: ACME で発行するサイトの証明書チェーンと秘密鍵は、設定ファイルに書いたパスではなく、managed ストアの `acme/` に置きます（下の「ACME のサイト」）。
@@ -2638,7 +2764,7 @@ managed 設定でできることは、次のとおりです。
 - **ディレクトリの条件**: シンボリックリンクではないディレクトリであること、所有者がプロキシの OS ユーザーであること、グループとその他のユーザーに権限が無いこと（0700）です。
   開くたびに検証し、条件に合わなければ受け付けません。
   このディレクトリはプロキシもコマンドも作らないので、先に作っておきます。
-- **ほかのディレクトリとの関係**: ルールストア、`records.dir`、管理データの保存先（`admin.store.dir`）、制御ソケットのあるディレクトリ、`acme.challenge_dir` とは、同じディレクトリにできません。
+- **ほかのディレクトリとの関係**: ルールストア、`records.dir`、管理データの保存先（`admin.store.dir`）、制御ソケットのあるディレクトリ、`acme.challenge_dir`、レピュテーションストア（`reputation_store.dir`）、通知のディレクトリ（`notifications.dir`）とは、同じディレクトリにできません。
   どちらかがもう一方の中にある配置もできません。
   `acme.account_key_file`・`acme.ca_file` と、管理画面のルートが使う証明書と秘密鍵のファイルは、managed ストアの中に置けません（上の「値どうしの関係」）。
 
@@ -2665,11 +2791,13 @@ managed ストアの中身は次のとおりです。
 バージョンは次の形の JSON です。
 
 ```text
-{"sites": [..], "upstreams": {..}, "routes": [..], "default_upstream": "..", "access"?: {..}, "rate_limit"?: {..}, "host_policies"?: [..]}
+{"sites": [..], "upstreams": {..}, "routes": [..], "default_upstream": "..", "access"?: {..}, "rate_limit"?: {..}, "host_policies"?: [..], "expose_waf_debug_headers"?: true, "block_response"?: {..}, "upstream_error_response"?: {..}, "reputation"?: true}
 ```
 
-- `upstreams`、`routes`、`default_upstream`、`access`、`rate_limit`、`host_policies` の形と決まりは、`managed` の無い設定ファイルと同じです（上の「`forward`」と、下の「アクセス制御とレート制限」）。受け付けないときの文も同じです。
-  違うのは 1 点だけで、アップストリームの `tls` は `{"ca", "server_name"?}` と書き、`ca` には managed ストアの `files/` にあるファイルの SHA-256 を書きます。
+- `upstreams`、`routes`、`default_upstream`、`access`、`rate_limit`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation` の形と決まりは、`managed` の無い設定ファイルと同じです（上の「`forward`」と、下の「アクセス制御とレート制限」）。受け付けないときの文も同じです。
+  違うのは次の 2 点です。
+  アップストリームの `tls` は `{"ca", "server_name"?}` と書き、`ca` には managed ストアの `files/` にあるファイルの SHA-256 を書きます。
+  ホストごとの設定の `hosts` には、管理画面のルートのホスト（`admin.route.host`）を書けません。そのホストを含む `*.` のホストはかまいません。
   アップストリームの `engine` は、`forward` と同じ形で書けます。
 - `sites` はサイトの一覧で、0〜64 個です。
   サイトは `{"name", "hosts", "certificate"}` と書きます。
@@ -2765,7 +2893,7 @@ ACME のサイトについては、下の「ACME のサイト」を参照して�
    - `proxy` は `listeners` 以外の設定キーを省略して示しています。
      TLS のリスナーには `certificates` を書きません。`http2` と `http3` は書けます。
    - `forward` には、`resolve_timeout_ms` だけを書きます。
-     全体の `access`・`rate_limit` と `host_policies` は、バージョンに書きます。
+     全体の `access`・`rate_limit`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation` は、バージョンに書きます。
    - `admin.route.access` の `allow_cidrs` には、管理画面を使う人のネットワークを書きます。
 4. バージョンの文書を書きます（例: `/etc/tukuyomi-core/managed-import.json`）。
    サービスの OS ユーザーが読めるように置きます。
@@ -2844,8 +2972,8 @@ ACME のサイトについては、下の「ACME のサイト」を参照して�
 | ほかのアップストリーム | バージョンの `upstreams` |
 | `forward.routes` のうち、管理画面のホストのルート | 外し、その `access` を `admin.route.access` にコピーします（`allow_cidrs` が必要です） |
 | ほかのルートと `default_upstream` | バージョンの `routes`・`default_upstream` |
-| 全体の `access`・`rate_limit`、`host_policies` | バージョンの同じ設定キー |
-| `forward.resolve_timeout_ms`、`acme`、`admin` のほかの設定キー（`origin` を含む） | 設定ファイルにそのまま残します |
+| 全体の `access`・`rate_limit`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation` | バージョンの同じ設定キー。`host_policies` の `hosts` から管理画面のホストを外し、ホストが残らない項目は削除します（そのホストを含む `*.` のホストは残せます） |
+| `forward.resolve_timeout_ms`、`acme`、`reputation_store`、`notifications`、`admin` のほかの設定キー（`origin` を含む） | 設定ファイルにそのまま残します |
 
 - `admin.route.host` は、現在の管理画面のホスト（`admin.origin` のホスト）にします。
 - 管理画面のルートには全体の設定が適用されないので、現在のルートの `access` を正しくコピーしないと、管理画面に到達できる相手が変わります。
@@ -2909,7 +3037,7 @@ ACME のサイトについては、下の「ACME のサイト」を参照して�
      `resolve_timeout_ms` を長くすると、反映にかかる時間も長くなり、その間はコマンドも拒否されます。
    - 証明書の検証での拒否（`tls`）は、`acme renew` が証明書を置き換えている瞬間と検証が重なったときなどに起きます。
      管理プロセスが応答を待つ時間と、この拒否の扱いは、[管理リファレンス](admin-reference.ja.md) の「制御ソケット」を参照してください。
-2. **コマンドと SIGHUP**: `managed activate` が起動と同じ検証を実行して、`current` を変更します。
+2. **コマンドと SIGHUP**: `managed activate` が起動と同じ検証を実行して（レピュテーションストアとリストは検査しません）、`current` を変更します。
    コマンドはプロキシに依頼しません。
    動作中のプロキシが `current` のバージョンを読むのは、次の SIGHUP（`systemctl reload`）か起動のときです（上の「SIGHUP（設定のリロード）」）。
    - SIGHUP が拒否されても、`current` は動作中のプロキシが拒否したバージョンのまま残ります。
@@ -2922,7 +3050,7 @@ ACME のサイトについては、下の「ACME のサイト」を参照して�
 
 - リロードでは、バージョンと一緒に設定ファイルも読み込みます。
   設定ファイルを書き換えてまだ SIGHUP を送っていなければ、管理画面から反映したときに、その書き換えも効きます。
-  設定ファイルにエラーがあれば、反映も拒否されます（`configuration`）。
+  設定ファイルにエラーがあるとき、また、動作中は変更できない設定キーが別の値になっているとき（`reputation_store` など）も、反映は拒否されます（`configuration`）。
 - 同じバージョンでもリロードします。
   そのときも SIGHUP と同じく、待機中の keep-alive の接続を閉じ、HTTP/2 と HTTP/3 の接続には `GOAWAY` を送ります。
   アップストリームのサーバーの除外と失敗の数は、SIGHUP と同じ条件で持ち越すので、除外しているサーバーは、同じバージョンを反映しても除外を続けます（上の「SIGHUP（設定のリロード）」）。
@@ -3078,21 +3206,77 @@ ACME のチャレンジのディレクトリ、managed ストア、証明書の�
 
 ### ボディの型
 
-ボディの型は、ヘッダー部を検証し、ルートを選んだ後に検証します（下の「リクエストの検証の順序」の 10）。
+ボディの型は、ヘッダー部を検証し、ルートを選んだ後に検証します（下の「リクエストの検証の順序」の 11）。
 決まりは検査するルートかどうかで違います。
 
 - 検査するルートでは、空でないボディに `Content-Type` がちょうど 1 つ必要です。1 つでなければ 415 です。
-  値の `;` より前を大文字と小文字を区別せずに比べ、次のどれでもなければ 415 です。
+  値の最初の `;` より前を、前後の空白を除いて、ASCII の大文字と小文字を区別せずに比べ、次のどれでもなければ 415 です。
   - `application/x-www-form-urlencoded`
   - `multipart/form-data`
   - `application/json`
-  - `application/<name>+json`（名前は 1〜122 バイトの英数字・`.`・`-`）
+  - `application/<name>+json`
+  - `application/xml`、`text/xml`、`application/<name>+xml`。Coraza の世代へ向かうルートだけです（下の「XML のボディの検査」）
+- `application/<name>+json` と `application/<name>+xml` の名前は 1〜122 バイトです。
+  先頭は ASCII の英数字、2 文字目以降は ASCII の英数字・`.`・`-` です。
+  `x-www-form-urlencoded` で始まる名前は受け付けません。`+xml` では、`json` で始まる名前も受け付けません。
+  たとえば `application/json+xml` は 415 になり、`application/xml+json` は JSON として検査します。
 - 検査除外のルートでは、型を検証せず、`Content-Type` の無いボディもほかの型のボディもそのまま流します。
   ただし、`Content-Type` を 2 つ以上持つ空でないボディは、どのルートでも 415 です。読む側によって、どの行を型として解釈するかが違うためです。
 - `Content-Length` のあるボディは、読む前に検証します。
   chunked のボディは、読むまで空かどうか分からないため、読んだ後に検証します。
   chunked のボディが検査する長さより長いときは、先頭のその長さを読んだ後に検証します。
   空のボディは型を問いません。
+
+### XML のボディの検査
+
+検査するルートでは、Coraza の世代は空でない XML のボディを検査し、ModSecurity の世代は 415 で拒否します。
+空のボディは、プロキシが型の検証を省き、検査プロセスが解析を省きますが、ヘッダーに対するルールは実行します。
+検査除外のルートでは、どちらのエンジンもボディを検査しません。
+
+- **受け付ける型**:
+  - `application/xml`、`text/xml`、`application/<name>+xml` です（名前の決まりは、上の「ボディの型」）。
+    `image/svg+xml` など、ほかの型は XML のボディとして検査する型に含まれず、検査するルートでは 415 になります。
+  - XML のボディを検査するかどうかは、転送先のアップストリームに設定したエンジンで決まります。
+    1 つのプロキシに両方のエンジンのアップストリームがあると、同じ XML のリクエストが、片方では検査され、もう片方では 415（`body type not supported`）になります。
+  - Coraza の世代へ向かうルートでは、chunked のボディと gzip のボディも、ほかの型と同じように扱います（上の「リクエストボディの上限と検査する長さ」）。
+- **ルールから見えるもの**:
+  - フェーズ 1 の後に、`REQBODY_PROCESSOR` が `XML` になります。
+    `XML:/*` が文字の値、`XML://@*` が属性の値です（`XML` は両方）。
+    XML の値は `ARGS` と `REQUEST_BODY` には入りません（クエリの引数は `ARGS` に残ります）。
+  - 文字の値は、要素のテキストを次のタグまで読んだものです。
+    テキスト、CDATA、文字参照は 1 つの値につながり、コメントや処理命令では分かれません。子要素の前後では分かれます（`<a>x<b/>y</a>` は `x` と `y`）。
+    値の前後の空白は 1 回だけ取り除き、空になった値は捨てます。
+    Coraza の標準の XML のプロセッサーは、テキストのかたまりごとに前後の空白を取り除いて別の値にするので、結果が違います。
+    `<a>ad<!-- x -->min</a>` は `admin`、`<a>ad <!-- x -->min</a>` は `ad min` になり、`@streq admin` に一致するのは前者だけです。
+  - テキストと属性の値では、文字参照と、5 つの定義済みの実体（`&lt;`・`&gt;`・`&amp;`・`&apos;`・`&quot;`）への参照を、1 回だけ展開します（`&amp;lt;` は `&lt;` になります）。
+    CDATA の中では展開しません。
+    属性の値は、1 つずつ別の値で、空白を取り除きません。名前空間の宣言（`xmlns`）も属性の値です。
+  - 読み終わったタグの要素名と属性名、コメントと処理命令の中身、XML 宣言は、ルールからは見えません。
+  - CRS 4.23.0 で属性の値も読むのは、Java の攻撃のルール（`REQUEST-944-APPLICATION-ATTACK-JAVA.conf`）だけです。
+    XSS、SQL インジェクション、コマンドの実行などのほかのルールは文字の値だけを読むので、属性の値だけにある攻撃（`<a b="&lt;script&gt;"/>`）は、それらのルールに一致しません。
+    属性の値を検査するには、自分でルールを書きます（両方の値を読むときは `XML:/*|XML://@*` と書きます）。
+    ブロックする世代では、次のルールで、この例を 403 でブロックできます。検知のみの世代では、検知するだけです。
+
+```text
+SecRule XML://@* "@rx (?i)<script" "id:100001,phase:2,deny,status:403,msg:'script in an XML attribute'"
+```
+
+- **断る XML**: 検査プロセスが解析の失敗としてブロックします。失敗より前に読んだ値も含め、XML の値はルールに渡しません。
+  - 文書型宣言（`<!DOCTYPE`）と、5 つの定義済み以外の実体（たとえば `&nbsp;`）。
+  - UTF-8 として正しくないバイト列、UTF-16 のバイトオーダーマーク、XML 1.0 で使えない文字（コメント、CDATA、文字参照の中も）。
+  - 壊れた構造。開始と終了のタグが合わない、根の要素が無い、または 2 つある、根の外の空白以外のテキスト、同じ属性が 2 回、宣言していない名前空間の接頭辞です。
+  - XML 宣言が先頭にない、`version` が `1.0` でない、`encoding` を書いて `UTF-8` でない、`standalone` を書いて `yes`・`no` でない。
+  - 開いた要素が 64 を超える、文字の値が 1000 個を超える、属性の値が 1000 個を超える（文字の値と属性の値は別々に数えます）。この上限は固定です。
+  - `Content-Type` の `charset` が UTF-8 でない。`charset` は省略するか、`UTF-8` を 1 つだけ指定します。`charset` の重複、`charset*` で始まるパラメーター、形式の正しくないパラメーターも拒否します。
+  - 切っていないボディはルール 4000001、切ったボディはルール 4000004 がブロックします。検知のみの世代でもブロックします。
+    ステータスコードは、4000001 が通常 403 で、フェーズ 2 の `SecDefaultAction` に `status` があればそれに従い、4000004 は 403 です。
+    リクエストのログの `rule` はこの ID で、これらの予約した ID は `rules` に入りません。ブロックした応答に WAF 検出ヘッダーは付きません。
+    先に別のルールがブロックしていたときは、その結果が残ります。運用者のルールが予約したルールを外し、ほかにブロックもなく解析の失敗が残ると、503 になります。
+- **長いボディ**: 圧縮していないボディが `inspect_body` より長いときは、先頭の `inspect_body` バイトを検査し、許可したら、残りを検査せずにアップストリームへ流します。
+  gzip のボディは、圧縮した長さと伸長した長さのどちらにも上限があります（上の「リクエストボディの上限と検査する長さ」）。
+  - ボディを切っただけではブロックしません。検査した範囲で解析に失敗したときは、4000004 がブロックします。属性の重複と名前空間の接頭辞の誤りは、開始タグを最後まで読んだ時点で見つけます。
+  - 切れた所の、読みかけのタグ、読みかけの参照、途中までの `<!`、UTF-8 の途中までの 1 文字は、そのままのバイトを 1 つの文字の値として足します（1000 個の上限に数えます）。読みかけのタグの属性は `XML://@*` に入りません。
+    読みかけの CDATA は手前のテキストにつなぎ、読みかけのコメント、処理命令、XML 宣言は何も足しません。
 
 ### 転送の前に除くヘッダー
 
@@ -3107,20 +3291,20 @@ ACME のチャレンジのディレクトリ、managed ストア、証明書の�
 
 | ステータスコード | 場合 |
 |---|---|
-| ルールのステータスコード | ルールがブロックした場合（200〜599 の外なら 500） |
+| ルールのステータスコード | ルールがブロックした場合（200〜599 の外なら 500）。400〜599 のものには、`block_response` の本文が付くことがあります |
 | 400、408、413、414、415、417、431 | ヘッダー部かボディが拒否された場合。または、WebSocket のための拡張 CONNECT を、WebSocket を通さないルートが受けた場合（`websocket not allowed for the route`） |
-| 403 | 全体の `access`、ホストごとの設定の `access`、ルートの `access`、管理画面のルートの `admin.route.access`（`denied by route access`）に拒否された場合 |
+| 403 | 全体の `access`、ホストごとの設定の `access`、ルートの `access`、管理画面のルートの `admin.route.access`（`denied by route access`）に拒否された場合。または、IP レピュテーションに拒否された場合（`denied by reputation`） |
 | 404 | 一致するルートもデフォルトのアップストリームも無い場合、リダイレクトしない `Host` の場合、管理画面のルートのホストをリダイレクトのリスナーではない平文のリスナーで受けた場合（`admin host over plain http`） |
 | 421 | `Host` が TLS の証明書に入っていない場合、管理画面のルートのホストをその証明書ではない接続で受けた場合（`admin host on another certificate`） |
 | 429 | 全体の `rate_limit` かホストごとの設定の `rate_limit` に拒否された場合。応答は `Retry-After` を持ちます |
 | 501 | `:protocol` が `websocket` でない拡張 CONNECT の場合（`protocol not supported`） |
-| 502 | アップストリームに接続できない場合、アップストリームの応答が不正な場合、アップストリームがタイムアウトした場合、アップストリームのどのサーバーも使えない場合 |
+| 502 | アップストリームに接続できない場合、アップストリームの応答が不正な場合、アップストリームがタイムアウトした場合、アップストリームのどのサーバーも使えない場合。原因がアップストリームのときは、`upstream_error_response` の本文が付くことがあります |
 | 503 | 検査できない場合（検査プロセスが使えない、検査のスロットの待ちが満杯になった・タイムアウトした）、予算が尽きた場合、リクエストがタイムアウトした場合、プロキシ自身がアップストリームへの接続を作れない場合 |
 | 500 | プロキシの内部で不整合が起きた場合（ログに `internal fault` の行も出ます） |
 
 プロキシが自分で作る応答は、ボディが空で `Content-Length: 0` を持ちます。
-このうち 204・304 は `Content-Length` を持ちません。429 は `Retry-After` も持ちます。
-ACME のチャレンジの 200 は、チャレンジのファイルをボディに持ちます。
+このうち 204・304 は `Content-Length` を持ちません。`rate_limit` の 429 は `Retry-After` も持ちます。
+例外は、チャレンジのファイルをボディに持つ ACME のチャレンジの 200 と、`block_response` か `upstream_error_response` の本文を持つ応答です（下の「ブロック時とアップストリーム障害時の応答本文」）。
 
 プロキシが返す応答は、すべて `X-Request-ID` にリクエスト ID を 1 つ持ちます。
 アップストリームの応答、ブロック、ヘッダー部の拒否、リダイレクトも同じです。
@@ -3131,16 +3315,167 @@ ACME のチャレンジの 200 は、チャレンジのファイルをボディ�
 アップストリームやルートが `Alt-Svc` を設定していれば、置き換えます。
 `Alt-Svc` が付かない応答は、上の `http3` を参照してください。
 
+### WAF 検出ヘッダー
+
+`expose_waf_debug_headers` が有効で、検査を通ったリクエストについて WAF が通知するルール ID があるとき、アップストリームの応答に `X-WAF-Hit` と `X-WAF-RuleIDs`（WAF 検出ヘッダー）を付けます。
+検知のみの世代で誤検知を探すときなど、リクエストがどのルールに当たったかを調べるときに使います。
+既定では無効です。
+
+| ヘッダー | 値 |
+|---|---|
+| `X-WAF-Hit` | `1` |
+| `X-WAF-RuleIDs` | ルールの ID を 10 進数で書き、空白を入れずに `,` でつないだもの（例: `942100,949110`） |
+
+ヘッダーを付けるときは、この 2 つを 1 行ずつ付けます。片方だけを付けることはありません。
+
+```text
+HTTP/1.1 200 OK
+X-Request-ID: 0186af5443bddbd9-2
+X-WAF-Hit: 1
+X-WAF-RuleIDs: 942100,949110
+```
+
+- **書く場所**:
+  - `expose_waf_debug_headers` は `true` か `false` で、省略できます。最上位で省略すると、`false` と同じです。
+    `null`、文字列、数、`{}` は受け付けません。
+  - `managed` の無い設定ファイルでは、設定ファイルの最上位に書きます。
+    `managed` のある設定では、バージョンの最上位に書きます（`managed` のある設定ファイルに書くと、`false` でも受け付けません）。
+  - ホストごとの設定の項目にも書けます（下の「ホストごとの設定（`host_policies`）」）。
+    省略した項目は、最上位の値を使います。
+  - 設定のリロードで変わります（上の「SIGHUP（設定のリロード）」）。
+- **付ける場合**: 次のすべてを満たすときです。
+  - リクエストに対して `expose_waf_debug_headers` が `true` である。
+    設定は、クライアントから受け取った、書き換え前の `Host` で選びます。`rewrite.host` やアップストリームのホスト名では選び直しません。
+  - アップストリームの応答を、クライアントへ返す。
+    HEAD への応答、204、304、WebSocket を開く応答（HTTP/1.1 では 101、HTTP/2 と HTTP/3 では 200）も対象です。
+    HTTP/1.1、HTTP/2、HTTP/3 のどれでも同じです。
+  - ルールがリクエストを検査して、通した。検知のみの世代では、運用者のルールがブロックするはずだったリクエストも通したものです。
+  - 知らせるルールの ID が 1 つ以上ある。
+- **ルールの ID**:
+  - リクエストのログの `rules` の ID が、同じ順に並びます（`rules` には、`nolog` のルールと、検査プロセスが追加するルールは入りません）。
+    検知のみの世代では、ブロックするはずだったルールの ID（ログの `rule`）が、0 より大きく、まだ列に無ければ、最後に加わります。
+    `rules` が空のときは、この ID だけが入ります。
+  - ID は 16 個までです。
+    16 個の列に `rule` の ID を加えるときは、16 番目の ID の代わりに入ります。
+    省いたことを示す印は付けません。
+  - リクエストが記録されていれば、応答の `X-Request-ID` でその行を探せます（下の「リクエストのログ（`request`）」）。
+- **付かない応答**:
+  - ルールがブロックしたリクエストへの応答、`access` の 403、IP レピュテーションの 403、`rate_limit` の 429
+  - 検査しないルート（検査除外のルート）の応答と、検査できなかったリクエストへの応答
+  - プロキシが自分で作る応答（404、421、431、502、503 など）、ACME のチャレンジへの応答、https へのリダイレクト
+  - 知らせるルールの ID が無い応答
+  - 管理画面のルート（`admin.route`）の応答と、読めない `Host`（たとえば `www.example.com:0443`）のリクエストへの応答。
+    読めても、どのホストごとの設定にも一致しない `Host` には、最上位の値を使います。
+    普通のルートで管理画面へ転送する構成では、普通の決まりのとおりです。
+  - ステータスコードでは決まりません。アップストリームが返した 502 には、上の条件を満たせば付き、プロキシが作った 502 には付きません。
+- **アップストリームの同じ名前のヘッダー**: アップストリームの応答に `X-WAF-Hit` や `X-WAF-RuleIDs` があれば、設定が無効のときも、ルールの ID が無いときも、プロキシが必ず取り除きます。
+  ルートの `response_headers` にこの 2 つの名前を書いても効きません。`remove` は要らず、`set` と `add` の値は送られません。
+- **リロードの後**: リロードの前に始まった接続で受けたリクエストには、前の設定が効きます。
+  `managed` のある設定では、選択中のバージョンと稼働中のバージョンが違うことがあります（上の「managed 設定」の「反映」）。
+- **ログとメトリクス**: このヘッダーのために、ログの行と `/metrics` に増えるものはありません。
+  ヘッダーが付いても、そのリクエストのログの行が無いことがあります。`records` が `security` のルートでは、ブロックしないルールに一致しただけで通常どおり許可したリクエストのログは書きません（下の「ログの残し方（`keep` とルートの `records`）」）。
+  `tukuyomi_waf_rule_hits_total` は、ヘッダーを付けた応答の数ではありません。
+- **使うときの注意**:
+  - ID はクライアントに見えるので、リクエストがどのルールに当たったかが、攻撃する側にも伝わります。
+    ふだんは無効にしておき、確かめるホストだけを、確かめる間だけ有効にしてください。
+    クライアントの IP アドレスで相手を絞る設定はありません。
+  - プロキシの前にある CDN などのキャッシュが応答を保存すると、ほかのクライアントにも ID が見えます。
+    設定を無効にした後や、304 で確かめ直した後でも、保存された応答には ID が残ることがあります。
+
+### ブロック時とアップストリーム障害時の応答本文
+
+ルールがブロックしたリクエストへの応答と、アップストリームの障害でプロキシが返す 502 は、既定ではボディが空です。
+`block_response` と `upstream_error_response` を設定すると、この 2 つの応答に本文を付けられます。
+たとえば、何が起きたかを利用者に伝えるページです。
+どちらも省略でき、既定では無効です。
+
+| 設定キー | 本文を付ける応答 |
+|---|---|
+| `block_response` | ルールがブロックしたリクエストへの応答（ステータスコードが 400〜599 のもの） |
+| `upstream_error_response` | 原因がアップストリームのときに、プロキシが返す 502 |
+
+```json
+"block_response": {
+  "content_type": "text/html",
+  "body": "<!doctype html><title>Blocked</title><p>This request was blocked. Request ID: ::REQUEST_ID::</p>"
+},
+"upstream_error_response": {
+  "content_type": "text/plain",
+  "body": "The service is temporarily unavailable. Request ID: ::REQUEST_ID::"
+}
+```
+
+- **形**: `{"content_type", "body"}` です。本文を設定するときは、2 つの設定キーを両方書きます。
+  - `content_type` は `text/html`、`text/plain`、`application/json` のどれかで、この綴りのまま書きます（`; charset=` などは付けられません）。
+    応答の `Content-Type` は、`text/html; charset=utf-8`、`text/plain; charset=utf-8`、`application/json` になります。
+  - `body` は 1〜4096 バイトの UTF-8 の文字列です。`application/json` でも、JSON を文字列として書きます。空の文字列は受け付けません。
+    書いたとおりに送り、空白や改行も変えません。
+  - `application/json` の本文は、全体が 1 つの JSON の値で、同じオブジェクトに同じ鍵を重ねて書けません。
+    入れ子が深すぎる JSON や、極端に大きい数を含む JSON も受け付けません。
+    `text/html` と `text/plain` では、本文の構文は調べません。長さと `::REQUEST_ID::` の制限は、どの型にも適用します。
+  - 設定ファイルの上限（256 KiB）とバージョンの上限（1 MiB）は変わりません。多くのホストに長い本文を書くと、この上限に当たります。
+- **`::REQUEST_ID::`**: 本文に 1 回まで書けます。
+  応答するときに、リクエスト ID に置き換えます。応答の `X-Request-ID` とリクエストのログの `id` と同じ値で、33 バイトまでです。
+  置き換えた後も 4096 バイト以内にするため、`::REQUEST_ID::` を書く本文は 4077 バイトまでです。
+  2 回書くと受け付けません。ほかの `::名前::` に意味はありません。
+  JSON の本文では、文字列の値の中にだけ書け、鍵の中には書けません。
+- **書く場所**: `managed` の無い設定では、設定ファイルの最上位に書きます。
+  `managed` のある設定では、バージョンの最上位に書きます（`managed` のある設定ファイルに書くと受け付けません）。
+  ホストごとの設定の項目にも書けます。省略すると全体の本文を使い、`{}` は本文なしです（下の「ホストごとの設定（`host_policies`）」）。
+  設定のリロードで変わります。リロードの前に始まった接続で受けたリクエストには、前の本文が付きます。
+- **`block_response` が付く場合**:
+  - ルールがリクエストをブロックし、ステータスコードが 400〜599 のときです。
+    ステータスコードはルールが決めたとおりで、本文で変わりません。
+    検査プロセスが追加するルールのブロック（たとえば、リクエストのボディを解析できないとき）も同じです。
+  - 検知のみの世代では、運用者のルールがブロックするはずだったリクエストを通すので、`block_response` は使いません。
+    検査プロセスのルールは、検知のみの世代でもブロックし、その応答には本文が付きます。
+  - リダイレクト（3xx）や 2xx のステータスコードでブロックするルールには、本文が付きません。
+  - WebSocket の開始のリクエストをブロックしたときも付きます。
+- **`upstream_error_response` が付く場合**: 応答のヘッダー部を受け取り終える前に、アップストリームが原因でプロキシが 502 を返すときです。
+  - 使えるサーバーが無い、接続できない、リクエストをサーバーへ送れない。
+  - 応答のヘッダー部がそろう前に接続が切れる、ヘッダー部を待つ時間（`upstream_header_ms`）が尽きる、ヘッダー部が正しくないか上限を超える。
+  - WebSocket の開始への応答が、プロキシの検証を通らない（`Sec-WebSocket-Accept` をプロキシが照合するのは、拡張 CONNECT のときだけです）。
+  - プロキシが再試行したときは、最終的な結果で決めます。検査除外のルートでも付きます。
+  - 応答のボディを転送している途中の失敗では、新しい 502 は返さないので、本文は付きません。
+  - ステータスコードは 502 のままです。ほかのステータスコードには、この本文は付きません。
+- **どちらの本文も付かない応答**: `access` の 403、IP レピュテーションの 403、`rate_limit` の 429、ルートが無いときの 404、証明書が `Host` を含まないときの 421、ヘッダー部とボディの検証による拒否（400、413、415、431 など）、検査できないときの 503、混雑・ログの空き不足・リクエスト全体の時間切れの 503、プロキシの内部の失敗による 500・502・503、ACME のチャレンジへの応答、https へのリダイレクト、管理画面のルート（`admin.route`）の応答、読めない `Host` のリクエストへの応答です。
+  アップストリームが自分で返した 403・502・503 などの応答は、そのボディのまま転送し、差し替えません。
+- **`Accept`**: 見ません。API のホストには、ホストごとの設定で JSON の本文を書いてください。
+- **HEAD と HTTP のバージョン**: HEAD のリクエストには、ヘッダーだけを送り、ボディは送りません。`Content-Length` には、送るはずだったボディの長さが入ります。
+  HTTP/1.1、HTTP/2、HTTP/3 のどれでも同じです。
+  アップストリームの応答のボディを転送している途中で、読み取りに失敗したときは、HTTP/1.1 では接続を切り、HTTP/2 と HTTP/3 ではそのストリームを終わらせます。
+  クライアントへの送信が止まって期限が切れたときは、どの HTTP でも接続を切ります。
+- **応答のヘッダー**: `Content-Type`、`Content-Length`、`X-Content-Type-Options: nosniff`、`Cache-Control: no-store`、`Pragma: no-cache` を付けます。
+  `X-Request-ID` はこれまでどおり付き、WAF 検出ヘッダーは付きません。ルートの `response_headers` で、この応答は変わりません。
+  - HTML の本文には、`Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` も付きます。
+    `<style>` 要素、`style` 属性、`data:` の画像は使えます。スクリプト、外部のスタイルシート・画像・フォント、フォームの送信、ほかのページへの埋め込みは動きません。リンクは動きます。
+    この値は変えられません。
+- **ログ**: リクエストのログの種類、ステータスコード、`reason` は、本文が無いときと同じです。
+  `sent` には本文のバイト数が入ります（HEAD は 0）。本文はログに残りません。
+  リクエストが記録されていれば、応答の `X-Request-ID` と同じ値の `id` で、その行を探せます。`records` が無い構成では、行は標準エラーだけにあります。リクエストを残さないルートでは、行がありません（下の「ログの残し方（`keep` とルートの `records`）」）。
+- **使うときの注意**:
+  - 本文は、守っているサイトの名前で表示され、誰でも見られます。秘密、社内の連絡先、障害の詳しい理由は書かないでください。
+    設定を変えられる人は、そのサイトの名前で出る文と、リンク先を決められます。
+  - リクエスト ID を、外部の URL（リンクの引数など）に入れないでください。
+  - API を使う側は、応答の `Content-Type` を見て本文を読みます。ステータスコードだけで本文の形を決めないでください。
+  - 応答には `Cache-Control: no-store` を付けますが、前段の CDN などが、エラーの応答をキャッシュしたり、自分のページに置き換えたりすることがあります。使っているものの扱いを確かめてください。
+  - 本文の有無、中身、長さから、ルールのブロック、アクセス制御の拒否、アップストリームの障害を見分けられることがあります（HEAD でも `Content-Length` の違いで分かります）。見分けられたくないときは、設定しないでください。
+  - ブロックした小さいリクエストにも、最大 4 KiB（4096 バイト）の本文を返すので、プロキシが送る量が増えます。
+
 ## アクセス制御とレート制限
 
-設定ファイルの最上位にある `access`、`rate_limit`、`host_policies`、`geo` は、ルートを探す前にリクエストを拒否するポリシーを決めます。
-`access` と `rate_limit` は、全体の設定（全体のアクセス制御と全体のレート制限）です。
+設定ファイルの最上位にある `access`、`rate_limit`、`reputation`、`host_policies`、`geo` は、ルートを探す前にリクエストを拒否するポリシーを決めます。
+`access`、`rate_limit`、`reputation` は、全体の設定（全体のアクセス制御、全体のレート制限、IP レピュテーションを使うかどうか）です。
 `host_policies` はホストごとの設定で、そのホストには全体の設定の代わりに適用します。
 
 どれも省略でき、省略したポリシーは適用されません。
-`managed` のある設定では、`access`・`rate_limit`・`host_policies` を設定ファイルではなく、バージョンに書きます（上の「managed ストアとバージョン」）。
+`reputation` を `true` にするときは、リストを置く場所を決める `reputation_store` も必要です（下の「IP レピュテーション」）。
+`managed` のある設定では、`access`・`rate_limit`・`reputation`・`host_policies` を設定ファイルではなく、バージョンに書きます（上の「managed ストアとバージョン」）。
 起動のときと設定のリロードのときに、値を読みます（上の「SIGHUP（設定のリロード）」）。
 管理画面のルート（`admin.route`）には、どのポリシーも適用されません。
+
+`expose_waf_debug_headers`、`block_response`、`upstream_error_response` も同じ場所（最上位とホストごとの設定）に書きますが、リクエストを拒否するものではありません。
+応答に WAF 検出ヘッダーや本文を付けるかどうかを決めます（上の「WAF 検出ヘッダー」と「ブロック時とアップストリーム障害時の応答本文」）。
 
 ### リクエストの検証の順序
 
@@ -3152,44 +3487,47 @@ ACME のチャレンジの 200 は、チャレンジのファイルをボディ�
 | 2 | ACME のチャレンジ（`acme` を持つ証明書があるときの、通常のリスナーとリダイレクトのリスナー） | チャレンジのファイルをボディにした 200、または 404 | `acme challenge` |
 | 3 | 管理画面のルート（`managed` のある設定で、`Host` が `admin.route.host` のとき）。TLS の接続でハンドシェイクに管理画面のルートの証明書を使ったか、平文の接続でないか、`admin.route.access` が許すか | 421、404、403 | `admin host on another certificate`、`admin host over plain http`、`denied by route access` |
 | 4 | そのリクエストに適用されるアクセス制御（`Host` が一致するホストごとの設定の `access`、無ければ全体の `access`） | 403 | `denied by access` |
-| 5 | そのリクエストに適用されるレート制限（同じく、ホストごとの設定か全体の `rate_limit`） | 429（`Retry-After: 1`） | `too many requests` |
-| 6 | TLS の接続の `Host` が、ハンドシェイクで使った証明書のホストに入っているか | 421 | `host not covered by the certificate` |
-| 7 | ルート（無ければデフォルトのアップストリーム） | 404 | `no route matches` |
-| 8 | ルートの `access` | 403 | `denied by route access` |
-| 9 | `Content-Length` とルートの `max_body` | 413 | `body over the limit of the route` |
-| 10 | ボディの型（上の「ボディの型」） | 415 | `body type not supported` |
+| 5 | IP レピュテーション（そのリクエストで使うとき。ホストごとの設定か全体の `reputation`。下の「IP レピュテーション」） | 403 | `denied by reputation` |
+| 6 | そのリクエストに適用されるレート制限（同じく、ホストごとの設定か全体の `rate_limit`） | 429（`Retry-After: 1`） | `too many requests` |
+| 7 | TLS の接続の `Host` が、ハンドシェイクで使った証明書のホストに入っているか | 421 | `host not covered by the certificate` |
+| 8 | ルート（無ければデフォルトのアップストリーム） | 404 | `no route matches` |
+| 9 | ルートの `access` | 403 | `denied by route access` |
+| 10 | `Content-Length` とルートの `max_body` | 413 | `body over the limit of the route` |
+| 11 | ボディの型（上の「ボディの型」） | 415 | `body type not supported` |
 
-10 は、`Content-Length` のあるボディでは読む前に、chunked のボディでは読んだ後に検証します。
-10 までの検証の後に、検査して転送します。
-リダイレクトのリスナーは、5 の後にリダイレクトか 404 で応答し、ボディは読みません。
+11 は、`Content-Length` のあるボディでは読む前に、chunked のボディでは読んだ後に検証します。
+11 までの検証の後に、検査して転送します。
+リダイレクトのリスナーは、6 の後にリダイレクトか 404 で応答し、ボディは読みません。
 
-- 3 に当たるリクエストは 4〜9 を通らずに管理プロセスへ転送しますが、WAF の検査は受けます。
+- 3 に当たるリクエストは 4〜10 を通らずに管理プロセスへ転送しますが、WAF の検査は受けます。
   ボディの上限は `proxy.max_body` です。
   - 3 で 421 になるのは、HTTP/2 か HTTP/3 のクライアントが別のサイトの証明書（`*.example.com` など）の接続で、管理画面のホストへのリクエストを送ったときです。
     クライアントは正しい SNI で接続し直します。
   - リダイレクトのリスナーは、ポリシーを適用せずに、管理画面のルートのホストへのリクエストを https へリダイレクトします。
-- 4 と 5 で適用される設定は、リクエストの `Host` で決まります（下の「ホストごとの設定（`host_policies`）」）。
-- 4 と 5 は検査除外のルートに一致するリクエストにも、リダイレクトのリスナーにも同じように効きます。
+- 4〜6 で適用される設定は、リクエストの `Host` で決まります（下の「ホストごとの設定（`host_policies`）」）。
+- 4〜6 は検査除外のルートに一致するリクエストにも、検知のみの世代にも、リダイレクトのリスナーにも同じように効きます。
   検査プロセスが止まっていても、拒否する応答は変わりません。
   監視用のリスナーには適用されません。
 - 拒否するのは、ヘッダー部を読んだ後のリクエストです。
   接続の受け付けと TLS のハンドシェイクは、拒否するクライアントにも行い、その間は `max_conns` の枠を使います。
-- 1 で拒否したリクエストと、2 で応答したチャレンジは、アクセス制御にもレート制限にも数えません。
-- 3〜9 で拒否したリクエストには、ボディを読む前に応答します。
+- 1 で拒否したリクエストと、2 で応答したチャレンジは、アクセス制御にも IP レピュテーションにもレート制限にも数えません。
+  4 か 5 で拒否したリクエストは、レート制限（6）のテーブルにも触れません（そのクライアントを数えません）。
+  ルートの `access`（9）で拒否したリクエストは、すでに 6 を通っています。
+- 3〜10 で拒否したリクエストには、ボディを読む前に応答します。
   HTTP/1.1 の接続では、ボディを持つリクエストを拒否すると応答の後に接続を閉じ、ボディの無いリクエストなら接続は続きます。
   HTTP/2 と HTTP/3 では、そのストリームだけが終わります。
 - 拒否したリクエストはログに出ます。ログの `class` は `rejected` です。
-  4 と 5 で拒否したリクエストは、全体の設定でもホストごとの設定でも、`/metrics` の `tukuyomi_policy_refusals_total` に数えます。
+  4、5、6 で拒否したリクエストは、全体の設定でもホストごとの設定でも、`/metrics` の `tukuyomi_policy_refusals_total` に数えます。
 
 ### クライアントと国
 
 アクセス制御とレート制限で、クライアントのアドレスと国をどう決めるかの注意です。
 
-- 全体の `access`、`rate_limit`、ホストごとの設定、ルートの `access`、`admin.route.access` は、どれも上の「クライアントのアドレス」で決めたアドレスを見ます。
+- 全体の `access`、`rate_limit`、`reputation`、ホストごとの設定の `access`、`rate_limit`、`reputation`、ルートの `access`、`admin.route.access` は、どれも上の「クライアントのアドレス」で決めたアドレスを見ます。
   国もそのアドレスから判定します。
 - `trusted_proxies` に入る相手でも、`X-Forwarded-For` の行を付けなければ、その相手がクライアントになります。`trusted_proxies` に入れていない相手も同じです。
   前に置いた中継がクライアントのアドレスを伝えないと、その後ろのクライアントは区別されません。
-  国は中継のアドレスで決まり、レート制限では 1 つのクライアントとして数えます。
+  国は中継のアドレスで決まり、レート制限では 1 つのクライアントとして数え、IP レピュテーションは中継のアドレスを調べます（下の「IP レピュテーション」の「拒否してはいけないアドレス」）。
 
 ### `access`
 
@@ -3264,7 +3602,7 @@ ACME のチャレンジと管理画面のルートには効きません。
   値は次の 1 件が通るまでの時間を秒に切り上げたもので、最小は 1 です。
   `rate` は 1 以上なので、次の 1 件までの時間は 1 秒を超えず、値はいつも `1` になります。
 - **除外するネットワーク**: `exempt_cidrs` に入るクライアントは数えません。監視プログラムなどを入れます。
-  なお、アクセス制御は先に適用されるので、そこで拒否されることはあります。
+  なお、アクセス制御と IP レピュテーションは先に適用されるので、そこで拒否されることはあります。
 - **テーブルのサイズ**
   - `keys` は、同時に数えるクライアントの数の上限です。
     1 クライアントあたり約 100 バイトを使うので、`keys` が 1048576 なら約 100 MB になります。
@@ -3290,10 +3628,10 @@ ACME のチャレンジと管理画面のルートには効きません。
 ### ホストごとの設定（`host_policies`）
 
 ```text
-[{"name", "hosts", "access"?, "rate_limit"?}, ..]
+[{"name", "hosts", "access"?, "rate_limit"?, "expose_waf_debug_headers"?, "block_response"?, "upstream_error_response"?, "reputation"?}, ..]
 ```
 
-ホストごとに、全体のアクセス制御とレート制限の代わりに適用する設定です。省略できます。
+ホストごとに、全体のアクセス制御、レート制限、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation` の代わりに適用する設定です。省略できます。
 `managed` の無い設定ファイルでは、最上位に書きます。
 `managed` のある設定では、バージョンに書きます。設定ファイルに書くと受け付けません。
 
@@ -3303,16 +3641,27 @@ ACME のチャレンジと管理画面のルートには効きません。
 | `hosts` | 1〜64 個 | 適用するホスト。ルートの `host` と同じ形で、ポートは書きません（英小文字の名前か、`*.` と名前） |
 | `access` | 全体の `access` と同じ形 | このホストのアクセス制御 |
 | `rate_limit` | `{}`、または `rate`・`burst`・`keys` を全部書いた全体の `rate_limit` と同じ形 | このホストのレート制限 |
+| `expose_waf_debug_headers` | `true` か `false` | このホストへの応答に WAF 検出ヘッダーを付けるかどうか（上の「WAF 検出ヘッダー」） |
+| `block_response` | `{}`、または全体の `block_response` と同じ形 | このホストへのリクエストをルールがブロックしたときの応答（ステータスコードが 400〜599 のもの）の本文（上の「ブロック時とアップストリーム障害時の応答本文」） |
+| `upstream_error_response` | `{}`、または全体の `upstream_error_response` と同じ形 | このホストで、原因がアップストリームの 502 のときの応答の本文 |
+| `reputation` | `true` か `false` | このホストへのリクエストを、IP レピュテーションのリストで調べるかどうか（下の「IP レピュテーション」）。`false` は、全体の `reputation` が `true` でも、このホストでは使いません |
 
 - 項目は 64 個まで、すべての項目のホストは合わせて 1024 個までです。
   同じホストは別の項目であっても 2 度書けません。
   管理画面のルートのホスト（`admin.route.host`）と同じホストも書けません。
   管理画面のルートが先に一致するため、`*.` のホストがそのホストを含むのはかまいません。
-- `access` も `rate_limit` も無い項目は、受け付けません。
+- 項目には、`access`、`rate_limit`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation` のどれか 1 つ以上が必要です。どれも無い項目は、受け付けません。
+  `expose_waf_debug_headers` の `false`、`reputation` の `false`、本文の `{}` は、書いてあるものとして数えます。
 - **一致の方法**: リクエストの `Host` で、ルートと同じ方法で項目を選びます。
   大文字と小文字は区別せず、末尾の `.` を 1 つ落とし、ポートは見ません。
   名前のホストは `*.` のホストより先に一致し、長い `*.` のホストは短いものより先に一致します。
   どの項目にも一致しないリクエストには、全体の設定が適用されます。
+  - 1 つのリクエストに適用する項目は、1 つだけです。
+    選んだ項目で省略した設定キーは、`Host` が一致するほかの項目の値ではなく、全体の値を使います。
+  - たとえば、`*.example.com` の項目に `access` があるとき、`app.example.com` に `expose_waf_debug_headers` だけの項目を足すと、`app.example.com` には `*.example.com` の `access` が効かなくなり、全体の `access` が適用されます。
+    必要なら、新しい項目にも `access` を書いてください。
+  - 同じように、全体の `expose_waf_debug_headers` が `true` で `*.example.com` の項目が `false` のときも、`app.example.com` に `access` だけの項目があれば、`app.example.com` は全体の `true` を引き継ぐので、WAF 検出ヘッダーが有効になります。
+  - `reputation` も同じです。全体の `reputation` が `true` で `*.example.com` の項目が `false` のときも、`app.example.com` に `access` だけの項目があれば、`app.example.com` は全体の `true` を引き継ぐので、IP レピュテーションが効きます。
 - **重ね方**: アクセス制御とレート制限は、それぞれ次の 3 つのどれかになります（管理画面の語も示します）。
 
 | 書き方 | 管理画面の語 | アクセス制御 | レート制限 |
@@ -3321,37 +3670,57 @@ ACME のチャレンジと管理画面のルートには効きません。
 | 値を書く | このホストの設定 | 全体の代わりに、この `access` を適用します | 全体の代わりに、このホストごとの設定のテーブルで数えます |
 | `{}` | 使わない | 誰も拒否しません | 数えません |
 
-- 「このホストの設定」か「使わない」にしたホストには、全体の設定による拒否が効きません。急いで追加した `deny_cidrs` も効きません。
+- `expose_waf_debug_headers` の書き方も 3 つです。
+  省略すると全体の値を引き継ぎます（管理画面の語は「引き継ぐ」）。
+  `true` はこのホストへの応答の WAF 検出ヘッダーを有効に（「有効」）、`false` は無効に（「無効」）します。
+  `{}` は書けません。
+- `reputation` の書き方も同じ 3 つです。
+  省略すると全体の値を引き継ぎます（「引き継ぐ」）。
+  `true` はこのホストで IP レピュテーションを使い（「有効」）、`false` は使いません（「無効」）。
+  `{}` は書けません。
+  `reputation` を `true` にするホストごとの設定にも、全体の `reputation` と同じように `reputation_store` が必要です。
+- `block_response` と `upstream_error_response` も、書き方は 3 つです。
+  省略すると全体の本文を使います（管理画面の語は「引き継ぐ」）。
+  `{}` は、このホストには本文を付けません（「使わない」）。
+  `content_type` と `body` を両方書くと、全体の代わりに、この本文を使います（「このホストの設定」）。
+  `null` と、2 つの設定キーの片方だけのオブジェクトは、受け付けません。
+- アクセス制御を「このホストの設定」か「使わない」にしたホストには、全体の `access` による拒否が効きません。急いで追加した `deny_cidrs` も効きません。
   全体の設定を変更するときは、全体の設定を引き継がないホストごとの設定も見直してください。
-- ホストごとの設定は、その `Host` で来たリクエストにだけ適用されます。
-  デフォルトのアップストリーム、`host` の無いルート、`*.` のルートを通ると、ほかの `Host`（IP アドレスの `Host`、どの項目にも無い名前）のリクエストも同じアップストリームに届きます。
-  こうしたリクエストには、全体の設定だけが適用されます。
+- ホストごとの設定は、リクエストの `Host` で選びます。リクエストがどのアップストリームへ行くかは関係しません。
+  `Host` がどの項目にも当たらないリクエスト（IP アドレスの `Host`、どの項目にも無い名前）には、全体の設定だけが適用されます。
+  デフォルトのアップストリーム、`host` の無いルート、`*.` のルートを通って、項目のあるホストと同じアップストリームに届くときも同じです。
   ホストごとにルートを書き、デフォルトのアップストリームを空にすれば、このような届き方は無くなります。
   - IPv6 アドレスの `Host`（`[2001:db8::1]` など）は、どの項目にも一致しません。
     国際化ドメイン名は、Punycode 形式（`xn--` で始まる名前）で書きます。
 - 読めない `Host` は、どのホストへのリクエストにもなりうるものとして扱います。
   たとえば、ヘッダー部の検証には通っても、ポートが `0` で始まる `www.example.com:0443` などです。
   アクセス制御では、全体の `access` と、自分の `access` を持つすべての項目の `access` の全部に通らなければ拒否します。
+  全体か、どれかの項目で `reputation` が `true` なら、その後で、リストを 1 回だけ調べます。
   レート制限では、全体のテーブルと、自分のテーブルを持つすべての項目のテーブルで順に数え、最初に拒否したテーブルで止めます。
+  このリクエストへの応答には、WAF 検出ヘッダーも、`block_response` と `upstream_error_response` の本文も付けません。
 - リダイレクトのリスナーも、同じ方法で、適用される設定を決めます。
   ホストごとの設定は、管理画面のルートには適用されません。
 - 国の指定を書くには、`geo` が必要です。
 - **レート制限のテーブル**
   - 全体の `keys` と、自分のテーブルを持つ項目の `keys` の合計は 1048576 までです（上の「レート制限（`rate_limit`）」）。
-  - テーブルは項目ごとに別なので、ホストをまたいだ合計の上限はありません。
-    1 つのクライアントは、全体の `rate` と各項目の `rate` を合わせた分まで通せます。
+  - 自分の `rate_limit` を持つ項目は、別のテーブルを持ち、その項目のホストはそのテーブルを共有します。
+    全体のレート制限を引き継ぐホストは、全体のテーブルを使います。
+    別々のテーブルで数えるリクエストを、合わせて制限することはありません。
   - 設定のリロードでテーブルを持ち越すのは、同じ `name` の項目がリロードの前も後も自分のテーブルを持ち、`keys`・`rate`・`burst` がどれも同じときです。`hosts` だけを変更したときも、持ち越します。
   - 自分のテーブルを持つ項目のうち、`name` を変更したもの、「引き継ぐ」か「使わない」から「このホストの設定」に切り替えたもの、新しく追加したものは空から数えます。
     空から数えるときは、`reload: rate limit table of host policy <name> started anew` の行を出します。
   - 2 つの項目の `name` を入れ替えると、テーブルも名前に付いて移ります。
   - `/metrics` の `tukuyomi_rate_limit_keys` と `tukuyomi_rate_limit_evicted_total` は、すべてのテーブルの合計です。
     全体の設定を引き継ぐホストは、全体のテーブルで数えるので、2 度は数えません。
-- ホストごとの設定で拒否したリクエストでも、ログの `reason`（`denied by access`、`too many requests`）と `/metrics` のラベルは、全体の設定のものと同じです。
+- ホストごとの設定で拒否したリクエストでも、ログの `reason`（`denied by access`、`denied by reputation`、`too many requests`）と `/metrics` のラベルは、全体の設定のものと同じです。
   どのホストへのリクエストかは、ログの `host` で分かります。
 - `host_policies` を知らない前のビルドは、未知の設定キーのあるものとして、これを書いた設定ファイルやバージョンを受け付けません。
   ビルドを前に戻すときは注意してください。
   ログ送信プロセスも設定ファイルを読みます。
   設定ファイルに `host_policies` を書く前に、ログ送信プロセスをプロキシと同じビルドにしてください（下の「ログ送信プロセスの起動」）。
+- 前のビルドは、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation` も未知の設定キーとして、値にかかわらず受け付けません。
+  設定ファイルに書く前に、ログ送信プロセスをプロキシと同じビルドにしてください。
+  前のビルドへ戻すときは、下の「前のバージョンへの切り戻し」を参照してください。
 
 例:
 
@@ -3359,7 +3728,10 @@ ACME のチャレンジと管理画面のルートには効きません。
 "host_policies": [
   {"name": "app", "hosts": ["app.example.com"], "access": {"allow_cidrs": ["203.0.113.0/24"]}},
   {"name": "api", "hosts": ["api.example.com", "*.api.example.com"], "rate_limit": {"rate": 20, "burst": 40, "keys": 65536}},
-  {"name": "status", "hosts": ["status.example.com"], "access": {}, "rate_limit": {}}
+  {"name": "status", "hosts": ["status.example.com"], "access": {}, "rate_limit": {}},
+  {"name": "check", "hosts": ["check.example.com"], "expose_waf_debug_headers": true},
+  {"name": "partner", "hosts": ["partner.example.com"], "reputation": false},
+  {"name": "gateway", "hosts": ["gateway.example.com"], "block_response": {"content_type": "application/json", "body": "{\"error\": \"blocked\", \"request_id\": \"::REQUEST_ID::\"}"}, "upstream_error_response": {}}
 ]
 ```
 
@@ -3370,6 +3742,332 @@ ACME のチャレンジと管理画面のルートには効きません。
 - `api.example.com` と `*.api.example.com` には、全体の `access` が適用されます。
   レート制限はこの項目のテーブルで数えます。
 - `status.example.com` には、アクセス制御もレート制限も適用されません。
+- `check.example.com` では、WAF 検出ヘッダーが有効です。
+  全体の `access` とレート制限が適用されます。
+- `partner.example.com` では、IP レピュテーションを使いません。
+  全体の `access` とレート制限が適用されます。
+- `gateway.example.com` では、ルールが 400〜599 のステータスコードでブロックしたときに、JSON の本文を返します（HEAD にはボディを送りません）。
+  アップストリームの障害のときは、全体の本文があっても、本文を付けません。
+
+### IP レピュテーション
+
+IP レピュテーションは、レピュテーションリストに載っている IP アドレスからのリクエストを、403 で拒否する機能です。
+レピュテーションリストは、IP アドレスとネットワークを書いたテキストファイルで、ブロックリストとして公開されているものなどがあります。
+リストは運用者が用意し、`reputation import` でインポートするか、timer から `reputation fetch` で配布元から取得します。
+プロキシはリストを同梱せず、自分でリストを取得することもありません。
+使うリストの利用条件は、運用者が確認してください。
+
+報告だけをするモードはありません。
+ホストで IP レピュテーションを有効にした時点から、リストに載っているアドレスからのリクエストは拒否されます。
+有効にする前に、下の「拒否してはいけないアドレス」を読んでください。
+
+#### 始め方
+
+配布元からリストを取るときは、下の「リストの取得」の手順 1 から進めてください。プロキシの再起動が 1 回で済む順に、同じ手順を並べてあります。ここからの手順は、ファイルを手でインポートする場合のものです。
+
+1. リストを置くディレクトリを、サービスの OS ユーザーの持ち物にして、権限 0700 で作ります。ほかの用途には使いません（下の「レピュテーションストア」）。
+
+   ```bash
+   sudo install -d -m 0700 -o tukuyomi -g tukuyomi /var/lib/tukuyomi-reputation
+   ```
+
+2. 設定ファイルに `reputation_store` を書き、リストで拒否してはいけないネットワークを `exempt_cidrs` に入れます。サービスの OS ユーザーで `config check` を実行して、プロキシ（と、使っていれば管理プロセス）を再起動します。
+   `reputation_store` の変更は、リロードでは読みません。
+   起動のログに `start: reputation list is not chosen yet` の行が出ます。リストをインポートするまでは、誰も拒否しません。ここでは、どこでも `reputation` を有効にしないでください。
+3. サービスの OS ユーザーでリストをインポートします（上の「コマンド」の「`reputation`」）。
+
+   ```bash
+   sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy reputation import /etc/tukuyomi-core/config.json /var/lib/tukuyomi-core/list.txt
+   ```
+
+   動作中のプロキシは、1 秒ほどでリストを取り込みます。
+   ログに、コマンドが 1 行目に出した SHA-256 と同じ `reputation: list <SHA-256>` の行が出ることを確かめてください。`status` を設定していれば、`/metrics` の `tukuyomi_reputation_loaded` も 1 になります。
+4. `reputation` を `true` にして（設定ファイル、または `managed` のあるときはバージョンに書きます）、リロードします（SIGHUP、例のユニットなら `sudo systemctl reload tukuyomi-core.service`、またはバージョンの反映）。
+   ログの `reload: configuration replaced <sha256>` の行を確かめます（`managed` のあるときは、上の「managed 設定」の「反映」を参照してください）。
+   リロードの後に受け付けた接続から新しい値になり、開いている接続は、終わるまで前の値のままです。
+   `tukuyomi_reputation_loaded` が 1 でも、リストを使っていることが分かるだけで、IP レピュテーションが有効かどうかは分かりません。
+
+#### 設定キー
+
+```text
+{"reputation_store": {"dir", "max_age_ms"?, "exempt_cidrs"?, "feed"?: {"url_file", "ca_file"}}, "reputation"?: true}
+```
+
+| 設定キー | 範囲 | 意味 |
+|---|---|---|
+| `reputation_store.dir` | 必須。3840 バイトまでの絶対パス。ほかのディレクトリと同じ書き方 | リストを置くディレクトリ（下の「レピュテーションストア」） |
+| `reputation_store.max_age_ms` | 60000〜2592000000（60 秒〜30 日）。省略すると 86400000（24 時間） | インポートか取得からどれだけたつと、リストを古いとみなすか（下の「リストが古い、または壊れているとき」） |
+| `reputation_store.exempt_cidrs` | 0〜256 個のネットワーク。省略すると空 | リストで拒否しないネットワーク（下の「拒否してはいけないアドレス」）。書き方は `trusted_proxies` と同じで（単独のアドレスは `/32` か `/128` を付けて書きます）、`/0` は受け付けません |
+| `reputation_store.feed` | `url_file` と `ca_file` だけを持つオブジェクト。省略すると、リストは手でインポートするだけです | `reputation fetch` がリストを取るところ（下の「リストの取得」）。`null`、配列、ほかのキーは受け付けません |
+| `reputation_store.feed.url_file` | `feed` では必須。絶対パス（`dir` と同じ書き方） | リストの URL を 1 つだけ書いたファイル。所有者はサービスの OS ユーザーで、権限は 0600（下の「リストの取得」） |
+| `reputation_store.feed.ca_file` | `feed` では必須。絶対パス（`dir` と同じ書き方） | 配布元を確認する認証局のファイル |
+| `reputation` | `true` か `false`。省略すると、IP レピュテーションは使いません | リクエストをリストで調べるかどうか。ホストごとの設定の `reputation` は、そのホストでは全体の値の代わりになります（`false` も同じ。上の「ホストごとの設定（`host_policies`）」） |
+
+- `feed` に、`status`、`notifications`、`managed` は要りません。URL は、設定、バージョン、コマンド行、ユニットのどれにも書かず、2 つのファイルのパスだけを書きます。間隔、再試行の回数、時間の上限、差の検査の比率、圧縮の設定はありません。間隔は timer が決め、ほかの値は固定です。IP レピュテーションをどこでも有効にしていなくても、`feed` は書けます。
+- `reputation_store` は、`managed` を使うときも使わないときも、設定ファイルに書きます。
+  `reputation` は、`managed` の無い設定では設定ファイルに、`managed` のある設定ではバージョンに書きます（`managed` のある設定ファイルには、`false` も含めて書けません）。
+  バージョンには `reputation_store` を書けません。
+- 最上位では、`reputation` を省略すると `false` です。
+  ホストごとの設定で `reputation` を省略すると、全体の値を引き継ぎ、`false` を書くと、そのホストでは使いません。
+  最上位の `false` を書いたバージョンと省略したバージョンは、別のバージョンになります（名前が違います）。
+- 全体かどれかのホストごとの設定で `reputation` が `true` なら、`reputation_store` が必要です。無ければ設定を受け付けません（`reputation is enabled while reputation_store is left out`）。
+  `false` だけなら、ストアは要りません。
+  `reputation_store` だけを書いたときは、起動のときにストアを検査してリストを読み、メトリクスも出しますが、拒否はしません。
+- `reputation_store` は、動作中には変更できません。
+  リロードのときの設定ファイルに別の `reputation_store`（`exempt_cidrs` と `feed` も含みます）があれば、リロード全体を拒否します（`reputation_store cannot change while running`）。管理画面からの反映でも同じです。変更するときは、プロキシと、使っていれば管理プロセスを再起動してください。
+  `reputation` は、リロードで変わります。
+  リストは、`reputation import` と `reputation fetch` で、リロードなしに変わります。
+  `fetch` は実行のたびに設定ファイルを読むので、`feed` を変えると、再起動の前でも次の実行から新しい値が使われます。変更する間は timer を止め、実行中の取得が終わるのを待ってください。URL のファイルや CA のファイルの内容だけを（新しいファイルを名前の置き換えで重ねて）変えたときは、次の実行がその内容を読み、再起動は要りません。
+- `reputation_store.dir` は、ほかのディレクトリと同じように検査します。ほかの作業ディレクトリと、同じでも、その中でも、それを含んでもいけません（上の「値どうしの関係」）。`feed` の 2 つのファイルは、`notifications` のファイルと同じように検査します（上の「値どうしの関係」）。
+
+例:
+
+```json
+"reputation_store": {
+  "dir": "/var/lib/tukuyomi-reputation",
+  "max_age_ms": 172800000,
+  "exempt_cidrs": ["198.51.100.40/32"],
+  "feed": {
+    "url_file": "/etc/tukuyomi-reputation/feed.url",
+    "ca_file": "/etc/tukuyomi-reputation/roots.pem"
+  }
+},
+"reputation": true,
+"host_policies": [
+  {"name": "no-reputation", "hosts": ["off.example.com"], "reputation": false}
+]
+```
+
+この例では、リストを `reputation fetch` が配布元から取得し、選択してから 48 時間以上たったリストを古いとみなします。`off.example.com` 以外のすべてのホストで、リクエストをリストで調べます。`198.51.100.40` のクライアントは、リストで拒否することはありません（`198.51.100.40` は文書用の範囲のアドレスで、もともと IP レピュテーションでは拒否しないので、この例は書き方を示すだけです）。
+
+#### リストの取得
+
+`reputation fetch` は、1 つの HTTPS のアドレスからリストを取り、検査して選択します。`reputation import` がファイルに対してすることと同じです。timer から実行します（[ビルドと配置](../build/binary-deployment.ja.md) の「レピュテーションリストの更新のタイマー」）。
+プロキシが自分で取得することはなく、コマンドの実行中にプロキシが動いている必要もありません。
+
+配布元の利用条件、更新頻度、取得回数の制限を確認してください。例の timer は 1 日 1 回です。配布元が指定する最小の間隔を守り、更新頻度より短い間隔での取得や、失敗した後の連続した取得を避けてください。
+複数のサーバーが取得するときは、全体の取得回数と実行時刻にも注意してください。停止の後の復帰や手動の実行で、次の取得までの時間が短くなることがあります。
+第三者のリストは、プロキシに同梱していません。
+
+次の順に進めます。設定ファイルにすでに `reputation_store` があってもなくても、プロキシの再起動は 1 回で済みます。また、URL のファイルを置く前に、ほかのユニットにファイルを隠す行が入ります。
+
+1. 配布元を確認します（上）。リストがどれだけ古くなってよいかを決めます。例の timer は 1 日 1 回なので、例の `max_age_ms` は 48 時間（172800000）です。
+2. ディレクトリを 2 つ、root で作ります。例は OS ユーザー `tukuyomi` のものです。ストアのディレクトリはサービスのユーザーの所有に、URL と CA のファイルを置くディレクトリは root の所有にします。すでにリストを手でインポートしてあれば、ストアはあります。そのまま使い、空にしないでください。空のストアには選択中のリストが無く、取得したリストを比べる相手を失うためです。
+
+   ```bash
+   sudo install -d -m 0700 -o tukuyomi -g tukuyomi /var/lib/tukuyomi-reputation
+   sudo install -d -m 0755 /etc/tukuyomi-reputation
+   ```
+
+   手順 4 より前に作ってください。`InaccessiblePaths=-...` は、サービスの起動時に存在しないパスを無視します。あとから作ったディレクトリは、すでに動いているサービスからは隠れません。
+3. 上の「設定キー」の例のうち、`feed` を含む `reputation_store` だけを、設定ファイルに書きます。`exempt_cidrs` には、実際に除外するネットワークを入れます。例の `reputation` と `host_policies` は写さず、手順 9 まで判定を有効にしません（`managed` を使うときは、設定ファイルには書きません）。そのあと、サービスの OS ユーザーで `config check` を実行します。`feed` の検査は、URL のファイルも CA のファイルも開かず、配布元にも接続しないので、この 2 つは、まだ無くてかまいません。アップストリームと共有する CA のファイルは、アップストリームの検査が開くので（上の「コマンド」の「`config check`」）、`config check` の前に用意します。共有するユニットのすべてが読める場所に置いてください。
+4. 更新のサービスと timer の例を、root が `/etc/systemd/system/tukuyomi-core-reputation.service` と `/etc/systemd/system/tukuyomi-core-reputation.timer` に保存し、ほかの各ユニットの `[Service]` に、ディレクトリを隠す行を足します（[ビルドと配置](../build/binary-deployment.ja.md) の「レピュテーションリストの更新のタイマー」）。`sudo systemctl daemon-reload` を実行し、プロキシと、使っていれば管理プロセスを再起動します（リロードは `reputation_store` の変更を取り込めず、管理プロセスもリストの状態を出すためにストアを読むためです）。ユニットを変えたほかのサービス（使っていれば、ログ送信プロセスと通知プロセス）も再起動します。変更前から実行中の `tukuyomi-core-acme.service` があれば、終了を待ってから手順 5 に進みます。timer は、まだ有効にしません。
+5. URL のファイルと CA のファイルを置きます。URL は、コマンド行に書かないよう、root でエディターを使って `/root/feed.url` に書きます。そのあと、ファイルを置きます。PEM ファイルには、配布元の認証局（CA）を入れます（下の「通知」の「CA のファイル」）。`/root` のファイルは、自分の控えとして安全な場所に保管するか、削除してください。
+
+   ```bash
+   sudo install -m 0600 -o tukuyomi -g tukuyomi /root/feed.url /etc/tukuyomi-reputation/feed.url
+   sudo install -m 0644 -o root -g root roots.pem /etc/tukuyomi-reputation/roots.pem
+   ```
+
+6. ホストの送信の規則で、取得のサービスからの接続を、名前の解決と、配布元への HTTPS（ポート 443）だけに絞ります。ホスト自身の公開アドレス、内部のネットワーク、管理用のネットワーク、環境のメタデータのサービスへの接続は、止めます（下の「通知」の「設置の条件」）。同じ OS ユーザー全体に規則を掛けると、プロキシからアップストリームや DB への接続、証明書の更新、通知にも効くので、このサービスだけに合う規則にします。コマンド自身も、特別な用途のアドレスと、IP アドレスとポート 443 の両方が設定のリスナーと一致する宛先へは送りません（下の「通知」の「送信先のアドレス」）。ただし、ホスト自身の公開アドレスは知る方法が無いので、送信の規則で止める必要があります。
+7. サービスを 1 回動かして、結果を確認します。
+
+   ```bash
+   sudo systemctl start tukuyomi-core-reputation.service
+   sudo journalctl -u tukuyomi-core-reputation.service
+   ```
+
+   サービスは exit 0 で終わり、journal に、`import` と同じ 2 行（リストの SHA-256 と、中身の数）が出ます。1 行目の終わりは、新しいコピーなら `created`、ストアにすでに同じリストがあれば `existing` です。数が、リストから期待する値かを確認します。プロキシが使っているリストと SHA-256 が違うときは、動作中のプロキシが、その SHA-256 の `reputation: list <SHA-256>` を書くことを確認します。同じときは、最後の確認の時刻が進んだことを確認します（概要の画面か `GET /api/reputation`）。失敗したときは、下の「取得に失敗したとき」を参照してください。
+8. timer を有効にして、次の実行の時刻を確認します。
+
+   ```bash
+   sudo systemctl enable --now tukuyomi-core-reputation.timer
+   systemctl list-timers tukuyomi-core-reputation.timer
+   ```
+
+9. `reputation` を `true` にして、リロードします（上の「始め方」の 4 と同じです）。
+
+- **URL は秘密です。** URL のパスやクエリに、配布元のトークンが入っていることがあります。URL はファイル（`feed.url_file`）に書き、設定、コマンド行、ユニットには書きません。ファイルの所有者はサービスの OS ユーザーにして、権限は 0600、名前は 1 つです。中の URL は 1〜2048 バイトです（ファイルの末尾の `LF` か `CRLF` は 1 つだけ取り除くので、ファイルは 2050 バイトまでです）。ユーザー名やパスワードの付いた URL は拒否します。コマンドは `Authorization` ヘッダーを付けませんが、URL のパスとクエリは、含まれるトークンも含めて、配布元に送ります。ファイルの権限だけでは、同じ OS ユーザーで動くほかのサービスから URL を守れないので、ファイルをそれらから隠す行も必要です（[ビルドと配置](../build/binary-deployment.ja.md) の「レピュテーションリストの更新のタイマー」）。コマンドは、URL、ホスト名、応答の内容を、どのメッセージにもログにも出しません。URL の形は、webhook の URL と同じです（下の「通知」の「送信先のアドレス」）。
+- **ファイルを置く場所。** URL のファイルと CA のファイルは、ほかのユニットの行で隠し、サービスのユーザーが変更できないディレクトリに置きます（例では `/etc/tukuyomi-reputation`）。作業ディレクトリ（ルールストア、`kernel.tmp_root`、`records.dir`、管理データの保存先、制御ソケットのディレクトリ、`managed.dir`、`acme.challenge_dir`、レピュテーションストア）と `notifications.dir` の中には置けません。URL のファイルは `admin.crs_dir` の中にも置けません。URL のファイルは、設定のほかの秘密、証明書、鍵、CA のファイルと同じにできません。CA のファイルは、アップストリーム、ACME、通知が使う CA のファイルと同じものにできます。その場合は、隠したディレクトリではなく、それらのすべてが読める場所に置きます。ほかの設定の証明書、鍵、秘密のファイル、CA のファイル、DSN のファイル、国のデータベース、ACME のアカウント鍵は、レピュテーションストアのディレクトリの中に置けません（上の「値どうしの関係」）。
+- **受け付ける応答。** コマンドは、専用の接続で GET のリクエストを 1 回送ります。ポートは 443 だけで、リダイレクトには従わず（3xx は失敗です）、`Accept-Encoding: identity` を付けます。完全な応答からだけ、リストを取ります。応答は、次の条件を満たす必要があります。
+  - HTTP/1.1 で、ステータスは 200 です（ほかのステータスは失敗です）。
+  - `Content-Encoding`、`Content-Range`、`Trailer` がありません。
+  - `Content-Length` が 1 つあるか、`Transfer-Encoding: chunked` だけがあります。どちらも無い、両方ある、同じ行が繰り返されている、トレーラーがある応答は、拒否します。接続が閉じるまでを本文とする応答は、途中で切れた応答と区別できないためです。
+  - 最後まで読めます。途中で切れた本文、ヘッダーが示す長さと合わない本文、8 MiB を超える本文は、拒否します（ヘッダーを含む応答全体は 9 MiB までです）。
+
+  配布元の証明書のチェーンは、URL の名前に合い、`ca_file` の認証局から検証できる必要があります。全体は、名前の解決から本文の終わりまで、長くても 30 秒です。名前の解決、接続、TLS のハンドシェイクは、それぞれ 3 秒まで、読み書きが進まない時間は 10 秒までです。配布元には、圧縮せず、長さを付けるか chunked で送る、ふつうのファイルとして配るものを選んでください。
+
+#### リスト
+
+- ファイルは ASCII のテキストで、0x20〜0x7e のバイトとタブだけを使います。
+  行末は LF か CRLF で、最後の行に行末が無くてもかまいません。
+  ほかのバイト（NUL、ほかの制御文字、UTF-8 のバイトオーダーマークを含む 0x80 以上のバイト、CRLF の一部でない CR）が 1 つでもあれば、リスト全体を、行の番号を付けて断ります。
+- 1 行は 1 つの項目で、IP アドレス 1 つ（IPv4 か IPv6）か、`アドレス/長さ` のネットワークです。
+  ネットワークの書き方は `trusted_proxies` と同じです。長さは符号も前置きの 0 も無い 10 進数で（`/08` は断ります）、アドレスのうち長さより下のビットは 0 にします（`10.0.0.1/24` は断ります）。
+- `#` か `;` から行末まではコメントで、項目の後ろにも書けます。
+  空行とコメントだけの行は無いものとし、残った部分の両端の空白は落とします。
+- 次のものは受け付けません。ホスト名、`a-b` のような範囲、ポート、URL、中に空白のある項目、IPv4-mapped IPv6 アドレス（`::ffff:192.0.2.1`。IPv4 で書きます）。
+  クライアントのアドレスが mapped の形で届いたときは、IPv4 として調べます。
+- `!` で始まり、すぐ後ろにアドレスかネットワークが続く行は、許可行です。`allowed` に数えるだけで、無いものとして扱います。同じ範囲の拒否する項目を取り消すことはなく、ネットワークの広さの上限と特別な用途のアドレス範囲も、この行には使いません。
+  許可行の書式に誤りがあると（`! 1.2.3.4`）、リスト全体を受け付けません。
+- 同じ項目、ほかの項目の中にある項目、重なる項目、隣り合う項目は、1 つの範囲にまとめます。
+- 拒否するネットワークが 1 つも残らないリスト（空、コメントだけ、許可行だけ、特別な用途のアドレス範囲だけ）は、受け付けません。
+
+形の例です（アドレスは、文書用に予約された範囲のもので、プロキシは決して拒否しません。そのため、この例のままではインポートできません。自分のリストのアドレスを書いてください）。
+
+```text
+# a comment line
+; another kind of comment
+198.51.100.0/24 ; comment
+203.0.113.7
+2001:db8:1::/48
+!198.51.100.64/26
+```
+
+| 上限 | 値 | 断る文（行に関わるものには、行の番号が付きます） |
+|---|---|---|
+| ファイルの大きさ | 8 MiB（8388608 バイト） | `reputation import: the list is not a regular file or is over 8 MiB: "<パス>"`。取得した応答が 8 MiB を超えたときは、`reputation fetch: the fetch failed: invalid_response`。ストアの中のコピーが 8 MiB を超えているときは、起動で `a file of the reputation store cannot be read` と断ります |
+| 行の数（空行とコメントの行も数えます） | 200000 | `the reputation list has more than 200000 lines` |
+| 1 行の長さ | 256 バイト（行末は数えません） | `a reputation list line is over 256 bytes` |
+| 項目の数（許可行と、拒否に使わない項目も数えます） | 100000 | `the reputation list has more than 100000 entries` |
+| 拒否する項目のいちばん短いネットワーク | IPv4 は `/8`、IPv6 は `/16`（これより広いものは断ります。ただし、全部が下の特別な用途のアドレス範囲に入るものは別です） | `a reputation list network is too wide` |
+| まとめた後のアドレスの数 | IPv4 は 2^26（67108864）、IPv6 は 2^112 | `the reputation list covers too many addresses` |
+| 項目でない行、テキストでないバイト | | `a reputation list entry is malformed` |
+| 拒否するネットワークが残らない | | `the reputation list has no blocked address` |
+
+そのほかの拒否の理由は、コマンドでは `reputation import: <理由>` か `reputation fetch: <理由>`、起動のときは `start: reputation store refused: <理由>`（`config check` では `config check: reputation store refused: <理由>`）として出ます。
+
+- 特別な用途のアドレス範囲: インターネットから届かないアドレスは、リストに書いてあっても拒否しません。
+  全部がこの範囲に入る項目は、拒否に使いません（`special` に数えます）。一部だけが重なる項目は、そのまま残します。
+  リストに当たったクライアントのアドレスがこの範囲にあれば、通します。
+  範囲は固定で、設定では変えられません。
+  - IPv4: `0.0.0.0/8`、`10.0.0.0/8`、`100.64.0.0/10`、`127.0.0.0/8`、`169.254.0.0/16`、`172.16.0.0/12`、`192.0.0.0/24`、`192.0.2.0/24`、`192.88.99.0/24`、`192.168.0.0/16`、`198.18.0.0/15`、`198.51.100.0/24`、`203.0.113.0/24`、`224.0.0.0/3`
+  - IPv6: `::/127`、`64:ff9b:1::/48`、`100::/63`、`2001::/23`、`2001:db8::/32`、`3fff::/20`、`5f00::/16`、`fc00::/7`、`fe80::/10`、`fec0::/10`、`ff00::/8`
+  - たとえば、リストに `203.0.112.0/23` があると、半分は範囲の外なので残り、`203.0.112.5` は拒否しますが、`203.0.113.5` は通します。
+
+#### 拒否するリクエスト
+
+- クライアントのアドレス（上の「クライアントのアドレス」）がリストにあり、そのアドレスが `exempt_cidrs` にも特別な用途のアドレス範囲にもなく、リクエストのホストで IP レピュテーションを使うとき、リクエストを拒否します。
+  判定は、アクセス制御の後、レート制限の前です（上の「リクエストの検証の順序」）。
+  選択中のリストがまだ無いとき、またはプロキシがリストを取り込めていないときは、誰も拒否しません。
+- 判定は、HTTP/1.1、HTTP/2、HTTP/3 のどれでも、リクエストごとに行います。
+  処理の途中のリクエストや、開いているストリーム、始まった WebSocket を、改めて調べることはありません。
+- 検査除外のルートにも、検知のみの世代にも、検査プロセスが止まっているときにも、https へリダイレクトするリスナーにも効きます（リダイレクトか 404 を返す前に判定します）。
+- ACME のチャレンジへの応答、管理画面のルート（`admin.route`）のホスト、監視用のリスナーには効きません。ヘッダー部の検証で拒否済みのリクエストも、調べません。
+- どのホストで使うかは、ほかの設定と同じように、リクエストの `Host` が選ぶホストごとの設定で決まります（上の「ホストごとの設定（`host_policies`）」）。
+  `reputation` を省略したホストごとの設定は、全体の値を使います。
+  読めない `Host` のリクエストは、全体か、どれかのホストごとの設定で IP レピュテーションを使うなら、適用されうるすべての `access` を通った後で、1 回だけ調べます。
+- 応答は、ボディが空の 403 です（`block_response` は使いません）。`Retry-After` も、`expose_waf_debug_headers` が有効なときの WAF 検出ヘッダーも付きません。`X-Request-ID` はいつもどおり付きます。
+  HTTP/1.1 の接続で、ボディのあるリクエストを拒否すると、応答の後に接続を閉じます。
+- ログでは、`class` が `rejected`、`status` が 403、`reason` が `denied by reputation` の行を探してください。`client` は、調べたアドレスです。
+  ルールのブロックとしては数えず、レート制限にも数えず、`tukuyomi_policy_refusals_total{policy="reputation"}` に数えます。
+
+#### 拒否してはいけないアドレス
+
+- アドレスが `exempt_cidrs` に入るクライアントは、リストを見ずに通します。ほかの検証（アクセス制御、レート制限、ルート、検査）は、そのクライアントにも適用します。
+- `exempt_cidrs` には、次のものを書きます。
+  - 自分たちの固定のアドレス（事務所、監視、ヘルスチェック、取引先）のうち、公開のリストに載るおそれがあるもの。
+  - プロキシの前に置いた CDN やロードバランサーのアドレスのうち、プロキシがクライアントとして扱うもの。
+  - 管理者のアドレス。`managed` の無い設定で、通常のルートから管理画面を使うときです。`managed` の管理画面のルートは、調べません。
+- 書き忘れて、CDN やロードバランサーのアドレスがリストに載っていて、プロキシがそれをクライアントのアドレスとして扱うと（装置が `X-Forwarded-For` を付けない、またはそのネットワークが `trusted_proxies` に無い。上の「クライアントのアドレス」）、その装置を通るすべての利用者が 403 で拒否されます。
+  プロキシが本当のクライアントのアドレスを見られるようにして（装置のネットワークを `trusted_proxies` に書いて `X-Forwarded-For` を付けさせるか、`proxy_protocol` を使います）、装置のアドレスも `exempt_cidrs` に書いてください。
+  有効にする前に、プロキシへ届く経路ごとに、ログの `client` を見てください。多くの利用者の `client` が同じなら、そのアドレスを拒否すると全員を拒否することになります。
+- あとから `exempt_cidrs` にネットワークを足すときは、設定ファイルを変え、`config check` を実行して、プロキシを再起動します。`reputation_store` が動作中のものと違うと、リロードは全体を断り、再起動するまでは、プロキシは前の例外のままです。
+  そのネットワークのアドレスを含む新しいリストは、再起動してから（管理プロセスを使っていれば、そちらも）インポートか取得をしてください。
+- ほかの設定に書いたアドレスは、自動では例外になりません。`access.allow_cidrs`、`trusted_proxies`、`proxy_protocol` の信頼するネットワーク、`admin.route.access`、`rate_limit` の `exempt_cidrs` に書いてあっても、リストにあれば拒否します。
+  インポートのときに、`exempt_cidrs` と重なる項目を取り除くこともしません。
+- 特別な用途のアドレス範囲にあるアドレス（ループバックや私設のアドレスなど）は、リストに書いてあっても、IP レピュテーションでは拒否しません（上の「リスト」）。ほかの検証は、そのクライアントにも適用します。
+
+#### リストが古い、または壊れているとき
+
+- 古い: リストの古さは、最後の `reputation import` か `reputation fetch` の時刻（ストアの `current` の更新時刻。同じファイルをもう一度インポートするか、同じリストをもう一度取得すると、今から数え直します）から数えます。
+  `max_age_ms` に達すると、起動のときは `start: reputation list is old`、動作中は `reputation: list is old` の行を出し、`tukuyomi_reputation_stale` が 1 になります。
+  拒否は続けます。古いリストで IP レピュテーションが止まることはありません。新しくするには、リストをインポートし直すか、取得し直します。timer を使っていてリストが古いときは、最後の確認から `max_age_ms` 以上たっています。取得の間隔、timer の実行の状況（`systemctl list-timers`）、取得のサービスの journal とプロキシのログを確認してください（下の「取得に失敗したとき」）。`max_age_ms` が既定の 24 時間のときは、毎日取得するリストが、毎回成功しても、timer のランダムな遅れで、ときどき古いとみなされます。
+- まだリストが無い: プロキシは起動し、`reputation` が `true` でも誰も拒否しません（`start: reputation list is not chosen yet`、`tukuyomi_reputation_loaded` は 0）。`config check` もこれを受け付けます。
+- 起動と `config check` では、プロキシが選択中のリストを全部読みます。ストアか選択中のリストが壊れていれば（リストのファイルが無い、または壊れている場合も）、プロキシは起動せず、`config check` は exit 1 で失敗します（`start: reputation store refused: <理由>`、または `config check: reputation store refused: <理由>`）。
+  プロキシが、ほかのファイルを自分で選ぶことはありません。
+  ストアにリストはあるのに、選択の記録が無いときも同じです（`the reputation store has a list and no record of the one that was chosen`）。最初のインポートか取得が途中で止まると、こうなることがあります。
+  確認したリストをインポートすれば直ります。
+- `systemctl reload` は、SIGHUP を送る前に `config check` を実行します（[ビルドと配置](../build/binary-deployment.ja.md) の「systemd」）。ストアか選択中のリストが壊れている間は、`config check` が失敗して SIGHUP は送られません。ストアを直すまで、この状態が続きます。
+  `managed activate`、直接の SIGHUP、管理画面と管理 API からの反映は、ストアを検査せず、リストも読み直しません。
+- 動作中は、プロキシが 1 秒ごとにディレクトリと `current` を見ます。
+  `current` の SHA-256 が使っているリストと同じなら、リストのファイルは読み直しません。
+  そのため、使っているリストのファイルが消えたり壊れたりしても、`current` が同じままなら、プロキシは手元のリストで拒否を続け、`tukuyomi_reputation_loaded` は 1 のまま、失敗も数えません。次の起動、`config check`、`GET /api/reputation`（リストを読み直すので 503 になります）で分かります。
+  `current` が別のリストを指していれば、そのリストを読んで切り替えます。
+- 新しい選択を取り込めないとき（ストアのディレクトリか中のファイルが、決まった状態でなくなった（下の「レピュテーションストア」）、`current` が壊れた、または無い、選択中のリストが無い、または壊れている）は、今のリストで続けます。まだリストが無ければ、誰も拒否しません。
+  同じ対象の同じ理由の失敗を、続けて 2 回見つけると、`reputation: <理由>` の行を出し、`tukuyomi_reputation_reload_errors_total` を 1 増やします。
+  同じ失敗は、30 秒の間は書かず、数えません。
+  読み込みに失敗したリストは、SHA-256 が同じなら 30 秒たってから読み直し、別の SHA-256 のリストは、次に見たときに読みます。
+  次に見たときには消えている失敗（たとえば、インポートの最中のもの）は、数えません。
+- 書いた失敗の後で、ストアが元の状態に戻ると、`reputation: the store is read again` の行を出します。
+  新しいリストを使い始めたときは、`reputation: list <SHA-256>` の行を出します（同じ SHA-256 のリストをインポートし直しても、取得し直しても、この行は出ません。`reputation: list is not old` と `reputation: the store is read again` の行は、それでも出ることがあります）。
+- 壊れたコピーを直すには、元のファイルをもう一度インポートします（出力は `repaired, the stored copy was broken` になります）。`reputation fetch` は壊れたコピーを直しません。選択中のリストを読めないときは、接続の前に止まります。
+  ストアの中のファイルの所有者や権限が違う、ストアのものではない名前がある、ディレクトリの項目が 32 を超える、といった理由でインポートを断られたときは、手で直してください。コマンドは、そのようなファイルを削除したり変えたりしません。
+- ホストの時計を、インポートか取得の時刻より前に戻したときは、古さは出さず、判定は変えません。
+
+#### 取得に失敗したとき
+
+- 通信、リストの検査、差の検査で失敗した取得は、選択中のリストも、その最後の確認の時刻も変えません。動作中のプロキシはそのリストで拒否を続け、リストの古さは増え続けます（上の「リストが古い、または壊れているとき」）。
+  コマンドは 1 回だけ試し、やり直しません。リストが完全で、検査を通るまで、ストアには書きません（最初の実行では `lock` が作られることがあります）。
+  次の試行は、次の timer の実行です。
+  書き込み中の失敗では、exit 1 で終わっても、`current` がすでに置き換わっていることがあります。そのときは新しいリストが選択されているので、選択中のリストと最後の確認の時刻を確かめてください。
+  原因はサービスの journal で確認してください（`sudo journalctl -u tukuyomi-core-reputation.service`）。exit 1 で終わったサービスは、`systemctl status` で失敗と表示されます。
+- 標準エラーには、`reputation fetch:` で始まる行が 1 つ出ます。固定の文か失敗の種類で、URL、ホスト名、アドレス、配布元が返した内容は含みません。
+
+  | 行 | 原因 |
+  |---|---|
+  | `the reputation url_file cannot be used` | URL のファイルが無い、またはサービスの OS ユーザーが所有し、権限 0600、名前が 1 つ、1〜2048 バイトの通常のファイルではない |
+  | `the reputation URL is invalid` | URL が、受け付ける `https` の URL ではない、またはそのアドレスを拒否する（特別な用途のアドレス、設定のリスナーのアドレスとポート 443） |
+  | `the reputation ca_file cannot be used` | CA のファイルを読めない、PEM でない、証明書が無い、または 100 個を超える（下の「通知」の「CA のファイル」） |
+  | `cannot build the runtime` | コマンドが通信の部分を始められなかった |
+  | `the fetch failed: <種類>` | 接続か応答に失敗した。種類は下のとおり |
+  | `the fetch failed: http <状態>` | 最終のステータスが 201〜599 だった。リダイレクト（3xx）も、従わないのでここに入る。200〜599 の外のステータスは `invalid_response` |
+  | `the reputation list differs too much from the current list` | 差の検査がリストを拒否した（下） |
+  | リストとストアのほかの拒否 | `import` と同じ文（上の「リスト」と下の「レピュテーションストア」）。行に関わるものには行の番号が付く |
+
+  種類は、`dns`（名前を解決できなかった）、`address`（名前のアドレスのどれかを許さない、または 16 個を超える）、`connect`、`tls`（証明書が名前に合わない、チェーンを `ca_file` の認証局から検証できない、またはそれ以外の TLS のハンドシェイクの失敗）、`timeout`（全体で 30 秒、読み書きが進まないまま 10 秒、または名前の解決、接続、ハンドシェイクのどれかで 3 秒）、`invalid_response`（「リストの取得」の条件を満たさない応答、途中で切れた応答、8 MiB を超える応答）、`local` です。
+- 終了コードは次のとおりです。リストを取得して、検査し、選択できたときは 0 です。それ以外の終了は 1 です（root での実行、使用中か状態の違うストア、ファイル、接続、リスト、差、書き込みの失敗）。引数のエラー（`reputation:` で始まる行と、使い方の 2 行）と、読めない、または受け付けない設定ファイルは 2 です。`reputation_store` の無い設定ファイルは `reputation fetch: configuration refused: there is no reputation_store object`、その `feed` の無い設定ファイルは `reputation fetch: configuration refused: there is no reputation_store feed object` になります。終了コード 0 は、プロキシがリストを取り込んだことを意味しません。
+- 書き始めた後に exit 1 で終わったときは、新しいリストがすでに選択されていることがあります。`import` の後と同じように、選択中のリストを確認してください（上の「コマンド」の「`reputation`」）。
+- **差の検査。** 取得したリストは、選択中のリストに近いときだけ、それに置き換わります。IPv4 の範囲数とアドレス数、IPv6 の範囲数とアドレス数の 4 つの数それぞれについて、新しい数が、選択中のリストの数の半分より大きく、2 倍より小さい必要があります。どれか 1 つでも、半分以下か 2 倍以上なら、リストを拒否します。たとえば、選択中のリストの IPv4 の範囲が 1000 なら、500 以下か 2000 以上のリストは拒否し、501〜1999 のリストは、この数の条件を満たします。残りの 3 つの数も、それぞれの条件を満たす必要があります。
+  数が 0 だったものが 0 でなくなった場合と、その逆も拒否します（たとえば、IPv4 だけだったリストに、配布元が IPv6 のネットワークを加えたとき）。両方が 0 の数は、比べません。
+  比べる数は、項目をまとめた後のものです。空行、重複した項目、コメント、ほかの項目の中にある項目は、数を変えません。アドレスそのものが同じかどうかは、比べません。小さなリストには余裕がありません。範囲が 1 つのリストからは、範囲が 2 つのリストでも拒否します。
+  - 比べる相手は、コマンドがロックを取ったときの選択中のリストです。`fetch` で選択したものか、`import` で選択したものかは問いません。手でインポートしたリストがあるときは、次の取得は、そのリストと比べます。
+  - まだ選択中のリストが無いときは、最初の完全なリストを、差の検査なしで選択します。ストアを失った後も同じです（下の「レピュテーションストア」）。ストアを消して直そうとはせず、確認したリストをインポートしてください。
+  - 選択中のリストを読めないときは、接続の前にコマンドが止まります。使っているリストを、比べられないリストのために手放さないためです。リストはあるのに選択の記録が無いストア（最初の実行が途中で止まると残ります）も、これに当たります。確認したリストを手でインポートして直します（上の「リストが古い、または壊れているとき」）。
+  - この検査は、配布元が本物であることも、アドレスが正しいことも示しません。小さな変更は、条件を満たします。
+- **差が大きすぎるとして拒否されたとき。** リストを使う前に確認します。配布元から取り、意図したリストであることを確かめて、大きさと中身を、使っているリストと比べます。正しいと確信できるときは、手でインポートします（`reputation import` には差の検査がありません）。次の取得は、インポートしたリストと比べます。配布元がリストを恒久的に変えたのなら、これ以上の作業は要りません。確信できないときは、使っているリストをそのままにして、配布元に問い合わせます。
+
+#### 多くの利用者が拒否されたとき
+
+急ぐ順に、次のとおりです。
+
+1. IP レピュテーションを止めます。全体と、`true` にしているすべてのホストごとの設定で `reputation` を `false` にして、リロードします（`managed` を使うときは、バージョンで。保存して反映するか、`managed import` と `managed activate` のあとにリロードします）。全体だけを `false` にしても、`true` にしているホストごとの設定では、拒否が続きます。
+2. ストアのために `systemctl reload` が `config check` で止まるときは、管理画面から反映するか（上の「managed 設定」の「反映」）、プロキシに SIGHUP を直接送ります（上の「SIGHUP（設定のリロード）」）。どちらもストアを検査しません。
+3. 原因が間違ったリストなら、前のリストのファイルをもう一度インポートします。リストを取得しているときは、先に timer を止め（`sudo systemctl disable --now tukuyomi-core-reputation.timer`）、実行中の `tukuyomi-core-reputation.service` が終わってから、インポートや設定の変更をしてください。実行中の取得はストアのロックを持ちますし、次の取得は、インポートしたリストと比べ、新しいリストが近ければ、それに置き換えるためです。間違ったリストを手でインポートしてしまったときも、同じです。managed 設定のバージョンをロールバックしても、前のリストは戻りません。IP レピュテーションを有効にしているバージョンは、今使っているリストで判定します。
+4. 原因が通すべきアドレスなら、`exempt_cidrs` に書きます。これには再起動が要ります（上の「拒否してはいけないアドレス」）。それまでは、プロキシは前の例外のままです。
+
+リストのファイルやストアを消しても、動作中のプロキシは、手元のリストで拒否を続けます。
+
+#### レピュテーションストア
+
+- ディレクトリは、運用者が作ります。プロキシもコマンドも作りません。
+  `reputation_store` が、存在しないディレクトリを指すと、起動と `config check` は断ります（`the reputation store cannot be read`）。
+- サービスの OS ユーザーの持ち物で、権限がちょうど 0700 のディレクトリを使います。シンボリックリンクは使えません。
+  中のファイルは、同じユーザーの持ち物の通常のファイルで、権限は 0600、ほかのハードリンクはありません。
+  `reputation import` と `reputation fetch` は、書く前にディレクトリの中の項目をすべて調べます。起動、`config check`、管理プロセスの状態の API では、`current` と、それが指すリストを調べます（`current` が無いときは、項目の名前、種類、数を調べます）。動作中のプロキシは、1 秒ごとにディレクトリと `current` を見ます。
+- ストアのためだけに使います。ストアのものではない名前があると、まだリストをインポートしていないときはプロキシが起動を拒否し、`reputation import` と `reputation fetch` も拒否します。
+  中に作られるのは、`lock`、`current`（選択中のリストの記録）、`<64 桁の 16 進数>.list`（リスト。SHA-256 が名前です）と、一時的な `list.new`・`current.new` です。
+- リストは 1 つ（インポートの間だけ 2 つ）なので、使うのは多くても約 16 MiB です。前に選択していたリストは残りません。
+- ネットワークファイルシステムには置かないでください。読み取りが止まると、プロキシがストアを見られなくなります。
+- プロキシはストアを読むだけです。書き込むのは `reputation import` と `reputation fetch` だけなので、サービスの OS ユーザーで、ディレクトリに書き込める場所から実行してください。ストアは、サービスのほかの部分が書き込むディレクトリの外の、専用の場所に置いてください（例では `/var/lib/tukuyomi-reputation`）。取得するサービスが、そこにだけ書き込めるようにするためです。`fetch` は、接続している間、ストアのロックを持ちます。
+- バックアップは、下の「更新前のバックアップ」を参照してください。ストアには選択中のリストだけが入っていて、元のファイルは運用者のものなので、取っておいてください。バックアップと復元の間は、`reputation import` も `reputation fetch` も実行しないでください（timer を止め、取得が動いていないことを確認します。下の「更新前のバックアップ」）。
+  ディレクトリが空なら、プロキシはリスト無しで起動します。ディレクトリを失ったときは、サービスの OS ユーザーの持ち物で権限 0700 のディレクトリを作り直し、リストをインポートするか、取得し直します。バックアップから戻したときは、所有者と権限を保ってください（上）。リストの古さは、`current` の更新時刻から数えます。
+
+#### できないこと
+
+- リストを自分で取得することはありません。取得するのは `reputation fetch` だけで、timer か手で実行したときに、`feed.url_file` のファイルに書いた 1 つの URL から取ります。ユーザー名やパスワードの付いた URL は拒否し、`Authorization` ヘッダーは付けず、リダイレクトには従わず、2 つ目のアドレスからは取りません。URL のパスとクエリは、含まれるトークンも含めて、配布元に送ります。
+- リストは、すべてのホストで共有する 1 つです。ホストごとのリストや例外、拒否のための別のステータスコードや本文はありません。
+- 管理画面で、IP レピュテーションを使うかどうかを選べます（[管理リファレンス](admin-reference.ja.md) の「ホストごとの設定の画面」）。概要の画面には、リストの状態が出ます（同じ文書の「IP レピュテーション」）。リストのインポートも取得もできず、リストのアドレスも表示しません。ログと `/metrics` で分かるのは、リストを使っているか、どれだけ古いか、取り込めなかった回数です。判定が有効かどうかと、選択中のリストと読み込み済みのリストが同じかどうかは、概要の画面と `GET /api/reputation` で確認します。
 
 ### 国のデータベース（`geo`）
 
@@ -3409,9 +4107,9 @@ ACME のチャレンジと管理画面のルートには効きません。
 - **`UNKNOWN` に注意する**: `allow_countries` に `UNKNOWN` を書かないと、プライベートなアドレスのクライアント（同じネットワークの監視など）も、IPv4 だけのデータベースを使うときの IPv6 のクライアントも、すべて拒否されます。
   `deny_countries` に `UNKNOWN` を書けば、それらを拒否します。
 - **読み込み**
-  - 設定の全体を読むコマンド（プロキシの起動、`config check`、SIGHUP と制御ソケットの `reload` によるリロード、`acme renew`、`managed import`、`managed activate`）は、`geo` のファイルを読んで検証します。
+  - 設定の全体を読むコマンド（プロキシの起動、`config check`、SIGHUP と制御ソケットの `reload` によるリロード、`acme renew`、`rules deactivate`、`managed import`、`managed activate`）は、`geo` のファイルを読んで検証します。
     どれも、サービスの OS ユーザーがファイルを読める必要があります。
-  - 設定ファイルだけを読むコマンド（`rules` の各コマンド、`managed list`・`managed remove`、`admin` の各コマンドと管理プロセス、ログ送信プロセス）は、`geo` の値の形だけを検証し、ファイルは読みません。
+  - 設定ファイルだけを読むコマンド（`rules` のほかのコマンド、`managed list`・`managed remove`、`reputation import`、`reputation fetch`、`notify` の各コマンド、`admin` の各コマンドと管理プロセス、ログ送信プロセス）は、`geo` の値の形だけを検証し、ファイルは読みません。
   - 検証するのは、次の点です。
     - 通常のファイルで、シンボリックリンクでなく、256 MiB までであること。全体を読みます。
     - SHA-256 が `sha256` と一致すること。
@@ -3435,11 +4133,12 @@ ACME のチャレンジと管理画面のルートには効きません。
 ## ログ
 
 ログは標準エラーに 1 行 1 件の JSON で出ます。systemd では、ジャーナルに入ります。
-設定に `records` があれば、同じ行をファイルにも書きます。起動の最初の行の一部は除きます（下の「ログファイル」）。
+設定に `records` があれば、プロキシは同じ行をファイルにも書きます。起動の最初の行の一部は除きます（下の「ログファイル」）。
+通知プロセスのログは、自分の標準エラーだけに出て、このファイルには書きません。
 さらに `records.ship` があれば、別のプロセス（ログ送信プロセス）がファイルの行を PostgreSQL か MySQL へ送ります（下の「ログ送信プロセス」）。
 
 ログを残せないときにリクエストを通すか拒否するかは、ルートごとに選べます（下の「ログの残し方」）。
-短時間で終わるコマンド（`config check`・`rules`・`managed`・`acme`・`admin bootstrap`・`admin reset`）の出力は、人が読む文の行のままです。
+短時間で終わるコマンド（`config check`・`rules`・`managed`・`reputation import`・`reputation fetch`・`notify test`・`acme`・`admin bootstrap`・`admin reset`）の出力は、人が読む文の行のままです。
 
 どのログも、次の 2 つの項目で始まります。
 
@@ -3455,6 +4154,7 @@ ACME のチャレンジと管理画面のルートには効きません。
 リクエストのログは、クライアントへ応答を書いたリクエストごとに 1 件出ます。
 ヘッダー部の拒否、リダイレクト、ACME のチャレンジへの応答でも出ます。
 ログは応答を送り終えたときか切れたときに書くので、ストリーミング応答のログは応答の終わりに出ます。
+記録しないリクエストもあります。`records` が `security` のルートが残さないリクエストと、ログ送信プロセスの遅れで `required` のルートが 503 にしたリクエストです（下の「ログの残し方（`keep` とルートの `records`）」）。
 
 ```text
 {"ts":"2026-10-27T03:53:27.123Z","type":"request","id":"0186af5443bddbd9-1","conn":1,"listener":0,"proto":"h1","tls":false,"client":"192.0.2.10","method":"GET","host":"example.com","path":"/q","class":"blocked","status":403,"reason":"blocked by a rule","ms":3,"mode":"block","engine":"coraza","generation":"2f3bda9b9ca7db60","rule":949110,"rules":[941100,941110],"severity":2,"score":10,"sent":0}
@@ -3472,13 +4172,13 @@ ACME のチャレンジと管理画面のルートには効きません。
 | `cut` | 上限で切った項目の名前の一覧（例: `["path"]`） |
 | `class` | 下の表 |
 | `status` | 応答したステータスコード（何も応答しなかったときは 0） |
-| `reason` | 決まった英語の語句（例: `malformed request head`、`body over the limit`、`inspection queue full`、`upstream connection failed`、`denied by access`、`too many requests`） |
+| `reason` | 決まった英語の語句（例: `malformed request head`、`body over the limit`、`inspection queue full`、`upstream connection failed`、`denied by access`、`denied by reputation`、`too many requests`） |
 | `ms` | かかった時間（ミリ秒） |
 | `upstream`、`server` | アップストリームの名前と、最後に接続を試みたサーバーのアドレス（試していなければ `server` はありません） |
 | `mode`、`engine`、`generation` | 判定したルールの世代のモード（`block` か `detect`）と、そのエンジン（`coraza` か `modsecurity`）と、世代のフィンガープリントの先頭 16 桁。検査しなかったリクエスト（検査除外のルートで通したリクエストを含みます）にはありません |
-| `rule` | ブロックしたルール、または検知のみのモードで一致したルールの ID |
-| `rules` | ほかに一致したルールの ID。評価の順に 16 個まで。ログに記録しないルール（`nolog`）と、検査プロセスが追加するルール（4000001〜4000011）は入りません |
-| `rules_more` | 16 個より多く一致したとき `true` |
+| `rule` | ブロックしたルール、または検知のみのモードでブロックするはずだったルールの ID |
+| `rules` | ほかに一致したルールの ID。評価の順に 16 個まで。ログに記録しないルール（`nolog`）と、検査プロセスが追加するルール（4000001〜4000011）は入りません。ModSecurity の世代では、同じ ID が複数回入ることがあります（1 つのルールが複数の引数に一致したときなど）。`X-WAF-RuleIDs` に入る ID は、この項目と `rule` の ID が元になります（上の「WAF 検出ヘッダー」） |
+| `rules_more` | 16 個より多く一致したとき `true`。WAF 検出ヘッダーで ID を省いたかどうかは示しません |
 | `severity` | 一致したルールの重大度のうち、最も重大なもの（0 が最も重大です。ルールの `severity` の値） |
 | `score` | CRS のインバウンドの anomaly score（`tx.blocking_inbound_anomaly_score`）。0 のときと、CRS の無いルールセットでは、この項目はありません |
 | `body` | ボディの長さ。`Content-Length` があればそれ、無ければそれまでに読んだバイト数（gzip のボディは gzip のままの長さ）。ボディの無いリクエスト、ルートで拒否したリクエスト、ボディの先頭を読み終えられなかったリクエストにはありません |
@@ -3491,7 +4191,7 @@ ACME のチャレンジと管理画面のルートには効きません。
 |---|---|
 | `forwarded` | アップストリームの応答を返した場合 |
 | `blocked` | ルールがブロックした場合 |
-| `rejected` | ヘッダー部かボディが拒否された場合。全体の `access`・`rate_limit` とホストごとの設定の 403・429、ルートで拒否した 403・404・421、管理画面のルートで拒否した 421・404・403、リダイレクトのリスナーの 404 も含みます |
+| `rejected` | ヘッダー部かボディが拒否された場合。全体の `access`・`reputation`・`rate_limit` とホストごとの設定の 403・429、ルートで拒否した 403・404・421、管理画面のルートで拒否した 421・404・403、リダイレクトのリスナーの 404 も含みます |
 | `redirected` | https へリダイレクトした場合 |
 | `answered` | ACME のチャレンジに応答した場合 |
 | `failed` | こちらの理由で応答できなかった場合（混んでいる、検査できない、アップストリームの失敗） |
@@ -3500,7 +4200,7 @@ ACME のチャレンジと管理画面のルートには効きません。
 `forwarded` の `reason` は次のどれかになります。
 
 - `forwarded`: 検査で許可した場合
-- `detected by a rule`: 検知のみのモードでルールに一致した場合
+- `detected by a rule`: 検知のみのモードで、運用者のルールがブロックするはずだったリクエストを通した場合
 - `bypassed by a route`: 検査除外のルートの場合
 - `closed while the response was sent`: 応答を送り終える前に切れた場合
 
@@ -3527,8 +4227,10 @@ ACME のチャレンジと管理画面のルートには効きません。
 
 | 文 | 場合 |
 |---|---|
-| `start: ...` | 起動の各段階（`start: managed version <version>`、起動するエンジンごとの `start: rules generation <fingerprint>`・`start: rules engine <name>`・`start: rules mode block`（か `detect`）・`start: rules routes <count>`（デフォルトのエンジンが先）、検知のみの世代を選択しているエンジンへ向くアップストリームごとの `start: upstream <name>: engine <engine>, mode detect`、`start: rules store refused: <reason>`、`start: rules generation refused: <reason>`、`start: tls certificate not issued yet (<place>)`、`start: the kernel is ready`、`start: listening`、`start: record file refused: <reason>`、`start: control socket refused: <reason>` など） |
+| `start: ...` | 起動の各段階（`start: managed version <version>`、起動するエンジンごとの `start: rules generation <fingerprint>`・`start: rules engine <name>`・`start: rules mode block`（か `detect`）・`start: rules routes <count>`（デフォルトのエンジンが先）、検知のみの世代を選択しているエンジンへ向くアップストリームごとの `start: upstream <name>: engine <engine>, mode detect`、`start: rules store refused: <reason>`、`start: rules generation refused: <reason>`、`start: tls certificate not issued yet (<place>)`、`start: the kernel is ready`、`start: listening`、`start: record file refused: <reason>`、`start: control socket refused: <reason>`、`start: reputation list <SHA-256>`、`start: reputation list is not chosen yet`、`start: reputation list is old`、`start: reputation store refused: <reason>` など） |
 | `reload: ...` | SIGHUP・SIGUSR1・SIGUSR2 と、制御ソケットの `reload` の依頼を受けたこと（`reload: SIGHUP`、`reload: control reload <version>` など）。設定のリロードの各段階と結果（`reload: configuration replaced <sha256>`、`managed` のある設定では `reload: configuration replaced <sha256> managed <version>`、`reload: configuration refused: <reason>`、`reload: tls certificate not issued yet (<place>)`、`reload: rate limit table started anew`、`reload: rate limit table of host policy <name> started anew`、0 から数え直すサーバーがあるアップストリームごとの `reload: upstream <name>: failure counts started anew, servers <number>`、drain か重みの上書きがあったサーバーが新しい設定に無いアップストリームごとの `reload: upstream <name>: drain and weight overrides dropped, servers <number>`、ヘルスチェックで異常と判定していたサーバーが、リロードの後は異常でなくなる、新しい設定にもあるアップストリームごとの `reload: upstream <name>: health state started anew, servers <number>`、検知のみの世代を選択しているエンジンへ向くアップストリームごとの `reload: upstream <name>: engine <engine>, mode detect` など。上の「SIGHUP（設定のリロード）」）。切り替え（SIGUSR1 と制御ソケット。エンジンごとに、始めるときに `reload: starting generation <fingerprint>`・`reload: rules engine <name>`・`reload: rules mode block`（か `detect`）・`reload: rules routes <count>`、準備ができたときに `reload: generation <fingerprint> is ready, switched`、前の世代を停止したときに `reload: generation <fingerprint> retired, engine <engine>, clean true`（か `false`）、すでに稼働している世代のときに `reload: generation <fingerprint> is already running`、起動に失敗したときに `reload: generation <fingerprint> failed to start: <reason>`、切り替えの途中のときに `reload: a switch is in progress, ignored`、拒否したときに `reload: rules store refused: <reason>`）と、証明書の入れ替えの結果 |
+| `reputation: ...` | 動作中の IP レピュテーションのリストの行です。新しいリストを使い始めたときの `reputation: list <SHA-256>`、`reputation: list is old` と `reputation: list is not old`、ストアか選択中のリストを取り込めないときの `reputation: <reason>`、その後の `reputation: the store is read again`（上の「IP レピュテーション」の「リストが古い、または壊れているとき」）。ここの `<SHA-256>` は、設定ファイルでなく、リストのものです |
+| `notifications: ...` | 通知プロセスのログです。通知プロセスは、自分の標準エラーに書きます（下の「通知」の「通知プロセス」）。`notifications: ready`、`notifications: stopped`、`notifications: a notice was not delivered: <種類>`、`notifications: the notification state cannot be written`、起動を拒否するときの行があります。プロキシのログファイルには書きません |
 | `control: switch ...`、`control: reload ...`、`control: drain ...`、`control: weight ...`、`control: clear ...` | 制御ソケットの切り替え、リロード、drain、重み、消去の依頼への応答（`control: reload <version>: <result> (<reason>)`、`control: drain upstream <name> server <index> <address>: on (<result>[ <reason>])` など。上の「制御ソケット」） |
 | `driver: inspector incarnation changed, engine <engine>, inc <count>, restarts <count>` | 検査プロセスが再起動した場合 |
 | `driver: stop, engine <engine>, records <count>, held <count>, waiting <count>` | 停止の始めに、起動しているエンジンごとに 1 つ出ます（上の「停止」） |
@@ -3562,7 +4264,7 @@ ACME のチャレンジと管理画面のルートには効きません。
 
 ### ログファイル（`records`）
 
-設定に `records` を書くと、指定したディレクトリのファイルにも、標準エラーに出すログと同じ行を書きます。
+設定に `records` を書くと、プロキシは、指定したディレクトリのファイルにも、標準エラーに出すログと同じ行を書きます。
 省略すると、ログは標準エラーにだけ出ます。
 ログファイルを開く前に出る起動の最初の行は、標準エラーにだけ出ます。たとえば、`start: configuration accepted` や `start: rules …` の行です。
 管理プロセスはこのファイルを読んでログを検索します。
@@ -3637,7 +4339,7 @@ ACME のチャレンジと管理画面のルートには効きません。
 |---|---|---|
 | `best_effort` | ログを捨てて数え、リクエストは通します（上の「ログを書けないとき」） | すべて |
 | `required` | そのルートの新しいリクエストを 503 で拒否します | すべて |
-| `security` | `best_effort` と同じです | ルールが判定したリクエスト（ブロックと、検知のみのモードで一致したもの）、検査できなかったリクエスト（検査プロセスに依頼できなかった 503 を含みます）、全体の `access`・`rate_limit` とホストごとの設定で拒否したリクエスト、受け付けた後に応答の前に切れたリクエスト（下）だけ。通常どおり通したリクエストのログは書きません |
+| `security` | `best_effort` と同じです | ルールが判定したリクエスト（ブロックと、検知のみのモードでブロックするはずだったもの）、検査できなかったリクエスト（検査プロセスに依頼できなかった 503 を含みます）、全体の `access`・`reputation`・`rate_limit` とホストごとの設定で拒否したリクエスト、受け付けた後に応答の前に切れたリクエスト（下）だけ。通常どおり許可したリクエストのログは書きません。ブロックしないルールに一致しただけで、応答に WAF 検出ヘッダーが付いたリクエストも同じです |
 
 `required` のルートは、次の 3 つがそろうときだけ、リクエストを受け付けます。
 
@@ -3670,7 +4372,7 @@ ACME のチャレンジと管理画面のルートには効きません。
 
 次のリクエストのログは、ルートの値と `records.keep` にかかわらず `best_effort` の扱いで書き、書けなければ捨てて数えます。
 
-- 全体の `access`・`rate_limit` とホストごとの設定の 403 と 429
+- 全体の `access`・`reputation`・`rate_limit` とホストごとの設定の 403 と 429
 - TLS の接続で、証明書が `Host` を持たないリクエストの 421
 - どのルートにも一致せず、デフォルトのアップストリームも無いリクエストの 404
 - ヘッダー部の検証で拒否したリクエスト、https へのリダイレクト、ACME のチャレンジへの応答
@@ -3716,7 +4418,7 @@ tukuyomi-records-ship <config>
   無ければ、`records-ship: configuration refused: there is no records.ship object` の行を出して終わります。
 - 読むのは設定ファイルだけで、managed ストアのバージョンと国のデータベースは読みません。
 - 未知の設定キーのある設定ファイルは受け付けません。
-  設定に新しい設定キー（`managed`、`host_policies`、`kernel.default_engine`、アップストリームの `engine`、`http3` など）を書く前に、ログ送信プロセスをプロキシと同じビルドに入れ替えてください（[ビルドと配置](../build/binary-deployment.ja.md) の「ログ送信プロセスのユニット」）。
+  設定に新しい設定キー（`managed`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation_store`、`reputation`、`notifications`、`kernel.default_engine`、アップストリームの `engine`、`http3` など）を書く前に、ログ送信プロセスをプロキシと同じビルドに入れ替えてください（[ビルドと配置](../build/binary-deployment.ja.md) の「ログ送信プロセスのユニット」）。
 - プロキシと同じ OS ユーザーで動かします。
   root では動きません。ユーザー ID の 4 つのどれかが 0 なら、起動しません。
   ログのディレクトリについても、この OS ユーザーのディレクトリであること、シンボリックリンクではないこと、グループとその他のユーザーに権限が無いことを検証します。
@@ -3821,6 +4523,25 @@ DB に接続したとき、ログ送信プロセスはテーブルを探し、�
   - テーブルを手で作るときは、ログ送信プロセスが作る形（`records-ship/src/store/pgsql.rs`、`records-ship/src/store/mysql.rs` の `CREATE TABLE`）のとおりに作ります。
     バージョンのテーブルには、1 の行も入れます。
     バージョンの行が無いと、ログ送信プロセスはテーブルを作ろうとするので、作る権限が必要になります。
+- ログ送信プロセスが接続する DB のユーザーは、行を追加するだけの権限にもできます。PostgreSQL 16 と 18 で確かめています。MySQL では確かめていません。
+  テーブルは、作る権限のある別のユーザーで先に作ります（上のとおり、ログ送信プロセスを一度動かして作らせます）。`retention_days` は 0 にします。
+  PostgreSQL では、次の権限で十分です（`tukuyomi_ship` は、上の接続文字列の例のユーザーです）。
+  `GRANT` は、テーブルを作ったユーザーか管理者が、テーブルのある DB に接続して実行します。
+
+```sql
+GRANT INSERT, SELECT (line_hash) ON tukuyomi_records TO tukuyomi_ship;
+GRANT SELECT, INSERT, UPDATE ON tukuyomi_records_state TO tukuyomi_ship;
+GRANT SELECT ON tukuyomi_records_schema TO tukuyomi_ship;
+```
+
+- テーブルが `public` スキーマにあるなら、これだけです。専用のスキーマにあるなら、そのスキーマの `USAGE` も渡し、接続文字列に `options='-c search_path=<schema>'` を書きます（テーブルを作るユーザーの接続文字列にも同じ指定を書きます）。
+  `id` は identity 列なので、sequence の `USAGE` は必要ありません。上の 3 つの `GRANT` が最小の権限で、どれか 1 つでも欠けると、送信できなくなります（`SQLSTATE 42501`）。
+- このユーザーは、送信した後の行の書き換え（`UPDATE`、`INSERT ... ON CONFLICT DO UPDATE`）と削除（`DELETE`、`TRUNCATE`）、`DROP` と `ALTER` ができません。`raw` も読めず、読めるのは `line_hash` だけです。
+  この権限で防げるのは、送信した後の行の書き換えと削除です。
+  防げないのは、実際のログに無い行の追加、位置のテーブル（`tukuyomi_records_state`）の書き換え、送信する前のログファイルの書き換え、送信の停止です。
+- `retention_days` を 1 以上にすると、古い行を消す `DELETE` が権限不足で失敗します。
+  1 分に 1 回、`records-ship: the database refused or failed a request (SQLSTATE 42501)` の行が出て、そのたびに接続し直します。送信は止まらず、古い行は消えません。
+  追記だけにするときは、古い行を消す処理を、DB の側の別のユーザーで行ってください。
 - `tukuyomi_records_schema` に、このログ送信プロセスより新しいバージョンがあれば、ログ送信プロセスはその DB にログを送りません（`the schema of the database is newer than this program`）。
 - 1 つのログのディレクトリには、ログ送信プロセスを 1 つだけ動かします。
   別のホストにあるプロキシのログを同じテーブルへ送るときは、`records.dir` のパスを変えるか、別のスキーマや DB にします。
@@ -3891,10 +4612,10 @@ DB に接続したとき、ログ送信プロセスはテーブルを探し、�
 | リクエスト | 応答 |
 |---|---|
 | `GET /healthz` | 200 `ok`。プロキシが応答できることだけを示します |
-| `GET /readyz` | 準備ができていれば 200 `ready`。できていなければ 503 と理由の語: `starting`（リスナーをバインドする前）、`inspector down`（起動しているエンジンの、どれかの検査プロセスが稼働していない。再起動の間も含みます）、`stopping`（停止が始まった後） |
+| `GET /readyz` | 準備ができていれば 200 `ready`。できていなければ 503 と理由の語: `starting`（リスナーをバインドする前）、`inspector down`（起動しているエンジンのどれかで、検査カーネルの準備ができていない。たとえば、検査プロセスの再起動の間）、`stopping`（停止が始まった後） |
 | `GET /metrics` | 200 と、下の表のメトリクス（Prometheus のテキスト形式、`text/plain; version=0.0.4`） |
 
-- 準備ができているのは、起動しているすべてのエンジンの検査プロセスが稼働していて、リスナーをすべてバインドし、停止が始まっていないときです。
+- 準備ができているのは、起動しているすべてのエンジンの検査カーネルの準備ができていて、リスナーをすべてバインドし、停止が始まっていないときです。
   世代を切り替えている間は、古い世代が応答するので、準備ができた状態のままです。
 - `HEAD` には同じステータスコードで、ボディを付けずに応答します。
   ほかのメソッドには 405 で応答します。
@@ -3904,22 +4625,27 @@ DB に接続したとき、ログ送信プロセスはテーブルを探し、�
   同時に応答する接続は 8 つまでで、転送の `max_conns` とは別に数えます。
   それを超えた接続は、受け付けてすぐに閉じます。
   ヘッダー部を待つのは 2 秒まで、応答を書くのも 2 秒までです。
+- 通知プロセス（下の「通知」）は、このリスナーの `/readyz`、続けて `/metrics` を、10 秒ごとに別々の接続で読みます。合わせて 5 秒までで、`/readyz` の後に時間が残っていなければ、`/metrics` には接続しません。
 - 監視のリクエストは検査も転送もせず、ログにも記録しません。
-  全体の `access` と `rate_limit`、ホストごとの設定も適用されません。
+  全体の `access`・`rate_limit`・`reputation`、ホストごとの設定も適用されません。
 - 監視用のリスナーは検査プロセスより前にバインドし、停止の 3 の後に閉じます。それまで `/healthz` は 200 を返します。
 
 ### メトリクス（`/metrics`）
 
-メトリクスの値はプロキシのメモリの中にあり、再起動すると 0 から数えます。
+メトリクスの値はプロキシのメモリの中にあります。カウンターは再起動すると 0 から数え、ゲージはそのときの状態を示します。
 ラベルの値は、決まった語、設定の名前、アップストリームの中でのサーバーの番号（10 進数）だけで、リクエストから来る値はラベルにしません。
 
 | 名前 | 型 | ラベル | 内容 |
 |---|---|---|---|
 | `tukuyomi_requests_total` | `counter` | `class` | リクエストの数。ログを書かないリクエストも数えます（`class` はログと同じ 7 つ） |
-| `tukuyomi_waf_rule_hits_total` | `counter` | `decision`（`block`、`detect`） | ルールがブロックしたリクエストと、検知のみのモードでルールに一致したリクエスト |
+| `tukuyomi_waf_rule_hits_total` | `counter` | `decision`（`block`、`detect`） | `block` はルールがブロックしたリクエスト、`detect` は検知のみのモードでルールがブロックするはずだったリクエストのうち、アップストリームの応答を返したものです。どちらも、WAF 検出ヘッダーを付けた応答の数ではありません |
 | `tukuyomi_uninspectable_total` | `counter` | `reason` | 検査できなかったリクエスト（`invalid`、`queue_full`、`unavailable`、`wait_deadline`、`verdict_deadline`、`inspector_lost`、`protocol`、`inspector_error`、`not_created`、`cancelled`） |
-| `tukuyomi_policy_refusals_total` | `counter` | `policy`（`access`、`rate_limit`） | アクセス制御とレート制限で拒否したリクエスト（全体の設定とホストごとの設定の、アクセス制御の 403 とレート制限の 429）。ルートの `access` と `admin.route.access` の 403 は数えません |
+| `tukuyomi_policy_refusals_total` | `counter` | `policy`（`access`、`reputation`、`rate_limit`） | アクセス制御、IP レピュテーション、レート制限で拒否したリクエスト（全体の設定とホストごとの設定の、アクセス制御の 403、IP レピュテーションの 403、レート制限の 429）。ルートの `access` と `admin.route.access` の 403 は数えません |
 | `tukuyomi_proxy_protocol_refusals_total` | `counter` | `reason`（`untrusted`、`invalid`、`timeout`、`closed`） | `proxy_protocol` のあるリスナーで、リクエストの前に閉じた接続。相手が `trusted_cidrs` に入らない、ヘッダーを受け付けない、時間内にヘッダーがそろわない、ヘッダーがそろう前に接続が閉じた、のどれかです（上の「PROXY protocol（`proxy_protocol`）」）。リスナーごとには分けません |
+| `tukuyomi_reputation_loaded` | `gauge` | | IP レピュテーションのリストを使っているときは 1、使っていないとき（選択中のリストがまだ無い、またはリストを取り込めていない）は 0。全部のホストで IP レピュテーションを無効にしていても 1 になります。設定に `reputation_store` があるときだけ出ます |
+| `tukuyomi_reputation_age_seconds` | `gauge` | | 使っているリストを最後にインポートまたは取得した時刻（`current` の更新時刻）から今までの秒数（整数）で、再起動の直後も同じです。使っているリストが無いときと、時計がその時刻より前のときは、値がありません。設定に `reputation_store` があるときだけ出ます |
+| `tukuyomi_reputation_stale` | `gauge` | | 使っているリストが `max_age_ms` 以上古ければ 1、そうでなければ 0。拒否は止めません。値が無いのは、古さと同じときです。設定に `reputation_store` があるときだけ出ます |
+| `tukuyomi_reputation_reload_errors_total` | `counter` | | 動作中に、選択中のリストをプロキシが取り込めなかった回数（上の「IP レピュテーション」の「リストが古い、または壊れているとき」）。設定に `reputation_store` があるときだけ出ます |
 | `tukuyomi_rate_limit_keys` | `gauge` | | レート制限が今数えているクライアントの数。全体とホストごとの設定のすべてのテーブルの合計（`keys` のうち使っている分）。レート制限が無ければ 0 |
 | `tukuyomi_rate_limit_evicted_total` | `counter` | | カウントが残っているのに、場所を空けるためにテーブルから外したクライアントの数。すべてのテーブルの合計で、設定のリロードでテーブルが切り替わっても減りません。レート制限が無ければ 0 |
 | `tukuyomi_connections_accepted_total` | `counter` | | 受け付けた接続（QUIC の接続を含みます） |
@@ -3957,6 +4683,368 @@ DB に接続したとき、ログ送信プロセスはテーブルを探し、�
 - `tukuyomi_upstream_server_` で始まる 5 つのメトリクスは、設定のすべてのアップストリームの、すべてのサーバーに 1 行ずつあります。
   64 のアップストリームに 64 台ずつサーバーがあれば、64 × 64 × 5 行です。
   管理画面のルートのためにプロキシが作るアップストリームは出ません。
+
+### 通知
+
+通知は、運用者が対応すべきことが起きたときに、webhook へ短いメッセージを送る機能です。
+通知するのは、次の 3 つと、それぞれが元に戻ったことです。
+
+- 一定の時間（窓）の拒否数がしきい値に達したこと
+- 検査が使えないこと
+- プロキシが起動中か停止処理中であること、または状態を読めないこと
+
+同じ実行ファイルの別のプロセスである通知プロセス（`tukuyomi-proxy notify <config>`。上の「コマンド」の「`notify`」）が、監視用のリスナー（`status`）の `/readyz` と `/metrics` を 10 秒ごとに読み、指定された URL へ HTTPS で送ります。
+署名付き JSON のメッセージには、種類、状態、前の状態、イベント ID、時刻が入ります。拒否数のときは、その数と 2 つのしきい値も入ります。
+Slack の形のメッセージは、英語の 1 文です。
+パス、クライアントのアドレス、ホスト名、ルールの ID は入りません。
+この節の次にある、systemd への通知とは別のものです。
+
+**届くことは保証しません。通知プロセスは、プロキシの監視の代わりにもなりません。**
+メッセージは、失われることも、重複して届くこともあります。通知プロセスが動いていない間に起きたことは、あとから送りません（下の「保証しないこと」）。
+通知だけでプロキシの停止を判断しないでください。
+
+**使い始める前に、下の「設置の条件」を読んでください。**
+通知プロセスは URL へ送るので、ホストの送信の規則で、ホスト自身の公開アドレスと管理画面への経路へ送信しないようにする必要があります。
+URL の全体が秘密になることもあります。
+
+#### 知らせること
+
+| `kind` | 状態 | 知らせるとき |
+|---|---|---|
+| `refusals` | `quiet`、`active`、`escalated` | 窓（`window_ms`）の中の拒否数が `active` か `escalated` に達したとき、または下がったとき。高い状態が続く間は繰り返します |
+| `status` | `normal`、`starting`、`stopping`、`unreadable` | `/readyz` が `starting` か `stopping` を返したとき、状態を読めなくなったとき、また読めるようになったとき。`starting`・`stopping`・`unreadable` の間は繰り返します |
+| `inspector` | `up`、`down` | `/readyz` が `inspector down` を返したとき（起動したエンジンのうち、1 つ以上で検査カーネルの準備ができていません）、また使えるようになったとき。使えない状態が続く間は繰り返します |
+
+- 拒否数に数えるのは、次のものです。
+  - ルールがブロックしたリクエスト（検知のみの世代で、ルールが検知しただけのものは除きます）
+  - アクセス制御（全体とホストごとの設定の `access`）の 403
+  - IP レピュテーションの 403
+  - レート制限の 429
+
+  窓の中での、`tukuyomi_waf_rule_hits_total{decision="block"}` と `tukuyomi_policy_refusals_total` の 3 つの系列の増加分を合計します（上の「メトリクス（`/metrics`）」）。
+  次のものは数えません。ルートの `access` と `admin.route.access` の 403、検査できなかったリクエスト、そのほかの拒否（404・413・415・421 など）、PROXY protocol の拒否、アップストリームの障害です。
+- `unreadable` は、プロキシが停止したという意味ではありません。
+  観測では、`/readyz`、続けて `/metrics` を、別々の接続で読みます。`/readyz` の後に時間が残っていなければ、`/metrics` には接続しません。
+  合わせて 5 秒以内に両方を読めなかったとき、または検査の状態が食い違うときは、観測に失敗します。
+  1 回の失敗では通知せず、続けて 2 回失敗すると `unreadable` になります。
+  原因には、プロキシの停止、接続できないこと、応答が壊れているか遅いこと、`status.listen` の誤りなどがあり、通知プロセスは区別できません。
+  `status` が `normal` になるのは、`/readyz` が `ready` か `inspector down` を返し、`/metrics` が検査の状態について一致するときです。
+  `starting` と `stopping` も、`/metrics` を読めたときだけ、その状態になります。`unreadable` は通知プロセスが判定します。
+  `stopping` は、プロキシが停止を始めたという意味です。停止が完了したかどうかは、通知からは分かりません。
+- 試験の通知（`notify test`）の `kind` は `test` です。
+
+#### 保証しないこと
+
+- 通知プロセスが動いていない間や、再起動中に起きたことは、あとから送りません。待機中の通知は、再起動すると消えます（ファイルには残しません）。
+- 1 件の通知は、多くても 3 回しか試しません。3 回とも失敗すると、再試行をやめます（下の「送信と再試行」）。
+- 最初の送信を待つ通知は 32 件までです（送信中か、再試行を待っている 1 件は数えません）。
+  状態が変わると、まず同じ種類の、待機中の繰り返しの通知を捨てます。期限切れを除いても満杯なら、最も古い繰り返しの通知を捨て、繰り返しが無ければ最も古い通知を捨てて、新しい通知を末尾に入れます。
+  満杯のときの新しい繰り返しの通知は、捨てます。送信中か再試行待ちの 1 件は、押し出されません。
+  作成から 300 秒たっても、初回の送信か再試行を待っている通知は捨てます。送信中の試行も、その時刻で終わります。送信先が遅いか停止しているときは、1 件の再試行をやめるまでに約 36 秒かかり、後ろの通知はその間待機します。
+- **同じ通知が 2 回以上届くことがあります。** 受け手がリクエストを処理しても応答が間に合わないと、通知プロセスは失敗として数え、もう一度送ります。
+  再試行の本文と `event_id` は同じです（時刻と署名だけが変わります）。
+  `signed_json` では、受け手は `event_id` で再試行を判別できます。`event` が `repeat` の通知は再試行ではなく、新しい `event_id` を持つ別の通知です（下の「webhook」）。
+  `slack` の形には ID が無いので、再試行を判別できません。
+- 通知プロセスを再起動すると、状態は引き継がれません。再起動の後は、異常が無ければ何も通知せず、異常が続いていれば改めて通知します。
+
+#### 設置の条件
+
+- **ホストの送信の規則。**
+  通知プロセスは、次のアドレスへは送りません。
+  - 特別な用途のアドレス範囲（上の「IP レピュテーション」の「リスト」と、下の「送信先のアドレス」）
+  - IPv6 の `2000::/3` の外のアドレスと `2002::/16`
+  - 起動時に読んだ設定の `proxy.listeners`・`status.listen`・`admin.listen` のいずれかと、IP アドレスもポート番号（443）も一致する送信先
+
+  同じ IP アドレスの別ポートで待ち受けているだけなら、拒否しません。待ち受けのアドレスを変更したら、通知プロセスも再起動してください。
+  ホスト自身の公開アドレスは判別できません。プロキシが全アドレス（`0.0.0.0` か `::`）で待ち受けていて、URL かその名前を解決した結果がこのホストの公開アドレスなら、通知プロセスはプロキシ自身へ送ります。
+  管理画面のルート（`admin.route`）のホスト名も拒否しないので、そのホスト名が公開なら管理画面へも送ることがあります。
+  **ホストの送信の規則（ファイアウォール）で、ホスト自身の公開アドレスと管理画面へのポート 443 の接続を止めてください。`notify test` と通知プロセスの両方に効く形にします。**
+  サービスの OS ユーザーを条件にして止めると、同じユーザーで動くプロキシからアップストリームへの接続、`acme renew` から認証局への接続、`reputation fetch` から配布元への接続にも、送り先が規則に一致すれば効きます。
+  通知プロセスが接続するのは、`status.listen`（loopback）、名前を解決するサーバー、送信先のポート 443、`NOTIFY_SOCKET` だけです。
+- **URL は秘密です。**
+  Slack 互換の URL は、知っていれば誰でも書き込めます。
+  URL は設定ではなくファイル（`webhook.url_file`）に書きます。通知プロセスは URL と鍵をメッセージにもログにも出しません。
+  URL をコマンド行に書かないでください。シェルの履歴に残ります。root だけが読めるファイルに用意します（下の「始め方」）。
+  URL のパスは、受け手や中継のアクセスログに残ることがあります。
+  ファイルの所有者はサービスの OS ユーザーにして、権限は 0600 にします。
+- **ファイルを置く場所。**
+  URL、鍵、CA のファイルは設定に書かず、`notifications` にはパスだけを書きます。
+  プロキシ、管理プロセス、ほかのユニットから読めないディレクトリに置いてください（たとえば `/etc/tukuyomi-notifications`。ほかのユニットには `InaccessiblePaths=-/etc/tukuyomi-notifications` を足します。[ビルドと配置](../build/binary-deployment.ja.md) の「通知のユニット」）。
+  どのファイルも、作業ディレクトリの中にも `notifications.dir` の中にも置けません。作業ディレクトリは、ルールストア、`kernel.tmp_root`、`records.dir`、管理データの保存先、制御ソケットのディレクトリ、`managed.dir`、`acme.challenge_dir`、レピュテーションストアです。
+  URL のファイルと鍵のファイルは、`admin.crs_dir` の中にも置けません。CRS のインポートが、中の `.data` ファイルを世代に取り込み、管理画面の利用者が読めるようになるためです。
+  CA のファイルも `admin.crs_dir` の外に置いてください。設定の検証は通りますが、CRS のものではないファイル（たとえば `roots.pem`）があるディレクトリは、CRS のインポートが拒否します。
+  証明書、秘密鍵、DSN のファイル、国のデータベース、ACME のアカウント鍵、ほかの CA のファイルは、`notifications.dir` の中に置けません。
+  通知の CA のファイルは、アップストリーム、ACME、レピュテーションストアの `feed` の CA のファイルと同じものにできます。その場合は、隠したディレクトリではなく、それらが読める場所に置きます。
+- **専用のディレクトリ。**
+  `notifications.dir` は、通知プロセスだけが使います。中に作るのは `lock`、`notify.state`、`notify.state.new` だけです。
+  作業ディレクトリと同じにはできず、作業ディレクトリの中に置くことも、作業ディレクトリを含むこともできません。ほかの用途には使わないでください。
+  `config check` が検証するのは、この関係だけです。ディレクトリそのものは、通知プロセスが起動時に検証します（自分の所有する本物のディレクトリで、権限は 0700）。
+- **同じ OS ユーザー。**
+  通知プロセスは、プロキシと管理プロセスと同じ OS ユーザーで動かします。root では動きません。
+  管理プロセスが別のユーザーで動くと、`GET /api/notifications` が 503 になります。
+- **`status` が必要です。**
+  `notifications` には、監視用のリスナー（`status`）が必要です。通知プロセスが読むのは、これだけです。
+- **`dir` ごとに 1 つのプロセス。**
+  同じ `dir` を使う 2 つ目の通知プロセスは起動しません。
+
+#### 始め方
+
+次の順に進めます。設定にすでに `status` があれば、この順でプロキシの再起動は 1 回で済みます。また、ファイルを置いた時点から、ほかのサービスには見えません。
+
+1. `status` を用意します。設定にすでに `status` があれば、その `listen` を使います。無ければ追加して（上の「設定ファイル」の「`status`」）、プロキシを再起動します。そのあと、普段の時間帯の `/metrics` を読み、しきい値を決めます（下の「しきい値の決め方」）。
+2. 空のディレクトリを 2 つ、root で作ります。例は OS ユーザー `tukuyomi` のものです。ファイルを置くディレクトリは root の所有に、状態のディレクトリはサービスのユーザーの所有にします。
+
+   ```bash
+   sudo install -d -m 0755 /etc/tukuyomi-notifications
+   sudo install -d -m 0700 -o tukuyomi -g tukuyomi /var/lib/tukuyomi-notifications
+   ```
+
+   4 より前に作ってください。`InaccessiblePaths=-...` は、サービスの起動時に存在しないパスを無視します。あとから作ったディレクトリは、すでに動いているサービスからは隠れません。
+3. 設定ファイルに `notifications` を書き（下の「設定キー」）、サービスの OS ユーザーで `config check` を実行します。検証するのは、値とパスの置き場です。ファイルは、まだ無くてかまいません。
+4. 通知プロセスのユニットを、例の内容で root が `/etc/systemd/system/tukuyomi-core-notifications.service` に保存し、使っている各ユニットの `[Service]` に、ファイルを隠す行を足します（[ビルドと配置](../build/binary-deployment.ja.md) の「通知のユニット」。証明書の更新は、タイマーではなく `tukuyomi-core-acme.service` に足します）。`sudo systemctl daemon-reload` を実行し、プロキシと、使っていれば管理プロセスとログ送信プロセスを再起動します。`notifications` を足すリロードは全体が拒否される（`notifications cannot change while running`）ので、再起動が必要です。通知のディレクトリを作る前から実行中の `tukuyomi-core-acme.service` か `tukuyomi-core-reputation.service` があれば、終了を待ってから手順 5 に進みます。起動のときに無かったディレクトリは、`InaccessiblePaths=-` で隠れないためです。通知のユニットは、まだ起動しません。
+5. ファイルを置きます。URL は、コマンド行に書かないよう、root でエディターを使って `/root/webhook.url` に書きます。`signed_json` では、下の `openssl` の行で、鍵（32 バイトの乱数を 16 進の小文字 64 桁で書いたもの）を 1 回だけ作り、同じ鍵を安全な方法で受け手にも設定します。`slack` では、鍵の 2 行を省きます。そのあと、URL と鍵のファイルを置き、送信先の認証局（CA）の PEM ファイルを `/etc/tukuyomi-notifications/roots.pem` に置きます。所有者は root にして、サービスのユーザーが変更できないようにします（下の「CA のファイル」）。
+
+   ```bash
+   sudo install -m 0600 -o tukuyomi -g tukuyomi /root/webhook.url /etc/tukuyomi-notifications/webhook.url
+   sudo sh -c 'umask 077; openssl rand -hex 32 > /root/webhook.key'
+   sudo install -m 0600 -o tukuyomi -g tukuyomi /root/webhook.key /etc/tukuyomi-notifications/webhook.key
+   sudo install -m 0644 -o root -g root roots.pem /etc/tukuyomi-notifications/roots.pem
+   ```
+
+   `/root` のファイルには、URL と鍵が残っています。自分の控えとして安全な場所に保管するか、削除してください。バックアップには、URL と鍵は入りません（下の「更新前のバックアップ」）。
+6. ホストの送信の規則で、ホスト自身の公開アドレスと管理画面へのポート 443 の接続を止めます（上の「設置の条件」）。
+7. サービスの OS ユーザーで、実際の送信先へ試験の通知を送り、届くことを確認します。
+
+   ```bash
+   sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy notify test /etc/tukuyomi-core/config.json
+   ```
+
+8. 通知プロセスのユニットを有効にして、起動します。
+
+   ```bash
+   sudo systemctl enable --now tukuyomi-core-notifications.service
+   ```
+
+   ログに `notifications: ready` が出ます。管理プロセスを使っていれば、最初の観測の後に `GET /api/notifications`（[管理リファレンス](admin-reference.ja.md)）か管理画面の「通知」のカードを読み直します。`phase` は `running` です。`/readyz` と `/metrics` を読めて一致していれば `status` は `normal` で、`inspector` が検査の状態を別に示します（`status` が `normal` でも `down` になることがあります）。
+
+#### 設定キー
+
+```text
+{"notifications": {"dir", "window_ms"?, "active", "escalated", "cooldown_ms"?, "webhook": {"format", "url_file", "ca_file", "secret_file"?}}}
+```
+
+| 設定キー | 範囲 | 意味 |
+|---|---|---|
+| `dir` | 必須。3840 バイトまでの絶対パス。ほかのディレクトリと同じ書き方 | 通知プロセスのディレクトリ（上の「専用のディレクトリ」） |
+| `window_ms` | 10000〜3600000 で、10000 の倍数。省略すると 60000 | 拒否数を数える窓の長さ |
+| `active` | 必須。1〜1000000000 | 窓の中の拒否数が、これ以上になると警報が `active` になります |
+| `escalated` | 必須。1〜1000000000 で、`active` より大きい値 | 窓の中の拒否数が、これ以上になると警報が `escalated` になります |
+| `cooldown_ms` | 10000〜86400000。省略すると 900000（15 分） | 同じ状態をもう一度送るまでの間隔（下の「知らせるとき」） |
+| `webhook.format` | `"signed_json"` か `"slack"`（小文字） | メッセージの形（下の「webhook」） |
+| `webhook.url_file` | 必須。絶対パス（`dir` と同じ書き方） | 送信先の URL だけを書いたファイル |
+| `webhook.ca_file` | 必須。絶対パス（`dir` と同じ書き方） | 送信先の証明書を検証する認証局のファイル |
+| `webhook.secret_file` | `signed_json` のとき必須。絶対パス（`dir` と同じ書き方）。`slack` では書けません（`""` も不可） | 署名の鍵を書いたファイル |
+
+- `notifications` は、`managed` の有無にかかわらず、設定ファイルの設定キーです。バージョンには書けません。
+- `notifications` には `status` が必要です（`notifications requires status`）。ほかの検証にも、決まったエラーの文があります（たとえば `notifications escalated is not greater than active`）。エラーの文に、ファイルの値は含まれません。
+- `config check` は、値と置き場（上の「設置の条件」）だけを検証し、`dir` と各ファイルは開きません（アップストリームの `ca_file` と同じファイルなら、アップストリームの検証で開きます）。ファイルは `notify test` と通知プロセスの起動時に、`dir` は起動時に検証します。
+- 通知プロセスは、設定とファイルを起動時に 1 回だけ読みます。変更したら、通知プロセスを再起動してください。
+- `notifications` を足す、変更する、消すときは、プロキシの再起動が必要です。リロードは全体が拒否されます（`notifications cannot change while running`）。管理画面からの反映でも同じです。`config check` はこの変更を受け付けるので、警告は出ません。
+  管理プロセスを使っているときは、そちらも再起動します。`/api/notifications` のディレクトリは、管理プロセスが起動時に決めるためです。`status` も同時に変更したときは、`status` のエラーが先に出ます。
+  `notifications` を消すときは、先に通知サービスを停止して無効にします（`sudo systemctl disable --now tukuyomi-core-notifications.service`）。`notifications` が無いと、`notify` は exit 2 で終了します。
+- `GET /api/config` は `notifications` を返します。パスは `true`、書かれていなければ `null` で返します。
+
+例（鍵は `signed_json` のものです。設定にはすでに `status` があるものとします）。
+
+```json
+"notifications": {
+  "dir": "/var/lib/tukuyomi-notifications",
+  "window_ms": 60000,
+  "active": 100,
+  "escalated": 500,
+  "cooldown_ms": 900000,
+  "webhook": {
+    "format": "signed_json",
+    "url_file": "/etc/tukuyomi-notifications/webhook.url",
+    "ca_file": "/etc/tukuyomi-notifications/roots.pem",
+    "secret_file": "/etc/tukuyomi-notifications/webhook.key"
+  }
+}
+```
+
+Slack 互換の形にするときは、`"format": "slack"` にして、`secret_file` を書きません。100 と 500 は、例の値です。
+
+#### 形の選び方
+
+- `signed_json` は、自分で作るか運用する受け手のための形です。本文は ID と時刻を持つ JSON で、リクエストに署名が付きます。受け手は署名を検証します（下の「webhook」）。受け手は ID で再試行を判別できます。
+- `slack` は、Slack 互換の incoming webhook のための形です。本文は、英語の 1 文を持つ `{"text": "..."}` です。署名も ID も無いので、URL を知っていれば誰でも書き込めます。受け手は、送信元の確認も再試行の判別もできません。URL の全体を秘密として扱ってください。
+
+#### しきい値の決め方
+
+- `active` と `escalated` は、1 つの窓（`window_ms`。既定は 60 秒）の中の拒否数です。
+  先に、普段のサイトの数を調べてください。`/metrics` を読み、`tukuyomi_waf_rule_hits_total{decision="block"}` と `tukuyomi_policy_refusals_total`（3 つの `policy`）の増加分を、窓の長さで合計します。いちばん忙しい時間帯や、スキャンが来る日も含めます。
+  `active` はその数より大きく、`escalated` は `active` を大きく上回る値にします。低すぎると警報が頻繁に出ます。高すぎると、警報が出ないことがあります。
+- 拒否数には、設定によって意図的に出す 403 と 429（アクセス制御、IP レピュテーション、レート制限）も含まれます。これらの設定を変更したら、数を見直してください。
+- `cooldown_ms` は、続いている状態を繰り返して通知する間隔です。短いと、メッセージが増えます。
+
+#### 知らせるとき
+
+- 通知プロセスは、10 秒ごとに `/readyz` と `/metrics` を読み、前の観測からの増加分を数えます。拒否数は、直近の `window_ms / 10000` 回分の増加分の合計です。
+  最初の観測は基準になるだけです。拒否数の状態は、窓がそろったときに決まります（既定では、基準の 60 秒後）。
+- 拒否数は、`active` 未満なら `quiet`、`active` 以上 `escalated` 未満なら `active`、`escalated` 以上なら `escalated` です。
+  状態が変わると、すぐに通知を待ち行列に入れます（`quiet` から `active`、`quiet` から `escalated`、`active` から `escalated`、`escalated` から `active`、`quiet` へ戻るとき）。`quiet` のままなら通知しません。
+- 異常な状態（`active`、`escalated`、`starting`、`stopping`、`unreadable`、`down`）が続いているときは、同じ種類の最後の通知を待ち行列に入れてから `cooldown_ms` 以上たった最初の観測で、もう一度通知します。判定は 10 秒ごとです。同じ種類・同じ状態の通知が待機中か送信中なら、繰り返しは入れません。
+- **状態が最初に分かったときは、異常だけを通知します。** 最初が `normal`、`up`、（窓がそろったとき）`quiet` なら何も通知しません。その状態は覚えておき、次にその種類の通知を送るときの `previous` にします。最初が `starting`、`stopping`、`unreadable`、`down` なら通知します。通知プロセスの起動時には何も送りません。
+- 次のときは、窓を捨てて新しい基準を取り直します。それまでの警報の状態は残し、窓がそろったときに比べます。
+  - プロキシが起動し直したとき
+  - カウンターが前より減ったとき
+  - IP レピュテーションの系列が現れたか、消えたとき
+  - 観測が失敗したか、飛ばされたとき。10 秒以上遅れて着いたときと、前の観測が残っているうちに次の観測の時刻が来たときが当たります。後者では、前の観測の結果が出ていても捨てます
+  - プロキシが起動中か停止中のとき
+- `inspector` と `refusals` が分かるのは、`status` が `normal` のときだけです。
+- 通知するのは、通知プロセスが観測できた変化だけです。短い再起動は、2 回の観測の間に終わり、通知が 1 件も出ないことがあります。
+  再起動が観測できたときは、順に `stopping`、`unreadable`（待ち受けが閉じ、2 回続けて読めなかったとき）、`starting`、`normal`（「読めるようになった」）が通知されることがあります。いくつか飛ぶこともあります。
+  再起動の前に拒否数が `active` だったときは、窓が再びそろって拒否数が低ければ、`quiet` を通知します。
+  通知プロセスがプロキシより先に起動し（ブート時など）、2 回続けて読めないと（約 10 秒後）、`unreadable` を通知します。例のユニットの `After=` は、両方のサービスを起動するときの順序を決めるので、ブート時はこれを避けられます（[ビルドと配置](../build/binary-deployment.ja.md)）。
+
+#### 送信と再試行
+
+- 通知は待ち行列（32 件まで）に入れ、入った順に 1 件ずつ送ります。1 件につき試行は多くても 3 回です。1 回目はすぐ、2 回目は最初の失敗の 1 秒後、3 回目は 2 回目の失敗の 5 秒後に行います。
+  1 回の試行は 10 秒までです。名前の解決、接続、TLS のハンドシェイク、進まない読み書きは、それぞれ 3 秒までです。通知は、作成から 300 秒で期限が切れます。そのとき待機中なら捨て、送信中の試行もその時刻で終わります。
+- 再試行する失敗は、`dns`、`connect`、`timeout`、HTTP の 408・429・500〜599 です。ほかの失敗（`address`、`tls`、`invalid_response`、`local`、そのほかの HTTP のステータス）は、その場で終わります。`Retry-After` は読みません。
+- 失敗の種類は次のとおりです。
+  - `dns`: 名前を解決できなかったとき。前の名前解決がまだ終わっていないときは、次の試行がすぐ `dns` で終わります。
+  - `address`: アドレスが許されないとき（下の「送信先のアドレス」）。
+  - `connect`: 接続に失敗したとき。
+  - `tls`: 証明書かプロトコルを受け付けないとき。証明書は URL の名前に合い、認証局は `ca_file` に入っている必要があります。
+  - `timeout`: 時間がかかりすぎたとき。
+  - `http`: 300〜599 のステータスが返されたとき。3xx も同じで、リダイレクトには従いません。
+  - `invalid_response`: 応答が正しい HTTP の応答でないとき、ステータスが 200〜599 の外のとき、または大きすぎるとき（ヘッダーが 64 KiB か 64 フィールドを超えるとき、読んだデータが合計で 192 KiB を超えるとき）。
+  - `local`: 送る側の処理に失敗したとき。たとえば、時刻や ID を得られない、本文を作れない、本文が 4096 バイトを超える、などです。
+- 応答は、ステータスコードだけで判断します。2xx なら届いたとし、応答の本文は読みません。
+- 通知プロセスは、HTTP のプロキシ、クッキー、認証情報を使いません。1 回の試行ごとに 1 本の接続を使います（HTTP/1.1、`Connection: close`）。信頼するのは `ca_file` の認証局だけで、OS のものは使いません。TLS は 1.2 か 1.3 で、クライアント証明書は送りません。
+- 通常の動作中に送信が最終的に失敗すると、`failed` が増え、ログに `notifications: a notice was not delivered: <種類>` が出ます。再試行しない失敗のとき、3 回とも失敗したとき、300 秒の期限までに次の試行を始められないときです。本文を作れなかった通知と、停止の途中で試行を打ち切った通知も `failed` に数えますが、この行は出ません。`failed` と `dropped` の意味と数え方は、下の「状態のファイルと管理 API」にあります。
+
+#### webhook
+
+`signed_json` の本文は、空白の無い 1 つの JSON オブジェクトで、4096 バイト以下です。キーは次の順に並びます。リクエストは `POST`、`Content-Type: application/json`、下の 2 つのヘッダーで送ります。
+
+| キー | 内容 |
+|---|---|
+| `version` | `1` |
+| `event_id` | 16 進の小文字 32 桁。同じ通知の再試行では同じ値 |
+| `occurred_at` | 本文を作った時刻（UNIX 秒） |
+| `kind` | `refusals`、`status`、`inspector`、`test` |
+| `event` | `transition`（状態が変わった）、`repeat`（同じ状態をもう一度。新しい通知です）、`test` |
+| `previous` | 前の状態。分からないときは `null`（`status` と `inspector` で、通知プロセスが最初に見た状態がすでに異常だったとき、および試験）。`repeat` では `state` と同じです |
+| `state` | 今の状態（試験は `test`） |
+| `window_ms`、`count`、`active`、`escalated` | `refusals` だけ。窓、窓の中の拒否数、設定の 2 つのしきい値 |
+
+```json
+{"version":1,"event_id":"0123456789abcdef0123456789abcdef","occurred_at":1800000000,"kind":"refusals","event":"transition","previous":"quiet","state":"active","window_ms":60000,"count":120,"active":100,"escalated":500}
+{"version":1,"event_id":"89abcdef0123456789abcdef01234567","occurred_at":1800000600,"kind":"status","event":"transition","previous":"normal","state":"stopping"}
+{"version":1,"event_id":"fedcba9876543210fedcba9876543210","occurred_at":1800000900,"kind":"inspector","event":"transition","previous":"up","state":"down"}
+```
+
+- ヘッダーは、`X-Tukuyomi-Timestamp`（試行時刻の UNIX 秒。10 進の数字）と `X-Tukuyomi-Signature`（`v1=` と、16 進の小文字 64 桁）です。`slack` の形には付きません。リクエストには、`Host`、`User-Agent: tukuyomi-proxy`、`Connection: close`、`Content-Length` も付きます。ヘッダーの順序に依存しないでください。
+- 署名は、`v1.`、時刻、`.`、本文の生のバイトをこの順に連結したものの HMAC-SHA256 です。鍵は、鍵のファイルの 16 進 64 桁が表す 32 バイトです（64 文字そのものではありません）。時刻と署名は、試行のたびに、名前を解決した後に作り直します。本文と `event_id` は変わりません。`occurred_at` は本文を作った時刻で、届けた時刻ではありません。
+
+**受け手が署名を検証する手順は、次のとおりです。**
+
+1. 本文は、JSON として読む前の、生のバイトのまま保存しておきます。
+2. ヘッダーから `X-Tukuyomi-Timestamp` と `X-Tukuyomi-Signature` を取り出します。どちらも、ちょうど 1 つあるものだけを受け付け、無いものと 2 つ以上あるものは拒否します（ヘッダーを取り出す側で確認します）。時刻は 10 進の数字で、署名は `v1=` と 16 進の小文字 64 桁です。
+3. 鍵の 64 桁を 32 バイトにして、`v1.`、書かれたままの時刻、`.`、本文をこの順に連結したものの HMAC-SHA256 を計算します。
+4. 計算した値と届いた値を、定数時間で比較します。
+5. 時刻が、受け手の時計から離れすぎていないことを確認します。前後 300 秒以内を推奨します。通知プロセスは、この確認をしません。再試行には新しい時刻が付くので、再試行にも同じ確認を行います。
+6. 署名と時刻を確認したら、`event_id` を記録しておきます。同じ `event_id` が来たら、処理し直さずに成功を返します。`repeat` は、新しい `event_id` を持つ別の通知です。
+
+```python
+import hashlib, hmac, re
+
+def verify(key_hex, timestamp, body: bytes, signature_header, now, allowed=300):
+    if not re.fullmatch(r"[0-9]{1,20}", timestamp or ""):
+        return False
+    if not re.fullmatch(r"v1=[0-9a-f]{64}", signature_header or ""):
+        return False
+    message = b"v1." + timestamp.encode("ascii") + b"." + body
+    expect = hmac.new(bytes.fromhex(key_hex), message, hashlib.sha256).hexdigest()
+    return (hmac.compare_digest("v1=" + expect, signature_header)
+            and abs(now - int(timestamp)) <= allowed)
+```
+
+自分のコードを確認するには、次の値を使います。鍵は `000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f`、時刻は `1800000000`、本文は上の最初の本文（末尾に改行を付けません）で、`now` は `1800000000` にします。署名は `X-Tukuyomi-Signature: v1=0313af002a9cee77e65ec999bf4498a0603416bb3472061fb65c8e9121a2307f` になります。`now` に現在の時刻を使うと、例の時刻 `1800000000` は現在の時計から 300 秒より離れているので、時刻の確認で拒否されます。
+
+`slack` の本文は、`{"text":"<英語の 1 文>"}` だけです。たとえば `{"text":"Tukuyomi recorded 120 refusals in 60 seconds and the alert is active."}` です。文は固定です（`{C}` は窓の中の拒否数、`{S}` は窓の秒数）。
+
+- 拒否数: `Tukuyomi recorded {C} refusals in {S} seconds and the alert is active.`（`escalated` も同じ形）、`The Tukuyomi alert escalated with {C} refusals in {S} seconds.`、`The Tukuyomi alert eased to active with {C} refusals in {S} seconds.`、`The Tukuyomi refusal alert cleared with {C} refusals in {S} seconds.`、`The Tukuyomi alert remains active with {C} refusals in {S} seconds.`（`escalated` も同じ形）。
+- 状態: `Tukuyomi proxy status is readable again.`、`The Tukuyomi proxy is starting.`、`The Tukuyomi proxy is stopping.`、`Tukuyomi proxy status cannot be read.`、`The Tukuyomi proxy is still starting.`（`stopping` も同じ形。`Tukuyomi proxy status still cannot be read.`）。
+- 検査: `Tukuyomi inspection is unavailable.`、`Tukuyomi inspection is still unavailable.`、`Tukuyomi inspection is available again.`。
+- 試験: `This is a Tukuyomi test notification.`。
+
+#### 送信先のアドレス
+
+- URL は、小文字の `https://` で始めます。ポートは書かないか `:443` にします。通知プロセスは、常にポート 443 へ接続します。ユーザー名とパスワード、フラグメント（`#`）、`\` は書けません。URL は 1〜2048 バイトで、どのバイトも `0x21`〜`0x7e` にします。パスとクエリは、そのまま使います（`%` の後には 16 進 2 桁が必要です）。`http://` などは、`the webhook URL is invalid` で拒否します。このエラーメッセージに、詳しい理由は含まれません。
+- ホスト名には、英字、数字、`-` を使えます（国際化ドメイン名は `xn--` の形）。英字は大文字でも書け、使うときに小文字にします。名前は 253 バイト以下で、ドットで区切ったラベルは 1〜63 バイトです。名前の末尾に `.` は付けられません。IPv4 は 4 つの 10 進数で書きます（`127.1` と `0x7f.0.0.1` は不可）。IPv6 は `[` `]` で囲み、ゾーンは付けません。IPv4 にマップされた形の IPv6 は、その IPv4 として扱います。
+- 名前は、試行のたびに OS で解決し（結果は保持しません）、結果の先頭のアドレスへ接続します。結果に拒否するアドレス（下）が 1 つでもあるか、17 個以上あるときは、その試行は `address` で終わり、再試行しません。
+- **送らないアドレス**:
+  - IPv4: `0.0.0.0/8`、`10.0.0.0/8`、`100.64.0.0/10`、`127.0.0.0/8`、`169.254.0.0/16`、`172.16.0.0/12`、`192.0.0.0/24`、`192.0.2.0/24`、`192.88.99.0/24`、`192.168.0.0/16`、`198.18.0.0/15`、`198.51.100.0/24`、`203.0.113.0/24`、`224.0.0.0/3`
+  - IPv6: `::/127`、`64:ff9b:1::/48`、`100::/63`、`2001::/23`、`2001:db8::/32`、`3fff::/20`、`5f00::/16`、`fc00::/7`、`fe80::/10`、`fec0::/10`、`ff00::/8`
+  - IPv6 の `2000::/3` の外のすべてと、`2002::/16`
+  - 通知プロセスが起動時に読んだ設定の `proxy.listeners`・`status.listen`・`admin.listen` のいずれかと、IP アドレスもポート番号（443）も一致する送信先
+
+  文書用に予約されたアドレス（`192.0.2.0/24` など）も拒否するので、この文書の例の IP アドレスは送信先にできません。この一覧にある IP アドレスの URL は、起動時に拒否します。
+- リダイレクトには従いません。
+
+#### CA のファイル
+
+- `ca_file` は、1〜100 個の証明書を持つ 1 MiB 以下の PEM ファイルです。送信先は、この中の証明書だけで信頼します。OS の証明書は使いません。送信先が示す証明書は、URL の名前（IP アドレスなら、そのアドレス）に合っている必要があります。
+- OS の証明書の束は指定しないでください。証明書が 100 個を超える束は拒否します。送信先の証明書チェーンの検証に必要なルート認証局（1 つから数個）を指定します。どれになるかは送信先によるので、送信先に確認してください。Debian 系なら、`/usr/share/ca-certificates/mozilla/` に、ルートごとに 1 つのファイルがあります。
+- ファイルがリンクなら、たどります。所有者と権限は検証しません。ファイルと、それを置くディレクトリは、サービスのユーザーが変更できない場所に置いてください。変更できると、送信先の検証が当てにならなくなります。ファイルを使えないとき（読めない、大きすぎる、PEM でない、証明書が無いか 100 個を超える）は `the webhook ca_file cannot be used` が出ます。
+- URL のファイルと鍵のファイルは、次の条件で読みます。
+  - 最後の要素がリンクでない、名前が 1 つの通常のファイル
+  - 所有者がプロセスのユーザー（root でない）で、権限がちょうど 0600
+  - URL は 2048 バイト以下、鍵は 16 進の小文字ちょうど 64 桁（末尾の改行は 1 つだけ取り除きます）
+
+  条件を満たさないときは、詳しい理由を含まない `the webhook url_file cannot be used` か `the webhook secret_file cannot be used` が出ます。ファイルを変更するときは、書き込むのではなく、置き換え（`rename`）てください。
+
+#### 状態のファイルと管理 API
+
+- 通知プロセスは、`dir` の `notify.state`（1 行の JSON、権限 0600）を、約 10 秒ごと、および変化があったときに書きます。`notify.state.new` に書いてから置き換える方法です。書いている間に起きた変化は、次の書き込みにまとめます。自分では読み戻さず、再起動をまたいで状態を引き継ぎません。
+- 管理プロセスの `GET /api/notifications` は、このファイルを読み、`configured`、`phase`（`running`、`stopping`、`stopped`、`stale`、`unconfirmed`）、`updated_at_ms`、`status`、`inspector`、`refusals`、`last_at_ms`、`last_result`（`success` か、失敗の種類）、`waiting`、`failed`、`dropped` を返します（[管理リファレンス](admin-reference.ja.md)）。
+  - `updated_at_ms` は状態の内容を作った時刻、`last_at_ms` は最後の送信の成否が決まった時刻です。どちらも UNIX ミリ秒です。
+  - `phase` が `running` か `stopping` のままファイルが 30 秒更新されないと、`stale` になります。このとき返すのは最後の更新の時刻だけで、観測結果と数は返しません。
+  - `stopped` は、古くてもそのまま返します。状態のファイルがまだ無いとき、またはその時刻が管理プロセスの時刻より後のときは、`unconfirmed` です。
+  - `waiting` は待機中の数、`failed` は送信先に届いたと確認できなかった数です。`dropped` は、送信を終える前に捨てた数です。作成から 300 秒たっても待機していた通知、状態が変わって古くなった繰り返し、満杯の待ち行列から押し出されたもの、停止時に待機していたもの（再試行を待っていたものを含みます）が当たります。
+  - `failed` と `dropped` は、通知プロセスが起動するたびに 0 から数えます。
+  - 管理画面は、概要の画面の「通知」のカードに、この情報を表示します。
+- 管理プロセスは、読むときに、ディレクトリと `notify.state` を検証します。満たさないと、API は 503 を返します（所有者が違うファイルと、末尾の改行が無いファイルも同じです）。
+  - ディレクトリは、本物のディレクトリで、管理プロセスのユーザーの所有で、権限が 0700 であること。
+  - ファイルは、リンクではない通常のファイルで、同じユーザーの所有で、権限が 0600、名前が 1 つ、末尾の改行を含めて 8 KiB 以下、1 行で、通知プロセスが書き得る形であること（JSON のオブジェクトで、値を並べた配列は拒否します）。
+
+  `lock` は、通知プロセスが起動時に検証します。
+
+#### 通知プロセス
+
+- 起動時の処理は次の順です。
+  1. root でないことを確認します。
+  2. 設定を読みます。
+  3. `dir`（本物のディレクトリで、自分の所有で、権限はちょうど 0700）を開き、ロックを取ります。
+  4. URL、鍵、CA のファイルを読んで検証します。
+  5. 最初の状態を書きます。
+
+  どれかが失敗すると exit 1 で終了します（設定のエラーは exit 2）。そのあと `READY=1` を送り、`notifications: ready` を書きます。
+- SIGTERM、SIGINT、SIGHUP で停止します（SIGHUP でも設定は読み直しません）。exit 0 で終了します。停止の流れは次のとおりです。
+  1. 待機中の通知を捨てます。
+  2. systemd へ `STOPPING=1` を送り、`phase` が `stopping` の状態を書きます。
+  3. この書き込みと、送信中の通知（再試行はしません）の終了を、あわせて 5 秒まで待ちます。
+  4. 書き込みが終わっていれば、`phase` が `stopped` の状態を書きます。これに、さらに 5 秒まで与えます。
+
+  順番を待っていて、時間が過ぎても始まっていない書き込みは、始めません。
+  書き込みが時間内に終わらないときは、ほかの書き込みを始めずに終了し、`notifications: the notification state cannot be written` の行を出します。
+  動いている書き込みがあるうち（またはプロセスが終了するまで）は、`dir` のロックを返しません。新しい通知プロセスが、書き込みの途中に `dir` を取ることはありません。
+  停止には長くても約 10 秒かかり、ユニットは約 15 秒を与えます。
+- ログは標準エラーに、1 行ずつの JSON で出ます。ほとんどの行は `notifications: ` で始まりますが、`start: NOTIFY_SOCKET ...`、`notify: READY=1 not sent ...`、`notify: STOPPING=1 not sent ...`、`panic: ...` の行もあります。`notify <config>` の引数エラーに続く使い方の 2 行（上の「`notify`」）も、`notifications: ` で始まりません。状態のファイルを書けない間は、`notifications: the notification state cannot be written` が 1 回だけ出ます。
+- ポートで待ち受けず、別のプロセスを起動せず、特別な権限（capability）も必要ありません。読むのは、設定ファイル、URL のファイル、CA のファイル、鍵のファイル（`signed_json` のとき）、OS が名前を解決するために読むファイルで、書くのは `dir` の中だけです。
 
 ### systemd への通知
 
@@ -4009,7 +5097,7 @@ DB に接続したとき、ログ送信プロセスはテーブルを探し、�
 
    `2.1 renewed` のような行が出ます。
    `managed` のある設定では、`admin route renewed`、`site www renewed` のような行です。
-4. `systemctl kill -s SIGUSR2 --kill-whom=main tukuyomi-core.service` で SIGUSR2 を送ると、プロキシが証明書を使い始めます。
+4. `sudo systemctl kill -s SIGUSR2 --kill-whom=main tukuyomi-core.service` で SIGUSR2 を送ると、プロキシが証明書を使い始めます。
 5. テスト用の CA で通ったら、本番の CA に切り替えます。
    - テスト用の CA の証明書は有効期限が来ていないため、そのままでは置き換わりません（`valid`）。
      その証明書のファイルを削除します。
@@ -4057,23 +5145,38 @@ tukuyomi-core のバージョンを上げる手順と、前のバージョンへ
 - ルールストア（`rules.store.dir`）
 - managed ストア（`managed.dir`。managed 設定を使う場合）
 - 管理データの保存先（`admin.store.dir`。管理プロセスを使う場合）
+- レピュテーションストア（`reputation_store.dir`。IP レピュテーションを使う場合）。選択中のリストだけが入っているので、失ったときは、リストをインポートし直せば足ります
 
-バックアップを取る間は、管理プロセス、プロキシ、ログ送信プロセスと、証明書の更新のタイマーを止めておきます。
+バックアップを取る間は、管理プロセス、プロキシ、ログ送信プロセスを止めておきます。
 ルールストアなどは所有者と権限が検証されるため、どちらもそのまま保ちます。
 
-バックアップには、管理データの保存先にあるパスワードのハッシュと API トークン、managed ストアの秘密鍵なども入ります。
+バックアップには、管理データの保存先にあるパスワードのハッシュ、二要素認証のセットアップキー、API トークンの秘密の SHA-256、managed ストアの秘密鍵なども入ります。
 root だけが読めるディレクトリに置いてください。
 
-次は、[ビルドと配置](../build/binary-deployment.ja.md) のディレクトリとユニットの例に合わせた、バックアップの取り方です。
+次のコマンドは、[ビルドと配置](../build/binary-deployment.ja.md) のディレクトリとユニットの例に合わせてあります。使っていないユニットとディレクトリは、外してください。
+
+はじめに、ユニットを止めます。証明書の更新のタイマーと、レピュテーションリストを取得しているときはそのタイマーも止めます。通知を使っているときは、プロキシより先に通知プロセスを止めてください。止めないと、プロキシの停止が通知されることがあります。
 
 ```bash
-sudo systemctl stop tukuyomi-core-admin.service tukuyomi-core.service tukuyomi-core-records-ship.service tukuyomi-core-acme.timer
-sudo install -d -m 0700 /var/backups/tukuyomi-core
-sudo tar -C / -cpf /var/backups/tukuyomi-core/before-update.tar etc/tukuyomi-core/config.json var/lib/tukuyomi-core/store var/lib/tukuyomi-core/managed var/lib/tukuyomi-core/admin
+sudo systemctl stop tukuyomi-core-notifications.service tukuyomi-core-admin.service tukuyomi-core.service tukuyomi-core-records-ship.service tukuyomi-core-acme.timer tukuyomi-core-reputation.timer
 ```
 
-ログのディレクトリ（`records.dir`）、証明書と鍵、作業ディレクトリ（`kernel.tmp_root`）は、バックアップに含めません。
-使っていないディレクトリは、上の例の引数から外してください。
+次に、書き込んでいるものが無いことを確認します。`tukuyomi-core-acme.service` と `tukuyomi-core-reputation.service` の実行は、タイマーを止めた後も続きます。手で始めた `reputation import` や `reputation fetch` が動いていることもあります。終わるのを待ってください。動いているサービスは `activating`、動いていないサービスは `inactive` と表示されます（前の実行が失敗していれば `failed`）。
+
+```bash
+systemctl is-active tukuyomi-core-acme.service tukuyomi-core-reputation.service
+```
+
+それから、バックアップを取ります。
+
+```bash
+sudo install -d -m 0700 /var/backups/tukuyomi-core
+sudo tar -C / -cpf /var/backups/tukuyomi-core/before-update.tar etc/tukuyomi-core/config.json var/lib/tukuyomi-core/store var/lib/tukuyomi-core/managed var/lib/tukuyomi-core/admin var/lib/tukuyomi-reputation
+```
+
+ログのディレクトリ（`records.dir`）と作業ディレクトリ（`kernel.tmp_root`）は、バックアップに含めません。
+managed ストアの中の証明書と秘密鍵はバックアップに入りますが、ストアの外にあるもの（リスナーなどの設定が指すファイル）は入らないので、別に保管してください。
+通知のファイル（URL のファイル、鍵のファイル、CA のファイル、`notifications.dir`）と、レピュテーションストアの `feed` の 2 つのファイルも含めません。URL、鍵、CA のファイルは、安全な場所に控えを保管してください（状態のファイルは、残さなくて構いません）。
 
 ### 0.1.0 からの更新
 
@@ -4100,29 +5203,88 @@ sudo tar -C / -cpf /var/backups/tukuyomi-core/before-update.tar etc/tukuyomi-cor
     管理プロセスを先に再起動すると、入れ替えの間、更新後の管理プロセスは以前のプロキシに対する世代の選択とロールバックを 409 で拒否します。
     拒否するだけなので、ルールストアと切り替えの履歴は変わりません。
 
+### 0.3.0 からの更新
+
+- 更新の前に、選択中の Coraza の世代で、運用者のルールがルール ID 4000004 を使っていないことと、ルールに `reserved_xml_error` という文字列がないことを確かめてください。`msg` の中も対象です。
+  新しい検査プロセスは、該当する世代を組み立てられない（exit 11）ので、その世代ではプロキシが起動できず、その世代への切り替えも失敗します。
+  該当するときは、ルールを直し、世代をインポートし直して、`rules activate` で修正した世代を選択してから更新してください。
+- 同じように、運用者のルールに、値の無い `setvar`（`setvar:tx.name`・`setvar:!tx.name`）とマクロ `%{JSON}` がないことも確かめてください。
+  0.3.0 はこのようなルールも受け付けますが、実行すると検査プロセスが異常終了し、そのプロセスの判定を待っているリクエストは 503 になります。
+  新しい検査プロセスは、ルールを読むときに拒否します（exit 11）。
+  `setvar:tx.name` は `setvar:tx.name=1` に、`setvar:!tx.name` は `setvar:!tx.name=1` に直し、`%{JSON}` は取り除きます。
+  そのうえで、上の「更新前のバックアップ」を取ってから、実行ファイルを入れ替えます。
+- 設定ファイル、ルールストア、managed ストアは、そのまま読めます。XML のために書く設定キーはありません。
+  Coraza の世代へ向かうルートは、これまで 415 にしていた XML のボディを検査し、通れば転送します（上の「XML のボディの検査」）。
+  ModSecurity の世代へ向かうルートは、これまでどおり 415 にします。
+- XML を受けたくないときは、ブロックする世代に、この型を断る自分のルールを入れます。
+  たとえば次のルールです。新しいプロキシを起動する前に、その世代を `rules activate` で選択してください。
+
+  ```text
+  SecRule REQUEST_HEADERS:Content-Type "@rx (?i)^\s*(?:text/xml|application/(?:[a-z0-9][a-z0-9.-]*\+)?xml)\s*(?:;|$)" "id:100020,phase:1,deny,status:415,msg:'XML bodies are not accepted'"
+  ```
+
+  - このルールが働くのは、検査するルートの、ブロックする世代で、先に実行されるルールにスキップされないときだけです。
+    検知のみの世代では検知するだけで、検査除外のルートでは実行しません。
+  - `Content-Type` ヘッダーを見るルールなので、空のボディでもこの型が指定されていれば一致し、ボディの中身から XML かどうかは判定しません。
+    このルールがブロックした 415 は、ログの `reason` に `blocked by a rule` と記録され、`block_response` を設定していればその本文が付くことがあります。
+  - 0.3.0 の実行ファイルでインポートするときは、事前検証に XML のリクエストはありません。
+    新しい実行ファイルでインポートすると、このルールが事前検証の XML のリクエストもブロックするので、インポートが失敗します。
+    出力で、ルール 100020 が `POST / with an XML body` をブロックしていることを確かめ、`--accept-block` を付けてインポートし直します（管理 API では `accept_block`）。
+    この指定は事前検証のすべてのリクエストのブロックを受け入れるので、標準エラーに出る `rules import: accepted a block:` の行（たとえば `rules import: accepted a block: POST / with an XML body: rule 100020 in phase 1, status 415`）をすべて確かめてください。
+  - `crs-setup.conf` の `tx.allowed_request_content_type` から `application/xml` を外した世代も、CRS が事前検証の XML のリクエストをブロックするときは、インポートし直すと同じように失敗します。
+  - 選択している世代をインポートし直さずに使い続けるときは、事前検証をしません。事前検証は、インポートのときだけです。
+- **プロキシと検査プロセス（`tukuyomi-inspector`）は、同じビルドにそろえてください。**
+  新しいプロキシと 0.3.0 の検査プロセスを組み合わせると、事前検証の XML のリクエストを検査できません。
+  先にルールがブロックしない限り、XML を使わないルールセットでも、Coraza の世代の `rules import` が失敗します（`rules import: the trial failed: POST / with an XML body: could not be inspected` の後ろに、理由が括弧で続きます）。
+  `--accept-block` でも、検査できないことは受け入れられません。
+  ルールが先にブロックしたときは、事前検証に通っても、ビルドがそろっているとは限らず、稼働中のプロキシへ送った XML のボディが 503 になることがあります。
+  古いプロキシに新しい検査プロセスを組み合わせると、プロキシは XML をこれまでどおり 415 で拒否しますが、新しい検査プロセスが受け付けないルール（上のルール ID、変数名、値の無い `setvar`、`%{JSON}`）の制限は適用されます。
+- IP レピュテーション（`reputation_store` と `reputation`）は新しい機能で、使わなくても構いません。
+  使わないときは、何も変える必要はありません。
+  プロキシ、管理プロセス、ログ送信プロセスのすべてを入れ替えるまでは、この設定キーを書かないでください。前のビルドは、`configuration has an unknown key` で受け付けません。
+  使うときは、上の「アクセス制御とレート制限」の「IP レピュテーション」を参照してください。
+  書いた後で前のバージョンへ戻すときは、下の「前のバージョンへの切り戻し」を参照してください。
+  - リストを取得するとき（`reputation_store` の `feed` と `reputation fetch`）は、上の「IP レピュテーション」の「リストの取得」の順に進めてください。
+  - リストを取得しているときは、`sudo systemctl disable --now tukuyomi-core-reputation.timer` を実行し、実行中の `tukuyomi-core-reputation.service` が終わるのを待ってから、戻す版が受け付けない設定キーを消します。
+  - `reputation` を `false` にしても、取得は止まりません。timer を止めてください。
+- 通知（`notifications` と通知プロセス）は新しい機能で、使わなくても構いません。
+  使わないときは、何も変えなくて大丈夫です。
+  プロキシ、管理プロセス、ログ送信プロセスのすべてを入れ替えるまでは、`notifications` を書かないでください。前のビルドは、`configuration has an unknown key` で受け付けません。
+  通知プロセスは、プロキシと同じ実行ファイルです。
+  使うときは、上の「監視」の「通知」を参照してください。`notifications` を書いた後で戻すときは、下の「前のバージョンへの切り戻し」を参照してください。
+
 ### 前のバージョンへの切り戻し
 
 更新前のバックアップを戻して、前のバージョンの実行ファイルで起動します。バージョンごとに違う手順はありません。
 
-1. 管理プロセス、プロキシ、ログ送信プロセスと、証明書の更新のタイマーを止めます。
+1. 通知を使っているときは、先に `sudo systemctl disable --now tukuyomi-core-notifications.service` を実行します。通知プロセスを停止し、次の起動時に前のバージョンの実行ファイルで動き出さないようにするためです。リストを取得しているときは、`sudo systemctl disable --now tukuyomi-core-reputation.timer` も実行します。そのあと、管理プロセス、プロキシ、ログ送信プロセス、証明書の更新のタイマーを停止します。実行中の `tukuyomi-core-acme.service` と `tukuyomi-core-reputation.service` があれば、終了を待ちます。
 2. 今の設定ファイルと、バックアップを取ったディレクトリは、削除せずに別の名前に変えて退避します。
 3. バックアップを戻します。
 4. 実行ファイルを前のバージョンに戻し、前のバージョンの `config check` が `accepted` を出すことを確認します。
-5. 管理プロセス、プロキシ、ログ送信プロセスの順に起動し、証明書の更新のタイマーを起動します。
+5. 管理プロセス、プロキシ、ログ送信プロセスの順に起動し、証明書の更新のタイマーを起動します。戻した実行ファイルと戻した設定の両方が通知に対応しているときだけ、プロキシの後に `sudo systemctl enable --now tukuyomi-core-notifications.service` を実行します。同じように、`tukuyomi-core-reputation.timer` も、戻した実行ファイルと設定が `feed` に対応しているときだけ、もう一度有効にします。
 
-上の「更新前のバックアップ」の例で取ったバックアップの場合、2 と 3 は次のとおりです。
+上の「更新前のバックアップ」の例で取ったバックアップの場合、2 と 3 は次のとおりです。バックアップに含めなかったディレクトリの行は外し、その間は `reputation import` も `reputation fetch` も実行しないでください。
 
 ```bash
 sudo mv /etc/tukuyomi-core/config.json /etc/tukuyomi-core/config.json.after-update
 sudo mv /var/lib/tukuyomi-core/store /var/lib/tukuyomi-core/store.after-update
 sudo mv /var/lib/tukuyomi-core/managed /var/lib/tukuyomi-core/managed.after-update
 sudo mv /var/lib/tukuyomi-core/admin /var/lib/tukuyomi-core/admin.after-update
+sudo mv /var/lib/tukuyomi-reputation /var/lib/tukuyomi-reputation.after-update
 sudo tar -C / -xpf /var/backups/tukuyomi-core/before-update.tar
 ```
 
 - 更新の後に変更したものは失われます。
   インポートや選択をした世代、managed 設定のバージョンと反映、作成したユーザー、API トークン、セッション、管理データの保存先にある監査ログの行が、これに当たります。
   監査ログの行は標準エラー（ジャーナル）にも出ています。
+- 選択中の IP レピュテーションのリストは、レピュテーションストアも復元したとき（2 と 3 の `reputation` の行）だけ、バックアップを取ったときのものに戻ります。復元の前のストアは、移した名前のまま残ります。
 - ログのディレクトリは戻さないので、更新の後のログは残ります。
+- 前のビルドは、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation_store`、`reputation`、`notifications` を、値にかかわらず受け付けません（`false` と `{}` も同じです）。
+  更新前のバックアップには、そのときに使っていなかった設定キーが無いので、バックアップを戻す場合は、次のことは要りません。
+  更新の後に変更した設定のまま戻すときは、これらの設定キーをすべて消して、2 と 3 の代わりに次の手順を行います。
+  1. `managed` を使うときは、新しいバージョンの実行ファイルで、前のビルドが読めるバージョンを作ります。バージョンとして取り込む文書から、これらの設定キーを消します。最上位と、すべてのホストごとの設定が対象です。`name` と `hosts` だけが残るホストごとの設定は、項目ごと消し、消したことで、そのホストに適用される設定がどう変わるかも確認してください。そのあと、文書を `managed import` で取り込んで、できたバージョンを `managed activate` で選択します（これらの設定キーが無い既存のバージョンを `managed activate` で選択してもかまいません）。保存したバージョンは変わらず、管理画面は、バージョンの最上位にすでにある `false`（`expose_waf_debug_headers`、`reputation`）を残すので、管理画面ではできません。
+  2. 設定ファイルから、これらの設定キー（`reputation_store`、`notifications` と、設定ファイルに書いていたほかのもの）を消します。`managed` を使わないときは、ホストごとの設定も、1 と同じように直します。
+  3. 実行ファイルを前のバージョンに戻し、前のバージョンの `config check` が `accepted` を出すことを確認します。
+  前のビルドはレピュテーションストアを読まないので、ディレクトリはそのままで構いません。リストはバージョンに含まれないので、別のバージョンに戻しても、リストは変わりません。レピュテーションストアをバックアップから戻したときは、バックアップを取ったときのリストに戻ります。前のビルドには通知プロセスが無いので、そのユニットは 1 で無効にしてあり、ユニットのファイルは削除してもかまいません。
 - managed ストアの `acme/` にある ACME のサイトの証明書は、バックアップを取ったときのものに戻ります。
   次の `acme renew` で、有効期間の残りに応じて更新されます（上の「ACME」）。

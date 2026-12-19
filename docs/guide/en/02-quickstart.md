@@ -27,7 +27,7 @@ Before the commands, here is what you prepare and in what order.
 
 1. **Place the executables** (section 2.3): check the SHA-256 of the tarball before extracting it.
 2. **Prepare the OS user and directories** (section 2.4): the proxy does not run as root, so create a dedicated OS user. Neither the proxy nor the commands create the directories named in the configuration, so create them first.
-3. **Write the configuration file** (section 2.5): values have no defaults, so write every required setting key.
+3. **Write the configuration file** (section 2.5): write every setting key except the optional ones.
 4. **Fetch the CRS** (section 2.6): the CRS is not bundled, so fetch it with a script that pins the version and the checksum.
 5. **Import the rule set and choose it as a generation** (section 2.7): the import tries the rule set in an inspector process (the trial), and only a rule set that passes becomes a "generation". Once started, the proxy inspects with the chosen generation, and it does not start without one.
 6. **Check the configuration and start** (section 2.8)
@@ -39,8 +39,8 @@ Before the commands, here is what you prepare and in what order.
 
 The release tarball is distributed through GitHub releases (<https://github.com/vril-dev/tukuyomi-core/releases>). Download the following two files:
 
-- `tukuyomi-core_v0.3.0_linux_amd64.tar.gz`
-- `tukuyomi-core_v0.3.0_linux_amd64.tar.gz.sha256`
+- `tukuyomi-core_v0.4.0_linux_amd64.tar.gz`
+- `tukuyomi-core_v0.4.0_linux_amd64.tar.gz.sha256`
 
 First, create a working directory. The extracted script is run later with `sudo -u tukuyomi`, so the OS user `tukuyomi` must be able to read this directory. `mktemp -d` picks the name, so that no other user can create a directory with that name first, and the permissions 0755 let `tukuyomi` read it.
 
@@ -51,18 +51,18 @@ d=$(mktemp -d /tmp/tukuyomi-core.XXXXXX) && chmod 0755 "$d" && cd "$d"
 Put the two downloaded files in this directory, and check the SHA-256 before extracting.
 
 ```bash
-sha256sum -c tukuyomi-core_v0.3.0_linux_amd64.tar.gz.sha256
-tar -xzf tukuyomi-core_v0.3.0_linux_amd64.tar.gz
+sha256sum -c tukuyomi-core_v0.4.0_linux_amd64.tar.gz.sha256
+tar -xzf tukuyomi-core_v0.4.0_linux_amd64.tar.gz
 ```
 
-Extracting creates `tukuyomi-core_v0.3.0_linux_amd64/`, which holds the four executables, `scripts/fetch-crs.sh`, and other files.
+Extracting creates `tukuyomi-core_v0.4.0_linux_amd64/`, which holds the four executables, `scripts/fetch-crs.sh`, and other files.
 
 Place the executables where the OS user of the service cannot modify them (owned by root). This chapter uses only two of them: the proxy and the Coraza inspector process. When you use the ModSecurity inspector process (`tukuyomi-inspector-modsecurity`) and the records shipper (`tukuyomi-records-ship`), place them in the same place (see Chapter 3).
 
 ```bash
 sudo install -d -m 0755 /opt/tukuyomi-core/bin
-sudo install -m 0755 tukuyomi-core_v0.3.0_linux_amd64/tukuyomi-proxy \
-  tukuyomi-core_v0.3.0_linux_amd64/tukuyomi-inspector /opt/tukuyomi-core/bin/
+sudo install -m 0755 tukuyomi-core_v0.4.0_linux_amd64/tukuyomi-proxy \
+  tukuyomi-core_v0.4.0_linux_amd64/tukuyomi-inspector /opt/tukuyomi-core/bin/
 ```
 
 ## 2.4 Preparing the OS User and Directories
@@ -204,7 +204,7 @@ The CRS (OWASP Core Rule Set) is not bundled, so fetch it with `scripts/fetch-cr
 **Always run it as the OS user of the service.** If you run it as root, `rules import`, which runs as `tukuyomi`, cannot read the files the script creates.
 
 ```bash
-sudo -u tukuyomi tukuyomi-core_v0.3.0_linux_amd64/scripts/fetch-crs.sh /var/lib/tukuyomi-core/crs-4.23.0
+sudo -u tukuyomi tukuyomi-core_v0.4.0_linux_amd64/scripts/fetch-crs.sh /var/lib/tukuyomi-core/crs-4.23.0
 ```
 
 Things to know about this script:
@@ -223,11 +223,11 @@ Import the fetched CRS as a rule set generation.
 sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy rules import /etc/tukuyomi-core/config.json --crs /var/lib/tukuyomi-core/crs-4.23.0
 ```
 
-For the trial, the import starts one inspector process, which inspects three fixed requests. A generation is created only if the trial passes, and `<fingerprint> created` is written to standard output. `<fingerprint>` is the fingerprint of the generation (64 hexadecimal digits). If a generation with the same content already exists, `already exists` is written.
+For the trial, the import starts one inspector process, which inspects four fixed requests (three in a ModSecurity generation). A generation is created only if the trial passes, and `<fingerprint> created` is written to standard output. `<fingerprint>` is the fingerprint of the generation (64 hexadecimal digits). If a generation with the same content already exists, `already exists` is written.
 
 In this chapter, you make a generation in block mode, so that you can see an SQL injection request being blocked. For the first import in production, the documentation recommends adding `--detect-only` to make a detect-only generation, checking for false positives, and then switching to a generation in block mode (see Chapter 4).
 
-With a generation in block mode, if even one trial request is blocked, the trial fails and no generation is created. This can happen, for example, if you made the settings in `crs-setup.conf` stricter; read the log and fix the settings, or add `--accept-block`. For the list of import options, see "`rules`" in Appendix A (Operator Reference).
+With a generation in block mode, if even one trial request is blocked, the trial fails and no generation is created. Check the blocked request and the rule in the output on standard error. If the block is intended, see section 4.2 in Chapter 4 ("Accepting a Block in the Trial") for the procedure and the precautions. For the list of import options, see "`rules`" in Appendix A (Operator Reference).
 
 After the import, choose the generation, giving the value written above for `<fingerprint>`.
 
@@ -277,7 +277,7 @@ The second is an SQL injection request. The query is `id=1' OR '1'='1`, URL-enco
 curl -i -H 'Host: example.com' 'http://127.0.0.1:8000/item?id=1%27%20OR%20%271%27%3D%271'
 ```
 
-For this one, the proxy returns 403 with an empty body. The request is not forwarded, so it does not appear in the upstream's access log either.
+For this one, the proxy returns 403. The configuration in this chapter does not set `block_response`, so the body is empty (to add a body, see section 6.8). The request is not forwarded, so it does not appear in the upstream's access log either.
 
 Check the results in the log file, which only `tukuyomi` and root can read.
 
@@ -299,7 +299,7 @@ Each request log is one line of JSON. Look at the following fields:
 - The query is not recorded in the log. Tell the two requests apart by `path` and `id`. `id` is the same value as the `X-Request-ID` of the response.
 - For the list of log fields, see "Request Log (`request`)" in Appendix A (Operator Reference).
 
-If you had imported a detect-only generation, the SQL injection request would also be forwarded to the upstream. Its log would have `class` `forwarded` and `reason` `detected by a rule`, with the ID of the matching rule in `rule` (see "Detect-Only Mode" in Appendix A (Operator Reference)).
+If you had imported a detect-only generation, the SQL injection request would also be forwarded to the upstream. Its log would have `class` `forwarded` and `reason` `detected by a rule`, with the ID of the rule that would have blocked the request in `rule` (see "Detect-Only Mode" in Appendix A (Operator Reference)). This example omits `expose_waf_debug_headers`. If you try the same request in detect-only mode, you can turn it on for the host to see the reported rule IDs in the response (see section 6.7).
 
 ## 2.10 Stopping
 
@@ -319,7 +319,7 @@ The proxy stops accepting new connections and requests, finishes the requests in
 | `config check` exits 2 | The configuration file has an error. A range error, or an error in the relation between setting keys, names the setting key (for example, `max_conns is out of range`). A format error (not JSON, an unknown setting key, a wrong type) does not say which setting key |
 | `config check` or the proxy start exits 1 with `rules store refused: no generation is chosen` | No generation is chosen for the default engine. Run `rules activate` as in section 2.7 |
 | `rules import` cannot read the CRS directory | If you run `fetch-crs.sh` as root, only root can read the files it creates. Delete that directory and fetch the CRS again as `tukuyomi` |
-| The `rules import` trial fails | On a Linux without Landlock or seccomp filters, the inspector process does not start, so the trial fails. With a generation in block mode, the trial also fails when a trial request is blocked (`--accept-block`) |
+| The `rules import` trial fails | On a Linux without Landlock or seccomp filters, the inspector process does not start, so the trial fails. In block mode, the trial also fails if a trial request is blocked. Check the blocked request and the rule in the output on standard error. If the block is intended, for example because you refuse XML, see section 4.2 in Chapter 4 before using `--accept-block` |
 | The proxy stops with `stop: the kernel failed, engine <engine>: Exit(14)` | On a Linux without Landlock or seccomp filters, the inspector process does not start. Check that the Linux is 5.13 or later, that `landlock` is in the LSM list, and that the environment does not refuse the `seccomp` system call. `rules import` shows the reason in its `the inspector said:` line |
 | Both the start and `rules import` fail with a directory error | Make the directories in the table of section 2.4 owned by `tukuyomi`, with permissions 0700. Symbolic links cannot be used. Neither the proxy nor the commands create these directories |
 | The start stops because a listener cannot be bound | Another process is using the same address and port. If even one listener cannot be bound, the proxy uses none of them and stops |
@@ -335,4 +335,4 @@ The checks before start also include two more conditions: SIGCHLD is not ignored
 - **This chapter does not set up the admin screens or log shipping to a DB**: the admin process is covered in Chapter 5, and the records shipper in Chapter 7.
 - **Names match the deployment example of Chapter 3**: the OS user, the directories, and the location of the executables.
 
-Chapter 3 moves the proxy that you started by hand here into a systemd unit. It also explains the units for the admin process and the records shipper, the certificate renewal timer, the checks before start, and restricting the inspector processes.
+Chapter 3 moves the proxy that you started by hand here into a systemd unit. It also explains the units for the admin process, the records shipper, and the notification process, the certificate renewal timer, the checks before start, and restricting the inspector processes.

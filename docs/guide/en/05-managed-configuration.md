@@ -22,6 +22,8 @@ With the admin process, you can do the following.
 
 - Operations on rule generations (Chapter 4)
 - Searching the logs (Chapter 7)
+- Checking the state of the notifications (see section 9.10)
+- Checking the state of the reputation list (see section 6.12)
 - Managing users, API tokens, and the audit log
 - Editing and applying the managed configuration
 
@@ -109,9 +111,9 @@ The other setting keys of `forward` are omitted in this example, and `admin.list
 
 - **Certificate and allowed addresses**: put a certificate that has `admin.example.com` in its `hosts` on the TLS listener. In the `allow_cidrs` of `access`, allow only the addresses of the people who use the admin screens.
 - **Plaintext listeners**: do not route this host through a plaintext listener. A route is chosen regardless of the listener, so if there is a plaintext listener that is not `redirect`, the password may flow unencrypted.
-- **Policies that apply**: the global settings (the global access control and rate limits) and the host policies also apply to requests for this host (see Chapter 6).
+- **Policies that apply**: the global settings (the global access control, rate limits, IP reputation, WAF detection headers, and response bodies) and the host policies also apply to requests for this host (see Chapter 6). The proxy can add WAF detection headers to the responses that it forwards from the admin process. If a rule blocks the request or the proxy cannot connect to the admin process, the response can get the configured body. Do not set a JSON body that resembles an admin API response for the host of the admin screens, because the screen judges the result of a generation switch by the `result` value of the response. If needed, set both bodies to `{}` in the host policy of that host.
 
-In a configuration with `managed`, write the route of the admin screens in `admin.route`. The proxy creates this route itself. It has `host` (the host name of the admin screens), `certificate`, and `access`. The `allow_cidrs` of `access` is required and cannot be empty. Neither the global settings nor the host policies apply to this route (see section 5.9; section 5.11 has an example).
+In a configuration with `managed`, write the route of the admin screens in `admin.route`. The proxy creates this route itself. It has `host` (the host name of the admin screens), `certificate`, and `access`. The `allow_cidrs` of `access` is required and cannot be empty. Neither the global settings nor the host policies apply to this route. The proxy adds neither WAF detection headers nor either configured response body to its responses, and it forwards the HTML and JSON that the admin process returns as usual (see section 5.9; section 5.11 has an example).
 
 Write the following two in either configuration.
 
@@ -127,7 +129,7 @@ Requests to the admin screens also go through the WAF inspection. The engine tha
 - A configuration with `managed`: the default engine (`kernel.default_engine` in the configuration file; Coraza if it is not written)
 - A configuration without `managed`: the engine of the upstream that forwards to the admin process
 
-The thing to watch is large request bodies. A rule import, or a check or save of the managed configuration, sends a large JSON body that holds rule files or PEM certificates, up to 12 MiB. If such a body is inspected, a rule may block it, so make the following paths bypass routes in the generations (see Chapter 4).
+The thing to watch is large request bodies. A rule import, or a check or save of the managed configuration, sends a JSON request body that can hold rule files, PEM certificates, or HTML from `block_response` and `upstream_error_response`, up to 12 MiB. If such a body is inspected, a rule may block it, so make the following paths bypass routes in the generations (see Chapter 4).
 
 The following example is for a configuration with `managed`, with the routes written in one `--routes` file.
 
@@ -151,7 +153,7 @@ If the admin host is inspected with the CRS, the PUT and DELETE methods and the 
 
 There are three roles, `viewer`, `operator`, and `owner`, and each can do more than the one before it.
 
-- **`viewer`**: can read the state, the state of the upstream servers, the list of generations and the details of a generation (its list of files), the switch history, and the logs, as well as the state of the managed configuration, the list of versions, and the configuration history. A viewer can also manage their own password, two-factor authentication, and API tokens.
+- **`viewer`**: can read the state of the proxy, of the upstream servers, of the notifications, and of the reputation list (see sections 9.10 and 6.12), the list of generations and the details of a generation (its list of files), the switch history, and the logs, as well as the state of the managed configuration, the list of versions, and the configuration history. A viewer can also manage their own password, two-factor authentication, and API tokens.
 - **`operator`**: everything a viewer can do, plus reading the audit log and the content of the files of a generation, importing rules, making a new generation from a generation by editing its files or upgrading its CRS, choosing generations, rolling back, and removing generations. For the managed configuration, an operator can check, save and apply, apply by name, roll back, and remove versions.
 - **`owner`**: everything an operator can do, plus creating users and changing their roles and whether they are enabled. An owner can also reset other users' passwords and two-factor authentication, and view and remove everyone's API tokens.
 
@@ -214,7 +216,9 @@ The managed configuration stores part of the configuration as versions in the ma
 - Upstreams
 - Routes
 - The default upstream
-- The global access control and rate limits
+- The global access control, rate limits, and WAF detection headers
+- The global response bodies for blocked requests and upstream errors
+- Whether the global IP reputation is used (`reputation`; `reputation_store`, the place for the lists, is written in the configuration file)
 - Host policies
 
 To start using it, write `managed` in the configuration file. A configuration file without `managed` is read as before. This section lists what you can do with it and what you need in exchange.
@@ -227,8 +231,8 @@ With the managed configuration, you can do the following.
 
 In exchange, you need the following.
 
-- **Setting keys the configuration file can no longer have**: `forward` is limited to `resolve_timeout_ms`. `certificates` of a TLS listener, the global `access` and `rate_limit`, and `host_policies` cannot be written either. Write these in a version.
-- **Admin route**: if the configuration has `admin`, `admin.route` is required. The only network restriction that applies to it is `allow_cidrs` of `admin.route.access`.
+- **Setting keys the configuration file can no longer have**: `forward` is limited to `resolve_timeout_ms`. `certificates` of a TLS listener, the global `access`, `rate_limit`, `reputation`, `expose_waf_debug_headers`, `block_response`, and `upstream_error_response`, and `host_policies` cannot be written either (`reputation` and `expose_waf_debug_headers` cannot be written even as `false`). Write these in a version. `reputation_store` is written in the configuration file.
+- **Admin route**: if the configuration has `admin`, `admin.route` is required. The only network restriction that applies to it is `admin.route.access`.
 - **Adding and removing `managed`**: whether `managed` is present, and `managed.dir`, cannot change while running, so restart the proxy and the admin process. A configuration reload cannot change them (it is refused).
 - **A generation with the bypass routes**: the admin route also goes through WAF inspection by the default engine, so use a generation that has the bypass routes from section 5.4 for the default engine. When you change the default engine, put the same routes into the generation of the new default engine as well.
 - **ACME certificates**: the site certificates that ACME issues are placed in `acme/` of the managed store (see Chapter 8).
@@ -249,16 +253,16 @@ The managed store holds the following.
 
 The names of versions and files are the SHA-256 of their contents, and they do not change after they are created. Do not write a version by hand; create it with `managed import` or in the admin screens.
 
-A version is JSON with `sites`, `upstreams`, `routes`, and `default_upstream`. It can also have the optional `access`, `rate_limit`, and `host_policies`.
+A version is JSON with `sites`, `upstreams`, `routes`, and `default_upstream`. It can also have the optional `access`, `rate_limit`, `reputation`, `host_policies`, `expose_waf_debug_headers`, `block_response`, and `upstream_error_response`.
 
-`upstreams`, `routes`, `default_upstream`, `access`, `rate_limit`, and `host_policies` are written in the same form as `forward` in a configuration file without `managed` and as in Chapter 6. The only difference is `ca` in the `tls` of an upstream, which holds the SHA-256 of a file in `files/` of the managed store.
+`upstreams`, `routes`, and `default_upstream` are written in the same form as `forward` in a configuration file without `managed`. The only difference is `ca` in the `tls` of an upstream, which holds the SHA-256 of a file in `files/` of the managed store. See Chapter 6 for how to write the optional setting keys above.
 
 A site in `sites` is written as `{"name", "hosts", "certificate"}`. `certificate` is either `{"chain", "key"}` or `{"acme": {"renew_before_days"}}`. For the whole form and its rules, see "Managed Store and Versions" in Appendix A (Operator Reference).
 
 The `managed` commands do not send requests to the running proxy.
 
 - `managed import <config> <document>` builds a version from a document and puts it in the managed store. It does not select the version.
-- `managed activate <config> <version>` runs the same checks as start, and selects the version only if they pass (it changes `current`).
+- `managed activate <config> <version>` runs the same checks as start, and selects the version only if they pass (it changes `current`). It does not check the reputation store and its list.
 - There are also `managed remove` and `managed list`.
 
 A document has the same form as a version, except that files are written as paths instead of SHA-256 (`chain_file`, `key_file`, `ca_file`). After the import, the files that the document points to are not used. See "`managed`" in Appendix A (Operator Reference).
@@ -333,7 +337,7 @@ The example has the following.
    sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy managed import /etc/tukuyomi-core/config.json /etc/tukuyomi-core/managed-import.json
    ```
 
-7. Select the version. The command runs the same checks as start and selects the version only if they pass. A `<version> current` line is written.
+7. Select the version. The command runs the same checks as start and selects the version only if they pass (it does not check the reputation store and its list). A `<version> current` line is written.
 
    ```bash
    sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy managed activate /etc/tukuyomi-core/config.json <version>
@@ -354,7 +358,8 @@ For an ACME site, see "ACME Sites" in Appendix A (Operator Reference).
 
 A proxy and an admin process that run with a configuration file without `managed` can move to the managed configuration. There is no conversion command, so write the configuration file and the version document by hand. The table of what moves where and the steps are in "Moving to the Managed Configuration" in Appendix A (Operator Reference). This section lists only the points where mistakes are likely.
 
-- **Admin route**: remove the route for the host of the admin screens from `forward.routes`, and copy its `access` to `admin.route.access`. The global settings do not apply to the admin route, so if you forget to copy it, who can reach the admin screens changes.
+- **Admin route**: remove the route for the host of the admin screens from `forward.routes`, and copy its `access` to `admin.route.access`. The global settings do not apply to the admin route, so if you forget to copy it, who can reach the admin screens changes. If the global `access` or the `access` of a host policy limited who could reach the admin screens before the move, write that limit in `admin.route.access` as well.
+- **Global settings**: move the global `access`, `rate_limit`, `reputation`, `expose_waf_debug_headers`, `block_response`, and `upstream_error_response` and the `host_policies` of the configuration file into the version, and remove them from the configuration file. Leave `reputation_store` and `notifications` in the configuration file. In each entry of `host_policies`, remove from `hosts` the host that is the same as `admin.route.host`, and remove an entry that is left with no hosts, because a version cannot have the host of the admin route.
 - **ACME sites**: copy the current certificate chain and private key to `acme/<hosts-sha256>/` of the managed store. If you do not, TLS connections to the hosts of that site fail until after `acme renew` and SIGUSR2.
 - **Configuration before the move**: keep the original configuration file, executables, and units, and then put the new configuration file at the original path.
 - **Order of restarts**: restart the admin process, the proxy, and the records shipper, in this order (`systemctl restart`). `admin.route.host` and `managed` cannot change while running, so `systemctl reload` is refused. From the restart of the admin process until the restart of the proxy, requests to change the managed configuration are refused with 409 (nothing is changed).
@@ -381,7 +386,7 @@ In each operation, the admin process sends a `reload` request over the control s
 
 ### Commands and SIGHUP
 
-`managed activate` runs the same checks as start and changes `current`. The command does not send a request to the proxy, so the running proxy reads the `current` version at the next SIGHUP (`systemctl reload`) or start (see Chapter 9).
+`managed activate` runs the same checks as start, except that it does not check the reputation store and its list, and changes `current`. The command does not send a request to the proxy, so the running proxy reads the `current` version at the next SIGHUP (`systemctl reload`) or start (see Chapter 9).
 
 If SIGHUP is refused, `current` stays at the version that the running proxy refused, and that version is used at the next start.
 
@@ -407,9 +412,9 @@ Which screens you can use depends on the role, and the menu shows only the scree
 
 | Menu | Screen (role) | Content |
 |---|---|---|
-| (no name) | Overview (viewer or above) | The numbers and state of the proxy, the state of the generations for each engine, and the SHA-256 of the configuration file. When the managed configuration is used, the selected and running versions |
+| (no name) | Overview (viewer or above) | The numbers and state of the proxy, the state of the generations for each engine, and the SHA-256 of the configuration file. When the managed configuration is used, the selected and running versions. When notifications are configured, the card of their state (see section 9.10). When the IP reputation store is configured, the card of the state of the reputation list (see section 6.12) |
 | WAF | Rule generations (viewer or above), Rule import (operator or above), Edit rules (operator or above), Switch history (viewer or above) | The list and detail of generations, import, choosing, switching the proxy, starting an engine, removal, and rollback (operator or above). An operator or above can also show the content of a file, edit the draft of a generation and save it as a new generation, and upgrade the CRS (see "Editing Rules on the Admin Screens" in section 4.2) |
-| Logs | Access log (viewer or above), Audit log (operator or above) | Searching the logs with conditions. The newest 200 lines of the audit log |
+| Logs | Access log (viewer or above), Possible false positives (viewer or above), Audit log (operator or above) | Searching the logs with conditions. Counting the requests that a rule judged, and making exclusions from them (operator or above). The newest 200 lines of the audit log |
 | Proxy | Upstream status (viewer or above), Sites, Upstreams, Routes (operator or above) | The state of each upstream's servers in the running configuration (weights, usable, draining, unhealthy (a server that fails its health check), or excluded, failures, and requests in progress). An operator or above can also drain a server, override its weight, and clear its failure counts (see section 9.5). Editing the draft of the managed configuration |
 | Policy | Access control and rate limits (operator or above) | Editing the global settings and the host policies of the draft (see Chapter 6) |
 | Configuration | Configuration versions, Configuration history (viewer or above), Configuration file (operator or above) | The selected and running versions, the contents of a version, apply by name, and removal. The configuration history and rollback. The values of the configuration file (they cannot be changed) |
@@ -422,7 +427,7 @@ The four screens (Sites, Upstreams, Routes, and Access control and rate limits) 
 - **Source of the draft**: the selected version. From the Configuration versions screen, you can also start from another version. A change made here has no effect until you press "Save and apply".
 - **Page memory**: the draft exists only in this page's memory and is lost when you log out, when the session ends, and when you close the tab.
 - **Check and save**: "Check" in the bar checks the draft without saving it and, if it is refused, shows the error in its field. "Save and apply" checks the draft, shows a confirmation, and then saves and applies it. A draft with "No changes" cannot be saved.
-- **Confirmation**: it lists the changes to save by name and does not show their values, because a rewritten route can contain a secret.
+- **Confirmation**: it lists the changes to save by name and does not show the values of a rewritten route, because it can contain a secret. In the comparison table of the confirmation, the global WAF detection headers are shown as "Enabled", "Disabled", or "Disabled (default)", and each global response body as "Set" or "Not set".
 
 The following operations show a confirmation first.
 

@@ -33,6 +33,7 @@ use crate::inspect::engines::Gates;
 use crate::log::Log;
 use crate::log::counters::{Counters, SwitchResult};
 use crate::managed::Hold;
+use crate::policy::reputation::{self, Reputation};
 use crate::rules::switch::Switcher;
 
 /// The runtime part: handlers, driver, the wait for ready, serving, and the stop. The holds of the switcher and of the
@@ -58,6 +59,7 @@ pub(super) async fn run(
     managed: Option<[u8; 32]>,
     hold: Option<Hold>,
     fixed: Fixed,
+    reputation: Option<Reputation>,
     log: Log,
 ) -> u8 {
     let signals = match Signals::install() {
@@ -108,6 +110,15 @@ pub(super) async fn run(
     // the engine of their upstream group; the driver replaces the routes when another generation takes over.
     let gates = Gates::new(wait_queue);
     let default_engine = switcher.default_engine();
+    // The thread that follows the choice of the reputation store starts before the driver, so a start that cannot have
+    // it ends before the inspector runs.
+    let reputation = reputation.map(Arc::new);
+    if let Some(reputation) = &reputation
+        && let Err(why) = reputation::watch(reputation, &log)
+    {
+        log.line(&format!("start: {why}"));
+        return EXIT_FAILED;
+    }
     let driver = match driver::start(starts, gates.clone(), limits, log.clone()) {
         Ok(driver) => driver,
         Err(text) => {
@@ -147,6 +158,7 @@ pub(super) async fn run(
             .with_managed(managed),
         ),
         sticky,
+        reputation,
     });
     let mut reloader = Reloader::new(path, fixed, hold, state.clone());
     let readiness = Arc::new(Readiness::new());

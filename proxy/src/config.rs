@@ -1,6 +1,8 @@
 //! The configuration file: one JSON object `{"proxy": {..}, "forward": {..}, "kernel": {..}, "rules": {"store":
 //! {..}}, "acme": {..}, "status": {..}, "records": {..}, "access": {..}, "rate_limit": {..}, "host_policies": [..],
-//! "geo": {..}, "admin": {..}, "managed": {..}}`; every value is chosen by the operator and checked here.
+//! "expose_waf_debug_headers": true, "block_response": {..}, "upstream_error_response": {..}, "geo": {..},
+//! "admin": {..}, "managed": {..}, "reputation_store": {..}, "reputation": true, "notifications": {..}}`; every value is chosen by the
+//! operator and checked here.
 //!
 //! The file is read whole (at most 256 KiB, UTF-8) and deserialized into plain structs; the result keeps the
 //! SHA-256 of the bytes that were read. Every key must be present (a route may leave out its `host`, its `path`,
@@ -11,27 +13,42 @@
 //! leave out the rest), and its `sticky` (which may leave out every key); a listener may leave out its `tls`, its
 //! `redirect` and its `proxy_protocol`, and the `tls` of a listener may leave out its `http2` and its `http3`, and a
 //! certificate of a listener may leave out its `acme`; the file may leave out `acme`, which it must have when a
-//! certificate has one, see `acme`, and `status`, which has the one key `listen`, see `status`, and `records`,
-//! `access`, `rate_limit`, `host_policies`, `geo` and `admin`, see their files (`access`, `rate_limit`, `host_policies`
-//! and `geo` are in `policy`); an unknown or repeated key is refused, and so is a value of the wrong type, an array in
-//! place of an object and `null` for a key that may be left out included (such a key is either left out or has a
-//! value). A refusal is one fixed sentence per kind of fault and never carries a key or a value from the file. Then the
-//! values are checked in a fixed order and the first broken rule is returned: the `proxy` bounds, the `status` object
-//! against the listeners (before `forward`, for no server may be at its address), the `rules.store` values and the
-//! conversion of the `kernel` object into `tukuyomi_kernel::Config` with that type's own check (before `forward`, for
-//! the engine of a group is checked against them), the `forward` values (see `forward`; the names of the servers are
-//! not looked up here, `forward::resolve` does that when the proxy starts), the `records` object (and that the
-//! `records` of the routes suit it), the `access`, `rate_limit`, `host_policies` and `geo` objects (see `policy`) and
-//! that `geo` is there if a list of countries is, the `admin` object against the listeners and the status listener, the
-//! `acme` object with the certificates that have `acme` (that of `admin.route` included), the directories, the control
-//! socket and the files of `acme` against each other (see `places`), and last the relations between the `proxy` and
-//! `kernel` objects.
+//! certificate has one, see `acme`, and `status`, which has the one key `listen`, see `listeners::status`, and
+//! `records`, `access`, `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`,
+//! `upstream_error_response`, `reputation`, `reputation_store`, `geo` and `admin`, see their files
+//! (`access`, `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`,
+//! `reputation`, `reputation_store` and `geo` are in `policy`); an unknown or
+//! repeated key is refused, and so is a value of the wrong type, an array in place of an object and `null` for a key
+//! that may be left out included (such a key is either left out or has a value). A refusal is one fixed sentence per
+//! kind of fault and never carries a key or a value from the file. Then the values are checked in a fixed order and the
+//! first broken rule is returned: the `proxy` bounds, the `status` object against the listeners (before `forward`, for
+//! no server may be at its address), the `rules.store` values and the conversion of the `kernel` object into
+//! `tukuyomi_kernel::Config` with that type's own check (before `forward`, for the engine of a group is checked against
+//! them), the `forward` values (see `forward`; the names of the servers are not looked up here, `forward::resolve` does
+//! that when the proxy starts), the `records` object (and that the `records` of the routes suit it), the `access`,
+//! `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`,
+//! `reputation` and `geo` objects (see `policy`), that `geo` is there
+//! if a list of countries is and that `reputation_store` is there if `reputation` is `true` anywhere, the `admin`
+//! object against the listeners and the status listener, the `acme` object with
+//! the certificates that have `acme` (that of `admin.route` included), the directories, the control socket and the
+//! files of `acme` against each other (see `places`), and last the relations between the `proxy` and `kernel` objects.
+//!
+//! `notifications` may be left out; the process that sends the notices reads it (see `build::notifications`: the
+//! window, the two counts, the directory of its state and the webhook, whose URL and key are in files of mode 0600). It
+//! needs `status`, is the main file's alone with or without `managed`, and cannot change while the proxy runs.
+//!
+//! `reputation_store` may have a `feed`, the two files that the command which fetches the list reads: the one that
+//! holds the URL, which is a secret, and the authorities. They are checked against the other places of the file like
+//! the files of `notifications` (see `places`), with or without `notifications`, and no part of the proxy opens them
+//! but that command.
 //!
 //! `managed` may be left out. When it is there it is `{"dir"}`, the directory of the managed store (see `managed`),
 //! an absolute clean path of at most 3840 bytes, and the file does not write how the proxy routes: `forward` has
 //! `resolve_timeout_ms` only, the `tls` of a listener has no `certificates`, and the file has no `access`, no
-//! `rate_limit` and no `host_policies`. The upstream groups, the routes, the default group, the `access`, the
-//! `rate_limit`, the host policies and the sites with
+//! `rate_limit`, no `host_policies`, no `expose_waf_debug_headers`, no `block_response`, no
+//! `upstream_error_response` and no `reputation`. The upstream groups, the routes, the default
+//! group, the `access`, the `rate_limit`, the host policies, the `expose_waf_debug_headers`, the `block_response`, the
+//! `upstream_error_response`, the `reputation` and the sites with
 //! their certificates come from a version of the store, which is checked after the values of this file and against
 //! them, by the same rules and with the same sentences (see `managed::version`). Its `admin`, if it has one, writes
 //! the way to the admin process (`admin.route`, see `admin`). A file without `managed` is read as it always was.
@@ -80,14 +97,15 @@ use serde::Deserialize;
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{Deserializer, MapAccess, Visitor};
 use serde_json::error::Category;
-use tukuyomi_kernel::limits::{BODY, HEADER_TOTAL};
 
+use self::build::build;
 use crate::forward::client_ip::Cidr;
 use crate::managed::{self, Choice, Version};
 use crate::rules::bundle::sha256;
 
 mod acme;
 mod admin;
+mod build;
 mod forward;
 mod kernel;
 mod listeners;
@@ -95,10 +113,10 @@ mod places;
 mod policy;
 mod records;
 mod rewrite;
-mod status;
 
 pub use acme::AcmeConfig;
 pub use admin::{AdminConfig, AdminRoute, AdminStoreConfig, Mfa};
+pub use build::notifications::{Format, Notifications, Webhook};
 pub use forward::{
     Address, AdminWay, Balance, ForwardConfig, ForwardSettings, GroupConfig, HashKey, Health,
     RouteConfig, SameSite, ServerConfig, Sticky, Stream,
@@ -107,20 +125,24 @@ pub(crate) use forward::{
     At, Groups, MAX_NAME, MAX_SERVERS, RawRoute, RawTls, StoredTls, located, name_ok,
 };
 pub use kernel::KernelSettings;
+pub use listeners::status::StatusConfig;
 pub use listeners::{
     CertificateAcme, CertificateConfig, Http2Config, Http3Config, ListenerConfig, ListenerKind,
     MinVersion, ProxyProtocolConfig, TlsConfig, addresses,
 };
 pub(crate) use listeners::{MAX_LISTENERS, RawCertificateAcme, certificate_acme, host_ok_for_tls};
 pub use places::ManagedConfig;
-pub use policy::{GeoConfig, HostPolicyConfig, HostRateLimit, PolicyConfig, RateLimitConfig};
+pub use policy::{
+    ContentType, Feed, GeoConfig, HostPolicyConfig, HostRateLimit, HostResponse, ID_PLACE,
+    MAX_BODY, MAX_ID, PolicyConfig, RateLimitConfig, ReputationStore, ResponseConfig,
+};
 pub(crate) use policy::{
-    RawHostPolicy, RawRateLimit, countries_at, read_countries, routed, uses_countries,
+    RawHostPolicy, RawRateLimit, RawResponse, countries_at, read_countries, reputation_at, routed,
+    uses_countries,
 };
 pub use records::{Driver, Keep, Records, RouteKeep, Ship};
 pub(crate) use records::{MAX_RECORD_FILES, consistent};
 pub(crate) use rewrite::RawAccess;
-pub use status::StatusConfig;
 
 const MAX_FILE: u64 = 256 * 1024;
 /// Longest accepted `rules.store.dir` in bytes: the paths below it must stay inside the Linux `PATH_MAX`. A guard
@@ -213,8 +235,11 @@ pub struct Loaded {
     pub status: Option<StatusConfig>,
     /// There if the file has the `records` object.
     pub records: Option<Records>,
-    /// What turns a request away before its route is looked for: the `access`, `rate_limit`, `host_policies` and `geo`
-    /// objects. For a file with `managed` the first three are the version's and `geo` is the main file's.
+    /// What turns a request away before its route is looked for, and whether the responses carry `X-WAF-Hit` and
+    /// `X-WAF-RuleIDs`, and the bodies of the responses of a rule and of a failure of the upstream: the `access`,
+    /// `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`,
+    /// `reputation` and `geo` objects. For a file with `managed` the first seven are the version's and `geo` is the
+    /// main file's.
     pub policy: PolicyConfig,
     /// There if the file has the `admin` object.
     pub admin: Option<AdminConfig>,
@@ -222,8 +247,12 @@ pub struct Loaded {
     pub admin_route: Option<AdminRoute>,
     /// There if the file has the `managed` object.
     pub managed: Option<ManagedConfig>,
+    /// There if the file has the `notifications` object. It is the main file's alone, with or without `managed`.
+    pub notifications: Option<Notifications>,
     /// The version that was read, there if and only if `managed` is.
     pub version: Option<Version>,
+    /// There if the file has the `reputation_store` object.
+    pub reputation_store: Option<ReputationStore>,
     /// The SHA-256 of the bytes of the main file that were read: what the running proxy shows of the file it follows.
     pub sha256: [u8; 32],
 }
@@ -240,13 +269,16 @@ pub struct MainFile {
     pub admin: Option<AdminConfig>,
     pub admin_route: Option<AdminRoute>,
     pub managed: Option<ManagedConfig>,
+    pub reputation_store: Option<ReputationStore>,
+    pub notifications: Option<Notifications>,
     pub sha256: [u8; 32],
 }
 
 /// The main file, checked, with its policy and its routing.
 pub(crate) struct Built {
     pub(crate) main: MainFile,
-    /// The `access`, the `rate_limit`, the `host_policies` and the `geo` of the file; with `managed`, its `geo` only.
+    /// The `access`, the `rate_limit`, the `host_policies`, the `expose_waf_debug_headers`, the `block_response`, the
+    /// `upstream_error_response`, the `reputation` and the `geo` of the file; with `managed`, its `geo` only.
     pub(crate) policy: PolicyConfig,
     pub(crate) routing: Routing,
 }
@@ -278,7 +310,7 @@ struct RawFile {
     #[serde(default, deserialize_with = "present")]
     acme: Option<Object<acme::RawAcme>>,
     #[serde(default, deserialize_with = "present")]
-    status: Option<Object<status::RawStatus>>,
+    status: Option<Object<listeners::status::RawStatus>>,
     #[serde(default, deserialize_with = "present")]
     records: Option<Object<records::RawRecords>>,
     #[serde(default, deserialize_with = "present")]
@@ -288,11 +320,23 @@ struct RawFile {
     #[serde(default, deserialize_with = "present")]
     host_policies: Option<Vec<Object<policy::RawHostPolicy>>>,
     #[serde(default, deserialize_with = "present")]
+    expose_waf_debug_headers: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
+    block_response: Option<Object<policy::RawResponse>>,
+    #[serde(default, deserialize_with = "present")]
+    upstream_error_response: Option<Object<policy::RawResponse>>,
+    #[serde(default, deserialize_with = "present")]
     geo: Option<Object<policy::RawGeo>>,
     #[serde(default, deserialize_with = "present")]
     admin: Option<Object<admin::RawAdmin>>,
     #[serde(default, deserialize_with = "present")]
     managed: Option<Object<places::RawManaged>>,
+    #[serde(default, deserialize_with = "present")]
+    reputation_store: Option<Object<policy::RawReputationStore>>,
+    #[serde(default, deserialize_with = "present")]
+    reputation: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
+    notifications: Option<Object<build::notifications::RawNotifications>>,
 }
 
 #[derive(Deserialize)]
@@ -508,259 +552,16 @@ pub fn clean_abs(p: &Path) -> bool {
             .all(|s| !s.is_empty() && s != b"." && s != b"..")
 }
 
-fn build(file: RawFile, sha256: [u8; 32]) -> Result<Built, ConfigError> {
-    let RawFile {
-        proxy: Object(p),
-        forward: Object(f),
-        kernel: Object(k),
-        rules: Object(RawRules { store: Object(s) }),
-        acme: a,
-        status: st,
-        records: rec,
-        access: ac,
-        rate_limit: rl,
-        host_policies: hp,
-        geo: ge,
-        admin: ad,
-        managed: m,
-    } = file;
-    // The routing of a file with `managed` is in its version. Without `managed`, the three keys of the routing are
-    // required, and a missing one is found before any value is checked, as serde finds a missing key that is not
-    // optional.
-    let versioned = m.is_some();
+/// A path of a file or of a directory that the file names: absolute and clean (see `clean_abs`), at most 3840 bytes.
+/// `bad` is the sentence of the refusal.
+fn path(text: String, bad: &'static str) -> Result<PathBuf, ConfigError> {
+    let path = PathBuf::from(text);
     ensure(
-        versioned || f.routes_written() == Some(true),
-        "configuration has a missing key",
+        clean_abs(&path) && path.as_os_str().as_bytes().len() <= MAX_STORE_DIR,
+        bad,
     )?;
-    let listeners = if versioned {
-        listeners::check_managed(p.listeners)?
-    } else {
-        listeners::check(p.listeners)?
-    };
-    ensure(within(p.max_conns, 1, 65536), "max_conns is out of range")?;
-    listeners::unvalidated_fit(&listeners, p.max_conns)?;
-    ensure(
-        within(p.max_head_bytes, 1024, 32768),
-        "max_head_bytes is out of range",
-    )?;
-    listeners::header_lists_fit(&listeners, p.max_head_bytes)?;
-    ensure(within(p.max_body, KIB, 4 * GIB), "max_body is out of range")?;
-    ensure(
-        within(p.inspect_body, KIB, BODY),
-        "inspect_body is out of range",
-    )?;
-    ensure(
-        p.inspect_body <= p.max_body,
-        "inspect_body is above max_body",
-    )?;
-    // The wire holds the framing of a chunked body besides the body.
-    let wire_high = bytes(p.max_body)
-        .checked_mul(2)
-        .and_then(|n| n.checked_add(4 * MIB));
-    ensure(
-        wire_high.is_some_and(|high| within(p.max_body_wire, bytes(p.max_body), high)),
-        "max_body_wire is out of range",
-    )?;
-    // One request holds the inspected bytes, the kernel's copy of them with the fields, and the piece of the rest of
-    // the body that is on its way.
-    let one_request = bytes(p.inspect_body)
-        .checked_mul(2)
-        .and_then(|n| n.checked_add(bytes(HEADER_TOTAL)))
-        .and_then(|n| n.checked_add(bytes(STREAM_HOLD)));
-    ensure(
-        one_request.is_some_and(|low| within(p.max_buffered_bytes, low, 4 * GIB)),
-        "max_buffered_bytes is out of range",
-    )?;
-    ensure(
-        within(p.upstream_max_headers, 1, 1024),
-        "upstream_max_headers is out of range",
-    )?;
-    ensure(
-        within(p.upstream_max_head_bytes, 8192, MIB),
-        "upstream_max_head_bytes is out of range",
-    )?;
-    listeners::holds_fit(&listeners, p.upstream_max_head_bytes)?;
-    let head_wire_low = bytes(p.upstream_max_head_bytes.max(8192)).checked_mul(2);
-    ensure(
-        head_wire_low.is_some_and(|low| within(p.upstream_head_wire, low, 4 * MIB)),
-        "upstream_head_wire is out of range",
-    )?;
-    let drive_slice = millis(p.drive_slice_ms, "drive_slice_ms is out of range")?;
-    let ready_wait = millis(p.ready_wait_ms, "ready_wait_ms is out of range")?;
-    let head_read = millis(p.head_read_ms, "head_read_ms is out of range")?;
-    let body_read = millis(p.body_read_ms, "body_read_ms is out of range")?;
-    let inspect_wait = millis(p.inspect_wait_ms, "inspect_wait_ms is out of range")?;
-    let upstream_connect = millis(p.upstream_connect_ms, "upstream_connect_ms is out of range")?;
-    let upstream_header = millis(p.upstream_header_ms, "upstream_header_ms is out of range")?;
-    let request_total = millis(p.request_total_ms, "request_total_ms is out of range")?;
-    let response_idle = millis(p.response_idle_ms, "response_idle_ms is out of range")?;
-    ensure(
-        (1..=MAX_CONN_MS).contains(&p.conn_total_ms),
-        "conn_total_ms is out of range",
-    )?;
-    let conn_total = Duration::from_millis(p.conn_total_ms);
-    let stop_inspect = millis(p.stop_inspect_ms, "stop_inspect_ms is out of range")?;
-    let stop_wait = millis(p.stop_wait_ms, "stop_wait_ms is out of range")?;
-    ensure(
-        p.keepalive_timeout_ms <= MAX_MS,
-        "keepalive_timeout_ms is out of range",
-    )?;
-    let keepalive_timeout = Duration::from_millis(p.keepalive_timeout_ms);
-    ensure(
-        within(p.keepalive_requests, 1, 1_000_000),
-        "keepalive_requests is out of range",
-    )?;
-    let keepalive_time = millis(p.keepalive_time_ms, "keepalive_time_ms is out of range")?;
-    let lingering_time = millis(p.lingering_time_ms, "lingering_time_ms is out of range")?;
-    let lingering_timeout = millis(
-        p.lingering_timeout_ms,
-        "lingering_timeout_ms is out of range",
-    )?;
-    ensure(
-        within(p.lingering_bytes, 1, 4 * MIB),
-        "lingering_bytes is out of range",
-    )?;
-    let trusted_proxies = networks(
-        &p.trusted_proxies,
-        "trusted_proxies has more than 256 entries",
-        "trusted_proxies has an entry that is not a network",
-    )?;
-    ensure(
-        within(p.upstream_keepalive, 0, 1024),
-        "upstream_keepalive is out of range",
-    )?;
-    let upstream_keepalive_timeout = millis(
-        p.upstream_keepalive_timeout_ms,
-        "upstream_keepalive_timeout_ms is out of range",
-    )?;
-    ensure(
-        within(p.upstream_keepalive_requests, 1, 1_000_000),
-        "upstream_keepalive_requests is out of range",
-    )?;
-
-    let status = status::check(st, &listeners)?;
-    // A server may not be at an address the proxy listens on, the one of the status listener included.
-    let mut bound = addresses(&listeners);
-    bound.extend(status.map(|status| status.listen));
-    // The kernel values are checked before the groups, whose engines are checked against them.
-    ensure(s.kind == "file", "rules store kind is not supported")?;
-    let dir = PathBuf::from(s.dir);
-    ensure(
-        clean_abs(&dir),
-        "rules store dir is not an absolute clean path",
-    )?;
-    ensure(
-        dir.as_os_str().as_bytes().len() <= MAX_STORE_DIR,
-        "rules store dir is over 3840 bytes",
-    )?;
-    let kernel = kernel::settings(k, &dir)?;
-    // With `managed`, the routing is checked with the version (see `managed::version`).
-    let (forward, resolve_timeout) = if versioned {
-        (None, forward::timeout_only(f)?)
-    } else {
-        let forward = forward::check(f, &bound, p.max_body, &kernel)?;
-        let timeout = forward.resolve_timeout;
-        (Some(forward), timeout)
-    };
-    let managed = m.map(|Object(raw)| places::managed_dir(raw)).transpose()?;
-
-    let records = records::check(rec)?;
-    if let Some(forward) = &forward {
-        records::consistent(records.as_ref(), forward)?;
-    }
-    ensure(
-        managed.is_none() || (ac.is_none() && rl.is_none()),
-        "the configuration has access or rate_limit while it has managed",
-    )?;
-    ensure(
-        managed.is_none() || hp.is_none(),
-        "the configuration has host_policies while it has managed",
-    )?;
-    let policy = policy::check(ac, rl, hp, ge)?;
-    if let Some(forward) = &forward {
-        ensure(
-            policy.geo.is_some() || !uses_countries(&policy, forward),
-            "access has a list of countries while geo is left out",
-        )?;
-    }
-    // Unlike the status listener, the admin process may be the server of an upstream: `bound` above does not hold
-    // its address.
-    let (admin, admin_route) = admin::check(ad, &listeners, status, versioned)?;
-    ensure(
-        policy.geo.is_some()
-            || !admin_route
-                .as_ref()
-                .is_some_and(|r| r.access.has_countries()),
-        "access has a list of countries while geo is left out",
-    )?;
-    let acme = acme::check(a, &listeners, admin_route.as_ref(), versioned)?;
-    places::separate(
-        &dir,
-        records.as_ref(),
-        admin.as_ref(),
-        managed.as_ref(),
-        acme.as_ref(),
-        admin_route.as_ref(),
-    )?;
-
-    let proxy = ProxyConfig {
-        listeners,
-        max_conns: p.max_conns,
-        max_head_bytes: p.max_head_bytes,
-        max_body: p.max_body,
-        inspect_body: p.inspect_body,
-        max_body_wire: p.max_body_wire,
-        max_buffered_bytes: p.max_buffered_bytes,
-        upstream_max_headers: p.upstream_max_headers,
-        upstream_max_head_bytes: p.upstream_max_head_bytes,
-        upstream_head_wire: p.upstream_head_wire,
-        drive_slice,
-        ready_wait,
-        head_read,
-        body_read,
-        inspect_wait,
-        upstream_connect,
-        upstream_header,
-        request_total,
-        response_idle,
-        conn_total,
-        stop_inspect,
-        stop_wait,
-        keepalive_timeout,
-        keepalive_requests: p.keepalive_requests,
-        keepalive_time,
-        lingering_time,
-        lingering_timeout,
-        lingering_bytes: p.lingering_bytes,
-        trusted_proxies,
-        upstream_keepalive: p.upstream_keepalive,
-        upstream_keepalive_timeout,
-        upstream_keepalive_requests: p.upstream_keepalive_requests,
-    };
-    kernel::relations(&proxy, &kernel)?;
-
-    let main = MainFile {
-        proxy,
-        kernel,
-        store: StoreConfig::File { dir },
-        acme,
-        status,
-        records,
-        admin,
-        admin_route,
-        managed,
-        sha256,
-    };
-    let routing = match forward {
-        Some(forward) => Routing::Own(forward),
-        None => Routing::Managed { resolve_timeout },
-    };
-    Ok(Built {
-        main,
-        policy,
-        routing,
-    })
+    Ok(path)
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

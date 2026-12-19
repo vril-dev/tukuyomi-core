@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/corazawaf/coraza/v3/collection"
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
 	"github.com/corazawaf/coraza/v3/types"
 	"github.com/corazawaf/coraza/v3/types/variables"
@@ -145,8 +144,12 @@ type owner struct {
 	state    txState
 	lastMsg  uint32
 	declared uint64
-	cut      bool   // the body goes on past the declared bytes: its parse failures are no reason to block
-	wantProc string // request body processor that the first Content-Type selects (urlencoded and multipart: Coraza; JSON: begin); empty: none
+	// cut: the body goes on past the declared bytes, so its parse failures are no reason to block (a body of XML is
+	// read as far as it goes, and a failure in what it holds is: rule 4000004).
+	cut bool
+	// wantProc: the request body processor that the first Content-Type selects (urlencoded and multipart: Coraza;
+	// JSON and XML: begin); empty: none.
+	wantProc string
 	recv     uint64
 	rDecl    uint64
 	rRecv    uint64
@@ -247,13 +250,16 @@ func (o *owner) begin(b txBegin, msg uint32) {
 		// transaction.go:404-416 of the pinned Coraza version: only the first
 		// Content-Type selects the processor, from its lower-cased, trimmed
 		// value by prefix. Coraza picks urlencoded and multipart that way and
-		// never picks JSON; the same prefix rule gives JSON here for
-		// application/json. A second rule gives JSON for application/<name>+json:
-		// the part before the first ";", trimmed, starts with application/ and
-		// ends with +json. The processor is set below. The urlencoded check
-		// comes first, as in Coraza, so a name that starts with
-		// x-www-form-urlencoded is a form here and never JSON; Rust refuses
-		// such a type.
+		// never picks JSON or XML; the same prefix rule gives JSON here for
+		// application/json and XML for application/xml and text/xml. A second
+		// rule gives JSON for application/<name>+json and XML for
+		// application/<name>+xml: the part before the first ";", trimmed, starts
+		// with application/ and ends with +json or +xml. The processor is set
+		// below. The urlencoded check comes first, as in Coraza, so a name that
+		// starts with x-www-form-urlencoded is a form here and never JSON or XML,
+		// and JSON comes before XML, so a type that Rust accepts as JSON is JSON
+		// here (application/xml+json, which ends with +json) and one that starts
+		// with application/json is too; Rust refuses the others that both fit.
 		if !hasType && strings.EqualFold(h.name, "content-type") {
 			hasType = true
 			v := strings.TrimSpace(strings.ToLower(h.value))
@@ -267,6 +273,9 @@ func (o *owner) begin(b txBegin, msg uint32) {
 				o.wantProc = "JSON"
 			} else if strings.HasPrefix(essence, "application/") && strings.HasSuffix(essence, "+json") {
 				o.wantProc = "JSON"
+			} else if strings.HasPrefix(v, "application/xml") || strings.HasPrefix(v, "text/xml") ||
+				strings.HasPrefix(essence, "application/") && strings.HasSuffix(essence, "+xml") {
+				o.wantProc = "XML"
 			}
 		}
 	}
@@ -279,12 +288,12 @@ func (o *owner) begin(b txBegin, msg uint32) {
 		o.fail(msg, codeIncomplete, "request inspection incomplete")
 		return
 	}
-	// The JSON processor is set here, after the rules of phase 1 (a ctl of
-	// the operator can no longer take it back: Coraza refuses
+	// The JSON or XML processor is set here, after the rules of phase 1 (a ctl
+	// of the operator can no longer take it back: Coraza refuses
 	// ctl:requestBodyProcessor after the headers phase, ctl.go:253-255) and
 	// before the body is read (transaction.go:1142). The assertions are those
 	// of requestComplete, and the processor of the pinned Coraza has Set.
-	if it == nil && o.declared > 0 && o.wantProc == "JSON" {
+	if it == nil && o.declared > 0 && (o.wantProc == "JSON" || o.wantProc == "XML") {
 		ts, ok := o.tx.(plugintypes.TransactionState)
 		if !ok {
 			o.fail(msg, codeIncomplete, "request inspection incomplete")
@@ -295,93 +304,16 @@ func (o *owner) begin(b txBegin, msg uint32) {
 			o.fail(msg, codeIncomplete, "request inspection incomplete")
 			return
 		}
-		p.Set("JSON")
+		p.Set(o.wantProc)
 	}
 	// The variable that rule 4000001 reads is put here as well, after the rules
-	// of phase 1 and before the body is read.
-	if it == nil && o.cut && !markCut(o.tx) {
+	// of phase 1 and before the body is read. For a body of XML it is also taken
+	// away when the body was not cut: the processor reads it.
+	if it == nil && (o.cut || o.declared > 0 && o.wantProc == "XML") && !markCut(o.tx, o.cut) {
 		o.fail(msg, codeIncomplete, "request inspection incomplete")
 		return
 	}
 	o.verdict(msg, 1, it)
-}
-
-// markCut puts bodyCutVar on the transaction of a body that was cut, which tells
-// rule 4000001 that the parse failure of the body is no reason to block. A
-// transaction or collection that is not of the expected type is not marked.
-func markCut(tx types.Transaction) bool {
-	ts, ok := tx.(plugintypes.TransactionState)
-	if !ok {
-		return false
-	}
-	m, ok := ts.Collection(variables.TX).(collection.Map)
-	if !ok {
-		return false
-	}
-	m.Set(bodyCutVar, []string{"1"})
-	return true
-}
-
-// requestComplete is the guard before a Continue of phase 1 or 2: the rules
-// of the operator may have switched the rule engine or the body access off for
-// this transaction, may have replaced the request body processor, and a rule
-// of the reserved set (id 4000001 to 4000003) may have been skipped or
-// dropped, so nothing is assumed from the rules. A rule engine Off or a body
-// that is not accessible make the inspection incomplete. Before the Continue
-// of phase 2 the raw value of each flag that the reserved rules test must be
-// empty or "0", except the parse failure of the body (REQBODY_ERROR) when the
-// body was cut (cut): the cut causes it, and rule 4000001 lets it pass then. For
-// a body that was not cut it stays a flag whatever bodyCutVar says, so a rule
-// that sets the variable on such a transaction by a key that a macro builds
-// (which checkRules cannot see) does not turn the block into a Continue.
-// For a request with a body (declared > 0) the request body
-// processor must equal wantProc, the one that the first Content-Type selects
-// (URLENCODED and MULTIPART: Coraza picks them; JSON, for application/json
-// and application/<name>+json: begin sets it; empty when it is none of these,
-// or when there is none), and wantProc must not be empty. Otherwise the body
-// was not parsed as the Content-Type says: a rule of the operator replaced the
-// processor (ctl:requestBodyProcessor), forced one
-// (ctl:forceRequestBodyVariable sets URLENCODED when the processor is empty),
-// or left it empty (an empty processor parses nothing and sets no error). For
-// JSON a replacement in phase 1 is undone by begin, and Coraza refuses one in
-// phase 2. A transaction or collection that is not of the expected type is
-// incomplete.
-// The assertions use the experimental plugin interface of the pinned Coraza
-// version; the Transaction that its WAF returns implements it. The callers
-// ask only for a Continue: a Block keeps its VERDICT.
-func requestComplete(tx types.Transaction, phase2 bool, declared uint64, wantProc string, cut bool) bool {
-	if tx.IsRuleEngineOff() || !tx.IsRequestBodyAccessible() {
-		return false
-	}
-	if !phase2 {
-		return true
-	}
-	ts, ok := tx.(plugintypes.TransactionState)
-	if !ok {
-		return false
-	}
-	for _, v := range [...]variables.RuleVariable{
-		variables.ReqbodyError, variables.ArgumentsLimitReached, variables.URIParseError,
-	} {
-		s, ok := ts.Collection(v).(collection.Single)
-		if !ok {
-			return false
-		}
-		if cut && v == variables.ReqbodyError {
-			continue
-		}
-		if g := s.Get(); g != "" && g != "0" {
-			return false
-		}
-	}
-	if declared == 0 {
-		return true
-	}
-	s, ok := ts.Collection(variables.ReqbodyProcessor).(collection.Single)
-	if !ok {
-		return false
-	}
-	return wantProc != "" && s.Get() == wantProc
 }
 
 // handle applies the frame and state rules to one queued frame.

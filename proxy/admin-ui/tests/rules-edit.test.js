@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { LIMITS } from '../js/waf/import.js';
 import { eolOf, toLf, withEol } from '../js/waf/files.js';
 import { DIFF_D_MAX, DIFF_FILE_LINES, DIFF_PANEL_LINES, diffFiles, diffLines } from '../js/waf/edit/diff.js';
-import { ApiError } from '../js/api.js';
+import { Api, ApiError } from '../js/api.js';
 import { CRS_SETUP, EDIT_MAX, RuleDraft, forgetRuleDraft, frameOf, heldRuleDraft, holdRuleDraft, startProblem } from '../js/waf/edit/draft.js';
 import { saved, sendSaving } from '../js/waf/edit/save.js';
 
@@ -256,5 +256,35 @@ test('a saving gives up the draft only if it was not changed while the request w
     throw new ApiError('session', 401, 'unauthorized');
   });
   assert.deepEqual([lost.sent, lost.end], [false, null]);
+  forgetRuleDraft();
+});
+
+test('a saving that was sent before the session ended gives nothing to the next sign-in', async () => {
+  globalThis.addEventListener = () => {};
+  globalThis.removeEventListener = () => {};
+  const answered = (status, body) => ({ status, headers: { get: (name) => (name.toLowerCase() === 'content-type' ? 'application/json' : null) }, json: async () => body });
+  let open;
+  const gate = new Promise((resolve) => {
+    open = resolve;
+  });
+  const names = ['ola', 'bo'];
+  const refused = { error: 'the trial failed', trial: { passed: false, failure: 'probe: blocked by rule 1 in phase 2, status 403', accepted: [] } };
+  const api = new Api(async (path) => {
+    if (path === '/api/login') return answered(200, { name: names.shift(), role: 'operator', csrf: 'token', mfa: 'off' });
+    if (path === '/api/logout') return answered(200, {});
+    await gate;
+    return answered(422, refused);
+  });
+  await api.call('POST', '/api/login', {}, { auth: false });
+  const draft = draftOf();
+  holdRuleDraft(draft);
+  draft.add({ name: 'new.conf', placement: 'after', text: 'x\n' });
+  const sending = sendSaving({ api, refreshStatus() {} }, { base: draft.base }, 'edit', { draft, revision: draft.revision });
+  await api.logout();
+  await api.call('POST', '/api/login', {}, { auth: false });
+  open();
+  // The refusal of the saving of the user who signed out is not kept for the screen of the user who signed in.
+  assert.equal(await sending, false);
+  assert.equal(saved.take(), null);
   forgetRuleDraft();
 });

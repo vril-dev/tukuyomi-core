@@ -7,6 +7,7 @@ import { ApiError } from '../api.js';
 import { badge, button, el, mount, notice, result } from '../dom.js';
 import { lazy, t, w } from '../i18n.js';
 import { ENGINE_IDS, canChange, confirmChange, defaultEngine, diffView, engineName, engineStates, fingerprintView, hashOf, isFingerprint, kv, pageHead, panel, perform, restoreFocus, row, runningNotice, setBusy, shortOf, timeCell, working } from '../parts.js';
+import { readableResponse } from './edit/items.js';
 import { ENGINE_FIELD } from './edit/locate.js';
 import { Watch, isJob, jobPanel, watchLimit } from './job.js';
 
@@ -36,7 +37,7 @@ export function servingView(state) {
  * value, so that a line of a confirmation can tell whether it changes.
  */
 export function countsOf(version, defaultName = null) {
-  const readable = version !== null && typeof version === 'object';
+  const readable = version !== null && typeof version === 'object' && !Array.isArray(version);
   const object = readable ? version : {};
   const length = (value) => (Array.isArray(value) ? value.length : null);
   const named = object.upstreams !== null && typeof object.upstreams === 'object' && !Array.isArray(object.upstreams) ? Object.values(object.upstreams) : null;
@@ -55,7 +56,43 @@ export function countsOf(version, defaultName = null) {
     defaultUpstream: typeof object.default_upstream === 'string' ? object.default_upstream : null,
     access: has(object.access),
     rateLimit: has(object.rate_limit),
+    // The same for the two response bodies: a value that is not a type and a body is not told as set.
+    blockResponse: readable ? responseStateOf(object.block_response) : null,
+    upstreamErrorResponse: readable ? responseStateOf(object.upstream_error_response) : null,
+    // The WAF detection headers and the IP reputation are off when the key is left out and when it is `false`, and a version tells them apart; `has` would count a `false` as set.
+    wafHeaders: readable ? switchStateOf(object.expose_waf_debug_headers) : null,
+    reputation: readable ? switchStateOf(object.reputation) : null,
   };
+}
+
+/** The state of a switch of a version (`expose_waf_debug_headers`, `reputation`): `on`, `off` (written as `false`), `default` (left out) or null for what is none of these. */
+function switchStateOf(value) {
+  if (value === undefined) return 'default';
+  if (value === true) return 'on';
+  return value === false ? 'off' : null;
+}
+
+/** The state of a response body of a version: `set` (a type and a body), `unset` (left out) or null for what is none of these. */
+function responseStateOf(value) {
+  if (value === undefined) return 'unset';
+  return readableResponse(value) ? 'set' : null;
+}
+
+/** How a confirmation and the content of a version tell a response body in the state `state` (see `countsOf`): null is what could not be read. */
+export function responseView(state) {
+  if (state === null) return '—';
+  return state === 'set' ? w('managed.diff.set') : w('managed.diff.unset');
+}
+
+const SWITCH_STATES = {
+  on: () => w('managed.waf.on'),
+  off: () => w('managed.waf.off'),
+  default: () => w('managed.waf.default'),
+};
+
+/** How a confirmation and the content of a version tell a switch (the WAF detection headers, the IP reputation) in the state `state` (see `countsOf`): null is what could not be read. */
+export function switchView(state) {
+  return state === null ? '—' : SWITCH_STATES[state]();
 }
 
 /** How a confirmation and the content of a version tell the default group `name`: null is what could not be read, and the empty name is no group. */
@@ -104,6 +141,10 @@ export function diffRows(from, to, before, after, { gone = false, detecting = []
     counted(w('managed.diff.default'), 'defaultUpstream', (counts, key) => (counts === null ? '—' : defaultGroupView(counts[key]))),
     counted(w('managed.diff.access'), 'access', present),
     counted(w('managed.diff.rate_limit'), 'rateLimit', present),
+    counted(w('managed.diff.waf_headers'), 'wafHeaders', (counts, key) => (counts === null ? '—' : switchView(counts[key]))),
+    counted(w('managed.diff.block_response'), 'blockResponse', (counts, key) => (counts === null ? '—' : responseView(counts[key]))),
+    counted(w('managed.diff.upstream_error_response'), 'upstreamErrorResponse', (counts, key) => (counts === null ? '—' : responseView(counts[key]))),
+    counted(w('managed.diff.reputation'), 'reputation', (counts, key) => (counts === null ? '—' : switchView(counts[key]))),
     counted(w('managed.diff.host_policies'), 'hostPolicies', number),
   ];
 }
@@ -477,18 +518,21 @@ export class Screen {
 
   /**
    * The values of the configuration file that the screens use (its SHA-256, the time of the lookup of the names, the
-   * limit of a body of the proxy, whether it names a country database, an ACME account, records and an inspector of
-   * ModSecurity, and the host of the route to this admin screen; `geo`, `acme`, `records`, `modsecurity` and
-   * `adminHost` are null when the file could not be read), or
-   * why it was refused (a 409): its other values are not kept.
+   * limit of a body of the proxy, whether it names a country database, a place for the lists of the IP reputation, an
+   * ACME account, records and an inspector of ModSecurity, and the host of the route to this admin screen; `geo`,
+   * `reputationStore`, `acme`, `records`, `modsecurity` and `adminHost` are null when the file could not be read, and so
+   * is an answer that has no SHA-256, as one whose body was cut short comes as nothing), or why it was refused (a 409):
+   * its other values are not kept.
    */
   async readFile() {
+    const unread = (refused) => ({ sha256: null, resolveMs: null, maxBody: null, geo: null, reputationStore: null, acme: null, records: null, modsecurity: null, adminHost: null, refused });
     try {
       const answer = await this.ctx.api.call('GET', '/api/config');
+      if (!isFingerprint(answer?.sha256)) return unread(null);
       const present = (value) => value !== undefined && value !== null;
-      return { sha256: answer.sha256, resolveMs: answer.forward?.resolve_timeout_ms, maxBody: answer.proxy?.max_body, geo: present(answer.geo), acme: present(answer.acme), records: present(answer.records), modsecurity: present(answer.kernel?.engines?.modsecurity?.inspector), adminHost: answer.admin?.route?.host ?? null, refused: null };
+      return { sha256: answer.sha256, resolveMs: answer.forward?.resolve_timeout_ms, maxBody: answer.proxy?.max_body, geo: present(answer.geo), reputationStore: present(answer.reputation_store), acme: present(answer.acme), records: present(answer.records), modsecurity: present(answer.kernel?.engines?.modsecurity?.inspector), adminHost: answer.admin?.route?.host ?? null, refused: null };
     } catch (error) {
-      return { sha256: null, resolveMs: null, maxBody: null, geo: null, acme: null, records: null, modsecurity: null, adminHost: null, refused: error instanceof ApiError && error.status === 409 ? error : null };
+      return unread(error instanceof ApiError && error.status === 409 ? error : null);
     }
   }
 }

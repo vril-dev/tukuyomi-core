@@ -137,3 +137,152 @@ fn the_host_of_the_way_to_the_admin_process_cannot_change_and_its_certificate_an
     let moved = with_route("panel.test", "/etc/tukuyomi/admin.key", "192.0.2.0/24");
     assert_eq!(running.first_difference(&moved), Some("admin.route.host"));
 }
+
+#[test]
+fn the_reputation_store_cannot_change_but_a_default_written_out_is_the_same() {
+    let dir = scratch();
+    let store = |name: &str, object: Option<Value>| {
+        fixed_after(&dir, name, |c| {
+            if let Some(object) = object {
+                c["reputation_store"] = object;
+            }
+        })
+    };
+    let first = json!({"dir": "/var/lib/tukuyomi-reputation", "exempt_cidrs": ["10.0.0.0/8", "192.0.2.0/24"]});
+    let running = store("running.json", Some(first.clone()));
+    // The default age written out is the age that was left out; the same networks are the same.
+    let mut written = first.clone();
+    written["max_age_ms"] = json!(86_400_000);
+    assert_eq!(
+        running.first_difference(&store("written.json", Some(written))),
+        None
+    );
+    // Another dir, another age, the networks in another order or one fewer, the store left out, and a store where
+    // there was none, are another store.
+    let other = |edit: fn(&mut Value)| {
+        let mut changed = first.clone();
+        edit(&mut changed);
+        store("other.json", Some(changed))
+    };
+    let cases: [fn(&mut Value); 4] = [
+        |o| o["dir"] = json!("/var/lib/tukuyomi-other"),
+        |o| o["max_age_ms"] = json!(60_000),
+        |o| o["exempt_cidrs"] = json!(["192.0.2.0/24", "10.0.0.0/8"]),
+        |o| o["exempt_cidrs"] = json!(["10.0.0.0/8"]),
+    ];
+    for (n, edit) in cases.into_iter().enumerate() {
+        assert_eq!(
+            running.first_difference(&other(edit)),
+            Some("reputation_store"),
+            "{n}"
+        );
+    }
+    let none = store("none.json", None);
+    assert_eq!(running.first_difference(&none), Some("reputation_store"));
+    assert_eq!(none.first_difference(&running), Some("reputation_store"));
+    // A feed that is added or dropped, and either of its two paths changed, are another store; the same feed is not.
+    let mut fed = first.clone();
+    fed["feed"] = json!({
+        "url_file": "/etc/tukuyomi-reputation/feed.url",
+        "ca_file": "/etc/tukuyomi-reputation/roots.pem",
+    });
+    let with_feed = store("fed.json", Some(fed.clone()));
+    assert_eq!(
+        running.first_difference(&with_feed),
+        Some("reputation_store")
+    );
+    assert_eq!(
+        with_feed.first_difference(&running),
+        Some("reputation_store")
+    );
+    for key in ["url_file", "ca_file"] {
+        let mut changed = fed.clone();
+        changed["feed"][key] = json!("/etc/tukuyomi-reputation/other");
+        assert_eq!(
+            with_feed.first_difference(&store("changed.json", Some(changed))),
+            Some("reputation_store"),
+            "{key}"
+        );
+    }
+    assert_eq!(
+        with_feed.first_difference(&store("same.json", Some(fed))),
+        None
+    );
+}
+
+#[test]
+fn a_file_that_adds_drops_or_changes_the_notifications_is_refused_and_one_that_writes_a_default_is_not()
+ {
+    let dir = scratch();
+    let with = |change: Edit| {
+        move |c: &mut Value| {
+            c["status"] = json!({"listen": "127.0.0.1:9180"});
+            c["notifications"] = json!({
+                "dir": "/var/lib/tukuyomi-notifications",
+                "active": 100,
+                "escalated": 500,
+                "webhook": {
+                    "format": "signed_json",
+                    "url_file": "/etc/tukuyomi-notifications/webhook.url",
+                    "ca_file": "/etc/tukuyomi-notifications/roots.pem",
+                    "secret_file": "/etc/tukuyomi-notifications/webhook.key",
+                },
+            });
+            change(c);
+        }
+    };
+    let running = fixed_after(&dir, "running.json", with(|_| {}));
+    assert_eq!(
+        running.first_difference(&fixed_after(&dir, "same.json", with(|_| {}))),
+        None
+    );
+    // A default that is written is the value that was left out.
+    let written = fixed_after(
+        &dir,
+        "written.json",
+        with(|c| {
+            c["notifications"]["window_ms"] = json!(60_000);
+            c["notifications"]["cooldown_ms"] = json!(900_000);
+        }),
+    );
+    assert_eq!(running.first_difference(&written), None);
+    let cases: [(&str, Edit); 7] = [
+        ("dir", |c| {
+            c["notifications"]["dir"] = json!("/var/lib/other")
+        }),
+        ("window", |c| {
+            c["notifications"]["window_ms"] = json!(30_000)
+        }),
+        ("active", |c| c["notifications"]["active"] = json!(101)),
+        ("escalated", |c| {
+            c["notifications"]["escalated"] = json!(501)
+        }),
+        ("cooldown", |c| {
+            c["notifications"]["cooldown_ms"] = json!(60_000)
+        }),
+        ("url", |c| {
+            c["notifications"]["webhook"]["url_file"] = json!("/etc/n/other.url")
+        }),
+        ("format", |c| {
+            c["notifications"]["webhook"] = json!({
+                "format": "slack",
+                "url_file": "/etc/tukuyomi-notifications/webhook.url",
+                "ca_file": "/etc/tukuyomi-notifications/roots.pem",
+            });
+        }),
+    ];
+    for (n, (name, change)) in cases.into_iter().enumerate() {
+        let other = fixed_after(&dir, &format!("case{n}.json"), with(change));
+        assert_eq!(
+            running.first_difference(&other),
+            Some("notifications"),
+            "{name}"
+        );
+    }
+    // The object that is left out, and the one that is dropped, are a difference as well.
+    let none = fixed_after(&dir, "none.json", |c| {
+        c["status"] = json!({"listen": "127.0.0.1:9180"});
+    });
+    assert_eq!(running.first_difference(&none), Some("notifications"));
+    assert_eq!(none.first_difference(&running), Some("notifications"));
+}

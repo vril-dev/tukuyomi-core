@@ -24,6 +24,7 @@ use tukuyomi_proxy::managed::apply::{Outcome, apply};
 use tukuyomi_proxy::rules::bundle::{Fingerprint, hex, sha256};
 
 use crate::http2::Client;
+use crate::rules::{assert_no_waf_fields, import_detail_rules};
 use crate::support::*;
 use crate::tls::Pki;
 
@@ -308,6 +309,54 @@ fn the_sites_serve_on_every_tls_listener_and_the_way_to_the_admin_process_is_tak
 
     // The control socket names the version in force.
     assert_eq!(status(proxy.root())["managed"], json!(name));
+    finish(proxy, 1);
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
+fn the_version_turns_the_x_waf_fields_on_for_its_sites_and_never_for_the_way_to_the_admin_process()
+{
+    let mut pki = Pki::new("managed_waf_fields");
+    let site = pki.issue("a", &["a.example", "*.a.example"]);
+    let admin = pki.issue("admin", &["admin.a.example"]);
+    let tls_port = free_port();
+    let proxy = Proxy::start_with("mng_waf_fields", knobs(), |root| {
+        // A request to `/pass-probe` is let through with the number of one rule that matched it.
+        import_detail_rules(root, false);
+        manage(root, |main, document| {
+            let listeners = main["proxy"]["listeners"].as_array_mut().unwrap();
+            listeners.push(tls_listener(tls_port, false));
+            document["sites"] = json!([
+                {"name": "a", "hosts": ["a.example", "*.a.example"], "certificate": {"chain_file": site.0, "key_file": site.1}},
+            ]);
+            // The key is the version's: the main file with `managed` does not have it.
+            document["expose_waf_debug_headers"] = json!(true);
+            with_admin(root, main, document, &admin);
+        });
+    });
+    // Both upstreams write the two fields of their own to every answer.
+    proxy.upstream.answer_with_waf_fields();
+    proxy.others[0].answer_with_waf_fields();
+    let probe = |host: &str| format!("GET /pass-probe HTTP/1.1\r\nHost: {host}\r\n\r\n");
+
+    let (answer, _) = over_tls(&pki, tls_port, "www.a.example", &probe("www.a.example"));
+    assert_eq!(answer.status(), 200, "{:?}", answer.start);
+    assert_eq!(answer.values("x-waf-hit"), ["1"]);
+    assert_eq!(answer.values("x-waf-ruleids"), ["9305"]);
+    // The way to the admin process is inspected and forwarded like any request, and has the version's key on, but
+    // neither the key nor a host policy holds for it: no `X-WAF-Hit`, not even the upstream's. The rule that matched the
+    // request is in its record, so the number was there to tell.
+    let (answer, _) = over_tls(&pki, tls_port, "admin.a.example", &probe("admin.a.example"));
+    assert_eq!(answer.status(), 200, "{:?}", answer.start);
+    assert_no_waf_fields(&answer);
+    let id = answer.values("x-request-id")[0];
+    let record = proxy
+        .records
+        .conn("the record of the request of the way", |l| {
+            l["type"] == "request" && l["id"] == id
+        });
+    assert_eq!(record["rules"], json!([9305]), "{record}");
+    assert_eq!(proxy.others[0].requests().len(), 1);
     finish(proxy, 1);
 }
 

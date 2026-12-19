@@ -17,9 +17,13 @@ Coraza/ModSecurity 搭載の WAF リバースプロキシ
 
 - HTTP/1.1 と、TLS 上の HTTP/2・HTTP/3 のリクエストの受信と、アップストリームへの転送
 - Coraza または ModSecurity v3 によるリクエストの検査（ルールの世代の管理、検知のみのモード）
+- 一致したルールの ID を応答のヘッダーで知らせる機能（`X-WAF-Hit`、`X-WAF-RuleIDs`。既定では無効）
+- ルールのブロックと、アップストリームの障害の 502 に付ける応答本文（既定では無効）
 - IP アドレスと国によるアクセス制御、レート制限（全体とホストごと）
+- 運用者がインポートするか、取得した（timer から実行できるコマンドで取得します）リストに載っている IP アドレスからのリクエストを 403 で拒否する IP レピュテーション（既定では無効）
+- 一定の時間の拒否数がしきい値に達したとき、検査が使えないとき、プロキシが起動中か停止処理中のとき、状態を読めないときに、別のプロセスが webhook へ通知する機能（届くことは保証しません。既定では無効）
 - ACME（HTTP-01）による証明書の発行と更新
-- 管理 API と管理画面（managed 設定の編集と、プロキシを止めずに行う反映、ルールの世代の操作、ログの検索、監査ログ）
+- 管理 API と管理画面（managed 設定の編集と、プロキシを止めずに行う反映、ルールの世代の操作、ログの検索、誤検知の候補の集計と除外の作成、監査ログ）
 - ログファイルへの出力と、PostgreSQL/MySQL へのログ送信
 
 どの機能が実装済みで、どの機能が未実装かは、[システム概要](docs/detailed-design/00_overview/system-overview.ja.md) の「現在の状態」で確認してください。
@@ -40,11 +44,12 @@ Coraza/ModSecurity 搭載の WAF リバースプロキシ
 チェックサムを確認してから、展開してください。
 
 ```bash
-sha256sum -c tukuyomi-core_v0.3.0_linux_amd64.tar.gz.sha256
-tar -xzf tukuyomi-core_v0.3.0_linux_amd64.tar.gz
+sha256sum -c tukuyomi-core_v0.4.0_linux_amd64.tar.gz.sha256
+tar -xzf tukuyomi-core_v0.4.0_linux_amd64.tar.gz
 ```
 
-CRS は同梱していません。`scripts/fetch-crs.sh` でダウンロードしてください。
+CRS は同梱していません。展開したディレクトリで、サービスの OS ユーザーとして `scripts/fetch-crs.sh <new-dir>` を実行してください。
+`<new-dir>` には、まだ存在しないディレクトリを指定します（[docs/build/binary-deployment.ja.md](docs/build/binary-deployment.ja.md) の「CRS の取得」）。
 
 配置、初回の起動、ソースからのビルドの手順は、[docs/build/binary-deployment.ja.md](docs/build/binary-deployment.ja.md) にあります。
 ソースからビルドするには、Rust 1.94.1 と Go 1.27.2 が必要です。
@@ -55,6 +60,7 @@ CRS は同梱していません。`scripts/fetch-crs.sh` でダウンロード�
 
 - ドキュメントの索引: [docs/README.ja.md](docs/README.ja.md)
 - ビルドと配置: [docs/build/binary-deployment.ja.md](docs/build/binary-deployment.ja.md)
+- 運用ガイド（最初から順に読める書籍）: [docs/guide/ja/index.md](docs/guide/ja/index.md)
 - 運用リファレンス: [docs/operations/operator-reference.ja.md](docs/operations/operator-reference.ja.md)
 - 管理リファレンス: [docs/operations/admin-reference.ja.md](docs/operations/admin-reference.ja.md)
 - システム概要: [docs/detailed-design/00_overview/system-overview.ja.md](docs/detailed-design/00_overview/system-overview.ja.md)

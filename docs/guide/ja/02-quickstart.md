@@ -35,7 +35,7 @@ systemd を使った本番向けの配置は第3章で扱い、この章では�
 1. **実行ファイルを置く**（2.3）: tarball の SHA-256 を確認してから展開します。
 2. **OS ユーザーとディレクトリを用意する**（2.4）: プロキシは root では動かないので、専用の OS ユーザーを作ります。
    設定で指定するディレクトリは、プロキシもコマンドも自動では作らないため、先に作っておきます。
-3. **設定ファイルを書く**（2.5）: 設定の値にはデフォルトが無いので、必要な設定キーをすべて書きます。
+3. **設定ファイルを書く**（2.5）: 省略できる設定キーのほかは、すべて書きます。
 4. **CRS をダウンロードする**（2.6）: CRS は同梱していないので、バージョンとチェックサムを固定したスクリプトでダウンロードします。
 5. **ルールセットをインポートし、世代として選択する**（2.7）: インポートでは、ルールセットを検査プロセスで実際に試し（事前検証）、通ったものだけが「世代」になります。
    起動したプロキシは選択した世代で検査します。
@@ -53,8 +53,8 @@ systemd を使った本番向けの配置は第3章で扱い、この章では�
 リリースの tarball は GitHub のリリース（<https://github.com/vril-dev/tukuyomi-core/releases>）で配布しています。
 ダウンロードするのは、次の 2 つのファイルです。
 
-- `tukuyomi-core_v0.3.0_linux_amd64.tar.gz`
-- `tukuyomi-core_v0.3.0_linux_amd64.tar.gz.sha256`
+- `tukuyomi-core_v0.4.0_linux_amd64.tar.gz`
+- `tukuyomi-core_v0.4.0_linux_amd64.tar.gz.sha256`
 
 まず、作業用のディレクトリを作ります。
 展開したスクリプトを後で `sudo -u tukuyomi` で実行するので、このディレクトリは OS ユーザー `tukuyomi` から読めなければなりません。
@@ -69,11 +69,11 @@ d=$(mktemp -d /tmp/tukuyomi-core.XXXXXX) && chmod 0755 "$d" && cd "$d"
 展開する前に、SHA-256 を確認してください。
 
 ```bash
-sha256sum -c tukuyomi-core_v0.3.0_linux_amd64.tar.gz.sha256
-tar -xzf tukuyomi-core_v0.3.0_linux_amd64.tar.gz
+sha256sum -c tukuyomi-core_v0.4.0_linux_amd64.tar.gz.sha256
+tar -xzf tukuyomi-core_v0.4.0_linux_amd64.tar.gz
 ```
 
-展開すると、`tukuyomi-core_v0.3.0_linux_amd64/` に 4 つの実行ファイルや `scripts/fetch-crs.sh` などができます。
+展開すると、`tukuyomi-core_v0.4.0_linux_amd64/` に 4 つの実行ファイルや `scripts/fetch-crs.sh` などができます。
 
 実行ファイルは所有者を root にして、サービスの OS ユーザーが書き換えられない場所に置きます。
 この章で使うのは、プロキシと Coraza の検査プロセスの 2 つだけです。
@@ -81,8 +81,8 @@ ModSecurity の検査プロセス（`tukuyomi-inspector-modsecurity`）とログ
 
 ```bash
 sudo install -d -m 0755 /opt/tukuyomi-core/bin
-sudo install -m 0755 tukuyomi-core_v0.3.0_linux_amd64/tukuyomi-proxy \
-  tukuyomi-core_v0.3.0_linux_amd64/tukuyomi-inspector /opt/tukuyomi-core/bin/
+sudo install -m 0755 tukuyomi-core_v0.4.0_linux_amd64/tukuyomi-proxy \
+  tukuyomi-core_v0.4.0_linux_amd64/tukuyomi-inspector /opt/tukuyomi-core/bin/
 ```
 
 ## 2.4　OS ユーザーとディレクトリを用意する
@@ -244,7 +244,7 @@ root で実行すると、できたファイルを `tukuyomi` で実行する `r
 2.3 で移動した作業用のディレクトリで、次のコマンドを実行します。
 
 ```bash
-sudo -u tukuyomi tukuyomi-core_v0.3.0_linux_amd64/scripts/fetch-crs.sh /var/lib/tukuyomi-core/crs-4.23.0
+sudo -u tukuyomi tukuyomi-core_v0.4.0_linux_amd64/scripts/fetch-crs.sh /var/lib/tukuyomi-core/crs-4.23.0
 ```
 
 このスクリプトについて、知っておくとよい点は次のとおりです。
@@ -266,7 +266,7 @@ sudo -u tukuyomi tukuyomi-core_v0.3.0_linux_amd64/scripts/fetch-crs.sh /var/lib/
 sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy rules import /etc/tukuyomi-core/config.json --crs /var/lib/tukuyomi-core/crs-4.23.0
 ```
 
-インポートでは、事前検証として検査プロセスを 1 つ起動し、決まったリクエストを 3 つ検査します。
+インポートでは、事前検証として検査プロセスを 1 つ起動し、決まったリクエストを 4 つ検査します（ModSecurity の世代では 3 つです）。
 事前検証に通ったときだけ世代が作られ、標準出力に `<fingerprint> created` が出ます。`<fingerprint>` は世代のフィンガープリント（64 桁の 16 進数）です。
 同じ内容の世代がすでにある場合は、`already exists` が出ます。
 
@@ -275,7 +275,8 @@ sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy rules import /etc/tukuyom
 誤検知を確認してから、ブロックする世代に切り替えます（第4章）。
 
 ブロックする世代では、事前検証のリクエストが 1 つでもブロックされると事前検証が失敗し、世代は作られません。
-`crs-setup.conf` の設定を厳しくした場合などは、ログを見て設定を直すか、`--accept-block` を付けてください。
+標準エラーの出力で、ブロックされたリクエストとルールを確かめてください。
+意図したブロックを受け入れる手順と注意は、第4章の 4.2（「事前検証のブロックを受け入れる」）を参照してください。
 インポートのオプションの一覧は、付録A 運用リファレンスの「`rules`」にあります。
 
 インポートできたら、`<fingerprint>` に上で出た値を指定して、その世代を選択します。
@@ -334,7 +335,7 @@ curl -i -H 'Host: example.com' http://127.0.0.1:8000/
 curl -i -H 'Host: example.com' 'http://127.0.0.1:8000/item?id=1%27%20OR%20%271%27%3D%271'
 ```
 
-こちらはプロキシが 403 を返し、ボディは空です。
+こちらはプロキシが 403 を返します。この章の設定ファイルには `block_response` を書いていないので、応答に本文は付きません（本文を付ける設定は 6.8）。
 アップストリームには転送されないので、アップストリームのアクセスログにも残りません。
 
 結果はログファイルで確認します。ログファイルを読めるのは、`tukuyomi` と root だけです。
@@ -361,7 +362,9 @@ sudo -u tukuyomi grep '"type":"request"' /var/lib/tukuyomi-core/records/records.
 
 もし検知のみの世代でインポートしていた場合は、SQL インジェクションのリクエストもアップストリームへ転送されます。
 そのときのログは、`class` が `forwarded`、`reason` が `detected by a rule` になります。
-`rule` には一致したルールの ID が入ります（付録A 運用リファレンスの「検知のみのモード」）。
+`rule` にはブロックするはずだったルールの ID が入ります（付録A 運用リファレンスの「検知のみのモード」）。
+この章の設定ファイルでは、`expose_waf_debug_headers` を省略しています。
+検知のみのモードで同じリクエストを試すときは、そのホストで有効にすると、応答でもルールの ID を確認できます（6.7）。
 
 ## 2.10　停止する
 
@@ -387,7 +390,7 @@ sudo kill -TERM $(pgrep -u tukuyomi -x tukuyomi-proxy)
 | `config check` が exit 2 になる | 設定ファイルに誤りがあります。値の範囲や設定キーどうしの関係の誤りは、該当する設定キーの名前が出ます（例: `max_conns is out of range`）。形の誤り（JSON でない、未知の設定キー、型の違い）は、どの設定キーかを示しません |
 | `config check` やプロキシの起動が、`rules store refused: no generation is chosen` で exit 1 になる | デフォルトのエンジンの世代を選択していません。2.7 の `rules activate` を実行してください |
 | `rules import` が CRS のディレクトリを読めない | `fetch-crs.sh` を root で実行すると、できたファイルは root しか読めません。そのディレクトリを削除し、`tukuyomi` でダウンロードし直してください |
-| `rules import` の事前検証が失敗する | Landlock と seccomp のフィルターのどちらかを使えない Linux では検査プロセスが起動しないため、事前検証は失敗します。ブロックする世代では、事前検証のリクエストがブロックされた場合も失敗します。この場合は、ログを見て設定を直すか、`--accept-block` を付けてください |
+| `rules import` の事前検証が失敗する | Landlock と seccomp のフィルターのどちらかを使えない Linux では検査プロセスが起動しないため、事前検証は失敗します。ブロックする世代では、事前検証のリクエストがブロックされた場合も失敗します。標準エラーの出力で、ブロックされたリクエストとルールを確認してください。XML を意図して拒否する場合など、ブロックを受け入れる手順と注意は、第4章の 4.2 を参照してください |
 | プロキシが `stop: the kernel failed, engine <engine>: Exit(14)` で止まる | Landlock と seccomp のフィルターのどちらかを使えない Linux では、検査プロセスが起動しません。Linux 5.13 以上で、LSM の一覧に `landlock` があるか、環境が `seccomp` システムコールを拒否していないかを確認してください。理由は、`rules import` の `the inspector said:` の行に出ます |
 | ディレクトリのエラーで、起動も `rules import` も失敗する | 2.4 の表のディレクトリは、プロキシもコマンドも自動では作りません。シンボリックリンクは使えません。これらのディレクトリは、所有者 `tukuyomi`、権限 0700 にしてください |
 | リスナーをバインドできず、起動が止まる | ほかのプロセスが同じアドレスとポートを使っています。1 つでもバインドできないリスナーがあると、プロキシはどのリスナーも使わずに停止します |
@@ -412,4 +415,4 @@ sudo kill -TERM $(pgrep -u tukuyomi -x tukuyomi-proxy)
 - **名前は第3章の配置の例と同じにしてあります**: 対象は OS ユーザー、ディレクトリ、実行ファイルの置き場です。
 
 次の第3章では、ここで手で起動したプロキシを systemd のユニットで動かす形に移します。
-あわせて、管理プロセスとログ送信プロセスのユニット、証明書の更新のタイマー、起動前の検証、検査プロセスの権限の制限を説明します。
+あわせて、管理プロセス、ログ送信プロセス、通知プロセスのユニット、証明書の更新のタイマー、起動前の検証、検査プロセスの権限の制限を説明します。

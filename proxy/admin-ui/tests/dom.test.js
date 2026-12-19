@@ -4,9 +4,13 @@ import { test } from 'node:test';
 import { ApiError } from '../js/api.js';
 import { bindAttribute, el, mount, retranslate, safeUrl, setText } from '../js/dom.js';
 import { lazy, setLanguage, w } from '../js/i18n.js';
-import { ENGINE_IDS, outcomeView } from '../js/parts.js';
+import { ENGINE_IDS, outcomeView, working } from '../js/parts.js';
 import { draftFromVersion, forgetDraft, heldDraft } from '../js/managed/edit/draft.js';
 import { screens as generationScreens } from '../js/waf/generations.js';
+import { screens as candidateScreens } from '../js/waf/edit/candidate-screen.js';
+import { CRS_SETUP, RuleDraft, forgetRuleDraft, heldRuleDraft, holdRuleDraft } from '../js/waf/edit/draft.js';
+import { stateOf as notificationStateOf } from '../js/waf/notifications.js';
+import { stateOf as reputationStateOf } from '../js/waf/reputation/reputation.js';
 import { screens as wafScreens } from '../js/waf/waf.js';
 import { screens as importScreens } from '../js/waf/import.js';
 import { jobResult } from '../js/managed/job.js';
@@ -86,7 +90,18 @@ class Element extends Node {
     this.tag = tag;
     this.attributes = {};
     this.listeners = {};
-    this.value = '';
+    this.#value = '';
+  }
+
+  #value;
+
+  // A box of text holds its lines as a browser does: a carriage return with or without a line feed is a line feed.
+  get value() {
+    return this.#value;
+  }
+
+  set value(next) {
+    this.#value = this.tag === 'textarea' ? String(next).replace(/\r\n?/g, '\n') : next;
   }
 
   // These two are properties that the page reads and sets, and attributes that a button or an element is made with.
@@ -318,6 +333,681 @@ test('the overview shows the numbers of the proxy, and a dash where the proxy ga
   const away = shown(null);
   assert.equal(times(away, 'The proxy cannot be reached.'), 1);
   assert.equal(times(away, 'Unavailable'), 6);
+});
+
+/** The overview with a fake API: `answers` give what `GET /api/notifications` answers, in turn (a function answers by its result, a thrown error is a refusal), and `asked` counts the reads. The state of the proxy could not be read. */
+function notificationOverview(answers) {
+  const asked = [];
+  const api = {
+    async call(method, path) {
+      // The card of the IP reputation is not what these tests look at: its store is not configured.
+      if (path === '/api/reputation') return { configured: false };
+      if (path !== '/api/notifications') return { managed: false };
+      asked.push(method);
+      const answer = answers[Math.min(asked.length, answers.length) - 1];
+      if (answer instanceof Error) throw answer;
+      return typeof answer === 'function' ? answer() : answer;
+    },
+  };
+  const root = document.createElement('main');
+  document.body.append(root);
+  const status = () => ({ data: null, error: new Error('no status'), at: null, busy: false });
+  const mounted = wafScreens[0].mount({ status, onStatus: () => () => {}, refreshStatus() {}, describe: String, api }, root);
+  return { root, asked, mounted };
+}
+
+const NOTIFICATIONS = { configured: true, phase: 'running', updated_at_ms: 1_800_000_000_000, status: 'normal', inspector: 'up', refusals: 'active', last_at_ms: 1_799_999_995_000, last_result: 'success', waiting: 2, failed: 3, dropped: 1000 };
+
+test('the card of the notifications on the overview tells each state of the process without the state of the proxy, shows no value that it does not know, and is one line when they are not configured', async () => {
+  setLanguage('en');
+  const shown = async (answer) => {
+    const { root, mounted } = notificationOverview([answer]);
+    await wait();
+    await wait();
+    mounted.stop();
+    return root;
+  };
+  const panels = (root) => root.querySelectorAll('section').filter((item) => item.querySelector('h2')?.textContent === 'Notifications');
+  // A process that runs, with the proxy's own state unread: the card is there, with each value in words and each number as a number.
+  const running = await shown(NOTIFICATIONS);
+  assert.equal(panels(running).length, 1);
+  for (const text of ['Running', 'Observing', 'High (active or more)', 'Sent', '1,000', 'tukuyomi-proxy notify test <config>', 'absolute path of the configuration file', 'rules blocked']) assert.equal(running.textContent.includes(text), true, text);
+  assert.equal(running.textContent.includes('no status'), true);
+  assert.equal(running.textContent.includes('values below are those from when it stopped'), false);
+  // Stopping and stopped carry the values of the file as well; not confirmed and not updating carry none, and not updating shows only the last update.
+  assert.equal((await shown({ ...NOTIFICATIONS, phase: 'stopping' })).textContent.includes('Stopping'), true);
+  // A stopped process says that its values are those of the time it stopped; an inspector that is down is unavailable, and not told as stopped.
+  const stopped = (await shown({ ...NOTIFICATIONS, phase: 'stopped', inspector: 'down', waiting: 0 })).textContent;
+  assert.deepEqual(['Stopped', 'values below are those from when it stopped', 'Unavailable', 'Observing'].map((text) => stopped.includes(text)), [true, true, true, true]);
+  const unconfirmed = (await shown({ configured: true, phase: 'unconfirmed' })).textContent;
+  assert.deepEqual(['Not confirmed', 'has not written its state yet', 'Observing'].map((text) => unconfirmed.includes(text)), [true, true, false]);
+  const stale = (await shown({ configured: true, phase: 'stale', updated_at_ms: NOTIFICATIONS.updated_at_ms })).textContent;
+  assert.deepEqual(['Not updating', 'Last update', 'Observing', 'Waiting', 'Sent'].map((text) => stale.includes(text)), [true, true, false, false, false]);
+  // Not configured is a line of words: no panel, no badge, and no way to try.
+  const none = await shown({ configured: false });
+  assert.deepEqual([panels(none).length, none.textContent.includes('Notifications are not configured.'), none.textContent.includes('notify test')], [0, true, false]);
+  // What cannot be read is told as such, and nothing of an earlier answer stays: a refusal, a failure and an answer that is none of ours.
+  for (const answer of [new ApiError('unavailable', 503, 'unavailable', {}), new Error('closed'), { managed: false }, { configured: 'yes' }, { configured: true, phase: 'paused' }, [], null]) {
+    const root = await shown(answer);
+    assert.deepEqual([panels(root).length, root.textContent.includes('Cannot be read'), root.textContent.includes('notify test')], [1, true, false], String(answer?.message ?? JSON.stringify(answer)));
+  }
+  // A word that is not known, and a number that is not one, are dashes; the time and the result of the last delivery come together.
+  const odd = notificationStateOf({ ...NOTIFICATIONS, updated_at_ms: 'x', status: 'weird', inspector: 1, refusals: null, last_at_ms: 5, last_result: 'nope', waiting: 33, failed: -1, dropped: 1.5 });
+  assert.deepEqual(odd, { kind: 'running', at: null, observation: null, inspector: null, refusals: null, last: null, waiting: null, failed: null, dropped: null });
+  assert.equal(notificationStateOf({ ...NOTIFICATIONS, last_result: undefined }).last, null);
+  // The inspector and the refusals are told only with an observation that is normal: with any other they are dashes, whatever the answer holds.
+  for (const status of ['starting', 'stopping', 'unreadable']) {
+    const other = notificationStateOf({ ...NOTIFICATIONS, status, inspector: 'up', refusals: 'quiet' });
+    assert.deepEqual([other.observation, other.inspector, other.refusals], [status, null, null], status);
+  }
+  assert.deepEqual([notificationStateOf(NOTIFICATIONS).inspector, notificationStateOf(NOTIFICATIONS).refusals], ['up', 'active']);
+  // A time that a date cannot hold is not shown as a number.
+  assert.deepEqual([notificationStateOf({ ...NOTIFICATIONS, updated_at_ms: 9e15 }).at, notificationStateOf({ configured: true, phase: 'stale', updated_at_ms: 0 }).at], [null, null]);
+  assert.deepEqual(notificationStateOf({ ...NOTIFICATIONS, waiting: 32 }).waiting, 32);
+  const text = (await shown({ ...NOTIFICATIONS, updated_at_ms: 'x', status: 'weird', inspector: 1, refusals: null, last_at_ms: 5, last_result: 'nope', waiting: 33, failed: -1, dropped: 1.5 })).textContent;
+  assert.deepEqual(['weird', 'nope', '33'].map((word) => text.includes(word)), [false, false, false]);
+  assert.equal(text.split('—').length - 1 >= 8, true);
+  // In Japanese the card says what it says in English.
+  setLanguage('ja');
+  const japanese = (await shown(NOTIFICATIONS)).textContent;
+  for (const word of ['通知', '稼働中', '観測できています', '多い（active 以上）', '成功', '拒否数', 'tukuyomi-proxy notify test <config>', '設定ファイルの絶対パス']) assert.equal(japanese.includes(word), true, word);
+  const japaneseStopped = (await shown({ ...NOTIFICATIONS, phase: 'stopped', inspector: 'down' })).textContent;
+  for (const word of ['停止済み', '停止したときのもの', '利用できません']) assert.equal(japaneseStopped.includes(word), true, word);
+  setLanguage('en');
+});
+
+test('the card of the notifications is read when the overview is opened and when it is read again, and an answer that came late is not shown', async () => {
+  setLanguage('en');
+  let release;
+  const slow = () => new Promise((resolve) => {
+    release = () => resolve({ ...NOTIFICATIONS, waiting: 7 });
+  });
+  const { root, asked, mounted } = notificationOverview([{ ...NOTIFICATIONS, waiting: 1 }, slow, { ...NOTIFICATIONS, waiting: 5 }]);
+  await wait();
+  assert.equal(asked.length, 1);
+  const waitingOf = () => root.textContent.match(/Waiting(\d+)/)?.[1];
+  assert.equal(waitingOf(), '1');
+  // Read again twice: the answer of the first of the two comes after the second, and does not replace it.
+  press(root.querySelectorAll('button').find((item) => item.textContent === 'Reload'));
+  press(root.querySelectorAll('button').find((item) => item.textContent === 'Reload'));
+  await wait();
+  assert.equal(asked.length, 3);
+  assert.equal(waitingOf(), '5');
+  release();
+  await wait();
+  assert.equal(waitingOf(), '5');
+  // A screen that was left shows nothing more.
+  mounted.stop();
+  const left = notificationOverview([{ ...NOTIFICATIONS, waiting: 9 }]);
+  left.mounted.stop();
+  await wait();
+  assert.equal(left.root.textContent.includes('Notifications'), false);
+});
+
+/** The overview with a fake API: `answers` give what `GET /api/reputation` answers, in turn (a function answers by its result, a thrown error is a refusal), and `asked` counts the reads. The state of the proxy could not be read. */
+function reputationOverview(answers) {
+  const asked = [];
+  const api = {
+    async call(method, path) {
+      if (path !== '/api/reputation') return { managed: false };
+      asked.push(method);
+      const answer = answers[Math.min(asked.length, answers.length) - 1];
+      if (answer instanceof Error) throw answer;
+      return typeof answer === 'function' ? answer() : answer;
+    },
+  };
+  const root = document.createElement('main');
+  document.body.append(root);
+  const status = () => ({ data: null, error: new Error('no status'), at: null, busy: false });
+  const mounted = wafScreens[0].mount({ status, onStatus: () => () => {}, refreshStatus() {}, describe: String, api }, root);
+  return { root, asked, mounted };
+}
+
+const SELECTED = { sha256: FP, checked_at_ms: 1_800_000_000_000, age_ms: 3_600_000, stale: false, ipv4_ranges: 3421, ipv6_ranges: 18, allowed: 2 };
+const LOADED = { enabled: true, applied: FP, age_ms: 3_600_000, stale: false };
+const REPUTATION = { configured: true, current: SELECTED, proxy: LOADED };
+
+test('the card of the IP reputation tells the list that is selected and the list that the proxy has loaded apart, warns of each way that the check refuses nothing, and is one line when the store is not configured', async () => {
+  setLanguage('en');
+  const shown = async (answer) => {
+    const { root, mounted } = reputationOverview([answer]);
+    await wait();
+    await wait();
+    mounted.stop();
+    return root;
+  };
+  const panels = (root) => root.querySelectorAll('section').filter((item) => item.querySelector('h2')?.textContent === 'IP reputation');
+  const textOf = async (answer) => (await shown(answer)).textContent;
+  const has = (text, parts) => parts.map((part) => text.includes(part));
+  // The list that is selected is the one that the proxy has loaded, and nothing is wrong: no warning, and the numbers of the list, the time and how long ago.
+  const same = await shown(REPUTATION);
+  assert.equal(panels(same).length, 1);
+  assert.deepEqual(has(same.textContent, ['IP reputationEnabled', 'Selected list (SHA-256)', 'Loaded list (SHA-256)', 'Same as the selected list', '3,421', 'Selection last confirmed', '1 h 0 min ago', 'enables IP reputation globally or for at least one host', 'not the time the provider updated it']), [true, true, true, true, true, true, true, true, true]);
+  // The last confirmation of the loaded list is told whenever a list is loaded, as the proxy and the store tell it at two moments: the same list, the same flag and another age is shown as it is.
+  assert.equal(same.textContent.includes('Loaded list last confirmed'), true);
+  const lateSame = await textOf({ ...REPUTATION, proxy: { ...LOADED, age_ms: 43_200_000 } });
+  assert.deepEqual(has(lateSame, ['Loaded list last confirmed', '12 h 0 min ago', '1 h 0 min ago', 'Same as the selected list', 'Out of date', 'out of date']), [true, true, true, true, false, false]);
+  assert.deepEqual(has(same.textContent, ['refuse any request', 'not been loaded', 'are different', 'no selected list', 'out of date', 'Out of date', 'cannot be confirmed']), [false, false, false, false, false, false, false]);
+  // No list is selected or loaded: with the check on, nothing is refused and the card says so; with it off, it is only off.
+  const empty = { configured: true, current: null, proxy: { enabled: true, applied: null, age_ms: null, stale: null } };
+  assert.deepEqual(has(await textOf(empty), ['no reputation list is loaded', 'None selected', 'Not loaded']), [true, true, true]);
+  const off = await textOf({ ...empty, proxy: { ...empty.proxy, enabled: false } });
+  assert.deepEqual(has(off, ['IP reputationDisabled', 'IP reputation is disabled', 'no reputation list is loaded']), [true, true, false]);
+  // A list that is selected and not loaded, a list that was loaded and is no longer selected, and a list other than the loaded one.
+  const unloaded = await textOf({ ...REPUTATION, proxy: { enabled: true, applied: null, age_ms: null, stale: null } });
+  assert.deepEqual(has(unloaded, ['no reputation list is loaded', 'has not been loaded yet', 'Not loaded', 'Same as the selected list']), [true, true, true, false]);
+  const unloadedOff = await textOf({ ...REPUTATION, proxy: { enabled: false, applied: null, age_ms: null, stale: null } });
+  assert.deepEqual(has(unloadedOff, ['no reputation list is loaded', 'has not been loaded yet', 'IP reputation is disabled']), [false, true, true]);
+  const removed = await textOf({ configured: true, current: null, proxy: LOADED });
+  assert.deepEqual(has(removed, ['has no selected list', 'The proxy still has a list loaded.', 'None selected', 'aaaaaaaaaaaa']), [true, true, true, true]);
+  const differ = await textOf({ ...REPUTATION, proxy: { ...LOADED, applied: OTHER, age_ms: 9_000 } });
+  assert.deepEqual(has(differ, ['are different', 'aaaaaaaaaaaa', 'bbbbbbbbbbbb', 'Loaded list last confirmed', '9 s ago', 'Same as the selected list']), [true, true, true, true, true, false]);
+  // Old: the loaded list is told old in a notice and at its row, and the selected one at its row.
+  const old = await textOf({ ...REPUTATION, current: { ...SELECTED, age_ms: 200_000_000, stale: true }, proxy: { ...LOADED, age_ms: 200_000_000, stale: true } });
+  assert.deepEqual([old.includes('The loaded reputation list is out of date'), old.split('Out of date').length - 1], [true, 2]);
+  const lagging = await textOf({ ...REPUTATION, proxy: { ...LOADED, age_ms: 200_000_000, stale: true } });
+  assert.deepEqual([lagging.includes('The loaded reputation list is out of date'), lagging.split('Out of date').length - 1, lagging.includes('Loaded list last confirmed')], [true, 1, true]);
+  // An age that is not known is told as not known, and the list is not called old.
+  const ageless = await textOf({ ...REPUTATION, current: { ...SELECTED, age_ms: null, stale: null }, proxy: { ...LOADED, age_ms: null, stale: null } });
+  assert.deepEqual([ageless.split('Age unknown').length - 1, ageless.includes('Loaded list last confirmed'), ageless.includes('Out of date'), ageless.includes('out of date')], [2, true, false, false]);
+  // The proxy did not say: nothing is told of the check or of what it loaded, and the list that is selected is shown as the store has it.
+  const unknown = await textOf({ ...REPUTATION, proxy: null });
+  assert.deepEqual(has(unknown, ['IP reputationStatus unknown', 'cannot be confirmed', 'Selected list (SHA-256)', 'Same as the selected list', 'IP reputationEnabled', 'enables IP reputation globally or for at least one host']), [true, true, true, false, false, false]);
+  // Not configured is a line of words: no panel and no badge.
+  const none = await shown({ configured: false });
+  assert.deepEqual([panels(none).length, none.textContent.includes('was not configured when the admin process started'), none.textContent.includes('restart the proxy and the admin process')], [0, true, true]);
+  // What cannot be read is told as such, and nothing of an earlier answer stays: a refusal, a failure, and an answer that is not the one of the API (the one that would make the card say what is not so).
+  const odd = [
+    new ApiError('unavailable', 503, 'unavailable', {}),
+    new Error('closed'),
+    { managed: false },
+    { configured: 'yes' },
+    [],
+    null,
+    { configured: true, current: null },
+    { configured: true, proxy: LOADED },
+    { ...REPUTATION, current: { ...SELECTED, sha256: 'x' } },
+    { ...REPUTATION, current: { ...SELECTED, stale: null } },
+    { ...REPUTATION, proxy: { ...LOADED, enabled: 'yes' } },
+    { ...REPUTATION, proxy: { ...LOADED, applied: 'x' } },
+    { ...REPUTATION, proxy: { ...LOADED, age_ms: -1 } },
+    { ...REPUTATION, proxy: { ...LOADED, stale: null } },
+    { ...REPUTATION, proxy: { enabled: true, applied: null, age_ms: 5, stale: false } },
+  ];
+  for (const answer of odd) {
+    const root = await shown(answer);
+    // The card of the notifications cannot be read either (this API answers it with nothing that it knows), so the words are looked for in the panel of this card.
+    assert.deepEqual([panels(root).length, ...has(panels(root)[0].textContent, ['Cannot be read', 'Selected list', 'Enabled', 'could not be read'])], [1, true, false, false, true], String(answer?.message ?? JSON.stringify(answer)));
+  }
+  // A count that is none, and a time that is none, are dashes; the rest of the list is told.
+  const dashes = reputationStateOf({ ...REPUTATION, current: { ...SELECTED, ipv4_ranges: -1, allowed: 1.5, checked_at_ms: 'x' } });
+  assert.deepEqual([dashes.selected.ipv4, dashes.selected.ipv6, dashes.selected.allowed, dashes.selected.at, dashes.selected.sha256], [null, null, null, null, FP]);
+  // The ranges are 1 to 100000 together and each of them 0 to 100000; the allow lines 0 to 100000.
+  const ranges = (v4, v6, allowed) => reputationStateOf({ ...REPUTATION, current: { ...SELECTED, ipv4_ranges: v4, ipv6_ranges: v6, allowed } }).selected;
+  assert.deepEqual([ranges(100_000, 0, 100_000).ipv4, ranges(0, 1, 0).ipv6, ranges(100_000, 1, 0).ipv4, ranges(0, 0, 0).ipv4, ranges(1, 0, 100_001).allowed], [100_000, 1, null, null, null]);
+  // In Japanese the card says what it says in English.
+  setLanguage('ja');
+  const japanese = (await shown(REPUTATION)).textContent;
+  for (const word of ['IP レピュテーション', '有効', '選択中のリスト（SHA-256）', '読み込み済みのリスト（SHA-256）', '選択中のリストと同じ', 'IPv4 の範囲数', '許可行数', '選択の最終確認', '1 時間 0 分前', '全体または一部のホストが有効になっているという意味です']) assert.equal(japanese.includes(word), true, word);
+  const japaneseAgeless = (await shown({ ...REPUTATION, current: { ...SELECTED, age_ms: null, stale: null } })).textContent;
+  assert.equal(japaneseAgeless.includes('経過時間は不明'), true);
+  assert.equal((await shown({ configured: false })).textContent.includes('管理プロセスの起動時には'), true);
+  const japaneseEmpty = (await shown(empty)).textContent;
+  for (const word of ['リストによる拒否は行われません', '未選択', '読み込まれていません']) assert.equal(japaneseEmpty.includes(word), true, word);
+  setLanguage('en');
+});
+
+test('the card of the IP reputation is read when the overview is opened and when it is read again, and an answer that came late is not shown', async () => {
+  setLanguage('en');
+  const ranges = (count) => ({ ...REPUTATION, current: { ...SELECTED, ipv4_ranges: count } });
+  let release;
+  const slow = () => new Promise((resolve) => {
+    release = () => resolve(ranges(33));
+  });
+  const { root, asked, mounted } = reputationOverview([ranges(11), slow, ranges(22)]);
+  await wait();
+  assert.equal(asked.length, 1);
+  const rangesOf = () => root.textContent.match(/IPv4 ranges(\d+)/)?.[1];
+  assert.equal(rangesOf(), '11');
+  // Read again twice: the answer of the first of the two comes after the second, and does not replace it.
+  press(root.querySelectorAll('button').find((item) => item.textContent === 'Reload'));
+  press(root.querySelectorAll('button').find((item) => item.textContent === 'Reload'));
+  await wait();
+  assert.equal(asked.length, 3);
+  assert.equal(rangesOf(), '22');
+  release();
+  await wait();
+  assert.equal(rangesOf(), '22');
+  // A read that fails takes the list that an earlier read showed away with it.
+  const failing = reputationOverview([ranges(11), new ApiError('unavailable', 503, 'unavailable', {})]);
+  await wait();
+  assert.equal(failing.root.textContent.includes('Selected list'), true);
+  press(failing.root.querySelectorAll('button').find((item) => item.textContent === 'Reload'));
+  await wait();
+  const failed = failing.root.querySelectorAll('section').filter((item) => item.querySelector('h2')?.textContent === 'IP reputation');
+  assert.deepEqual([failing.root.textContent.includes('Selected list'), failed.length, failed[0]?.textContent.includes('Cannot be read')], [false, 1, true]);
+  failing.mounted.stop();
+  // A screen that was left shows nothing more.
+  mounted.stop();
+  const left = reputationOverview([ranges(9)]);
+  left.mounted.stop();
+  await wait();
+  assert.equal(left.root.textContent.includes('IP reputation'), false);
+});
+
+// ---- the candidates of a false positive ----
+
+const CURRENT = '0123456789abcdef'.padEnd(64, '0');
+const MOVED = 'fedcba9876543210'.padEnd(64, '0');
+const fpRecord = (patch = {}) => ({ ts: '2026-12-13T01:00:00.000Z', type: 'request', id: '9f3a51c0e2b47d18-2a', client: '192.0.2.1', method: 'PATCH', host: 'shop.example:8443', path: '/orders/v1.json', class: 'blocked', engine: 'coraza', mode: 'block', generation: '0123456789abcdef', rule: 949110, rules: [911100], ...patch });
+const fpDetail = (fingerprint, engine = 'coraza') => ({
+  fingerprint,
+  mode: 'block',
+  engine,
+  current: true,
+  made: 1,
+  load: [CRS_SETUP, 'rules/before.conf', 'crs/rules/REQUEST-901-INIT.conf'],
+  files: [{ path: CRS_SETUP, size: 40, sha256: 's0' }, { path: 'crs/rules/REQUEST-901-INIT.conf', size: 100, sha256: 'c1' }, { path: 'rules/before.conf', size: 20, sha256: 'r1' }],
+  routes: [],
+});
+
+/**
+ * The screen of the candidates with a fake API: `state.current` is the generation that the rules store has chosen for Coraza,
+ * `navigated` the addresses that the screen went to, `state.gate` a promise that the detail of a generation waits for, and
+ * `state.recordsGate` one that the records wait for.
+ */
+async function candidateScreen({ role = 'operator', records, keepDraft = false, statusFails = false, modsecurity = false }) {
+  setLanguage('en');
+  globalThis.addEventListener = () => {};
+  globalThis.removeEventListener = () => {};
+  if (!keepDraft) forgetRuleDraft();
+  const state = { current: CURRENT, asked: [], modsecurity, gate: null, recordsGate: null, detailCurrent: true };
+  const navigated = [];
+  const api = {
+    async call(method, path) {
+      state.asked.push(path);
+      if (path.startsWith('/api/records?')) {
+        await state.recordsGate;
+        return { records };
+      }
+      if (path === '/api/status' && statusFails) throw new ApiError('unavailable', 503, 'unavailable', {});
+      if (path === '/api/status') return { engines: [{ engine: 'coraza', current: state.current, rollback_to: null }, { engine: 'modsecurity', current: state.modsecurity ? MOVED : null, rollback_to: null }] };
+      if (path.startsWith('/api/generations/')) await state.gate;
+      if (path === `/api/generations/${state.current}`) return { ...fpDetail(state.current), current: state.detailCurrent };
+      if (state.modsecurity && path === `/api/generations/${MOVED}`) return fpDetail(MOVED, 'modsecurity');
+      if (path === '/api/session') return {};
+      throw new ApiError('not found', 404, 'not found', {});
+    },
+  };
+  const ctx = { user: { name: 'ann', role }, api, describe: (error) => String(error.sentence), navigate: (hash) => navigated.push(hash) };
+  const root = document.createElement('main');
+  document.body.append(root);
+  const mounted = candidateScreens[0].mount(ctx, root, { id: null, query: {} });
+  await wait();
+  await wait();
+  const buttons = (label) => root.querySelectorAll('button').filter((item) => item.textContent === label);
+  return { root, state, navigated, mounted, buttons };
+}
+
+/** A promise that is settled from outside, for a read that the test holds back. */
+function gate() {
+  let release = () => {};
+  const promise = new Promise((resolve) => {
+    release = resolve;
+  });
+  return { promise, release };
+}
+
+test('the candidates are counted from the part of the records that a rule judged, and a viewer gets the way to the record and no button, with the caution said once', async () => {
+  const records = [fpRecord({ id: 'a-1' }), fpRecord({ id: 'a-2', client: '192.0.2.2' }), fpRecord({ id: 'a-3', rules: [942100, 949110], path: '/other' }), fpRecord({ id: 'a-4', path: '/cut', cut: ['path'], rules: [941100] })];
+  const page = await candidateScreen({ role: 'viewer', records });
+  assert.equal(page.state.asked[0], '/api/records?ruled=true');
+  const text = page.root.textContent;
+  for (const part of ['PATCH shop.example:8443/orders/v1.json', '911100', '942100', 'Requests in this range: 4,', 'View latest log entry']) assert.equal(text.includes(part), true, part);
+  // The rule of the evaluation, listed with the rule that matched, is no row.
+  assert.equal(text.includes('949110'), false);
+  assert.equal(page.buttons('Create an exclusion').length, 0);
+  assert.equal(text.split('cannot show that a request is a false positive').length - 1, 1);
+  // The way to the log is the search of the access log for the request, and not the detail of the first record of that number, which can be the one of a tunnel.
+  assert.equal(page.root.querySelectorAll('a').some((link) => link.getAttribute('href') === '#/records?type=request&id=a-1'), true);
+  // The screen of the access log takes both of the two values of that address.
+  const search = parseRoute('#/records?type=request&id=a-1', { records: wafScreens.find((screen) => screen.id === 'records').route });
+  assert.deepEqual([search.screen, search.id, search.query, search.invalid], ['records', null, { type: 'request', id: 'a-1' }, []]);
+  // A viewer is told that a row holds a request that was recorded in part, as an operator is by the reason that there is no button.
+  assert.equal(text.includes('Includes log entries in which the host, path or method is recorded only in part.'), true);
+  page.mounted.stop();
+});
+
+test('an operator is given the button only for a record that an exclusion can be made from, and for the others one sentence that says why not', async () => {
+  const records = [
+    fpRecord({ id: 'b-1', path: '/ok' }),
+    fpRecord({ id: 'b-2', path: '/old', generation: 'fedcba9876543210' }),
+    fpRecord({ id: 'b-3', path: '/cut', cut: ['path'] }),
+    fpRecord({ id: 'b-4', path: '/bad', host: 'bad_host' }),
+  ];
+  const page = await candidateScreen({ records });
+  const text = page.root.textContent;
+  assert.equal(page.buttons('Create an exclusion').length, 1);
+  for (const part of ['The log entry is from a generation other than the chosen one.', 'record the host, path or method only in part', 'The host is empty or in a form that an exclusion cannot use', 'A host can contain only letters, digits']) assert.equal(text.includes(part), true, part);
+  assert.equal(text.includes('Includes log entries in which'), false);
+  page.mounted.stop();
+  // A status that could not be read leaves the generation unknown: the candidates are shown, and no exclusion is offered.
+  const unknown = await candidateScreen({ records, statusFails: true });
+  assert.deepEqual([unknown.buttons('Create an exclusion').length, unknown.root.textContent.includes('PATCH shop.example:8443/ok'), unknown.root.textContent.includes('The chosen generation cannot be determined')], [0, true, true]);
+  unknown.mounted.stop();
+});
+
+test('the exclusion is shown as it will be added, and is added last before the CRS to the draft of the chosen generation, and the edit is opened', async () => {
+  const page = await candidateScreen({ records: [fpRecord({ id: 'c-1' }), fpRecord({ id: 'c-2', path: '/report', method: 'GET', rule: 949110, rules: [932120] })] });
+  press(page.buttons('Create an exclusion')[0]);
+  await wait();
+  await wait();
+  const shown = page.root.querySelector('pre').textContent;
+  assert.equal(shown.includes('SecRule REQUEST_URI_RAW "@rx ^/orders/v1[.]json([?]|$)" "t:none,ctl:ruleRemoveById=911100"'), true);
+  assert.equal(page.root.textContent.includes('File to add: rules/fp-4001001.conf'), true);
+  // An argument that does not fit is refused at its field and nothing is added; one that fits is in the text.
+  const scope = page.root.querySelectorAll('select').find((item) => item.getAttribute('name') === 'scope');
+  scope.value = 'arg';
+  scope.dispatch('change');
+  press(page.buttons('Add to draft')[0]);
+  await wait();
+  assert.deepEqual([heldRuleDraft(), page.navigated, page.root.textContent.includes('Enter up to 128 characters')], [null, [], true]);
+  const arg = page.root.querySelectorAll('input').find((item) => item.getAttribute('name') === 'arg');
+  arg.value = 'path';
+  arg.dispatch('input');
+  assert.equal(page.root.querySelector('pre').textContent.includes('ctl:ruleRemoveTargetById=911100;ARGS:path'), true);
+  // For an argument the panel says what the name reaches, in the words of the engine of the record: Coraza does not tell the case apart.
+  const says = (text) => ['Coraza treats argument names as case-insensitive', 'ModSecurity treats argument names as case-sensitive', 'Both the query string and the form data', 'write "json." followed by its name', 'has no effect if the rule does not inspect argument values'].map((part) => text.includes(part));
+  assert.deepEqual(says(page.root.textContent), [true, false, true, true, true]);
+  press(page.buttons('Add to draft')[0]);
+  await wait();
+  await wait();
+  const draft = heldRuleDraft();
+  assert.deepEqual([page.navigated, draft.base, draft.rules.map((file) => [file.path, file.placement])], [[`#/edit/${CURRENT}`], CURRENT, [['rules/before.conf', 'before'], ['rules/fp-4001001.conf', 'before']]]);
+  assert.equal(draft.build().body.load.at(2), 'rules/fp-4001001.conf');
+  // The next one is added to the same draft, with the next number, and the rule files that the user has are not touched.
+  page.mounted.stop();
+  const second = await candidateScreen({ records: [fpRecord({ id: 'c-2', path: '/report', method: 'GET', rules: [932120] })], keepDraft: true });
+  press(second.buttons('Create an exclusion')[0]);
+  await wait();
+  await wait();
+  assert.equal(second.root.textContent.includes('File to add: rules/fp-4001002.conf'), true);
+  press(second.buttons('Add to draft')[0]);
+  await wait();
+  await wait();
+  assert.deepEqual([heldRuleDraft() === draft, heldRuleDraft().rules.map((file) => file.path), second.navigated], [true, ['rules/before.conf', 'rules/fp-4001001.conf', 'rules/fp-4001002.conf'], [`#/edit/${CURRENT}`]]);
+  second.mounted.stop();
+  forgetRuleDraft();
+});
+
+test('a rule that the user added is told not to be reached by an exclusion that is read after it, and a rule of the CRS is not', async () => {
+  const page = await candidateScreen({ records: [fpRecord({ id: 'f-1', rule: 5000, rules: [], path: '/own' }), fpRecord({ id: 'f-2' })] });
+  const own = async (text) => {
+    press(page.buttons('Create an exclusion').filter((_, at) => at === (text === 'own' ? 1 : 0))[0]);
+    await wait();
+    await wait();
+    return page.root.querySelectorAll('li').find((item) => item.textContent.includes('A rule that you added yourself is not affected'))?.hidden;
+  };
+  // The rows are in the order of the most requests and then the latest: the rule of the CRS is the first.
+  assert.equal(await own('crs'), true);
+  assert.equal(await own('own'), false);
+  page.mounted.stop();
+});
+
+test('the panel of a record of ModSecurity says that this engine tells the case of an argument name apart, and not what Coraza does', async () => {
+  const page = await candidateScreen({ records: [fpRecord({ id: 'e-1', engine: 'modsecurity', generation: 'fedcba9876543210' })], modsecurity: true });
+  press(page.buttons('Create an exclusion')[0]);
+  await wait();
+  await wait();
+  const text = page.root.textContent;
+  assert.deepEqual(['ModSecurity treats argument names as case-sensitive', 'Coraza treats argument names'].map((part) => text.includes(part)), [true, false]);
+  page.mounted.stop();
+});
+
+test('a record whose generation is no longer the chosen one is not added to a draft, and a draft of another generation that holds changes is not given up without the question', async () => {
+  const page = await candidateScreen({ records: [fpRecord({ id: 'd-1' })] });
+  press(page.buttons('Create an exclusion')[0]);
+  await wait();
+  await wait();
+  // The rules store chooses another generation while the panel is open.
+  page.state.current = MOVED;
+  press(page.buttons('Add to draft')[0]);
+  await wait();
+  await wait();
+  assert.deepEqual([heldRuleDraft(), page.navigated, page.root.textContent.includes('The chosen generation changed, so the exclusion was not added to the draft.')], [null, [], true]);
+  page.mounted.stop();
+
+  // A draft of another generation that holds what is not saved: the question comes first, and a refusal keeps the draft.
+  const other = await candidateScreen({ records: [fpRecord({ id: 'd-2' })] });
+  const old = new RuleDraft({ detail: { ...fpDetail('e'.repeat(64)) } });
+  old.add({ name: 'mine.conf', placement: 'before', text: '# mine\n' });
+  holdRuleDraft(old);
+  press(other.buttons('Create an exclusion')[0]);
+  await wait();
+  await wait();
+  press(other.buttons('Add to draft')[0]);
+  await wait();
+  await wait();
+  const dialog = other.root.querySelector('dialog');
+  assert.equal(dialog.textContent.includes('Replace the draft?'), true);
+  assert.deepEqual([heldRuleDraft() === old, other.navigated], [true, []]);
+  press(dialog.querySelectorAll('button').find((item) => item.textContent === 'Cancel'));
+  await wait();
+  assert.deepEqual([heldRuleDraft() === old, other.navigated], [true, []]);
+  // Confirmed, the draft of the chosen generation takes its place, with the exclusion in it.
+  press(other.buttons('Add to draft')[0]);
+  await wait();
+  await wait();
+  press(other.root.querySelector('dialog').querySelectorAll('button').find((item) => item.textContent === 'Replace the draft'));
+  await wait();
+  await wait();
+  assert.deepEqual([heldRuleDraft().base, other.navigated], [CURRENT, [`#/edit/${CURRENT}`]]);
+  assert.equal(heldRuleDraft().rules.some((file) => file.path === 'rules/fp-4001001.conf'), true);
+  other.mounted.stop();
+  forgetRuleDraft();
+});
+
+test('what is added is the file that was shown: the choices are off while it is added, and a draft that changed under the read is not added to', async () => {
+  const page = await candidateScreen({ records: [fpRecord({ id: 'a-5' })] });
+  press(page.buttons('Create an exclusion')[0]);
+  await wait();
+  await wait();
+  const scope = page.root.querySelectorAll('select').find((item) => item.getAttribute('name') === 'scope');
+  const arg = page.root.querySelectorAll('input').find((item) => item.getAttribute('name') === 'arg');
+  const slow = gate();
+  page.state.gate = slow.promise;
+  press(page.buttons('Add to draft')[0]);
+  await wait();
+  // The read is on its way: what decides the file cannot be changed, and the button cannot be pressed again.
+  assert.deepEqual([scope.disabled, arg.disabled, page.buttons('Add to draft')[0].disabled], [true, true, true]);
+  // A draft of the chosen generation comes to be held while the read is on its way: the exclusion is not added to it, and the display is made again.
+  const other = new RuleDraft({ detail: fpDetail(CURRENT) });
+  other.add({ name: 'mine.conf', placement: 'before', text: '# mine\n' });
+  holdRuleDraft(other);
+  slow.release();
+  await wait();
+  await wait();
+  assert.deepEqual([heldRuleDraft() === other, other.rules.map((file) => file.path), page.navigated, page.root.textContent.includes('changed before it was added')], [true, ['rules/before.conf', 'rules/mine.conf'], [], true]);
+  assert.deepEqual([scope.disabled, arg.disabled, page.buttons('Add to draft')[0].disabled], [false, false, false]);
+  // Pressed again, it is added to the draft that is held now.
+  press(page.buttons('Add to draft')[0]);
+  await wait();
+  await wait();
+  assert.deepEqual([heldRuleDraft() === other, other.rules.map((file) => file.path), page.navigated], [true, ['rules/before.conf', 'rules/mine.conf', 'rules/fp-4001001.conf'], [`#/edit/${CURRENT}`]]);
+  page.mounted.stop();
+  forgetRuleDraft();
+});
+
+test('while a change of the rules runs nothing is added to the draft, and the button is back when it ends', async () => {
+  const page = await candidateScreen({ records: [fpRecord({ id: 'a-6' })] });
+  press(page.buttons('Create an exclusion')[0]);
+  await wait();
+  await wait();
+  working.start('activate');
+  assert.deepEqual([page.buttons('Add to draft')[0].disabled, page.root.textContent.includes('Switching the generation.')], [true, true]);
+  press(page.buttons('Add to draft')[0]);
+  await wait();
+  assert.deepEqual([heldRuleDraft(), page.navigated], [null, []]);
+  working.end();
+  assert.deepEqual([page.buttons('Add to draft')[0].disabled, page.root.textContent.includes('Switching the generation.')], [false, false]);
+  page.mounted.stop();
+});
+
+test('the question about a draft of another generation comes before the read, and a generation that is chosen while it is open is not added to', async () => {
+  const page = await candidateScreen({ records: [fpRecord({ id: 'a-7' })] });
+  press(page.buttons('Create an exclusion')[0]);
+  await wait();
+  await wait();
+  const old = new RuleDraft({ detail: fpDetail('e'.repeat(64)) });
+  old.add({ name: 'mine.conf', placement: 'before', text: '# mine\n' });
+  holdRuleDraft(old);
+  const before = page.state.asked.length;
+  press(page.buttons('Add to draft')[0]);
+  await wait();
+  await wait();
+  const dialog = page.root.querySelector('dialog');
+  assert.deepEqual([dialog.textContent.includes('Replace the draft?'), page.state.asked.length], [true, before]);
+  // Another generation is chosen while the question is open: what is read after the answer is not the generation of the record.
+  page.state.current = MOVED;
+  press(dialog.querySelectorAll('button').find((item) => item.textContent === 'Replace the draft'));
+  await wait();
+  await wait();
+  assert.deepEqual([heldRuleDraft() === old, page.navigated, page.root.textContent.includes('The chosen generation changed, so the exclusion was not added to the draft.')], [true, [], true]);
+  page.mounted.stop();
+  // A detail that says that its generation is not the chosen one (the choice moved between the two reads) is no ground for a draft either.
+  forgetRuleDraft();
+  const late = await candidateScreen({ records: [fpRecord({ id: 'a-8' })] });
+  late.state.detailCurrent = false;
+  press(late.buttons('Create an exclusion')[0]);
+  await wait();
+  await wait();
+  assert.deepEqual([late.root.querySelector('pre'), late.root.textContent.includes('The log entry is from a generation other than the chosen one.')], [null, true]);
+  late.mounted.stop();
+});
+
+test('the same exclusion is not added twice, and one for an argument of the same rule is another', async () => {
+  const records = [fpRecord({ id: 'a-9' })];
+  const first = await candidateScreen({ records });
+  press(first.buttons('Create an exclusion')[0]);
+  await wait();
+  await wait();
+  press(first.buttons('Add to draft')[0]);
+  await wait();
+  await wait();
+  assert.deepEqual(heldRuleDraft().rules.map((file) => file.path), ['rules/before.conf', 'rules/fp-4001001.conf']);
+  first.mounted.stop();
+  const again = await candidateScreen({ records, keepDraft: true });
+  press(again.buttons('Create an exclusion')[0]);
+  await wait();
+  await wait();
+  press(again.buttons('Add to draft')[0]);
+  await wait();
+  await wait();
+  assert.deepEqual([heldRuleDraft().rules.map((file) => file.path), again.navigated, again.root.textContent.includes('The draft already has the same exclusion in rules/fp-4001001.conf.')], [['rules/before.conf', 'rules/fp-4001001.conf'], [], true]);
+  const scope = again.root.querySelectorAll('select').find((item) => item.getAttribute('name') === 'scope');
+  scope.value = 'arg';
+  scope.dispatch('change');
+  const arg = again.root.querySelectorAll('input').find((item) => item.getAttribute('name') === 'arg');
+  arg.value = 'path';
+  arg.dispatch('input');
+  press(again.buttons('Add to draft')[0]);
+  await wait();
+  await wait();
+  assert.deepEqual([heldRuleDraft().rules.map((file) => file.path), again.navigated], [['rules/before.conf', 'rules/fp-4001001.conf', 'rules/fp-4001002.conf'], [`#/edit/${CURRENT}`]]);
+  // A file that is not loaded does not work, so it is not the same exclusion that is there: the one for the whole rule is added again once the first file is not loaded.
+  scope.value = 'rule';
+  scope.dispatch('change');
+  heldRuleDraft().place('rules/fp-4001001.conf', 'off');
+  press(again.buttons('Add to draft')[0]);
+  await wait();
+  await wait();
+  assert.deepEqual(heldRuleDraft().rules.map((file) => file.path).sort(), ['rules/before.conf', 'rules/fp-4001001.conf', 'rules/fp-4001002.conf', 'rules/fp-4001003.conf']);
+  again.mounted.stop();
+  forgetRuleDraft();
+});
+
+test('a new search closes the panel and takes the rows of the earlier part away until its answer comes', async () => {
+  const page = await candidateScreen({ records: [fpRecord({ id: 'a-0' })] });
+  press(page.buttons('Create an exclusion')[0]);
+  await wait();
+  await wait();
+  assert.notEqual(page.root.querySelector('pre'), null);
+  const slow = gate();
+  page.state.recordsGate = slow.promise;
+  page.mounted.show({ id: null, query: { engine: 'modsecurity' } });
+  await wait();
+  assert.deepEqual([page.root.querySelector('pre'), page.buttons('Create an exclusion').length, page.root.textContent.includes('PATCH shop.example:8443')], [null, 0, false]);
+  slow.release();
+  await wait();
+  await wait();
+  assert.deepEqual([page.buttons('Create an exclusion').length, page.root.querySelector('pre')], [1, null]);
+  page.mounted.stop();
+});
+
+test('records of an older search that arrive late do not replace those of the newer search', async () => {
+  setLanguage('en');
+  globalThis.addEventListener = () => {};
+  globalThis.removeEventListener = () => {};
+  forgetRuleDraft();
+  const first = gate();
+  let asked = 0;
+  const api = {
+    async call(method, path) {
+      if (path.startsWith('/api/records?')) {
+        asked += 1;
+        if (asked === 1) {
+          await first.promise;
+          return { records: [fpRecord({ id: 'a-b1', path: '/old' })] };
+        }
+        return { records: [fpRecord({ id: 'a-b2', path: '/new' })] };
+      }
+      if (path === '/api/status') return { engines: [{ engine: 'coraza', current: CURRENT, rollback_to: null }] };
+      throw new ApiError('not found', 404, 'not found', {});
+    },
+  };
+  const ctx = { user: { name: 'ann', role: 'operator' }, api, describe: (error) => String(error.sentence), navigate() {} };
+  const root = document.createElement('main');
+  document.body.append(root);
+  const mounted = candidateScreens[0].mount(ctx, root, { id: null, query: {} });
+  await wait();
+  // A new search is made while the first is still waited for; the first answers last.
+  mounted.show({ id: null, query: { engine: 'coraza' } });
+  await wait();
+  await wait();
+  first.release();
+  await wait();
+  await wait();
+  assert.deepEqual([root.textContent.includes('/new'), root.textContent.includes('/old')], [true, false]);
+  mounted.stop();
+});
+
+test('the number of a file of the base that was taken out is not used again', async () => {
+  const detail = fpDetail(CURRENT);
+  detail.files.push({ path: 'rules/fp-4001001.conf', size: 10, sha256: 'x' });
+  const base = new RuleDraft({ detail });
+  base.remove('rules/fp-4001001.conf');
+  holdRuleDraft(base);
+  const page = await candidateScreen({ records: [fpRecord({ id: 'b-7' })], keepDraft: true });
+  press(page.buttons('Create an exclusion')[0]);
+  await wait();
+  await wait();
+  assert.equal(page.root.textContent.includes('File to add: rules/fp-4001002.conf'), true);
+  press(page.buttons('Add to draft')[0]);
+  await wait();
+  await wait();
+  assert.deepEqual([heldRuleDraft() === base, base.rules.filter((file) => !file.removed).map((file) => file.path).includes('rules/fp-4001002.conf'), page.navigated], [true, true, [`#/edit/${CURRENT}`]]);
+  page.mounted.stop();
+  forgetRuleDraft();
+});
+
+test('a part where no request that a rule judged was read says so, and a part whose requests have no rule to exclude says that', async () => {
+  const none = await candidateScreen({ records: [] });
+  assert.deepEqual(['There are no log entries of requests that a rule judged in this range.', 'None of the requests in this range has a rule'].map((part) => none.root.textContent.includes(part)), [true, false]);
+  none.mounted.stop();
+  const bare = await candidateScreen({ records: [fpRecord({ id: 'b-5', rules: [949110] }), fpRecord({ id: 'b-6', rules: [] })] });
+  const text = bare.root.textContent;
+  assert.deepEqual(['None of the requests in this range has a rule that can be excluded.', 'Requests whose log names no rule that can be excluded: 2', 'There are no log entries'].map((part) => text.includes(part)), [true, true, false]);
+  bare.mounted.stop();
 });
 
 test('the list of generations is a table, and the address of one generation opens its detail and closes it again', async () => {
@@ -572,7 +1262,7 @@ test('the page opens the shell for the role of the user, follows the address, an
 
   const links = () => app.querySelectorAll('a').filter((link) => link.getAttribute('data-screen') !== null);
   // A viewer is offered the screens that a viewer may open, and no others; the address is made right at the start.
-  assert.deepEqual(links().map((link) => link.getAttribute('data-screen')), ['overview', 'generations', 'history', 'records', 'upstream-state', 'managed', 'managed-history', 'account']);
+  assert.deepEqual(links().map((link) => link.getAttribute('data-screen')), ['overview', 'generations', 'history', 'records', 'candidates', 'upstream-state', 'managed', 'managed-history', 'account']);
   assert.equal(globalThis.location.hash, '#/overview');
   assert.equal(links()[0].getAttribute('aria-current'), 'page');
   const main = app.querySelector('main');
@@ -583,7 +1273,7 @@ test('the page opens the shell for the role of the user, follows the address, an
   hash.handlers.forEach((handler) => handler());
   await wait();
   assert.equal(main.querySelector('h1').textContent, 'Rule generations');
-  assert.deepEqual(links().map((link) => link.getAttribute('aria-current')), [null, 'page', null, null, null, null, null, null]);
+  assert.deepEqual(links().map((link) => link.getAttribute('aria-current')), [null, 'page', null, null, null, null, null, null, null]);
   // A value that is not of its form is dropped from the address and told.
   globalThis.location.hash = '#/generations/not-a-fingerprint';
   hash.handlers.forEach((handler) => handler());
@@ -655,7 +1345,7 @@ function differingApi(asked = []) {
       if (path === '/api/managed') return { managed: true, current: FP, serving: OTHER, reachable: true, reloading: false, rollback_to: null, job: null };
       if (path === '/api/managed/versions') return { reachable: true, versions: [{ name: FP, made: 1, current: true, serving: false }, { name: OTHER, made: 1, current: false, serving: true }] };
       if (path === '/api/status') return { proxy: { config: 'c'.repeat(64) } };
-      if (path === `/api/managed/versions/${OTHER}`) return { name: OTHER, made: 1, current: false, serving: true, version: { sites: [], upstreams: {}, routes: [], default_upstream: 'a', secret: 'the secret' } };
+      if (path === `/api/managed/versions/${OTHER}`) return { name: OTHER, made: 1, current: false, serving: true, version: { sites: [], upstreams: {}, routes: [], default_upstream: 'a', secret: 'the secret', block_response: { content_type: 'text/plain', body: 'Blocked' }, reputation: false } };
       return { sha256: 'c'.repeat(64), forward: {} };
     },
   };
@@ -714,6 +1404,13 @@ test('once the content of a version is closed, nothing that the screen keeps rea
   await wait();
   const pre = root.querySelector('pre');
   assert.equal(pre.textContent.includes('the secret'), true);
+  // A version that has one of the two response bodies tells each as it is.
+  const valueOf = (label) => {
+    const name = root.querySelectorAll('dt').find((item) => item.textContent === label);
+    return name.parent.children[name.parent.children.indexOf(name) + 1].textContent;
+  };
+  assert.deepEqual([valueOf('Global block response'), valueOf('Global upstream error response')], ['Set', 'Not set']);
+  assert.equal(valueOf('Global IP reputation'), 'Disabled');
   let panel = pre;
   while (panel.tag !== 'section') panel = panel.parent;
   const foot = panel.querySelector('[class="tc-panel__foot"]');
@@ -841,6 +1538,93 @@ test('the import form tells a missing rule file at the field, a line of routes w
   screen.stop();
 });
 
+test('the block of a trial is offered to be accepted only for the draft as it was sent, and is sent again only if it still is', async () => {
+  setLanguage('en');
+  const { Teller } = await import('../js/waf/edit/save.js');
+  const { forgetRuleDraft, holdRuleDraft } = await import('../js/waf/edit/draft.js');
+  const draft = { revision: 1, changed: false };
+  holdRuleDraft(draft);
+  const sent = [];
+  const ctx = { api: { call: async (method, path, body) => sent.push(body) }, describe: String, refreshStatus() {} };
+  const [results, offer, layer] = [document.createElement('div'), document.createElement('div'), document.createElement('div')];
+  document.body.append(results, offer, layer);
+  const teller = new Teller(ctx, { results, offer, layer, alive: () => true });
+  const trial = { passed: false, failure: 'probe: blocked by rule 1 in phase 2, status 403', accepted: [] };
+  const refused = (kind, revision) => ({ body: null, error: new ApiError('refused', 422, 'the trial failed', { trial }), request: { base: 'x' }, kind, draft: kind === 'edit' ? draft : null, revision, kept: false });
+  // What `tell` does with the end of a saving that waits (the end is not put in `saved`, which a screen that was left may still watch).
+  const told = async (end) => {
+    teller.withdraw();
+    await teller.refused(end);
+    return offer.querySelectorAll('button');
+  };
+  const yes = async () => {
+    press(layer.querySelector('dialog').querySelectorAll('button').find((item) => item.textContent === 'Accept the block and save'));
+    await wait();
+    await wait();
+  };
+
+  // The draft is as it was sent: the block may be accepted, and the same request is sent with it accepted.
+  press((await told(refused('edit', 1)))[0]);
+  await wait();
+  await yes();
+  assert.deepEqual(sent, [{ base: 'x', accept_block: true }]);
+  // The saving was made, so the draft was given up; the rest is for a draft that is held again.
+  holdRuleDraft(draft);
+  // The draft was changed while the request went, so the block was found for another draft: the refusal is told, the user is told to try again, and the block is not offered.
+  const changed = 'The draft changed after the trial started';
+  draft.revision = 2;
+  assert.equal((await told(refused('edit', 1))).length, 0);
+  assert.deepEqual([results.textContent.includes('the trial failed'), offer.textContent.includes(changed)], [true, true]);
+  // The draft was changed while the question was asked: nothing is sent.
+  press((await told(refused('edit', 2)))[0]);
+  await wait();
+  draft.revision = 3;
+  await yes();
+  assert.deepEqual([sent.length, offer.querySelectorAll('button').length, offer.textContent.includes(changed)], [1, 0, true]);
+  // Another draft took its place.
+  forgetRuleDraft();
+  assert.equal((await told(refused('edit', 3))).length, 0);
+  // An upgrade has no draft, and is offered as it was.
+  assert.equal((await told(refused('upgrade', null))).length, 1);
+  teller.stop();
+});
+
+test('the page forgets the user of a session that ended without a 401, so that whoever signs in next is the user of the new session', async () => {
+  setLanguage('en');
+  const json = (status, body) => ({ status, headers: { get: (name) => (name === 'content-type' ? 'application/json' : null) }, json: async () => body });
+  globalThis.fetch = async (path) => {
+    // A password that must be changed, and a session that the API could not make again (its token is null).
+    if (path === '/api/session') return json(200, { name: 'ann', role: 'operator', state: 'must_change', csrf: 'token-ann', mfa: false, must_change: true });
+    if (path === '/api/account/password') return json(200, { csrf: null });
+    if (path === '/api/login') return json(200, { name: 'bob', role: 'operator', csrf: 'token-bob', mfa: 'off', must_change: false });
+    if (path === '/api/managed') return json(200, { managed: false });
+    return json(200, { reachable: true, generations: [], entries: [], records: [], next: null });
+  };
+  globalThis.location = { hash: '' };
+  globalThis.history = { replaceState: (state, title, value) => (globalThis.location.hash = value) };
+  globalThis.addEventListener = () => {};
+  globalThis.removeEventListener = () => {};
+  const app = document.createElement('div');
+  document.body.append(app);
+  document.getElementById = () => app;
+  start(app);
+  await wait();
+  await wait();
+  const [current, next, again] = app.querySelectorAll('input').filter((input) => input.getAttribute('type') === 'password');
+  [current.value, next.value, again.value] = ['an old password', 'a new password 1', 'a new password 1'];
+  app.querySelector('form').dispatch('submit');
+  await wait();
+  await wait();
+  assert.equal(app.querySelector('main').querySelector('h1').textContent, 'Log in');
+  const [name, password] = app.querySelector('form').querySelectorAll('input');
+  [name.value, password.value] = ['bob', 'secret secret'];
+  app.querySelector('form').dispatch('submit');
+  await wait();
+  await wait();
+  assert.equal(app.querySelectorAll('button').some((item) => item.textContent === 'Log out'), true);
+  assert.equal(app.textContent.includes('Your session has ended'), false);
+});
+
 test('the screen of the upstream groups makes a draft from the selected version, and a refusal of a check is told at its field', async () => {
   setLanguage('en');
   // A draft with changes makes the page ask before it goes away, and these are what the fake page has for that.
@@ -917,7 +1701,8 @@ test('the screen of the upstream groups makes a draft from the selected version,
 
 /**
  * A screen of the draft on the fake page, with an API that gives `version`, and answers a check with the 400 for `at` (and
- * `sentence`). `status` is the answer of `GET /api/status` and `config` what `GET /api/config` adds to its answer.
+ * `sentence`). `status` is the answer of `GET /api/status` and `config` what `GET /api/config` adds to its answer. `answer`, when it is given
+ * (or when the function that is given gives something), is the answer of a check in the place of the refusal.
  */
 async function editScreen(id, version, refusal, { status = { proxy: { config: 'c'.repeat(64) } }, config = {}, answer = null } = {}) {
   setLanguage('en');
@@ -928,7 +1713,8 @@ async function editScreen(id, version, refusal, { status = { proxy: { config: 'c
     async call(method, path, body) {
       if (method === 'POST') {
         sent.push(path, body);
-        if (answer !== null) return answer;
+        const given = typeof answer === 'function' ? answer() : answer;
+        if (given !== null) return given;
         const { at, sentence } = refusal();
         throw new ApiError('refused', 400, sentence, { error: sentence, at });
       }
@@ -1225,6 +2011,391 @@ test('no default upstream is told as such in a confirmation and in the content o
   assert.equal(String(defaultGroupView('')), 'Not set');
   assert.equal(defaultGroupView('app'), 'app');
   assert.equal(defaultGroupView(null), '—');
+});
+
+test('the screen of the policy turns on the WAF detection headers for all and chooses them for a host policy, tells in the screen and in the confirmation what the change does not reach, and tells a refusal at the place that the API names', async () => {
+  const policy = { name: 'shop', hosts: ['shop.example'], access: { deny_cidrs: ['192.0.2.0/24'] } };
+  const version = { sites: [], upstreams: groupOfOne, routes: [], default_upstream: '', host_policies: [policy] };
+  let refusal = null;
+  const { root, screen, sent, pressed, control } = await editScreen('policy', version, () => refusal, { answer: () => (refusal === null ? { version: OTHER, detect: [] } : null) });
+  const choose = (label, value) => {
+    control(label).value = value;
+    control(label).dispatch('change');
+  };
+  const use = () => root.querySelectorAll('label').find((item) => item.textContent.startsWith('Add WAF detection headers')).querySelector('input');
+  const reach = 'do not inherit the global WAF detection headers';
+  /** The text of the confirmation that a saving asks, which is then cancelled. */
+  const confirmation = async () => {
+    pressed('Save and apply');
+    await wait();
+    await wait();
+    const dialog = root.querySelector('dialog');
+    const said = dialog.textContent;
+    press(dialog.querySelectorAll('button').find((item) => item.textContent === 'Cancel'));
+    await wait();
+    return said;
+  };
+  // Opened, the choice is off and the draft holds no change; the warning is read out with the choice.
+  assert.equal(use().checked, false);
+  assert.equal(heldDraft().changed, false);
+  assert.equal(root.querySelector(`[id="${use().getAttribute('aria-describedby')}"]`).textContent.startsWith('Clients can see the rule IDs'), true);
+  use().checked = true;
+  use().dispatch('change');
+  assert.equal(heldDraft().build().version.expose_waf_debug_headers, true);
+  assert.equal(root.textContent.includes(reach), false);
+  // The choice of a host policy is made in its panel, among the three that the list names.
+  pressed('Edit');
+  const options = control('WAF detection headers').querySelectorAll('option');
+  assert.deepEqual(options.map((one) => [one.getAttribute('value'), one.textContent]), [['inherit', 'Inherit'], ['on', 'Enabled'], ['off', 'Disabled']]);
+  assert.equal(control('WAF detection headers').value, 'inherit');
+  choose('WAF detection headers', 'off');
+  assert.equal(heldDraft().build().version.host_policies[0].expose_waf_debug_headers, false);
+  assert.equal(root.querySelector('[data-row]').textContent.includes('Disabled'), true);
+  assert.equal(root.querySelector('[data-row]').textContent.includes('Changed'), true);
+  // A host policy that holds a value does not follow the global choice: the screen and the confirmation both say which.
+  assert.equal(root.textContent.includes(`Per-host settings that ${reach}: 1 (shop)`), true);
+  const asked = await confirmation();
+  assert.equal(sent[0], '/api/managed/check');
+  assert.equal(asked.includes('Add Global WAF detection headers'), true);
+  assert.equal(asked.includes(`Per-host settings that ${reach}: 1 (shop)`), true);
+  assert.equal(asked.includes('Disabled (default)'), true);
+  // Back to inheriting, both stop saying it.
+  choose('WAF detection headers', 'inherit');
+  assert.equal(root.textContent.includes(reach), false);
+  assert.equal((await confirmation()).includes(reach), false);
+  // A refusal of a policy that inherits all five is told at the policy, whose panel opens again, and is taken away with what is chosen.
+  choose('Access control', 'inherit');
+  refusal = { at: 'host_policies[0]', sentence: 'a host policy has none of access, rate_limit, expose_waf_debug_headers, block_response, upstream_error_response and reputation' };
+  pressed('Close');
+  pressed('Check');
+  await wait();
+  await wait();
+  const said = document.activeElement;
+  assert.equal(said.getAttribute('tabindex'), '-1');
+  assert.equal(said.textContent, refusal.sentence);
+  assert.equal(control('WAF detection headers').value, 'inherit');
+  choose('WAF detection headers', 'on');
+  assert.equal(root.textContent.includes(refusal.sentence), false);
+  // A refusal about the whole proxy is told in the panel of the WAF detection headers, which takes the focus.
+  refusal = { at: 'expose_waf_debug_headers', sentence: 'configuration has a value of the wrong type' };
+  pressed('Close');
+  pressed('Check');
+  await wait();
+  await wait();
+  const whole = document.activeElement;
+  assert.equal(whole.textContent, refusal.sentence);
+  let panel = whole;
+  while (panel !== null && panel.tag !== 'section') panel = panel.parent;
+  assert.equal(panel.querySelector('h2').textContent, 'Global WAF detection headers');
+  screen.stop();
+  assert.equal(forgetDraft(), true);
+  // A draft made from a version that wrote `false`, on a base that left the key out, holds a change that the confirmation lists, and says nothing of what it does not reach: the headers are off in both.
+  refusal = null;
+  const written = { ...version, expose_waf_debug_headers: false, host_policies: [{ ...policy, expose_waf_debug_headers: false }] };
+  draftFromVersion(FP, version, OTHER, written, null);
+  const again = await editScreen('policy', version, () => null, { answer: { version: OTHER, detect: [] } });
+  assert.equal(heldDraft().changed, true);
+  assert.equal(again.root.textContent.includes(reach), false);
+  press(again.root.querySelectorAll('button').find((item) => item.textContent === 'Save and apply'));
+  await wait();
+  await wait();
+  const dialog = again.root.querySelector('dialog');
+  assert.equal(dialog.textContent.includes('Add Global WAF detection headers'), true);
+  assert.equal(dialog.textContent.includes(reach), false);
+  press(dialog.querySelectorAll('button').find((item) => item.textContent === 'Cancel'));
+  again.screen.stop();
+  forgetDraft();
+});
+
+test('a confirmation and the content of a version tell the WAF detection headers as enabled, disabled, disabled by default (left out) or not read', () => {
+  setLanguage('en');
+  const version = (more) => ({ sites: [], upstreams: {}, routes: [], default_upstream: '', ...more });
+  const row = (before, after) => diffRows(FP, OTHER, before, after).find((one) => String(one.label) === 'Global WAF detection headers');
+  const [left, off, on] = [{}, { expose_waf_debug_headers: false }, { expose_waf_debug_headers: true }].map((more) => countsOf(version(more)));
+  assert.deepEqual([String(row(left, on).now), String(row(left, on).after), row(left, on).changed], ['Disabled (default)', 'Enabled', true]);
+  // A key that is left out and a `false` are told apart, for what a version holds is what is saved.
+  assert.deepEqual([String(row(left, off).after), row(left, off).changed], ['Disabled', true]);
+  assert.equal(row(off, off).changed, false);
+  // What is not a boolean, and a version that was not read, are not told as a state.
+  assert.equal(row(countsOf(version({ expose_waf_debug_headers: 'false' })), on).now, '—');
+  assert.equal(row(countsOf([]), on).now, '—');
+  assert.equal(row(null, on).now, '—');
+  assert.equal(row(on, countsOf(null)).after, '—');
+  // The IP reputation is told the same way, and apart from the WAF detection headers.
+  const reputation = (before, after) => diffRows(FP, OTHER, before, after).find((one) => String(one.label) === 'Global IP reputation');
+  const [none, written, enabled] = [{}, { reputation: false }, { reputation: true }].map((more) => countsOf(version(more)));
+  assert.deepEqual([String(reputation(none, enabled).now), String(reputation(none, enabled).after), reputation(none, enabled).changed], ['Disabled (default)', 'Enabled', true]);
+  assert.deepEqual([String(reputation(none, written).after), reputation(none, written).changed, reputation(written, written).changed], ['Disabled', true, false]);
+  assert.equal(row(none, enabled).changed, false);
+  assert.equal(reputation(countsOf(version({ reputation: 'false' })), enabled).now, '—');
+  assert.equal(reputation(countsOf([]), enabled).now, '—');
+});
+
+test('the screen of the policy chooses the IP reputation for all and for a host policy, says what a change does not reach in the screen and in the confirmation, says when the file has no place for the lists, and tells a refusal at the place that the API names', async () => {
+  const policy = { name: 'shop', hosts: ['shop.example'], access: { deny_cidrs: ['192.0.2.0/24'] } };
+  const version = { sites: [], upstreams: groupOfOne, routes: [], default_upstream: '', host_policies: [policy] };
+  let refusal = null;
+  const config = {};
+  const { root, screen, sent, pressed, control, errorOf } = await editScreen('policy', version, () => refusal, { config, answer: () => (refusal === null ? { version: OTHER, detect: [] } : null) });
+  const choose = (label, value) => {
+    control(label).value = value;
+    control(label).dispatch('change');
+  };
+  const use = () => root.querySelectorAll('label').find((item) => item.textContent.startsWith('Refuse requests from IP addresses')).querySelector('input');
+  const describedBy = (node) => root.querySelector(`[id="${node.getAttribute('aria-describedby')}"]`)?.textContent ?? '';
+  const reach = 'Per-host settings that do not inherit the global IP reputation: 1 (shop)';
+  const confirmation = async () => {
+    pressed('Save and apply');
+    await wait();
+    await wait();
+    const dialog = root.querySelector('dialog');
+    const said = dialog.textContent;
+    press(dialog.querySelectorAll('button').find((item) => item.textContent === 'Cancel'));
+    await wait();
+    return said;
+  };
+  // Off at first, and the file that was read has no place for the lists: that is read out with the choice.
+  assert.equal(use().checked, false);
+  assert.equal(heldDraft().changed, false);
+  assert.equal(root.querySelector(`[id="${use().getAttribute('aria-describedby')}"]`).textContent.startsWith('The configuration file has no reputation_store'), true);
+  use().checked = true;
+  use().dispatch('change');
+  assert.equal(heldDraft().build().version.reputation, true);
+  // The choice of a host policy is one of three, and a host policy that holds one does not follow the global choice: the screen and the confirmation both say which.
+  pressed('Edit');
+  assert.deepEqual(control('IP reputation').querySelectorAll('option').map((one) => [one.getAttribute('value'), one.textContent]), [['inherit', 'Inherit'], ['on', 'Enabled'], ['off', 'Disabled']]);
+  assert.equal(root.textContent.includes(reach), false);
+  choose('IP reputation', 'off');
+  assert.equal(heldDraft().build().version.host_policies[0].reputation, false);
+  assert.equal(root.querySelector('[data-row]').textContent.includes('Changed'), true);
+  assert.equal(root.textContent.includes(reach), true);
+  const asked = await confirmation();
+  assert.equal(sent[0], '/api/managed/check');
+  assert.equal(asked.includes('Add Global IP reputation'), true);
+  assert.equal(asked.includes(reach), true);
+  choose('IP reputation', 'inherit');
+  assert.equal(root.textContent.includes(reach), false);
+  assert.equal((await confirmation()).includes(reach), false);
+  // A refusal about the whole proxy is told in the panel of the IP reputation, which takes the focus; one about the choice of a host policy is told at the choice.
+  refusal = { at: 'reputation', sentence: 'reputation is enabled while reputation_store is left out' };
+  pressed('Close');
+  pressed('Check');
+  await wait();
+  await wait();
+  assert.equal(document.activeElement.textContent, refusal.sentence);
+  pressed('Edit');
+  choose('IP reputation', 'on');
+  refusal = { at: 'host_policies[0].reputation', sentence: 'reputation is enabled while reputation_store is left out' };
+  pressed('Close');
+  pressed('Check');
+  await wait();
+  await wait();
+  assert.equal(document.activeElement, control('IP reputation'));
+  assert.equal(errorOf(control('IP reputation')), refusal.sentence);
+  // A reading again that finds a place for the lists in the file, with the draft kept, says so at the choice and at the panel that is open; and one that finds none says it again.
+  refusal = null;
+  choose('IP reputation', 'on');
+  const sayings = () => [describedBy(use()).startsWith('The configuration file has no reputation_store'), describedBy(control('IP reputation')).includes('The configuration file has no reputation_store')];
+  assert.deepEqual(sayings(), [true, true]);
+  config.reputation_store = { dir: true };
+  pressed('Reload');
+  await wait();
+  await wait();
+  assert.deepEqual([...sayings(), root.textContent.includes('no reputation_store'), heldDraft().build().version.host_policies[0].reputation], [false, false, false, true]);
+  delete config.reputation_store;
+  pressed('Reload');
+  await wait();
+  await wait();
+  assert.deepEqual(sayings(), [true, true]);
+  screen.stop();
+  forgetDraft();
+  // With a place for the lists in the file, nothing is said of it, and nothing either of a file that was not read: an answer with no SHA-256 (a body that was cut short) is that.
+  for (const more of [{ reputation_store: { dir: true } }, { sha256: undefined }]) {
+    const placed = await editScreen('policy', version, () => null, { config: more, answer: { version: OTHER, detect: [] } });
+    assert.equal(placed.root.textContent.includes('no reputation_store'), false, JSON.stringify(more));
+    placed.screen.stop();
+    forgetDraft();
+  }
+});
+
+test('a confirmation tells each response body as set, not set or not read, and tells the two apart', () => {
+  setLanguage('en');
+  const version = (more) => ({ sites: [], upstreams: {}, routes: [], default_upstream: '', ...more });
+  const body = { content_type: 'text/plain', body: 'Blocked' };
+  const row = (before, after, label) => diffRows(FP, OTHER, countsOf(before), countsOf(after)).find((one) => String(one.label) === label);
+  const [block, upstream] = ['Global block response', 'Global upstream error response'];
+  const left = version({});
+  const onlyBlock = version({ block_response: body });
+  const onlyUpstream = version({ upstream_error_response: body });
+  // A version that has only one of them, taken both ways: the row of the other does not move.
+  for (const [from, to, moved, still] of [[left, onlyBlock, block, upstream], [onlyBlock, left, block, upstream], [left, onlyUpstream, upstream, block], [onlyUpstream, left, upstream, block]]) {
+    const [was, now] = [row(from, to, moved).now, row(from, to, moved).after].map(String);
+    assert.deepEqual([was, now, row(from, to, moved).changed], from === left ? ['Not set', 'Set', true] : ['Set', 'Not set', true]);
+    assert.equal(row(from, to, still).changed, false);
+  }
+  assert.deepEqual([block, upstream].map((label) => String(row(onlyBlock, onlyBlock, label).after)), ['Set', 'Not set']);
+  // A value that is not a type and a body is not told as set or not set, and a version that was not read is no state.
+  const unread = version({ block_response: null, upstream_error_response: {} });
+  assert.deepEqual([block, upstream].map((label) => String(row(left, unread, label).after)), ['—', '—']);
+  assert.equal(row(left, version({ block_response: { content_type: 'text/xml', body: 'x' } }), block).after, '—');
+  assert.equal(row(left, [], block).after, '—');
+  assert.deepEqual([countsOf(onlyBlock).blockResponse, countsOf(onlyBlock).upstreamErrorResponse, countsOf(unread).blockResponse], ['set', 'unset', null]);
+});
+
+test('the screen of the policy edits the response bodies as text: the bytes are counted as it is typed, markup is not made of it, what a change does not reach is told in the screen and in the confirmation, and a refusal is told at the place that the API names', async () => {
+  const policy = { name: 'shop', hosts: ['shop.example'], access: { deny_cidrs: ['192.0.2.0/24'] } };
+  // The body of the upstream error response has the three kinds of line break, spaces and a letter of four bytes.
+  const kept = 'a\r\nb\rc\n 😀 ';
+  const version = { sites: [], upstreams: groupOfOne, routes: [], default_upstream: '', host_policies: [policy], upstream_error_response: { content_type: 'text/plain', body: kept } };
+  let refusal = null;
+  const { root, screen, sent, pressed } = await editScreen('policy', version, () => refusal, { answer: () => (refusal === null ? { version: OTHER, detect: [] } : null) });
+  const labelled = (label) => root.querySelectorAll('label').filter((item) => item.textContent.startsWith(label));
+  const controlOf = (item) => root.querySelector(`[id="${item.getAttribute('for')}"]`);
+  // The section of the global body and the group of the open host policy that a heading names: the two have fields of the same names.
+  const named = (title) => [...root.querySelectorAll('section'), ...root.querySelectorAll('[role="group"]')].filter((node) => node.getAttribute('aria-labelledby') !== null && root.querySelector(`[id="${node.getAttribute('aria-labelledby')}"]`)?.textContent === title);
+  const fieldIn = (node, label) => controlOf(node.querySelectorAll('label').find((item) => item.textContent.startsWith(label)));
+  const switchOf = (label) => labelled(label)[0].querySelector('input');
+  const use = switchOf('Return a body when a rule blocks a request');
+  const hiddenFrom = (node) => {
+    for (let at = node; at !== null && at !== undefined; at = at.parent) if (at.hidden) return true;
+    return false;
+  };
+  const choose = (control, value) => {
+    control.value = value;
+    control.dispatch('change');
+  };
+  const typed = (control, value) => {
+    control.value = value;
+    control.dispatch('input');
+  };
+  const hintOf = (control) => root.querySelector(`[id="${control.getAttribute('aria-describedby')}"]`).textContent;
+  const confirmation = async () => {
+    pressed('Save and apply');
+    await wait();
+    await wait();
+    const dialog = root.querySelector('dialog');
+    const said = dialog.textContent;
+    press(dialog.querySelectorAll('button').find((item) => item.textContent === 'Cancel'));
+    await wait();
+    return said;
+  };
+  // A body that was only read is as it was, though its box holds it as a browser does.
+  const upstreamBody = fieldIn(named('Upstream error response')[0], 'Body');
+  assert.equal(upstreamBody.value, 'a\nb\nc\n 😀 ');
+  assert.equal(heldDraft().build().version.upstream_error_response.body, kept);
+  assert.equal(heldDraft().changed, false);
+  // Not used at first: its fields are hidden, nothing is written, and the draft holds no change.
+  const body = fieldIn(named('Block response')[0], 'Body');
+  assert.equal(use.checked, false);
+  assert.equal(hiddenFrom(body), true);
+  assert.equal(Object.hasOwn(heldDraft().build().version, 'block_response'), false);
+  assert.equal(heldDraft().changed, false);
+  use.checked = true;
+  use.dispatch('change');
+  assert.equal(hiddenFrom(body), false);
+  // What is typed goes to the draft as it is, and the bytes that it has are counted, with the longest ID of a request in the place of the mark.
+  const markup = '<img src=x onerror=alert(1)> ::REQUEST_ID::';
+  typed(body, markup);
+  assert.deepEqual([heldDraft().block.body, heldDraft().build().version.block_response], [markup, { content_type: 'text/plain', body: markup }]);
+  assert.equal(hintOf(body).includes('43 bytes (62 of 4096 bytes with the longest request ID)'), true);
+  typed(body, 'あいう');
+  assert.equal(hintOf(body).includes('9 of 4096 bytes'), true);
+  // A letter that UTF-8 cannot write is told in the place of the bytes.
+  typed(body, 'a\ud800b');
+  assert.equal(hintOf(body).includes('The body has a character that cannot be written in UTF-8.'), true);
+  assert.equal(hintOf(body).includes('bytes'), false);
+  // What is said of the body follows its type; it is made into text and into nothing else.
+  const type = fieldIn(named('Block response')[0], 'Content type');
+  assert.deepEqual(type.querySelectorAll('option').map((one) => [one.getAttribute('value'), one.textContent]), [['text/html', 'HTML (text/html)'], ['text/plain', 'Plain text (text/plain)'], ['application/json', 'JSON (application/json)']]);
+  choose(type, 'text/html');
+  typed(body, markup);
+  assert.equal(hintOf(body).includes('In HTML, scripts do not run and nothing is loaded from outside.'), true);
+  assert.equal(root.querySelectorAll('img').length, 0);
+  assert.equal(root.textContent.includes('onerror'), false);
+  choose(type, 'application/json');
+  assert.equal(hintOf(body).includes('In HTML, scripts'), false);
+  assert.equal(hintOf(body).includes('Write valid JSON.'), true);
+  // A body that is not JSON is told at its field when the draft is checked, and the telling goes when the type is one for which the body is right.
+  pressed('Check');
+  await wait();
+  assert.equal(body.getAttribute('aria-invalid'), 'true');
+  choose(type, 'text/plain');
+  assert.equal(body.getAttribute('aria-invalid'), null);
+  assert.equal(hintOf(body).includes('bytes'), true);
+  choose(type, 'text/html');
+  assert.equal(heldDraft().build().version.block_response.content_type, 'text/html');
+  // A host policy uses its own body, which the global change does not reach: the screen and the confirmation both say so.
+  const reach = 'Per-host settings that do not inherit the global block response: 1 (shop)';
+  assert.equal(root.textContent.includes(reach), false);
+  pressed('Edit');
+  const [, group] = named('Block response');
+  const mode = fieldIn(group, 'Block response');
+  assert.deepEqual(mode.querySelectorAll('option').map((one) => [one.getAttribute('value'), one.textContent]), [['inherit', 'Inherit'], ['own', 'Settings for this host'], ['off', 'Not used']]);
+  assert.equal(mode.value, 'inherit');
+  choose(mode, 'own');
+  const shopBody = fieldIn(group, 'Body');
+  // The Accept header is said with the global body.
+  assert.equal(named('Block response')[0].textContent.includes('The body does not change with the Accept header.'), true);
+  assert.equal(hiddenFrom(shopBody), false);
+  assert.equal(root.textContent.includes(reach), true);
+  // A body of its own that has nothing is told at the part when the draft is checked, with the panel open and the focus on the body; it is taken away with the typing.
+  pressed('Check');
+  await wait();
+  assert.equal(sent.length, 0);
+  assert.equal(document.activeElement, shopBody);
+  assert.equal(shopBody.getAttribute('aria-invalid'), 'true');
+  assert.equal(root.textContent.includes('Fill in this field.'), true);
+  // The same for a host policy: a body that is not JSON is told, and the telling goes with the type.
+  const shopType = fieldIn(group, 'Content type');
+  typed(shopBody, 'hello');
+  choose(shopType, 'application/json');
+  pressed('Check');
+  await wait();
+  assert.equal(shopBody.getAttribute('aria-invalid'), 'true');
+  choose(shopType, 'text/plain');
+  assert.equal(shopBody.getAttribute('aria-invalid'), null);
+  typed(shopBody, '{"error":"blocked"}');
+  choose(shopType, 'application/json');
+  assert.equal(shopBody.getAttribute('aria-invalid'), null);
+  assert.deepEqual(heldDraft().build().version.host_policies[0].block_response, { content_type: 'application/json', body: '{"error":"blocked"}' });
+  // The confirmation lists the change and the host policies that it does not reach; the body itself is not in it.
+  refusal = null;
+  const asked = await confirmation();
+  assert.equal(sent[0], '/api/managed/check');
+  assert.equal(asked.includes('Add Global block response'), true);
+  assert.equal(asked.includes(reach), true);
+  assert.equal(asked.includes('{"error"'), false);
+  choose(mode, 'inherit');
+  assert.equal(root.textContent.includes(reach), false);
+  assert.equal((await confirmation()).includes(reach), false);
+  // A refusal of the API about the body at the top, about its type and about the policy as a whole is told at each place, with the focus.
+  refusal = { at: 'block_response.body', sentence: 'block_response body has more than one ::REQUEST_ID::' };
+  pressed('Close');
+  pressed('Check');
+  await wait();
+  await wait();
+  assert.equal(document.activeElement, body);
+  assert.equal(errorText(body), refusal.sentence);
+  const upstream = switchOf('Return a body when the upstream fails');
+  upstream.checked = true;
+  upstream.dispatch('change');
+  typed(upstreamBody, 'The service is not available.');
+  refusal = { at: 'upstream_error_response.content_type', sentence: 'upstream_error_response content_type is not text/html, text/plain or application/json' };
+  pressed('Check');
+  await wait();
+  await wait();
+  assert.equal(document.activeElement, fieldIn(named('Upstream error response')[0], 'Content type'));
+  refusal = { at: 'block_response', sentence: 'configuration has a value of the wrong type' };
+  pressed('Check');
+  await wait();
+  await wait();
+  assert.equal(document.activeElement.textContent, refusal.sentence);
+  screen.stop();
+  forgetDraft();
+
+  function errorText(control) {
+    return root.querySelector(`[id="${control.getAttribute('aria-describedby')}"]`).textContent;
+  }
 });
 
 test('the screen of the upstream groups chooses the engine of a group, says what is known of the engine before a saving, and tells a refusal at the choice', async () => {

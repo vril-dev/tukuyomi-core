@@ -2,8 +2,10 @@
 //! files by their paths.
 //!
 //! A version is one JSON object `{"sites": [..], "upstreams": {..}, "routes": [..], "default_upstream": "..",
-//! "access"?: {..}, "rate_limit"?: {..}, "host_policies"?: [..]}`. `upstreams`, `routes`, `default_upstream`, `access`,
-//! `rate_limit` and `host_policies` are
+//! "access"?: {..}, "rate_limit"?: {..}, "host_policies"?: [..], "expose_waf_debug_headers"?: true,
+//! "block_response"?: {..}, "upstream_error_response"?: {..}, "reputation"?: true}`. `upstreams`,
+//! `routes`, `default_upstream`, `access`, `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`,
+//! `upstream_error_response` and `reputation` are
 //! written and checked as in a main file without `managed` (see `config`, whose sentences the refusals are), except the
 //! `tls` of a group, `{"ca", "server_name"?}`, whose `ca` is the SHA-256 of a file of the store: the file of the
 //! authorities. `sites` is a list of 0 to 64 sites `{"name", "hosts", "certificate"}`: the name is written as the
@@ -25,9 +27,10 @@
 //! host of the way (with any port), that no server is at `admin.listen` (the way is the proxy's own; a name that comes
 //! to that address is refused when it is looked up), then the `records` of the routes with the `records` of the main
 //! file, then
-//! `access`, `rate_limit` and `host_policies` (no host of which is the host of the way), and last that the main file
-//! has `geo` if a list of countries is there. The files that it
-//! names are read by `load`.
+//! `access`, `rate_limit`, `host_policies` (no host of which is the host of the way), `expose_waf_debug_headers`,
+//! `block_response`, `upstream_error_response` and `reputation`, and last that the main file has `geo` if a list of
+//! countries is there and `reputation_store` if `reputation` is `true` anywhere. The files that it names are read by
+//! `load`.
 //!
 //! A refusal of `check` is its sentence alone, as for the main file. The admin process checks a version that a request
 //! sends with `check_sent`, the same check, whose refusal (`Objection`) also tells the place in the version it is
@@ -46,8 +49,8 @@
 //! `sent` reads the version that a request sends in the form of a version. A repeated key, and a text that is not JSON,
 //! are refused about no place. For any other refusal of that reading, the version is read again item by item, in the
 //! order of the check: the keys at the top (an unknown one is about no place, a missing one about its key), then each
-//! site, each group in the byte order of the names, each route, `default_upstream`, `access`, `rate_limit` and each
-//! host policy, each
+//! site, each group in the byte order of the names, each route, `default_upstream`, `access`, `rate_limit`, each host
+//! policy, `expose_waf_debug_headers`, `block_response`, `upstream_error_response` and `reputation`, each
 //! read in its form; the first item that is refused gives both the sentence and the place, which is the item
 //! (`sites[1]`, `upstreams.app`, `routes[0]`). When no item is refused, the refusal is the sentence of the first
 //! reading, about no place.
@@ -69,15 +72,15 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::Deserialize;
-use serde::de::{self, DeserializeOwned, IgnoredAny};
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use super::store::MAX_BYTES;
 use crate::config::{
     self, Address, At, CertificateAcme, ConfigError, ForwardSettings, GeoConfig, Groups,
     ListenerKind, MainFile, Object, PolicyConfig, RawAccess, RawCertificateAcme, RawHostPolicy,
-    RawRateLimit, RawRoute, RawTls, RouteKeep, StoredTls, addresses, certificate_acme, clean_abs,
-    ensure, host_ok_for_tls, name_ok, present, same,
+    RawRateLimit, RawResponse, RawRoute, RawTls, RouteKeep, StoredTls, addresses, certificate_acme,
+    clean_abs, ensure, host_ok_for_tls, name_ok, present, same,
 };
 use crate::forward::tls::Authorities;
 use crate::rules::bundle::{Fingerprint, hex};
@@ -87,17 +90,6 @@ pub(super) const MAX_SITES: usize = 64;
 pub(super) const MAX_HOSTS: usize = 64;
 /// The longest path of a document, as for the files of a listener.
 const MAX_PATH: usize = 3840;
-/// The keys at the top of a version: the four that it has, then the three that it may leave out.
-const KEYS: [&str; 7] = [
-    "sites",
-    "upstreams",
-    "routes",
-    "default_upstream",
-    "access",
-    "rate_limit",
-    "host_policies",
-];
-const REQUIRED: usize = 4;
 /// The key of `rate_limit` that each sentence of its check is about.
 const RATE_KEYS: [(&str, &str); 5] = [
     ("rate_limit rate is not 1 to 100000", "rate"),
@@ -114,64 +106,6 @@ const RATE_KEYS: [(&str, &str); 5] = [
 ];
 /// The sentence of a certificate with `acme` and a `*.` host, which is about the first such host.
 const WILDCARD: &str = "a certificate with acme has a wildcard host";
-
-/// A refusal of a version that a request sent, and the place that it is about (see the module documentation): what the
-/// admin process answers. The place is a path in the version, or `files` or `files[k]` for the files that the request
-/// brings (see `import`); none when the refusal is about the version as a whole or about the main file.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Objection {
-    pub why: &'static str,
-    pub at: Option<String>,
-}
-
-impl Objection {
-    /// A refusal about no place.
-    pub(crate) fn whole(why: &'static str) -> Objection {
-        Objection { why, at: None }
-    }
-
-    /// A refusal about `at`, in a version whose groups are named `groups`, in order.
-    pub(crate) fn of(why: &'static str, at: Option<At>, groups: &[String]) -> Objection {
-        Objection {
-            why,
-            at: at.map(|at| path(at, groups)),
-        }
-    }
-
-    /// A refusal about the files of the request, or about the one at `file` (from 0).
-    pub(crate) fn files(why: &'static str, file: Option<usize>) -> Objection {
-        let at = match file {
-            Some(file) => format!("files[{file}]"),
-            None => "files".to_owned(),
-        };
-        Objection { why, at: Some(at) }
-    }
-}
-
-/// `at` as a path, a group by its name in `groups`; a group whose name is not a name stops the path at `upstreams`.
-fn path(at: At, groups: &[String]) -> String {
-    let keyed = |item: String, key: Option<&str>| match key {
-        Some(key) => format!("{item}.{key}"),
-        None => item,
-    };
-    let group = |at: usize| groups.get(at).filter(|name| name_ok(name));
-    match at {
-        At::Top(key, inner) => keyed(key.to_owned(), inner),
-        At::Site(site, key) => keyed(format!("sites[{site}]"), key),
-        At::Host(site, host) => format!("sites[{site}].hosts[{host}]"),
-        At::Group(at, key) => match group(at) {
-            Some(name) => keyed(format!("upstreams.{name}"), key),
-            None => "upstreams".to_owned(),
-        },
-        At::Server(at, server, key) => match group(at) {
-            Some(name) => format!("upstreams.{name}.servers[{server}].{key}"),
-            None => "upstreams".to_owned(),
-        },
-        At::Route(route, key) => keyed(format!("routes[{route}]"), key),
-        At::HostPolicy(at, key, inner) => keyed(keyed(format!("host_policies[{at}]"), key), inner),
-        At::PolicyHost(at, host) => format!("host_policies[{at}].hosts[{host}]"),
-    }
-}
 
 /// A version or a document as it is written. `C` is the `certificate` of a site and `T` the `tls` of a group.
 #[derive(Deserialize)]
@@ -190,6 +124,14 @@ pub(crate) struct Raw<C, T> {
     rate_limit: Option<Object<RawRateLimit>>,
     #[serde(default, deserialize_with = "present")]
     host_policies: Option<Vec<Object<RawHostPolicy>>>,
+    #[serde(default, deserialize_with = "present")]
+    expose_waf_debug_headers: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
+    block_response: Option<Object<RawResponse>>,
+    #[serde(default, deserialize_with = "present")]
+    upstream_error_response: Option<Object<RawResponse>>,
+    #[serde(default, deserialize_with = "present")]
+    reputation: Option<bool>,
 }
 
 /// A version as the store keeps it.
@@ -341,7 +283,8 @@ pub(crate) struct Checked<F> {
     pub(crate) sites: Vec<SiteOf<F>>,
     /// The groups, the routes and the default group, with the `resolve_timeout` of the main file.
     pub(crate) forward: ForwardSettings,
-    /// The `access`, the `rate_limit` and the host policies, with the `geo` of the main file.
+    /// The `access`, the `rate_limit`, the host policies, the `expose_waf_debug_headers`, the `block_response`, the
+    /// `upstream_error_response` and the `reputation`, with the `geo` of the main file.
     pub(crate) policy: PolicyConfig,
 }
 
@@ -450,7 +393,17 @@ impl<C: Certificate, T> Raw<C, T> {
             let at = required.filter(|_| main.records.is_none());
             (e, at.map(|at| At::Route(at, Some("records"))))
         })?;
-        let routed = config::routed(self.access, self.rate_limit, self.host_policies, geo, admin);
+        let routed = config::routed(
+            self.access,
+            self.rate_limit,
+            self.host_policies,
+            self.expose_waf_debug_headers,
+            self.block_response,
+            self.upstream_error_response,
+            self.reputation,
+            geo,
+            admin,
+        );
         let policy = routed.map_err(|(e, at)| {
             // A sentence of a `rate_limit` is about one of its keys; one of an `access` is about its lists.
             let inner = RATE_KEYS.iter().find(|(text, _)| *text == e.0);
@@ -469,6 +422,14 @@ impl<C: Certificate, T> Raw<C, T> {
         {
             return Err(refuse(
                 "access has a list of countries while geo is left out",
+                at,
+            ));
+        }
+        if main.reputation_store.is_none()
+            && let Some(at) = config::reputation_at(&policy)
+        {
+            return Err(refuse(
+                "reputation is enabled while reputation_store is left out",
                 at,
             ));
         }
@@ -597,138 +558,6 @@ pub(crate) fn encode(value: &Value) -> Option<Vec<u8>> {
     serde_json::to_vec(value).ok()
 }
 
-/// The version that a request sends as the value of `version` in its JSON object `body`, in its one written form. The
-/// value is read twice: in the form of a version, so that a repeated, unknown or missing key and a value of the wrong
-/// type are refused with the sentences of the main file (a value read as JSON keeps the last of two keys of the same
-/// name), and then as JSON, which `encode` writes. A refusal of the first reading is looked for item by item (see the
-/// module documentation). The other keys of `body` are not looked at here.
-pub(crate) fn sent(body: &[u8]) -> Result<Vec<u8>, Objection> {
-    #[derive(Deserialize)]
-    struct Typed {
-        #[serde(rename = "version")]
-        _version: Object<RawVersion>,
-    }
-    #[derive(Deserialize)]
-    struct Untyped {
-        version: Value,
-    }
-    let untyped = || {
-        serde_json::from_slice(body)
-            .map(|Object(Untyped { version })| version)
-            .map_err(|e| Objection::whole(config::refusal(&e).0))
-    };
-    if let Err(e) = serde_json::from_slice::<Object<Typed>>(body) {
-        let why = config::refusal(&e).0;
-        // A value read as JSON has lost a repeated key, and a text that is not JSON has no items.
-        if matches!(
-            why,
-            "configuration has a repeated key" | "configuration is not valid JSON"
-        ) {
-            return Err(Objection::whole(why));
-        }
-        return Err(item(&untyped()?).unwrap_or(Objection::whole(why)));
-    }
-    let bytes = encode(&untyped()?).ok_or(Objection::whole(
-        "the managed version cannot be written in its one written form",
-    ))?;
-    if !u64::try_from(bytes.len()).is_ok_and(|n| n <= MAX_BYTES) {
-        return Err(Objection::whole("the managed version is over 1 MiB"));
-    }
-    Ok(bytes)
-}
-
-/// The first item of `version` that is refused when it is read in its form, in the order of the module documentation;
-/// none when `version` is not an object, or every item is read.
-fn item(version: &Value) -> Option<Objection> {
-    let top = version.as_object()?;
-    if top.keys().any(|key| !KEYS.contains(&key.as_str())) {
-        return Some(Objection::whole(told(de::Error::unknown_field("", &[]))));
-    }
-    let mut required = KEYS[..REQUIRED].iter().copied();
-    if let Some(key) = required.find(|key| !top.contains_key(*key)) {
-        let why = told(de::Error::missing_field(key));
-        return Some(Objection::of(why, Some(At::Top(key, None)), &[]));
-    }
-    let one = |key: &'static str, read: Read| {
-        let why = top.get(key).and_then(|value| read(value).err())?;
-        Some(Objection::of(why, Some(At::Top(key, None)), &[]))
-    };
-    let list = |key: &'static str, at: Number, read: Read| {
-        top.get(key).and_then(|value| entries(value, key, at, read))
-    };
-    let site = reads::<Object<RawSite<StoredCertificate>>>;
-    let route = reads::<Object<RawRoute>>;
-    list("sites", At::Site, site)
-        .or_else(|| top.get("upstreams").and_then(groups))
-        .or_else(|| list("routes", At::Route, route))
-        .or_else(|| one("default_upstream", reads::<String>))
-        .or_else(|| one("access", reads::<Object<RawAccess>>))
-        .or_else(|| one("rate_limit", reads::<Object<RawRateLimit>>))
-        .or_else(|| {
-            let policy = |at: usize, key: Option<&'static str>| At::HostPolicy(at, key, None);
-            list("host_policies", policy, reads::<Object<RawHostPolicy>>)
-        })
-}
-
-/// The reading of an item of a version in its form, a refusal as its sentence.
-type Read = fn(&Value) -> Result<(), &'static str>;
-/// The place of an entry of a list of a version by its number.
-type Number = fn(usize, Option<&'static str>) -> At;
-
-/// The first entry of the list `value`, the `key` of a version, that `read` refuses, about its place (`at` with its
-/// number); a `value` that is not a list is about `key`.
-fn entries(value: &Value, key: &'static str, at: Number, read: Read) -> Option<Objection> {
-    let Some(list) = value.as_array() else {
-        let why = reads::<Vec<IgnoredAny>>(value).err()?;
-        return Some(Objection::of(why, Some(At::Top(key, None)), &[]));
-    };
-    list.iter().enumerate().find_map(|(number, entry)| {
-        let why = read(entry).err()?;
-        Some(Objection::of(why, Some(at(number, None)), &[]))
-    })
-}
-
-/// The first group of `value`, the `upstreams` of a version, that is refused when it is read as a group, in the byte
-/// order of the names; a `value` that is not an object is about `upstreams`.
-fn groups(value: &Value) -> Option<Objection> {
-    let Some(groups) = value.as_object() else {
-        let why = reads::<Groups<StoredTls>>(value).err()?;
-        return Some(Objection::of(why, Some(At::Top("upstreams", None)), &[]));
-    };
-    let names: Vec<String> = groups.keys().cloned().collect();
-    groups.values().enumerate().find_map(|(at, group)| {
-        let why = Groups::<StoredTls>::read_one(group).err()?;
-        Some(Objection::of(why.0, Some(At::Group(at, None)), &names))
-    })
-}
-
-/// Reads `value` as a `T`, a refusal as its sentence.
-fn reads<T: DeserializeOwned>(value: &Value) -> Result<(), &'static str> {
-    T::deserialize(value)
-        .map(drop)
-        .map_err(|e| config::refusal(&e).0)
-}
-
-/// The sentence of the reading for the fault `e`, which tells a kind of fault and no key.
-fn told(e: serde_json::Error) -> &'static str {
-    config::refusal(&e).0
-}
-
-/// The version `bytes` that a request sent, in its one written form (see `sent`), checked with the main file as
-/// `check` checks it, its refusal with the place it is about: the check of the admin process. The names of the groups
-/// for the place are taken before the check uses the version.
-pub(crate) fn check_sent(
-    bytes: &[u8],
-    main: &MainFile,
-    resolve_timeout: Duration,
-    geo: Option<GeoConfig>,
-) -> Result<Checked<[u8; 32]>, Objection> {
-    let raw = parse(bytes).map_err(|e| Objection::whole(e.0))?;
-    let groups = raw.upstreams.names();
-    raw.located(main, resolve_timeout, geo, stored_tls)
-        .map_err(|(e, at)| Objection::of(e.0, at, &groups))
-}
-
 /// The version of the document `bytes`, which `parse_document` accepted, whose files are in the store under the names
 /// that `names` gives for their paths: the path of a certificate and of a file of authorities in the place of its name.
 pub(crate) fn version_of(
@@ -769,8 +598,11 @@ pub(crate) fn version_of(
 }
 
 mod named;
+mod objection;
 
 pub(super) use named::{WrittenCertificate, WrittenSite};
+pub use objection::Objection;
+pub(crate) use objection::{check_sent, sent};
 
 #[cfg(test)]
 mod tests;

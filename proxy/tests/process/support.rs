@@ -32,6 +32,11 @@ pub(crate) const FRAME: u64 = 64 * 1024;
 pub(crate) const UPSTREAM_BODY: &str = "hello-from-upstream";
 /// The `Alt-Svc` field that the upstream gives (see `Upstream::answer_with_alt_svc`).
 pub(crate) const UPSTREAM_ALT_SVC: &str = "h2=\":8443\"; ma=3600";
+/// The lines of `X-WAF-Hit` and `X-WAF-RuleIDs` that the upstream gives, in both cases and more than once, with values
+/// that no rule of a test gives (see `Upstream::answer_with_waf_fields`).
+/// The body of the answer of `answer_with_text`.
+pub(crate) const UPSTREAM_ERROR_TEXT: &str = "the upstream says no";
+const UPSTREAM_WAF_FIELDS: &str = "X-WAF-Hit: 0\r\nx-waf-hit: yes\r\nX-Waf-RuleIDs: 999\r\nx-waf-ruleids: 1,2,3\r\nX-WAF-RuleIDs: 7\r\n";
 /// The longest head the proxy reads from the upstream, interim answers included (`upstream_head_wire`).
 pub(crate) const UPSTREAM_HEAD_WIRE: usize = 64 * 1024;
 /// The time the kernel gives a process to end after it was told to stop (`kill_grace`).
@@ -538,22 +543,23 @@ pub(crate) fn free_port() -> u16 {
 // ---------------------------------------------------------------------------------------------------------
 
 /// The answer of the upstream: it ends the connection, unless the upstream keeps connections. With `alt_svc` it has an
-/// `Alt-Svc` field of its own as well.
-fn upstream_reply(keeps: bool, alt_svc: bool) -> Vec<u8> {
+/// `Alt-Svc` field of its own as well, and with `waf_fields` the lines of `UPSTREAM_WAF_FIELDS`.
+fn upstream_reply(keeps: bool, alt_svc: bool, waf_fields: bool) -> Vec<u8> {
     let alt_svc = if alt_svc {
         format!("Alt-Svc: {UPSTREAM_ALT_SVC}\r\n")
     } else {
         String::new()
     };
+    let waf_fields = if waf_fields { UPSTREAM_WAF_FIELDS } else { "" };
     if keeps {
         return format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nX-Up: visible\r\nX-Request-ID: from-the-upstream\r\n{alt_svc}\r\n{UPSTREAM_BODY}",
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nX-Up: visible\r\nX-Request-ID: from-the-upstream\r\n{alt_svc}{waf_fields}\r\n{UPSTREAM_BODY}",
             UPSTREAM_BODY.len()
         )
         .into_bytes();
     }
     format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close, X-Up-Hop\r\nKeep-Alive: timeout=9\r\nX-Up-Hop: 1\r\nX-Up: visible\r\nX-Request-ID: from-the-upstream\r\n{alt_svc}\r\n{UPSTREAM_BODY}",
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close, X-Up-Hop\r\nKeep-Alive: timeout=9\r\nX-Up-Hop: 1\r\nX-Up: visible\r\nX-Request-ID: from-the-upstream\r\n{alt_svc}{waf_fields}\r\n{UPSTREAM_BODY}",
         UPSTREAM_BODY.len()
     )
     .into_bytes()
@@ -567,12 +573,16 @@ pub(crate) struct Seen {
     requests: Mutex<Vec<Vec<u8>>>,
     /// The status of the empty answer that every request gets; 0: the ordinary answer.
     status: AtomicU16,
+    /// The answer of `status` has the body `UPSTREAM_ERROR_TEXT`, and not an empty one.
+    error_text: AtomicBool,
     /// The length of the body of the answer that every request gets, which is `x` all through; 0: the ordinary answer.
     big: AtomicUsize,
     /// The answer to the handshake of a WebSocket has an accept that is not that of its key.
     wrong_accept: AtomicBool,
     /// The ordinary answer has an `Alt-Svc` field.
     alt_svc: AtomicBool,
+    /// The ordinary answer has the lines of `UPSTREAM_WAF_FIELDS`.
+    waf_fields: AtomicBool,
 }
 
 /// A loopback listener on a port of its own that answers every request with `upstream_reply`. It counts every
@@ -624,6 +634,12 @@ impl Upstream {
         self.seen.status.store(status, Ordering::SeqCst);
     }
 
+    /// Answers every request from now on with an answer of this status whose body is `UPSTREAM_ERROR_TEXT`.
+    pub(crate) fn answer_with_text(&self, status: u16) {
+        self.seen.error_text.store(true, Ordering::SeqCst);
+        self.seen.status.store(status, Ordering::SeqCst);
+    }
+
     /// Answers every request from now on with a 200 whose body is `length` bytes of `x`; 0: the ordinary answer again.
     pub(crate) fn answer_big(&self, length: usize) {
         self.seen.big.store(length, Ordering::SeqCst);
@@ -637,6 +653,11 @@ impl Upstream {
     /// Gives the ordinary answer an `Alt-Svc` field, `UPSTREAM_ALT_SVC`, from now on.
     pub(crate) fn answer_with_alt_svc(&self) {
         self.seen.alt_svc.store(true, Ordering::SeqCst);
+    }
+
+    /// Gives the ordinary answer the lines of `X-WAF-Hit` and `X-WAF-RuleIDs` of `UPSTREAM_WAF_FIELDS` from now on.
+    pub(crate) fn answer_with_waf_fields(&self) {
+        self.seen.waf_fields.store(true, Ordering::SeqCst);
     }
 
     /// Closes the listener (the port then refuses connections) once every connection that was waiting to be
@@ -798,13 +819,25 @@ fn serve_upstream(mut sock: TcpStream, seen: &Seen, keeps: bool) {
         }
         let status = seen.status.load(Ordering::SeqCst);
         if status != 0 {
-            let reply =
-                format!("HTTP/1.1 {status} Test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            let text = if seen.error_text.load(Ordering::SeqCst) {
+                UPSTREAM_ERROR_TEXT
+            } else {
+                ""
+            };
+            let reply = format!(
+                "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                text.len()
+            );
             let _ = sock.write_all(reply.as_bytes());
             return;
         }
         let alt_svc = seen.alt_svc.load(Ordering::SeqCst);
-        if sock.write_all(&upstream_reply(keeps, alt_svc)).is_err() || !keeps {
+        let waf_fields = seen.waf_fields.load(Ordering::SeqCst);
+        if sock
+            .write_all(&upstream_reply(keeps, alt_svc, waf_fields))
+            .is_err()
+            || !keeps
+        {
             return;
         }
     }
@@ -1612,6 +1645,24 @@ pub(crate) const CLEAN_JSON: &str = concat!(
     "  \"n\": [1, 2.50, 2.5e3, true, null, {\"a\": {\"b\": []}}],\n",
     "  \"empty\": \"\"\n",
     "}\n"
+);
+
+pub(crate) const XML: &str = "application/xml";
+
+/// An XML body that rule 9206 blocks: the character value of its second element is `block`.
+pub(crate) const BLOCKED_XML: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><order><note>hello</note><probe>block</probe></order>";
+
+/// An XML body that a proxy which parsed and wrote it again would change: a declaration with single quotes, blanks and
+/// line breaks, a comment, a CDATA section, references, a three-byte character, a namespace with a prefix and an
+/// attribute, an instruction and a final line feed. Its element `probe` is `ok`.
+pub(crate) const CLEAN_XML: &str = concat!(
+    "<?xml version='1.0' encoding='UTF-8'?>\n",
+    "<!-- a comment -->\n",
+    "<o:order xmlns:o=\"urn:example:order\" o:id=\"7\">\n",
+    "  <o:probe>ok</o:probe>\n",
+    "  <o:note>caf&#xe9; &amp; \u{4e2d} <![CDATA[ <raw> ]]></o:note>\n",
+    "  <?pi data?>\n",
+    "</o:order>\n"
 );
 
 /// Whether `record` is the record of a request that rule `id` blocked with 403.

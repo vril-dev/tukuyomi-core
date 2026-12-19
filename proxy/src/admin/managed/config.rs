@@ -190,6 +190,19 @@ static TOP: Shown = Object(&[
     ("access", Plain),
     ("rate_limit", Plain),
     ("host_policies", Plain),
+    ("expose_waf_debug_headers", Plain),
+    ("block_response", Plain),
+    ("upstream_error_response", Plain),
+    ("reputation", Plain),
+    (
+        "reputation_store",
+        Object(&[
+            ("dir", Path),
+            ("max_age_ms", Plain),
+            ("exempt_cidrs", Plain),
+            ("feed", Object(&[("url_file", Path), ("ca_file", Path)])),
+        ]),
+    ),
     ("geo", Object(&[("country_db", Path), ("sha256", Plain)])),
     (
         "admin",
@@ -212,6 +225,25 @@ static TOP: Shown = Object(&[
                         Object(&[("cert_file", Path), ("key_file", Path), ("acme", Plain)]),
                     ),
                     ("access", Plain),
+                ]),
+            ),
+        ]),
+    ),
+    (
+        "notifications",
+        Object(&[
+            ("dir", Path),
+            ("window_ms", Plain),
+            ("active", Plain),
+            ("escalated", Plain),
+            ("cooldown_ms", Plain),
+            (
+                "webhook",
+                Object(&[
+                    ("format", Plain),
+                    ("url_file", Path),
+                    ("ca_file", Path),
+                    ("secret_file", Path),
                 ]),
             ),
         ]),
