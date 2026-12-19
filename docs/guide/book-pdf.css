@@ -309,3 +309,20 @@ h1, h2, h3, h4 {
   page-break-after: avoid;
   page-break-inside: avoid;
 }
+
+/* The screen samples of the references. A sample stays on one page, together with the line above it, its name. */
+img {
+  max-width: 75%;
+  height: auto;
+  display: block;
+  margin: 0.8em auto;
+  border: 1px solid #d0d7de;
+}
+
+p:has(> img) {
+  page-break-inside: avoid;
+}
+
+p:has(+ p > img) {
+  page-break-after: avoid;
+}
