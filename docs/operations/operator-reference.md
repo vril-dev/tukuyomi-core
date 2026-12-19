@@ -143,7 +143,7 @@ SecRule REQUEST_URI "@beginsWith /legacy/" \
     "id:1000201,phase:1,pass,nolog,ctl:ruleRemoveById=911100"
 ```
 
-Use a rule ID that no other rule has (the IDs that the inspector uses are in "Settings and Rules Added by the Inspector" below). What the inspector does not accept is not accepted in these files either.
+Use a rule ID that no other rule has (the IDs that the inspector uses are in "Settings and Rules Added by the Inspector" below). IDs 4001001 to 4001999 are used by the exclusions that the "Possible false positives" admin screen makes, so avoid them in rules that you write by hand (see "Possible false positives screen" in the [admin reference](admin-reference.md)). What the inspector does not accept is not accepted in these files either.
 
 An exclusion that is made when the rule set is loaded, such as `SecRuleRemoveById 911100`, goes in a file that is loaded after the CRS (`--rules`), where it takes effect with both engines. In a file before the CRS it takes effect with ModSecurity but not with Coraza, so do not put it there.
 
@@ -1537,6 +1537,7 @@ The differences from Coraza generations are as follows. The same rules and reque
 8. `REQUEST_URI` is the URL with `%XX` decoded (the form before decoding is `REQUEST_URI_RAW`). So a rule that looks at `REQUEST_URI` can match an attack encoded with `%XX` in the path in a ModSecurity generation, even if it does not match in a Coraza generation.
 9. A multipart body without a closing boundary is blocked by 4000001 in ModSecurity as a body parse failure (except a cut body). Coraza lets it through.
 10. A non-empty body of an XML type is inspected in a Coraza generation. A route to a ModSecurity generation refuses it with 415 (see "Inspection of XML Bodies" below).
+11. When an exclusion removes only the values of an argument with `ctl:ruleRemoveTargetById` (for example `ARGS:path`), a Coraza generation treats argument names as case-insensitive (excluding `path` also excludes the values of `Path`), and a ModSecurity generation treats them as case-sensitive (the values of `Path` are not excluded).
 
 The following requests are treated as uninspectable in a ModSecurity generation and get 503. In a Coraza generation, they are not.
 
@@ -2696,7 +2697,7 @@ One line is written for each request whose response was written to the client. T
 | `upstream`, `server` | The upstream name and the address of the last server that the proxy tried to connect to (`server` is not present if it tried none) |
 | `mode`, `engine`, `generation` | The mode of the rule generation that made the decision (`block` or `detect`), its engine (`coraza` or `modsecurity`), and the first 16 digits of the generation's fingerprint. Not present for a request that was not inspected (including a request that a bypass route let through) |
 | `rule` | The ID of the rule that blocked the request, or that would have blocked it in detect-only mode |
-| `rules` | The IDs of the other rules that matched. Up to 16, in the order of evaluation. Rules that are not logged (`nolog`) and the rules added by the inspector process (4000001 to 4000011) are not included. The IDs of `X-WAF-RuleIDs` are made from these and from `rule` (see "WAF Detection Headers" above) |
+| `rules` | The IDs of the other rules that matched. Up to 16, in the order of evaluation. Rules that are not logged (`nolog`) and the rules added by the inspector process (4000001 to 4000011) are not included. In a ModSecurity generation, the same ID can appear more than once (when one rule matches in several arguments, for example). The IDs of `X-WAF-RuleIDs` are made from these and from `rule` (see "WAF Detection Headers" above) |
 | `rules_more` | `true` when more than 16 rules matched. It does not tell whether an ID was left out of the WAF detection headers |
 | `severity` | The highest severity among the matched rules (the value of a rule's `severity`; 0 is the most severe) |
 | `score` | The CRS inbound anomaly score (`tx.blocking_inbound_anomaly_score`). Not present when it is 0 or when the rule set has no CRS |
@@ -2940,6 +2941,17 @@ When the records shipper connects to the DB, it looks for the tables and creates
 
 - The indexes are on `ts`, `(type, ts)`, `request_id`, and `rule`.
 - If all the tables exist and the version table has a row, nothing is created, so the records shipper's DB user does not need the privilege to create tables. If you do not want to grant that privilege, run the records shipper once as a user that has it, let it create the tables, and then switch the records shipper to the other user. When you create the tables by hand, create them exactly as the records shipper does (the `CREATE TABLE` in `records-ship/src/store/pgsql.rs` and `records-ship/src/store/mysql.rs`), and also insert a row with 1 into the version table. Without a version row, the records shipper tries to create the tables and needs the privilege to do so.
+- The DB user that the records shipper connects as can also be limited to adding rows. This has been checked with PostgreSQL 16 and 18, and not with MySQL. Create the tables first, with another user that has the privilege to create them (run the records shipper once as that user, as described above), and set `retention_days` to 0. With PostgreSQL, these privileges are enough (`tukuyomi_ship` is the user in the example connection string above). Run the `GRANT` statements as the user that created the tables (or an administrator), connected to the DB that has the tables:
+
+```sql
+GRANT INSERT, SELECT (line_hash) ON tukuyomi_records TO tukuyomi_ship;
+GRANT SELECT, INSERT, UPDATE ON tukuyomi_records_state TO tukuyomi_ship;
+GRANT SELECT ON tukuyomi_records_schema TO tukuyomi_ship;
+```
+
+- If the tables are in the `public` schema, that is all. If they are in a schema of their own, also grant `USAGE` on that schema, and write `options='-c search_path=<schema>'` in the connection string (write the same in the connection string of the user that creates the tables). `id` is an identity column, so `USAGE` on a sequence is not needed. The three `GRANT` statements above are the minimum: if any one of them is missing, the records shipper cannot send (`SQLSTATE 42501`).
+- This user cannot rewrite a row after it was sent (`UPDATE`, `INSERT ... ON CONFLICT DO UPDATE`), cannot delete one (`DELETE`, `TRUNCATE`), and cannot `DROP` or `ALTER`. It cannot read `raw` either: only `line_hash` can be read. What these privileges prevent is the rewriting and deleting of rows after they were sent. What they do not prevent is adding rows that are not in the real logs, rewriting the position table (`tukuyomi_records_state`), rewriting the log files before they are sent, and stopping the shipping.
+- If you set `retention_days` to 1 or more, the `DELETE` that removes old rows fails for lack of privilege. Once a minute, a line `records-ship: the database refused or failed a request (SQLSTATE 42501)` is written, and the records shipper connects again each time. Shipping does not stop, and old rows are not removed. To keep the DB append-only, leave the removal of old rows to another user on the DB side.
 - If `tukuyomi_records_schema` has a version newer than this records shipper, the records shipper does not send logs to that DB (`the schema of the database is newer than this program`).
 - Run only one records shipper per log directory. The position is kept for each `records.dir` path, so when proxies on different hosts send to the same tables, give them different `records.dir` paths, or use a different schema or DB.
 - PostgreSQL: it takes an advisory lock while it creates the tables.

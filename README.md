@@ -20,7 +20,7 @@ Main features:
 - Optional IP reputation: requests from IP addresses on a list that the operator imports or fetches (with a command that a timer can run) are refused with 403 (disabled by default)
 - Optional notifications: a separate process sends a webhook message when the refused requests in a time window reach a threshold, when the inspection becomes unavailable, when the proxy is starting or stopping, or when its status cannot be read (delivery is not guaranteed; disabled by default)
 - Certificate issuance and renewal with ACME (HTTP-01)
-- Admin API and admin UI (editing the managed configuration and applying it without stopping the proxy, rule set generations, log search, audit log)
+- Admin API and admin UI (editing the managed configuration and applying it without stopping the proxy, rule set generations, log search, summarizing possible false positives and making exclusions from them, audit log)
 - Log files, and log shipping to PostgreSQL / MySQL
 
 For what is and is not implemented, see "Current Status" in the [system overview](docs/detailed-design/00_overview/system-overview.md).

@@ -4,9 +4,11 @@ import { test } from 'node:test';
 import { ApiError } from '../js/api.js';
 import { bindAttribute, el, mount, retranslate, safeUrl, setText } from '../js/dom.js';
 import { lazy, setLanguage, w } from '../js/i18n.js';
-import { ENGINE_IDS, outcomeView } from '../js/parts.js';
+import { ENGINE_IDS, outcomeView, working } from '../js/parts.js';
 import { draftFromVersion, forgetDraft, heldDraft } from '../js/managed/edit/draft.js';
 import { screens as generationScreens } from '../js/waf/generations.js';
+import { screens as candidateScreens } from '../js/waf/edit/candidate-screen.js';
+import { CRS_SETUP, RuleDraft, forgetRuleDraft, heldRuleDraft, holdRuleDraft } from '../js/waf/edit/draft.js';
 import { stateOf as notificationStateOf } from '../js/waf/notifications.js';
 import { stateOf as reputationStateOf } from '../js/waf/reputation/reputation.js';
 import { screens as wafScreens } from '../js/waf/waf.js';
@@ -593,6 +595,421 @@ test('the card of the IP reputation is read when the overview is opened and when
   assert.equal(left.root.textContent.includes('IP reputation'), false);
 });
 
+// ---- the candidates of a false positive ----
+
+const CURRENT = '0123456789abcdef'.padEnd(64, '0');
+const MOVED = 'fedcba9876543210'.padEnd(64, '0');
+const fpRecord = (patch = {}) => ({ ts: '2026-12-13T01:00:00.000Z', type: 'request', id: '9f3a51c0e2b47d18-2a', client: '192.0.2.1', method: 'PATCH', host: 'shop.example:8443', path: '/orders/v1.json', class: 'blocked', engine: 'coraza', mode: 'block', generation: '0123456789abcdef', rule: 949110, rules: [911100], ...patch });
+const fpDetail = (fingerprint, engine = 'coraza') => ({
+  fingerprint,
+  mode: 'block',
+  engine,
+  current: true,
+  made: 1,
+  load: [CRS_SETUP, 'rules/before.conf', 'crs/rules/REQUEST-901-INIT.conf'],
+  files: [{ path: CRS_SETUP, size: 40, sha256: 's0' }, { path: 'crs/rules/REQUEST-901-INIT.conf', size: 100, sha256: 'c1' }, { path: 'rules/before.conf', size: 20, sha256: 'r1' }],
+  routes: [],
+});
+
+/**
+ * The screen of the candidates with a fake API: `state.current` is the generation that the rules store has chosen for Coraza,
+ * `navigated` the addresses that the screen went to, `state.gate` a promise that the detail of a generation waits for, and
+ * `state.recordsGate` one that the records wait for.
+ */
+async function candidateScreen({ role = 'operator', records, keepDraft = false, statusFails = false, modsecurity = false }) {
+  setLanguage('en');
+  globalThis.addEventListener = () => {};
+  globalThis.removeEventListener = () => {};
+  if (!keepDraft) forgetRuleDraft();
+  const state = { current: CURRENT, asked: [], modsecurity, gate: null, recordsGate: null, detailCurrent: true };
+  const navigated = [];
+  const api = {
+    async call(method, path) {
+      state.asked.push(path);
+      if (path.startsWith('/api/records?')) {
+        await state.recordsGate;
+        return { records };
+      }
+      if (path === '/api/status' && statusFails) throw new ApiError('unavailable', 503, 'unavailable', {});
+      if (path === '/api/status') return { engines: [{ engine: 'coraza', current: state.current, rollback_to: null }, { engine: 'modsecurity', current: state.modsecurity ? MOVED : null, rollback_to: null }] };
+      if (path.startsWith('/api/generations/')) await state.gate;
+      if (path === `/api/generations/${state.current}`) return { ...fpDetail(state.current), current: state.detailCurrent };
+      if (state.modsecurity && path === `/api/generations/${MOVED}`) return fpDetail(MOVED, 'modsecurity');
+      if (path === '/api/session') return {};
+      throw new ApiError('not found', 404, 'not found', {});
+    },
+  };
+  const ctx = { user: { name: 'ann', role }, api, describe: (error) => String(error.sentence), navigate: (hash) => navigated.push(hash) };
+  const root = document.createElement('main');
+  document.body.append(root);
+  const mounted = candidateScreens[0].mount(ctx, root, { id: null, query: {} });
+  await wait();
+  await wait();
+  const buttons = (label) => root.querySelectorAll('button').filter((item) => item.textContent === label);
+  return { root, state, navigated, mounted, buttons };
+}
+
+/** A promise that is settled from outside, for a read that the test holds back. */
+function gate() {
+  let release = () => {};
+  const promise = new Promise((resolve) => {
+    release = resolve;
+  });
+  return { promise, release };
+}
+
+test('the candidates are counted from the part of the records that a rule judged, and a viewer gets the way to the record and no button, with the caution said once', async () => {
+  const records = [fpRecord({ id: 'a-1' }), fpRecord({ id: 'a-2', client: '192.0.2.2' }), fpRecord({ id: 'a-3', rules: [942100, 949110], path: '/other' }), fpRecord({ id: 'a-4', path: '/cut', cut: ['path'], rules: [941100] })];
+  const page = await candidateScreen({ role: 'viewer', records });
+  assert.equal(page.state.asked[0], '/api/records?ruled=true');
+  const text = page.root.textContent;
+  for (const part of ['PATCH shop.example:8443/orders/v1.json', '911100', '942100', 'Requests in this range: 4,', 'View latest log entry']) assert.equal(text.includes(part), true, part);
+  // The rule of the evaluation, listed with the rule that matched, is no row.
+  assert.equal(text.includes('949110'), false);
+  assert.equal(page.buttons('Create an exclusion').length, 0);
+  assert.equal(text.split('cannot show that a request is a false positive').length - 1, 1);
+  // The way to the log is the search of the access log for the request, and not the detail of the first record of that number, which can be the one of a tunnel.
+  assert.equal(page.root.querySelectorAll('a').some((link) => link.getAttribute('href') === '#/records?type=request&id=a-1'), true);
+  // The screen of the access log takes both of the two values of that address.
+  const search = parseRoute('#/records?type=request&id=a-1', { records: wafScreens.find((screen) => screen.id === 'records').route });
+  assert.deepEqual([search.screen, search.id, search.query, search.invalid], ['records', null, { type: 'request', id: 'a-1' }, []]);
+  // A viewer is told that a row holds a request that was recorded in part, as an operator is by the reason that there is no button.
+  assert.equal(text.includes('Includes log entries in which the host, path or method is recorded only in part.'), true);
+  page.mounted.stop();
+});
+
+test('an operator is given the button only for a record that an exclusion can be made from, and for the others one sentence that says why not', async () => {
+  const records = [
+    fpRecord({ id: 'b-1', path: '/ok' }),
+    fpRecord({ id: 'b-2', path: '/old', generation: 'fedcba9876543210' }),
+    fpRecord({ id: 'b-3', path: '/cut', cut: ['path'] }),
+    fpRecord({ id: 'b-4', path: '/bad', host: 'bad_host' }),
+  ];
+  const page = await candidateScreen({ records });
+  const text = page.root.textContent;
+  assert.equal(page.buttons('Create an exclusion').length, 1);
+  for (const part of ['The log entry is from a generation other than the chosen one.', 'record the host, path or method only in part', 'The host is empty or in a form that an exclusion cannot use', 'A host can contain only letters, digits']) assert.equal(text.includes(part), true, part);
+  assert.equal(text.includes('Includes log entries in which'), false);
+  page.mounted.stop();
+  // A status that could not be read leaves the generation unknown: the candidates are shown, and no exclusion is offered.
+  const unknown = await candidateScreen({ records, statusFails: true });
+  assert.deepEqual([unknown.buttons('Create an exclusion').length, unknown.root.textContent.includes('PATCH shop.example:8443/ok'), unknown.root.textContent.includes('The chosen generation cannot be determined')], [0, true, true]);
+  unknown.mounted.stop();
+});
+
+test('the exclusion is shown as it will be added, and is added last before the CRS to the draft of the chosen generation, and the edit is opened', async () => {
+  const page = await candidateScreen({ records: [fpRecord({ id: 'c-1' }), fpRecord({ id: 'c-2', path: '/report', method: 'GET', rule: 949110, rules: [932120] })] });
+  press(page.buttons('Create an exclusion')[0]);
+  await wait();
+  await wait();
+  const shown = page.root.querySelector('pre').textContent;
+  assert.equal(shown.includes('SecRule REQUEST_URI_RAW "@rx ^/orders/v1[.]json([?]|$)" "t:none,ctl:ruleRemoveById=911100"'), true);
+  assert.equal(page.root.textContent.includes('File to add: rules/fp-4001001.conf'), true);
+  // An argument that does not fit is refused at its field and nothing is added; one that fits is in the text.
+  const scope = page.root.querySelectorAll('select').find((item) => item.getAttribute('name') === 'scope');
+  scope.value = 'arg';
+  scope.dispatch('change');
+  press(page.buttons('Add to draft')[0]);
+  await wait();
+  assert.deepEqual([heldRuleDraft(), page.navigated, page.root.textContent.includes('Enter up to 128 characters')], [null, [], true]);
+  const arg = page.root.querySelectorAll('input').find((item) => item.getAttribute('name') === 'arg');
+  arg.value = 'path';
+  arg.dispatch('input');
+  assert.equal(page.root.querySelector('pre').textContent.includes('ctl:ruleRemoveTargetById=911100;ARGS:path'), true);
+  // For an argument the panel says what the name reaches, in the words of the engine of the record: Coraza does not tell the case apart.
+  const says = (text) => ['Coraza treats argument names as case-insensitive', 'ModSecurity treats argument names as case-sensitive', 'Both the query string and the form data', 'write "json." followed by its name', 'has no effect if the rule does not inspect argument values'].map((part) => text.includes(part));
+  assert.deepEqual(says(page.root.textContent), [true, false, true, true, true]);
+  press(page.buttons('Add to draft')[0]);
+  await wait();
+  await wait();
+  const draft = heldRuleDraft();
+  assert.deepEqual([page.navigated, draft.base, draft.rules.map((file) => [file.path, file.placement])], [[`#/edit/${CURRENT}`], CURRENT, [['rules/before.conf', 'before'], ['rules/fp-4001001.conf', 'before']]]);
+  assert.equal(draft.build().body.load.at(2), 'rules/fp-4001001.conf');
+  // The next one is added to the same draft, with the next number, and the rule files that the user has are not touched.
+  page.mounted.stop();
+  const second = await candidateScreen({ records: [fpRecord({ id: 'c-2', path: '/report', method: 'GET', rules: [932120] })], keepDraft: true });
+  press(second.buttons('Create an exclusion')[0]);
+  await wait();
+  await wait();
+  assert.equal(second.root.textContent.includes('File to add: rules/fp-4001002.conf'), true);
+  press(second.buttons('Add to draft')[0]);
+  await wait();
+  await wait();
+  assert.deepEqual([heldRuleDraft() === draft, heldRuleDraft().rules.map((file) => file.path), second.navigated], [true, ['rules/before.conf', 'rules/fp-4001001.conf', 'rules/fp-4001002.conf'], [`#/edit/${CURRENT}`]]);
+  second.mounted.stop();
+  forgetRuleDraft();
+});
+
+test('a rule that the user added is told not to be reached by an exclusion that is read after it, and a rule of the CRS is not', async () => {
+  const page = await candidateScreen({ records: [fpRecord({ id: 'f-1', rule: 5000, rules: [], path: '/own' }), fpRecord({ id: 'f-2' })] });
+  const own = async (text) => {
+    press(page.buttons('Create an exclusion').filter((_, at) => at === (text === 'own' ? 1 : 0))[0]);
+    await wait();
+    await wait();
+    return page.root.querySelectorAll('li').find((item) => item.textContent.includes('A rule that you added yourself is not affected'))?.hidden;
+  };
+  // The rows are in the order of the most requests and then the latest: the rule of the CRS is the first.
+  assert.equal(await own('crs'), true);
+  assert.equal(await own('own'), false);
+  page.mounted.stop();
+});
+
+test('the panel of a record of ModSecurity says that this engine tells the case of an argument name apart, and not what Coraza does', async () => {
+  const page = await candidateScreen({ records: [fpRecord({ id: 'e-1', engine: 'modsecurity', generation: 'fedcba9876543210' })], modsecurity: true });
+  press(page.buttons('Create an exclusion')[0]);
+  await wait();
+  await wait();
+  const text = page.root.textContent;
+  assert.deepEqual(['ModSecurity treats argument names as case-sensitive', 'Coraza treats argument names'].map((part) => text.includes(part)), [true, false]);
+  page.mounted.stop();
+});
+
+test('a record whose generation is no longer the chosen one is not added to a draft, and a draft of another generation that holds changes is not given up without the question', async () => {
+  const page = await candidateScreen({ records: [fpRecord({ id: 'd-1' })] });
+  press(page.buttons('Create an exclusion')[0]);
+  await wait();
+  await wait();
+  // The rules store chooses another generation while the panel is open.
+  page.state.current = MOVED;
+  press(page.buttons('Add to draft')[0]);
+  await wait();
+  await wait();
+  assert.deepEqual([heldRuleDraft(), page.navigated, page.root.textContent.includes('The chosen generation changed, so the exclusion was not added to the draft.')], [null, [], true]);
+  page.mounted.stop();
+
+  // A draft of another generation that holds what is not saved: the question comes first, and a refusal keeps the draft.
+  const other = await candidateScreen({ records: [fpRecord({ id: 'd-2' })] });
+  const old = new RuleDraft({ detail: { ...fpDetail('e'.repeat(64)) } });
+  old.add({ name: 'mine.conf', placement: 'before', text: '# mine\n' });
+  holdRuleDraft(old);
+  press(other.buttons('Create an exclusion')[0]);
+  await wait();
+  await wait();
+  press(other.buttons('Add to draft')[0]);
+  await wait();
+  await wait();
+  const dialog = other.root.querySelector('dialog');
+  assert.equal(dialog.textContent.includes('Replace the draft?'), true);
+  assert.deepEqual([heldRuleDraft() === old, other.navigated], [true, []]);
+  press(dialog.querySelectorAll('button').find((item) => item.textContent === 'Cancel'));
+  await wait();
+  assert.deepEqual([heldRuleDraft() === old, other.navigated], [true, []]);
+  // Confirmed, the draft of the chosen generation takes its place, with the exclusion in it.
+  press(other.buttons('Add to draft')[0]);
+  await wait();
+  await wait();
+  press(other.root.querySelector('dialog').querySelectorAll('button').find((item) => item.textContent === 'Replace the draft'));
+  await wait();
+  await wait();
+  assert.deepEqual([heldRuleDraft().base, other.navigated], [CURRENT, [`#/edit/${CURRENT}`]]);
+  assert.equal(heldRuleDraft().rules.some((file) => file.path === 'rules/fp-4001001.conf'), true);
+  other.mounted.stop();
+  forgetRuleDraft();
+});
+
+test('what is added is the file that was shown: the choices are off while it is added, and a draft that changed under the read is not added to', async () => {
+  const page = await candidateScreen({ records: [fpRecord({ id: 'a-5' })] });
+  press(page.buttons('Create an exclusion')[0]);
+  await wait();
+  await wait();
+  const scope = page.root.querySelectorAll('select').find((item) => item.getAttribute('name') === 'scope');
+  const arg = page.root.querySelectorAll('input').find((item) => item.getAttribute('name') === 'arg');
+  const slow = gate();
+  page.state.gate = slow.promise;
+  press(page.buttons('Add to draft')[0]);
+  await wait();
+  // The read is on its way: what decides the file cannot be changed, and the button cannot be pressed again.
+  assert.deepEqual([scope.disabled, arg.disabled, page.buttons('Add to draft')[0].disabled], [true, true, true]);
+  // A draft of the chosen generation comes to be held while the read is on its way: the exclusion is not added to it, and the display is made again.
+  const other = new RuleDraft({ detail: fpDetail(CURRENT) });
+  other.add({ name: 'mine.conf', placement: 'before', text: '# mine\n' });
+  holdRuleDraft(other);
+  slow.release();
+  await wait();
+  await wait();
+  assert.deepEqual([heldRuleDraft() === other, other.rules.map((file) => file.path), page.navigated, page.root.textContent.includes('changed before it was added')], [true, ['rules/before.conf', 'rules/mine.conf'], [], true]);
+  assert.deepEqual([scope.disabled, arg.disabled, page.buttons('Add to draft')[0].disabled], [false, false, false]);
+  // Pressed again, it is added to the draft that is held now.
+  press(page.buttons('Add to draft')[0]);
+  await wait();
+  await wait();
+  assert.deepEqual([heldRuleDraft() === other, other.rules.map((file) => file.path), page.navigated], [true, ['rules/before.conf', 'rules/mine.conf', 'rules/fp-4001001.conf'], [`#/edit/${CURRENT}`]]);
+  page.mounted.stop();
+  forgetRuleDraft();
+});
+
+test('while a change of the rules runs nothing is added to the draft, and the button is back when it ends', async () => {
+  const page = await candidateScreen({ records: [fpRecord({ id: 'a-6' })] });
+  press(page.buttons('Create an exclusion')[0]);
+  await wait();
+  await wait();
+  working.start('activate');
+  assert.deepEqual([page.buttons('Add to draft')[0].disabled, page.root.textContent.includes('Switching the generation.')], [true, true]);
+  press(page.buttons('Add to draft')[0]);
+  await wait();
+  assert.deepEqual([heldRuleDraft(), page.navigated], [null, []]);
+  working.end();
+  assert.deepEqual([page.buttons('Add to draft')[0].disabled, page.root.textContent.includes('Switching the generation.')], [false, false]);
+  page.mounted.stop();
+});
+
+test('the question about a draft of another generation comes before the read, and a generation that is chosen while it is open is not added to', async () => {
+  const page = await candidateScreen({ records: [fpRecord({ id: 'a-7' })] });
+  press(page.buttons('Create an exclusion')[0]);
+  await wait();
+  await wait();
+  const old = new RuleDraft({ detail: fpDetail('e'.repeat(64)) });
+  old.add({ name: 'mine.conf', placement: 'before', text: '# mine\n' });
+  holdRuleDraft(old);
+  const before = page.state.asked.length;
+  press(page.buttons('Add to draft')[0]);
+  await wait();
+  await wait();
+  const dialog = page.root.querySelector('dialog');
+  assert.deepEqual([dialog.textContent.includes('Replace the draft?'), page.state.asked.length], [true, before]);
+  // Another generation is chosen while the question is open: what is read after the answer is not the generation of the record.
+  page.state.current = MOVED;
+  press(dialog.querySelectorAll('button').find((item) => item.textContent === 'Replace the draft'));
+  await wait();
+  await wait();
+  assert.deepEqual([heldRuleDraft() === old, page.navigated, page.root.textContent.includes('The chosen generation changed, so the exclusion was not added to the draft.')], [true, [], true]);
+  page.mounted.stop();
+  // A detail that says that its generation is not the chosen one (the choice moved between the two reads) is no ground for a draft either.
+  forgetRuleDraft();
+  const late = await candidateScreen({ records: [fpRecord({ id: 'a-8' })] });
+  late.state.detailCurrent = false;
+  press(late.buttons('Create an exclusion')[0]);
+  await wait();
+  await wait();
+  assert.deepEqual([late.root.querySelector('pre'), late.root.textContent.includes('The log entry is from a generation other than the chosen one.')], [null, true]);
+  late.mounted.stop();
+});
+
+test('the same exclusion is not added twice, and one for an argument of the same rule is another', async () => {
+  const records = [fpRecord({ id: 'a-9' })];
+  const first = await candidateScreen({ records });
+  press(first.buttons('Create an exclusion')[0]);
+  await wait();
+  await wait();
+  press(first.buttons('Add to draft')[0]);
+  await wait();
+  await wait();
+  assert.deepEqual(heldRuleDraft().rules.map((file) => file.path), ['rules/before.conf', 'rules/fp-4001001.conf']);
+  first.mounted.stop();
+  const again = await candidateScreen({ records, keepDraft: true });
+  press(again.buttons('Create an exclusion')[0]);
+  await wait();
+  await wait();
+  press(again.buttons('Add to draft')[0]);
+  await wait();
+  await wait();
+  assert.deepEqual([heldRuleDraft().rules.map((file) => file.path), again.navigated, again.root.textContent.includes('The draft already has the same exclusion in rules/fp-4001001.conf.')], [['rules/before.conf', 'rules/fp-4001001.conf'], [], true]);
+  const scope = again.root.querySelectorAll('select').find((item) => item.getAttribute('name') === 'scope');
+  scope.value = 'arg';
+  scope.dispatch('change');
+  const arg = again.root.querySelectorAll('input').find((item) => item.getAttribute('name') === 'arg');
+  arg.value = 'path';
+  arg.dispatch('input');
+  press(again.buttons('Add to draft')[0]);
+  await wait();
+  await wait();
+  assert.deepEqual([heldRuleDraft().rules.map((file) => file.path), again.navigated], [['rules/before.conf', 'rules/fp-4001001.conf', 'rules/fp-4001002.conf'], [`#/edit/${CURRENT}`]]);
+  // A file that is not loaded does not work, so it is not the same exclusion that is there: the one for the whole rule is added again once the first file is not loaded.
+  scope.value = 'rule';
+  scope.dispatch('change');
+  heldRuleDraft().place('rules/fp-4001001.conf', 'off');
+  press(again.buttons('Add to draft')[0]);
+  await wait();
+  await wait();
+  assert.deepEqual(heldRuleDraft().rules.map((file) => file.path).sort(), ['rules/before.conf', 'rules/fp-4001001.conf', 'rules/fp-4001002.conf', 'rules/fp-4001003.conf']);
+  again.mounted.stop();
+  forgetRuleDraft();
+});
+
+test('a new search closes the panel and takes the rows of the earlier part away until its answer comes', async () => {
+  const page = await candidateScreen({ records: [fpRecord({ id: 'a-0' })] });
+  press(page.buttons('Create an exclusion')[0]);
+  await wait();
+  await wait();
+  assert.notEqual(page.root.querySelector('pre'), null);
+  const slow = gate();
+  page.state.recordsGate = slow.promise;
+  page.mounted.show({ id: null, query: { engine: 'modsecurity' } });
+  await wait();
+  assert.deepEqual([page.root.querySelector('pre'), page.buttons('Create an exclusion').length, page.root.textContent.includes('PATCH shop.example:8443')], [null, 0, false]);
+  slow.release();
+  await wait();
+  await wait();
+  assert.deepEqual([page.buttons('Create an exclusion').length, page.root.querySelector('pre')], [1, null]);
+  page.mounted.stop();
+});
+
+test('records of an older search that arrive late do not replace those of the newer search', async () => {
+  setLanguage('en');
+  globalThis.addEventListener = () => {};
+  globalThis.removeEventListener = () => {};
+  forgetRuleDraft();
+  const first = gate();
+  let asked = 0;
+  const api = {
+    async call(method, path) {
+      if (path.startsWith('/api/records?')) {
+        asked += 1;
+        if (asked === 1) {
+          await first.promise;
+          return { records: [fpRecord({ id: 'a-b1', path: '/old' })] };
+        }
+        return { records: [fpRecord({ id: 'a-b2', path: '/new' })] };
+      }
+      if (path === '/api/status') return { engines: [{ engine: 'coraza', current: CURRENT, rollback_to: null }] };
+      throw new ApiError('not found', 404, 'not found', {});
+    },
+  };
+  const ctx = { user: { name: 'ann', role: 'operator' }, api, describe: (error) => String(error.sentence), navigate() {} };
+  const root = document.createElement('main');
+  document.body.append(root);
+  const mounted = candidateScreens[0].mount(ctx, root, { id: null, query: {} });
+  await wait();
+  // A new search is made while the first is still waited for; the first answers last.
+  mounted.show({ id: null, query: { engine: 'coraza' } });
+  await wait();
+  await wait();
+  first.release();
+  await wait();
+  await wait();
+  assert.deepEqual([root.textContent.includes('/new'), root.textContent.includes('/old')], [true, false]);
+  mounted.stop();
+});
+
+test('the number of a file of the base that was taken out is not used again', async () => {
+  const detail = fpDetail(CURRENT);
+  detail.files.push({ path: 'rules/fp-4001001.conf', size: 10, sha256: 'x' });
+  const base = new RuleDraft({ detail });
+  base.remove('rules/fp-4001001.conf');
+  holdRuleDraft(base);
+  const page = await candidateScreen({ records: [fpRecord({ id: 'b-7' })], keepDraft: true });
+  press(page.buttons('Create an exclusion')[0]);
+  await wait();
+  await wait();
+  assert.equal(page.root.textContent.includes('File to add: rules/fp-4001002.conf'), true);
+  press(page.buttons('Add to draft')[0]);
+  await wait();
+  await wait();
+  assert.deepEqual([heldRuleDraft() === base, base.rules.filter((file) => !file.removed).map((file) => file.path).includes('rules/fp-4001002.conf'), page.navigated], [true, true, [`#/edit/${CURRENT}`]]);
+  page.mounted.stop();
+  forgetRuleDraft();
+});
+
+test('a part where no request that a rule judged was read says so, and a part whose requests have no rule to exclude says that', async () => {
+  const none = await candidateScreen({ records: [] });
+  assert.deepEqual(['There are no log entries of requests that a rule judged in this range.', 'None of the requests in this range has a rule'].map((part) => none.root.textContent.includes(part)), [true, false]);
+  none.mounted.stop();
+  const bare = await candidateScreen({ records: [fpRecord({ id: 'b-5', rules: [949110] }), fpRecord({ id: 'b-6', rules: [] })] });
+  const text = bare.root.textContent;
+  assert.deepEqual(['None of the requests in this range has a rule that can be excluded.', 'Requests whose log names no rule that can be excluded: 2', 'There are no log entries'].map((part) => text.includes(part)), [true, true, false]);
+  bare.mounted.stop();
+});
+
 test('the list of generations is a table, and the address of one generation opens its detail and closes it again', async () => {
   setLanguage('en');
   const item = (fingerprint, current) => ({ fingerprint, made: 1_795_000_000, mode: 'block', engine: 'coraza', routes: 2, current, serving: current });
@@ -845,7 +1262,7 @@ test('the page opens the shell for the role of the user, follows the address, an
 
   const links = () => app.querySelectorAll('a').filter((link) => link.getAttribute('data-screen') !== null);
   // A viewer is offered the screens that a viewer may open, and no others; the address is made right at the start.
-  assert.deepEqual(links().map((link) => link.getAttribute('data-screen')), ['overview', 'generations', 'history', 'records', 'upstream-state', 'managed', 'managed-history', 'account']);
+  assert.deepEqual(links().map((link) => link.getAttribute('data-screen')), ['overview', 'generations', 'history', 'records', 'candidates', 'upstream-state', 'managed', 'managed-history', 'account']);
   assert.equal(globalThis.location.hash, '#/overview');
   assert.equal(links()[0].getAttribute('aria-current'), 'page');
   const main = app.querySelector('main');
@@ -856,7 +1273,7 @@ test('the page opens the shell for the role of the user, follows the address, an
   hash.handlers.forEach((handler) => handler());
   await wait();
   assert.equal(main.querySelector('h1').textContent, 'Rule generations');
-  assert.deepEqual(links().map((link) => link.getAttribute('aria-current')), [null, 'page', null, null, null, null, null, null]);
+  assert.deepEqual(links().map((link) => link.getAttribute('aria-current')), [null, 'page', null, null, null, null, null, null, null]);
   // A value that is not of its form is dropped from the address and told.
   globalThis.location.hash = '#/generations/not-a-fingerprint';
   hash.handlers.forEach((handler) => handler());

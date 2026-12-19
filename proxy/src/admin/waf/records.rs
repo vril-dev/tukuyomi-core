@@ -7,9 +7,11 @@
 //! fraction of up to 9 digits or none, the first and the last time wanted), `type` (the type of the record), `class`,
 //! `status`, `rule` (the id of a rule, as the verdict or among the matched ones), `id` (the number of a request),
 //! `client` (an IP address), `generation` (16 or 64 digits of a generation), `engine` (`coraza` or `modsecurity`, the
-//! engine that judged the request) and, together or not at all, `file`, `offset` and `inode`, the continuation that an
-//! earlier answer gave. A value is percent-decoded; a field that is not
-//! known, a value that is not of the form of its field and a field twice are refused.
+//! engine that judged the request), `ruled` (only `true`: the records of `type` `request` whose `rule` is a whole
+//! number above 0, which are the requests that a rule blocked and those that a rule would have blocked but for the
+//! detection mode) and, together or not at all, `file`, `offset` and `inode`, the continuation that an earlier answer
+//! gave. A value is percent-decoded; a field that is not known, a value that is not of the form of its field and a
+//! field twice are refused.
 //!
 //! One answer has at most `Limits::lines` lines and reads at most `Limits::read` bytes of the files (a chunk is read
 //! whole, but a first chunk is always read). When either limit stops the read before the records end, the answer
@@ -104,6 +106,7 @@ struct Filter {
     client: Option<String>,
     generation: Option<String>,
     engine: Option<String>,
+    ruled: bool,
 }
 
 /// A query: the filter and where to go on.
@@ -290,6 +293,13 @@ impl Query {
                     // The name, exactly: the lowercase one that a record has.
                     filter.engine = Some(Engine::parse(&value).ok_or(bad)?.name().to_owned());
                 }
+                "ruled" => {
+                    // `true` and nothing else: the field only asks for these records, and no value asks for the others.
+                    if value != "true" {
+                        return Err(bad);
+                    }
+                    filter.ruled = true;
+                }
                 "file" => {
                     file = Some(
                         token(&value, 4, |b| b.is_ascii_digit())
@@ -368,7 +378,13 @@ fn judge(line: &[u8], filter: &Filter) -> Judged {
         && filter
             .status
             .is_none_or(|status| map.get("status").and_then(Value::as_u64) == Some(status))
-        && filter.rule.is_none_or(rule);
+        && filter.rule.is_none_or(rule)
+        && (!filter.ruled
+            || (text("type") == Some("request")
+                && map
+                    .get("rule")
+                    .and_then(Value::as_i64)
+                    .is_some_and(|rule| rule > 0)));
     if wanted {
         Judged::Keep(Value::Object(map))
     } else {

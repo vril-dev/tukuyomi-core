@@ -11,6 +11,7 @@
 import { badge, button, el, mount, notice } from '../dom.js';
 import { engineHeading, screens as generationScreens, shownEngines } from './generations.js';
 import { formatNumber, lazy, t, w } from '../i18n.js';
+import { screens as candidateScreens } from './edit/candidate-screen.js';
 import { screens as editScreens } from './edit/edit.js';
 import { screens as importScreens } from './import.js';
 import { managedCard } from '../managed/managed.js';
@@ -226,4 +227,5 @@ export const screens = [
   ...importScreens,
   ...editScreens,
   ...recordScreens,
+  ...candidateScreens,
 ];

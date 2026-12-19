@@ -23,7 +23,7 @@ Coraza/ModSecurity 搭載の WAF リバースプロキシ
 - 運用者がインポートするか、取得した（timer から実行できるコマンドで取得します）リストに載っている IP アドレスからのリクエストを 403 で拒否する IP レピュテーション（既定では無効）
 - 一定の時間の拒否数がしきい値に達したとき、検査が使えないとき、プロキシが起動中か停止処理中のとき、状態を読めないときに、別のプロセスが webhook へ通知する機能（届くことは保証しません。既定では無効）
 - ACME（HTTP-01）による証明書の発行と更新
-- 管理 API と管理画面（managed 設定の編集と、プロキシを止めずに行う反映、ルールの世代の操作、ログの検索、監査ログ）
+- 管理 API と管理画面（managed 設定の編集と、プロキシを止めずに行う反映、ルールの世代の操作、ログの検索、誤検知の候補の集計と除外の作成、監査ログ）
 - ログファイルへの出力と、PostgreSQL/MySQL へのログ送信
 
 どの機能が実装済みで、どの機能が未実装かは、[システム概要](docs/detailed-design/00_overview/system-overview.ja.md) の「現在の状態」で確認してください。
@@ -60,7 +60,7 @@ CRS は同梱していません。展開したディレクトリで、サービ�
 
 - ドキュメントの索引: [docs/README.ja.md](docs/README.ja.md)
 - ビルドと配置: [docs/build/binary-deployment.ja.md](docs/build/binary-deployment.ja.md)
-- 運用ガイド（最初から順に読める本）: [docs/guide/ja/index.md](docs/guide/ja/index.md)
+- 運用ガイド（最初から順に読める書籍）: [docs/guide/ja/index.md](docs/guide/ja/index.md)
 - 運用リファレンス: [docs/operations/operator-reference.ja.md](docs/operations/operator-reference.ja.md)
 - 管理リファレンス: [docs/operations/admin-reference.ja.md](docs/operations/admin-reference.ja.md)
 - システム概要: [docs/detailed-design/00_overview/system-overview.ja.md](docs/detailed-design/00_overview/system-overview.ja.md)

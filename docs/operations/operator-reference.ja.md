@@ -202,6 +202,7 @@ SecRule REQUEST_URI "@beginsWith /legacy/" \
 ```
 
 ルール ID は、ほかのルールが使っていない番号にします（検査プロセスが使う ID は、下の「検査プロセスが追加する設定とルール」にあります）。
+4001001〜4001999 は、管理画面の「誤検知の候補」が作る除外が使うので、手で書くルールでは避けてください（[管理リファレンス](admin-reference.ja.md) の「誤検知の候補の画面」）。
 検査プロセスが受け付けないものは、これらのファイルでも受け付けません。
 
 ルールを読み込むときに決める除外（`SecRuleRemoveById 911100` など）は、CRS の後に読み込むファイル（`--rules`）に書きます。
@@ -2451,6 +2452,7 @@ Coraza の世代と同じく、ブロックするルールを `ctl:ruleRemoveByI
 9. 終わりの境界が無い multipart のボディは、ModSecurity ではボディの解析の失敗として、4000001 でブロックします。切ったボディは除きます。
    Coraza は通します。
 10. 空でない XML の型のボディは、Coraza の世代では検査しますが、ModSecurity の世代へ向かうルートは 415 で拒否します（下の「XML のボディの検査」）。
+11. `ctl:ruleRemoveTargetById` で引数の値だけを外す除外（`ARGS:path` など）では、Coraza の世代は引数名の大文字と小文字を区別せず（`path` を外すと `Path` の値も外れます）、ModSecurity の世代は区別します（`Path` の値は外れません）。
 
 Coraza の世代と違い、ModSecurity の世代では次のリクエストが検査不能として扱われ、503 になります。
 
@@ -4175,7 +4177,7 @@ IP レピュテーションは、レピュテーションリストに載って�
 | `upstream`、`server` | アップストリームの名前と、最後に接続を試みたサーバーのアドレス（試していなければ `server` はありません） |
 | `mode`、`engine`、`generation` | 判定したルールの世代のモード（`block` か `detect`）と、そのエンジン（`coraza` か `modsecurity`）と、世代のフィンガープリントの先頭 16 桁。検査しなかったリクエスト（検査除外のルートで通したリクエストを含みます）にはありません |
 | `rule` | ブロックしたルール、または検知のみのモードでブロックするはずだったルールの ID |
-| `rules` | ほかに一致したルールの ID。評価の順に 16 個まで。ログに記録しないルール（`nolog`）と、検査プロセスが追加するルール（4000001〜4000011）は入りません。`X-WAF-RuleIDs` に入る ID は、この項目と `rule` の ID が元になります（上の「WAF 検出ヘッダー」） |
+| `rules` | ほかに一致したルールの ID。評価の順に 16 個まで。ログに記録しないルール（`nolog`）と、検査プロセスが追加するルール（4000001〜4000011）は入りません。ModSecurity の世代では、同じ ID が複数回入ることがあります（1 つのルールが複数の引数に一致したときなど）。`X-WAF-RuleIDs` に入る ID は、この項目と `rule` の ID が元になります（上の「WAF 検出ヘッダー」） |
 | `rules_more` | 16 個より多く一致したとき `true`。WAF 検出ヘッダーで ID を省いたかどうかは示しません |
 | `severity` | 一致したルールの重大度のうち、最も重大なもの（0 が最も重大です。ルールの `severity` の値） |
 | `score` | CRS のインバウンドの anomaly score（`tx.blocking_inbound_anomaly_score`）。0 のときと、CRS の無いルールセットでは、この項目はありません |
@@ -4521,6 +4523,25 @@ DB に接続したとき、ログ送信プロセスはテーブルを探し、�
   - テーブルを手で作るときは、ログ送信プロセスが作る形（`records-ship/src/store/pgsql.rs`、`records-ship/src/store/mysql.rs` の `CREATE TABLE`）のとおりに作ります。
     バージョンのテーブルには、1 の行も入れます。
     バージョンの行が無いと、ログ送信プロセスはテーブルを作ろうとするので、作る権限が必要になります。
+- ログ送信プロセスが接続する DB のユーザーは、行を追加するだけの権限にもできます。PostgreSQL 16 と 18 で確かめています。MySQL では確かめていません。
+  テーブルは、作る権限のある別のユーザーで先に作ります（上のとおり、ログ送信プロセスを一度動かして作らせます）。`retention_days` は 0 にします。
+  PostgreSQL では、次の権限で十分です（`tukuyomi_ship` は、上の接続文字列の例のユーザーです）。
+  `GRANT` は、テーブルを作ったユーザーか管理者が、テーブルのある DB に接続して実行します。
+
+```sql
+GRANT INSERT, SELECT (line_hash) ON tukuyomi_records TO tukuyomi_ship;
+GRANT SELECT, INSERT, UPDATE ON tukuyomi_records_state TO tukuyomi_ship;
+GRANT SELECT ON tukuyomi_records_schema TO tukuyomi_ship;
+```
+
+- テーブルが `public` スキーマにあるなら、これだけです。専用のスキーマにあるなら、そのスキーマの `USAGE` も渡し、接続文字列に `options='-c search_path=<schema>'` を書きます（テーブルを作るユーザーの接続文字列にも同じ指定を書きます）。
+  `id` は identity 列なので、sequence の `USAGE` は必要ありません。上の 3 つの `GRANT` が最小の権限で、どれか 1 つでも欠けると、送信できなくなります（`SQLSTATE 42501`）。
+- このユーザーは、送信した後の行の書き換え（`UPDATE`、`INSERT ... ON CONFLICT DO UPDATE`）と削除（`DELETE`、`TRUNCATE`）、`DROP` と `ALTER` ができません。`raw` も読めず、読めるのは `line_hash` だけです。
+  この権限で防げるのは、送信した後の行の書き換えと削除です。
+  防げないのは、実際のログに無い行の追加、位置のテーブル（`tukuyomi_records_state`）の書き換え、送信する前のログファイルの書き換え、送信の停止です。
+- `retention_days` を 1 以上にすると、古い行を消す `DELETE` が権限不足で失敗します。
+  1 分に 1 回、`records-ship: the database refused or failed a request (SQLSTATE 42501)` の行が出て、そのたびに接続し直します。送信は止まらず、古い行は消えません。
+  追記だけにするときは、古い行を消す処理を、DB の側の別のユーザーで行ってください。
 - `tukuyomi_records_schema` に、このログ送信プロセスより新しいバージョンがあれば、ログ送信プロセスはその DB にログを送りません（`the schema of the database is newer than this program`）。
 - 1 つのログのディレクトリには、ログ送信プロセスを 1 つだけ動かします。
   別のホストにあるプロキシのログを同じテーブルへ送るときは、`records.dir` のパスを変えるか、別のスキーマや DB にします。

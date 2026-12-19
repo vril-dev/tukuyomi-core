@@ -40,7 +40,7 @@ const CODE_WAIT_MS = 5 * 60 * 1000;
 const GROUPS = [
   { label: null, screens: ['overview'] },
   { label: w('nav.group.waf'), screens: ['generations', 'import', 'edit', 'history'] },
-  { label: w('nav.group.records'), screens: ['records', 'audit'] },
+  { label: w('nav.group.records'), screens: ['records', 'candidates', 'audit'] },
   { label: w('nav.group.forward'), screens: ['upstream-state', 'sites', 'upstreams', 'routes'] },
   { label: w('nav.group.policy'), screens: ['policy'] },
   { label: w('nav.group.managed'), screens: ['managed', 'managed-history', 'config'] },

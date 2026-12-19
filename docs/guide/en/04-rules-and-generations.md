@@ -133,7 +133,7 @@ For the details, such as the form of the loading order and the bases that an upg
 
 ### Editing Rules on the Admin Screens
 
-The admin screens make a generation from a base generation too, for an operator or above. You start from the details of the base on the Rule generations screen, not from the Rule import screen.
+The admin screens make a generation from a base generation too, for an operator or above. You start from the details of the base on the Rule generations screen, not from the Rule import screen. You can also start from "Create an exclusion" on the Possible false positives screen (see "Making an Exclusion from a Possible False Positive" in section 4.5).
 
 - To edit, press "Create a draft from this generation". The Edit rules screen shows the files by the place where they are loaded. Change, add, and delete rule files, change where and in what order they are loaded (a file that you add goes to the place that you choose, so you do not write the loading order yourself), and turn the CRS rule files on and off. Check what the draft changes under "Changes", and press "Run the trial and save". As with the command, a generation is made only if the trial passes. The base can be any generation, chosen or not. When it is not the chosen one, the screen warns that the new generation does not have what was changed in the chosen one. The draft exists only in the memory of the page, so it is lost when you log out, when the session ends, and when you close the tab.
 - To upgrade the CRS, press "Upgrade the CRS". The files of `crs/rules/` are taken from the CRS in `admin.crs_dir` on the host, and the confirmation lets you choose the CRS rule files to turn off. The `crs-setup.conf` of the base stays, as with the command.
@@ -174,8 +174,8 @@ We recommend running in detect-only mode first. Check for false positives and ad
 1. Import a detect-only generation with `--detect-only`. The command is the first example in section 4.2.
 2. Choose it with `rules activate <config> <fingerprint>`, and switch with SIGUSR1.
 3. A detect-only generation also lets through the requests that a rule of the operator would have blocked. For such a request, the request log shows `class` as `forwarded` and `reason` as `detected by a rule`; `rule` holds the ID of the rule that would have blocked it, and `rules` holds the IDs of the other rules that matched (for logs, see Chapter 7). If you turn on the WAF detection headers for the host that you check, you can also check the rule IDs in `X-WAF-RuleIDs` of the response (see section 6.7).
-4. Look at `rule` in the log to find false positives, and write exclusions for those rules (see "Adding Rule Exclusions" below).
-5. Import a generation in block mode again, with the files that hold the exclusions and without `--detect-only`. Choose it with `rules activate` and switch with SIGUSR1. On the admin screens, import it on the Rule import screen, or make it from the detect-only generation on the Edit rules screen (see "Changing Exclusions from a Base Generation" below).
+4. Check in the log which rule caused the false positive. With the CRS, `rule` holds a rule such as 949110 that decides to block from the total score, and the rules that caused it are in `rules`. When a `deny` rule that you wrote blocks a request, that rule is in `rule` (see section 7.2 for both). The "Rule ID" column in the list of the Access log screen shows `rule`, so look at `rules` in "All fields" or "JSON" in the details. When you find a false positive, write an exclusion for that rule (see "Adding Rule Exclusions" below). The Possible false positives screen summarizes `rule` and `rules` together, with a row for each rule, and you can make an exclusion from it too (see "Making an Exclusion from a Possible False Positive" below).
+5. Import a generation in block mode again, with the files that hold the exclusions and without `--detect-only`. Choose it with `rules activate` and switch with SIGUSR1. On the admin screens, import it on the Rule import screen, or make it from the detect-only generation on the Edit rules screen (see "Changing Exclusions from a Base Generation" below). You can also make an exclusion from a possible false positive and add it to the draft in Edit rules.
 
 A detect-only generation and a generation in block mode use the same rule files and differ only in whether they block. Note the following:
 
@@ -183,12 +183,36 @@ A detect-only generation and a generation in block mode use the same rule files 
 - A Coraza detect-only generation adds marker rules (IDs 4000010 and 4000011) before and after the rules. If an operator rule removes or skips them, the request is treated as one that could not be inspected and gets 503. It is never silently blocked or passed through. A ModSecurity generation does not add marker rules.
 - An upstream whose engine has a detect-only chosen generation does not block a request that matches a rule of the operator. The rules that the inspector process adds (4000001 to 4000003, and 4000004 in a Coraza generation) block even in a detect-only generation. At start, reload, and `config check`, the proxy writes an `upstream <name>: engine <engine>, mode detect` line for each such upstream (the line starts with `start:`, `reload:`, or `config check:`). This line shows which upstreams do not block.
 
+### Making an Exclusion from a Possible False Positive
+
+When the configuration has `records` (see Chapter 7), the Possible false positives screen in the Logs menu of the admin screens summarizes the access log. It covers the requests that a rule blocked and the requests that a rule would have blocked in detect-only mode. From a row of the summary, you can make a file that holds an exclusion and add it to the draft in Edit rules. A viewer or above can see the screen, and an operator or above can make exclusions (for roles, see section 5.5).
+
+1. Open Possible false positives in the Logs menu. You can filter by engine, generation, and time. "Requests", "Client IPs", and "First and last" show how often it happens; they are not evidence of a false positive. Open "View latest log entry" in the row that interests you, ask the user what they did, and decide whether the request is a legitimate one.
+2. Press "Create an exclusion" in the row that you want to exclude. When, for example, the generation of the log is not the chosen generation, the button is not shown, and the row says why. Under "What to exclude", choose "Entire rule" or "Argument values by name". "Entire rule" removes the inspection of that rule for that host, path, and method. To narrow it, choose "Argument values by name", which removes only the inspection of the values of one argument (in the query, the form data, or a JSON body), and enter the argument's name under "Argument name". The log does not record the name, so reproduce the request to find it. Check the content of the file that the screen shows, and press "Add to draft".
+3. The Edit rules screen opens. Check that the added file is under "Rules read before the CRS" (in a generation that loads no CRS rule file, at the end of "Rules (load order)"). Check "Changes". A draft made from a detect-only generation stays detect-only. To make a generation in block mode, clear "Detect only (do not block)" under "Mode". Then press "Run the trial and save". A new generation is made, but it is not chosen. The trial does not replay the original request, so you check whether the exclusion works in step 5.
+4. When the save finishes, press "Open on the Rule generations screen" in the result to open the new generation, press "Switch to this generation", and continue in the confirmation that appears. If the generation is chosen but the proxy has not switched to it, press "Apply to the proxy" too.
+5. Repeat the operation that was a false positive. In the log of the new request ID, check that the ID of the excluded rule is no longer in `rule` or `rules`, and that the upstream responded normally. On a `security` route (see section 7.4), the log of a request that was let through as usual is not written (see section 7.2). On such a route, check that the operation finished normally, and that no new log shows a rule judging the same operation (such as a blocked request).
+
+To undo an exclusion, what you do depends on how far you got.
+
+- Before saving, delete the added file in Edit rules. A file that you added is gone when you delete it, and "Revert" does not bring it back.
+- After saving but before switching, the new generation is not used, so there is nothing to undo (see section 4.1).
+- After switching, make a draft from the chosen generation, delete the file, save, and switch. To go back to the previous generation as a whole, use "Roll back" on the Switch history screen.
+
+Note the following:
+
+- Do not exclude an attack as a false positive. Exclude a rule only when you can reproduce the same result with a request from a legitimate user.
+- Adding an exclusion does not change the mode (see step 3).
+- An exclusion applies only to requests that have exactly the same host, path, and method. The query string makes no difference, so it also applies to requests that have a query.
+- A rule that totals the score, such as 949110, does not get a row. Make the exclusion from the row of the rule that caused it.
+- For the conditions under which an exclusion can be made, what it covers, and what it cannot do, see "Possible false positives screen" under "Admin Screens" in Appendix B (Admin Reference).
+
 ### Adding Rule Exclusions
 
 Write the exclusions that avoid false positives in an operator rule file, and give the file to the import. The file to use depends on how the rule is removed.
 
 - `ctl:ruleRemoveById`, which removes a rule while a request is inspected, goes in a file read before the CRS (`--rules-before`). Such a file runs before the CRS rules of the same phase, so it can also remove first-phase rules of the CRS (911100 and so on). In a file read after the CRS (`--rules`), it is too late for the first-phase rules of the CRS, and the exclusion works only for rules of later phases.
-- `SecRuleRemoveById`, which removes a rule when the rules are loaded, goes in a file read after the CRS (`--rules`). After the CRS, it works with both Coraza and ModSecurity. Before the CRS, it works with ModSecurity and does not with Coraza.
+- `SecRuleRemoveById`, which removes a rule when the rules are loaded, goes in a file read after the CRS (`--rules`). After the CRS, it works with both Coraza and ModSecurity. Before the CRS, it works with ModSecurity and does not with Coraza. `SecRuleRemoveById` removes the rule in the whole generation, so you cannot limit it by host or path; to limit it, use `ctl:ruleRemoveById`. The exclusions that you make from a possible false positive also use `ctl`.
 
 The following example removes rule 911100 of the CRS (a request method that the policy does not allow), a first-phase rule, only for requests whose path starts with `/legacy/`. Write this rule in `before-crs.conf`.
 
@@ -203,7 +227,7 @@ Give the file with `--rules-before` and import a generation in block mode.
 sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy rules import /etc/tukuyomi-core/config.json --crs /var/lib/tukuyomi-core/crs-4.23.0 --rules-before before-crs.conf
 ```
 
-- Give the rule an ID that no other rule uses.
+- Give the rule an ID that no other rule uses. Do not use 4001001 to 4001999 in a rule that you write by hand: the exclusions that the Possible false positives screen makes use those IDs.
 - The same goes for a `setvar` that sets a value the CRS reads in the first phase (the paranoia level for a path, for example): put it in a file read before the CRS, because it is too late in a file read after the CRS.
 - Give the files read before the CRS with `--rules-before` of the command, with `rules_before` of the admin API (see "Import" in Appendix B (Admin Reference)), or in the field "Rules read before the CRS" of the Rule import screen, which needs the CRS. To put them into a generation that already exists, use the Edit rules screen (see "Changing Exclusions from a Base Generation" below).
 

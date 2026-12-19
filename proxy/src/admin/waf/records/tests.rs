@@ -127,6 +127,11 @@ fn a_query_with_a_field_twice_an_unknown_field_or_a_value_of_the_wrong_form_is_r
         "rule=1.5",
         "client=192.0.2",
         "type=other",
+        "ruled=false",
+        "ruled=1",
+        "ruled=True",
+        "ruled=",
+        "ruled",
         "generation=0123",
         "from=2026-02-30T00:00:00Z",
         "from=2026-10-25T08:00:00",
@@ -295,4 +300,81 @@ fn the_read_stops_at_the_first_line_older_than_from() {
     assert_eq!(ids(&page), ["a14"]);
     let both = find(&dir, "from=2026-10-25T08:00:13Z");
     assert_eq!(both, ["a14", "a13"]);
+}
+
+/// Nine records in two files: a request that a rule blocked (`r10`, `r3`), one that a rule matched and let
+/// pass in the detection mode (`d12`), one that no rule judged (`p11`, `p2`), one whose `rule` is 0 (`z13`) or below 0
+/// (`n14`), and records of another type that have a `rule` (`o15`, `c1`).
+fn judged() -> TestDir {
+    let dir = scratch();
+    let blocked = json!({"class": "blocked", "rule": 949_110, "rules": [942_100, 949_110], "engine": "coraza"});
+    let a = [
+        request(10, "r10", 403, blocked),
+        plain(11, "p11"),
+        request(
+            12,
+            "d12",
+            200,
+            json!({"rule": 942_100, "rules": [942_100], "engine": "modsecurity"}),
+        ),
+        request(13, "z13", 200, json!({"rule": 0})),
+        request(14, "n14", 200, json!({"rule": -1})),
+        request(15, "o15", 200, json!({"type": "audit", "rule": 949_110})),
+    ];
+    let b = [
+        request(1, "c1", 200, json!({"type": "connection", "rule": 949_110})),
+        plain(2, "p2"),
+        request(
+            3,
+            "r3",
+            403,
+            json!({"class": "blocked", "rule": 920_350, "rules": [920_350], "engine": "coraza"}),
+        ),
+    ];
+    put(&dir, 0, &a);
+    put(&dir, 1, &b);
+    dir
+}
+
+#[test]
+fn ruled_keeps_the_requests_that_a_rule_judged_alone_and_with_the_other_fields() {
+    let dir = judged();
+    // The requests that a rule blocked and the one that it let pass in the detection mode; not a request without a
+    // rule, with a rule of 0 or below, or a record of another type that has one.
+    assert_eq!(find(&dir, "ruled=true"), ["d12", "r10", "r3"]);
+    assert_eq!(find(&dir, "ruled=true&type=request"), ["d12", "r10", "r3"]);
+    assert!(find(&dir, "ruled=true&type=audit").is_empty());
+    // The other fields narrow it further, and the percent-coded value is the same.
+    assert_eq!(find(&dir, "ruled=true&status=403"), ["r10", "r3"]);
+    assert_eq!(find(&dir, "ruled=true&engine=modsecurity"), ["d12"]);
+    assert_eq!(find(&dir, "ruled=true&rule=942100"), ["d12", "r10"]);
+    assert_eq!(find(&dir, "ruled=%74rue&class=blocked"), ["r10", "r3"]);
+    assert_eq!(find(&dir, "ruled=true&from=2026-10-25T08:00:12Z"), ["d12"]);
+    // Without it, the records that no rule judged are there.
+    assert_eq!(find(&dir, "").len(), 9);
+}
+
+#[test]
+fn ruled_goes_on_from_the_continuation_whatever_the_limits() {
+    let dir = judged();
+    for (lines, chunk) in [(1, 64), (2, 64), (3, 4096)] {
+        let mut query = Query::parse("ruled=true").unwrap();
+        let limits = Limits {
+            lines,
+            read: 1 << 30,
+            chunk,
+        };
+        let (mut got, mut pages) = (Vec::new(), 0);
+        loop {
+            let page = read(dir.path(), 3, &query, limits).unwrap();
+            pages += 1;
+            assert!(pages < 100, "the pages do not end");
+            got.extend(ids(&page).into_iter().map(str::to_owned));
+            match page.next {
+                Some(start) => query.start = Some(start),
+                None => break,
+            }
+        }
+        assert_eq!(got, ["d12", "r10", "r3"], "{lines} lines, chunk {chunk}");
+    }
 }
