@@ -65,7 +65,8 @@ export function argOk(name) {
 
 /**
  * Why no exclusion can be made from `candidate` (a row of `candidatesOf`) by a user of `role`, or null when one can. The
- * rest of the codes: `role` (only an operator makes one), `engine` (the record names no engine that there is), `unknown`
+ * rest of the codes: `role` (only an operator makes one), `engine` (the record names no engine that there is), `upgrade`
+ * (the request had an `Upgrade` header, and an exclusion is only for requests without one: see `exclusionText`), `unknown`
  * (the generation that the rules store has chosen for the engine is not known: `current` is its fingerprint), `generation`
  * (the record is of another generation than the chosen one), `rule` (see `ruleProblem`), `cut` (the record holds the host,
  * the path or the method in part), `request` (no request number to name the record by), `host`, `path` and `method` (not
@@ -74,6 +75,7 @@ export function argOk(name) {
 export function tuneProblem({ role, candidate, current }) {
   if (!canChange(role)) return 'role';
   if (!ENGINE_IDS.includes(candidate?.engine)) return 'engine';
+  if (candidate.upgrade) return 'upgrade';
   if (!isFingerprint(current)) return 'unknown';
   if (candidate.generation !== current.slice(0, 16)) return 'generation';
   if (ruleProblem(candidate.rule) !== null) return 'rule';
@@ -148,6 +150,7 @@ export function exclusionText({ number, rule, request, day, host, path, method, 
  */
 export const PROBLEMS = {
   engine: () => w('fp.no.engine'),
+  upgrade: () => w('fp.no.upgrade'),
   unknown: () => w('fp.no.unknown'),
   generation: () => w('fp.no.generation'),
   rule: () => w('fp.no.rule'),

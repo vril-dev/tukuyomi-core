@@ -2689,6 +2689,7 @@ One line is written for each request whose response was written to the client. T
 | `tls` | Whether the listener is a TLS listener |
 | `client` | The address decided in "Client Address" above. For a response given before the header section was read, the address of the connection's peer (on a listener with `proxy_protocol`, the source address in the PROXY protocol header, or the address that the connection came from if the header has no address) |
 | `method`, `host`, `path` | The method of the request, `Host` (`:authority` in HTTP/2 and HTTP/3), and the request target before the `?` (as received; for an extended CONNECT that opens a WebSocket on HTTP/2 or HTTP/3, the method is `GET`, as it was inspected and sent). Not present for a request that did not pass the header section checks |
+| `upgrade` | `true` when the request has an `Upgrade` header (a WebSocket connection, for example). A WebSocket that is opened with an extended CONNECT on HTTP/2 or HTTP/3 has it too. Not present for a request without the header, and for a request that did not pass the header section checks. The value of the header is not recorded. Logs written by 0.4.0 or earlier do not have it |
 | `cut` | The names of the fields that were cut at their limit (example: `["path"]`) |
 | `class` | See the table below |
 | `status` | The status code of the response (0 if nothing was returned) |
@@ -2726,7 +2727,7 @@ The `reason` of `forwarded` is one of the following.
 
 In the fields that come from the request (`method`, `host`, `path`), bytes outside 0x21 to 0x7e, `"`, and `\` are turned into `%XX` (uppercase hexadecimal), and the fields are then cut at 32 bytes for `method`, 255 for `host`, and 1024 for `path`. They are not cut in the middle of a `%XX`. A `%` that was received is kept as it is, so a received `%80` and the byte 0x80 both become `%80`.
 
-The query, the body, headers other than `Host` (`User-Agent`, `Cookie`, and so on), the values and variable names that matched a rule, and the `msg` of a rule are not recorded. On a site that puts a secret value in the path, that value ends up in the log.
+The query, the body, headers other than `Host` (`User-Agent`, `Cookie`, and so on; for `Upgrade`, only whether the request had it is recorded), the values and variable names that matched a rule, and the `msg` of a rule are not recorded. On a site that puts a secret value in the path, that value ends up in the log.
 
 ### Other Log Lines
 

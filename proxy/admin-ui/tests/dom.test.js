@@ -838,6 +838,17 @@ test('what is added is the file that was shown: the choices are off while it is 
   forgetRuleDraft();
 });
 
+test('a request with an `Upgrade` header has a row of its own with a mark and the reason, and no button, beside the row of the ordinary requests to the same path', async () => {
+  const page = await candidateScreen({ records: [fpRecord({ id: 'a-8', method: 'GET', upgrade: true }), fpRecord({ id: 'a-9', method: 'GET' })] });
+  const rows = page.root.querySelectorAll('tbody')[0].querySelectorAll('tr');
+  assert.equal(rows.length, 2);
+  const [marked, plain] = rows[0].textContent.includes('An exclusion cannot be created for a request that has an Upgrade header') ? rows : [rows[1], rows[0]];
+  assert.equal(marked.querySelectorAll('span').some((item) => item.textContent === 'Upgrade'), true);
+  assert.deepEqual([marked.querySelectorAll('button').length, plain.textContent.includes('Upgrade')], [0, false]);
+  assert.equal(page.buttons('Create an exclusion').length, 1);
+  page.mounted.stop();
+});
+
 test('a change that the last sign-in started no longer holds back the changes of the next one, and its end does not end theirs', async () => {
   const ends = [];
   const call = () => new Promise((resolve) => ends.push(resolve));

@@ -58,7 +58,7 @@ For the relationship between `X-WAF-RuleIDs` and the `rules` and `rule` fields i
 
 In the values that come from the request (`method`, `host`, `path`), bytes outside the range 0x21 to 0x7e, as well as `"` and `\`, are replaced with `%XX` (uppercase hexadecimal). Then `method` is cut at 32 bytes, `host` at 255 bytes, and `path` at 1024 bytes.
 
-The log does not record the query, the body, headers other than `Host` (`User-Agent`, `Cookie`, and so on), the values and variable names that matched a rule, or the `msg` of a rule. However, if a site puts secret values in the path, those values stay in the log.
+The log does not record the query, the body, headers other than `Host` (`User-Agent`, `Cookie`, and so on; for `Upgrade`, only whether the request had it is recorded), the values and variable names that matched a rule, or the `msg` of a rule. However, if a site puts secret values in the path, those values stay in the log.
 
 For all the fields, and for the cases that each `class` covers, see "Request Log (`request`)" in Appendix A (Operator Reference).
 
