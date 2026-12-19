@@ -44,8 +44,8 @@ Coraza/ModSecurity 搭載の WAF リバースプロキシ
 チェックサムを確認してから、展開してください。
 
 ```bash
-sha256sum -c tukuyomi-core_v0.3.0_linux_amd64.tar.gz.sha256
-tar -xzf tukuyomi-core_v0.3.0_linux_amd64.tar.gz
+sha256sum -c tukuyomi-core_v0.4.0_linux_amd64.tar.gz.sha256
+tar -xzf tukuyomi-core_v0.4.0_linux_amd64.tar.gz
 ```
 
 CRS は同梱していません。展開したディレクトリで、サービスの OS ユーザーとして `scripts/fetch-crs.sh <new-dir>` を実行してください。
