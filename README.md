@@ -43,7 +43,7 @@ sha256sum -c tukuyomi-core_v0.3.0_linux_amd64.tar.gz.sha256
 tar -xzf tukuyomi-core_v0.3.0_linux_amd64.tar.gz
 ```
 
-The CRS is not bundled. Fetch it with `scripts/fetch-crs.sh`.
+The CRS is not bundled. In the extracted directory, run `scripts/fetch-crs.sh <new-dir>` as the OS user of the service. `<new-dir>` is a directory that does not exist yet (see "Fetching the CRS" in [docs/build/binary-deployment.md](docs/build/binary-deployment.md)).
 
 For deployment, the first start, and building from source (which requires Rust 1.94.1 and Go 1.27.2), see [docs/build/binary-deployment.md](docs/build/binary-deployment.md).
 
@@ -53,6 +53,7 @@ The documentation is available in English and Japanese.
 
 - Documentation index: [docs/README.md](docs/README.md)
 - Build and deployment: [docs/build/binary-deployment.md](docs/build/binary-deployment.md)
+- Operations guide (a book to read from the start): [docs/guide/en/index.md](docs/guide/en/index.md)
 - Operator reference: [docs/operations/operator-reference.md](docs/operations/operator-reference.md)
 - Admin reference: [docs/operations/admin-reference.md](docs/operations/admin-reference.md)
 - System overview: [docs/detailed-design/00_overview/system-overview.md](docs/detailed-design/00_overview/system-overview.md)

@@ -90,10 +90,10 @@ Since 0.1.0, a tarball of executables for Linux x86_64 has been distributed thro
 
 ## Building from Source
 
-Build the proxy in `proxy/`. The inspection kernel is built together with it.
+Run the commands in this section from the top directory of the source tree. Build the proxy in `proxy/`. The inspection kernel is built together with it.
 
 ```bash
-cd proxy && cargo build --release --locked
+(cd proxy && cargo build --release --locked)
 ```
 
 The executable is produced at `proxy/target/release/tukuyomi-proxy`. This build embeds the admin screen files (`proxy/admin-ui/`) in the executable, so the screens need no separate build or distribution.
@@ -101,7 +101,7 @@ The executable is produced at `proxy/target/release/tukuyomi-proxy`. This build 
 Build the inspector process in `inspector/` without cgo.
 
 ```bash
-cd inspector && CGO_ENABLED=0 go build -mod=readonly -o tukuyomi-inspector .
+(cd inspector && CGO_ENABLED=0 go build -mod=readonly -o tukuyomi-inspector .)
 ```
 
 Always specify `CGO_ENABLED=0`.
@@ -111,11 +111,11 @@ Always specify `CGO_ENABLED=0`.
 
 ### ModSecurity Inspector
 
-Build it only when you use ModSecurity generations; hosts that use only Coraza generations do not need it. First build libmodsecurity (ModSecurity v3.0.17) as a static library in a new directory (the prefix), then build the inspector process against that prefix.
+Build it only when you use ModSecurity generations; hosts that use only Coraza generations do not need it. First build libmodsecurity (ModSecurity v3.0.17) as a static library in a new directory (the prefix), then build the inspector process against that prefix. Give the same absolute path as `<new-dir>` to both commands.
 
 ```bash
 scripts/build-modsecurity.sh <new-dir>
-cd inspector-modsecurity && TUKUYOMI_MODSECURITY_PREFIX=<new-dir> cargo build --release --locked
+(cd inspector-modsecurity && TUKUYOMI_MODSECURITY_PREFIX=<new-dir> cargo build --release --locked)
 ```
 
 The executable is produced at `inspector-modsecurity/target/release/tukuyomi-inspector-modsecurity`.
@@ -153,7 +153,7 @@ If they do not match, the inspection kernel writes one of `hello toolchain diffe
 Build it only when you ship logs to a DB. Build it in `records-ship/`; the proxy library is built along with it.
 
 ```bash
-cd records-ship && cargo build --release --locked
+(cd records-ship && cargo build --release --locked)
 ```
 
 The executable is produced at `records-ship/target/release/tukuyomi-records-ship`. The requirements are the same as for the proxy (Rust 1.94.1 or later and a C compiler).
@@ -361,13 +361,13 @@ WantedBy=multi-user.target
 - To reload only the certificates and keys (SIGUSR2), send the signal as follows:
 
   ```bash
-  systemctl kill -s SIGUSR2 --kill-whom=main tukuyomi-core.service
+  sudo systemctl kill -s SIGUSR2 --kill-whom=main tukuyomi-core.service
   ```
 
 - To switch the rule set generation (SIGUSR1), send the signal as follows:
 
   ```bash
-  systemctl kill -s SIGUSR1 --kill-whom=main tukuyomi-core.service
+  sudo systemctl kill -s SIGUSR1 --kill-whom=main tukuyomi-core.service
   ```
 
   SIGUSR1 switches each engine to its chosen generation, one engine at a time, in order. An engine that has a chosen generation but is not running is started (see "SIGUSR1 (Generation Switch)" in the [operator reference](../operations/operator-reference.md)).

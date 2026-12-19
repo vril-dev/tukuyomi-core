@@ -14,7 +14,7 @@ The main features implemented so far are request inspection by the WAF, receivin
 
 Since 0.1.0, the four executables for Linux x86_64 have been bundled into one tarball and distributed through GitHub releases (see "Release Tarball" in the [build and deployment guide](build/binary-deployment.md)).
 
-The documents in `build/` and `operations/` explain how to use the current implementation. The documents in `detailed-design/` are initial drafts that record goals, assumptions, candidates, and open points. For what is implemented, see "Current Status" in the [system overview](detailed-design/00_overview/system-overview.md).
+The documents in `build/`, `operations/`, and `guide/` explain how to use the current implementation. The documents in `detailed-design/` are initial drafts that record goals, assumptions, candidates, and open points. For what is implemented, see "Current Status" in the [system overview](detailed-design/00_overview/system-overview.md).
 
 ## Documents
 
@@ -27,13 +27,15 @@ The documents in `build/` and `operations/` explain how to use the current imple
 | [Operator Reference](operations/operator-reference.md) | Commands, signals, stopping, the setting keys of the configuration file and the relations between values, request body limits and the inspected length, rule sets and generations (choosing the inspection engine, the chosen generation per engine), the managed configuration (deciding whether to use it, the managed store and versions, the first start, moving from a configuration file, applying), request handling, WAF detection headers on upstream responses, response bodies for requests blocked by rules and for upstream failures, access control by IP address and country, IP reputation, and rate limits (global and per host), log lines and log files, the records shipper (PostgreSQL and MySQL), monitoring and notifications, ACME, and version updates |
 | [Admin Reference](operations/admin-reference.md) | The commands and listener of the admin process, the setting key `admin`, access from outside (including the admin route when the managed configuration is used), users and roles, login and two-factor authentication, lockout and attempt limits, sessions, CSRF protection and Origin checks, API tokens, the audit log, generation operations, managed configuration operations, the switch history, the configuration history, reading logs, the notifications state, the state of the reputation list, the admin screens, and the list of API paths and the response format |
 
+The [Operations Guide](guide/en/index.md) rearranges the contents of the documents above into a book that you can read from the start: a first start, deployment with systemd, rule sets, the managed configuration, access control, logs, ACME, and day-to-day operations, with the release notes. Each release also has it as EPUB and PDF.
+
 Open points are listed in a table at the end of each design document. Their IDs are unique across documents (OV- for the system overview, AR- for the architecture overview, DP- for the design principles and constraints).
 
-Each document is available in English (`.md`) and Japanese (`.ja.md`).
+Each document is available in English and Japanese: `.md` and `.ja.md` files, and the `en/` and `ja/` directories of the guide.
 
 ## Planned Structure
 
-The following tree shows the planned structure of the documents. The only documents written so far are the six in the table above. The other files and directories in the tree (including `detailed-design/README.md`) do not exist yet and will be created when their content is written.
+The following tree shows the planned structure of the documents. The documents written so far are the ones in the table above and the Operations Guide. The other files and directories in the tree (including `detailed-design/README.md`) do not exist yet and will be created when their content is written.
 
 ```text
 docs/
@@ -43,6 +45,10 @@ docs/
 ├── operations/                         # Operations
 │   ├── operator-reference.md           # Operator Reference
 │   └── admin-reference.md              # Admin Reference
+│
+├── guide/                              # Operations Guide
+│   ├── en/                             # English edition
+│   └── ja/                             # Japanese edition
 │
 └── detailed-design/                    # Detailed Design
     ├── 00_overview/                    # Overview and General Policy

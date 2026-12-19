@@ -186,7 +186,7 @@ While you take the backup, stop the following. Skip what you do not use.
 - The admin process, the proxy, and the records shipper.
 - The certificate renewal timer, and the timer of the reputation list fetch (`tukuyomi-core-reputation.timer`).
 
-After you stop them, check that a running certificate renewal (`tukuyomi-core-acme.service`), reputation list fetch (`tukuyomi-core-reputation.service`), and manual `reputation import` have finished, and then take the backup. Keep the owners and permissions as they are. The backup also holds password hashes, API tokens, private keys, and so on, so put it in a directory that only root can read. With the example directories and units from Chapter 3, the commands are as follows. Remove the units and directories that you do not use from the arguments.
+After you stop them, check that a running certificate renewal (`tukuyomi-core-acme.service`), reputation list fetch (`tukuyomi-core-reputation.service`), and manual `reputation import` have finished, and then take the backup. Keep the owners and permissions as they are. The backup also holds password hashes, two-factor authentication secrets, the SHA-256 of API token secrets, private keys, and so on, so put it in a directory that only root can read. With the example directories and units from Chapter 3, the commands are as follows. Remove the units and directories that you do not use from the arguments.
 
 ```bash
 sudo systemctl stop tukuyomi-core-notifications.service tukuyomi-core-admin.service tukuyomi-core.service tukuyomi-core-records-ship.service tukuyomi-core-acme.timer tukuyomi-core-reputation.timer

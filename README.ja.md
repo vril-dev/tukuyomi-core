@@ -48,7 +48,8 @@ sha256sum -c tukuyomi-core_v0.3.0_linux_amd64.tar.gz.sha256
 tar -xzf tukuyomi-core_v0.3.0_linux_amd64.tar.gz
 ```
 
-CRS は同梱していません。`scripts/fetch-crs.sh` でダウンロードしてください。
+CRS は同梱していません。展開したディレクトリで、サービスの OS ユーザーとして `scripts/fetch-crs.sh <new-dir>` を実行してください。
+`<new-dir>` には、まだ存在しないディレクトリを指定します（[docs/build/binary-deployment.ja.md](docs/build/binary-deployment.ja.md) の「CRS の取得」）。
 
 配置、初回の起動、ソースからのビルドの手順は、[docs/build/binary-deployment.ja.md](docs/build/binary-deployment.ja.md) にあります。
 ソースからビルドするには、Rust 1.94.1 と Go 1.27.2 が必要です。
@@ -59,6 +60,7 @@ CRS は同梱していません。`scripts/fetch-crs.sh` でダウンロード�
 
 - ドキュメントの索引: [docs/README.ja.md](docs/README.ja.md)
 - ビルドと配置: [docs/build/binary-deployment.ja.md](docs/build/binary-deployment.ja.md)
+- 運用ガイド（最初から順に読める本）: [docs/guide/ja/index.md](docs/guide/ja/index.md)
 - 運用リファレンス: [docs/operations/operator-reference.ja.md](docs/operations/operator-reference.ja.md)
 - 管理リファレンス: [docs/operations/admin-reference.ja.md](docs/operations/admin-reference.ja.md)
 - システム概要: [docs/detailed-design/00_overview/system-overview.ja.md](docs/detailed-design/00_overview/system-overview.ja.md)

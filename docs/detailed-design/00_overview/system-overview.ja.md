@@ -48,7 +48,7 @@ tukuyomi-core は tukuyomi（tukuyomi WAF）から派生した製品で、WAF �
 | 管理 UI | あります。管理プロセスが、実行ファイルに組み込んだ画面を提供します（下の「管理プロセス」）。コマンド（`rules`、`managed`、`reputation import`、`reputation fetch`、`notify test`、`acme renew`、`config check`）でも操作できます。tukuyomi の管理 UI をどこまで再利用・改善するかは未決定です（OV-03） |
 | OS 上の分離・権限の制限 | root では動きません。検査プロセスは起動時に、Landlock と seccomp のフィルターとケーパビリティの破棄で自身の権限を制限します。検査プロセス、管理プロセス、ログ送信プロセス、通知プロセスは、プロキシと同じ OS ユーザーで動きます（AR-04） |
 | 対応する環境・デプロイ構成 | 未決定です（OV-06）。現在の実装は 1 台の Linux ホストで動き、systemd の例があります |
-| 文書 | [ドキュメントの索引](../../README.ja.md)、00_overview の 3 つの文書（この文書を含みます。どれも初期草案）、[ビルドと配置](../../build/binary-deployment.ja.md)、[運用リファレンス](../../operations/operator-reference.ja.md)、[管理リファレンス](../../operations/admin-reference.ja.md) |
+| 文書 | [ドキュメントの索引](../../README.ja.md)、00_overview の 3 つの文書（この文書を含みます。どれも初期草案）、[ビルドと配置](../../build/binary-deployment.ja.md)、[運用リファレンス](../../operations/operator-reference.ja.md)、[管理リファレンス](../../operations/admin-reference.ja.md)、[運用ガイド](../../guide/ja/index.md) |
 
 ### 検査カーネル（実装済みの範囲）
 

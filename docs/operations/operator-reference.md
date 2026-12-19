@@ -265,7 +265,7 @@ tukuyomi-proxy acme renew <config>
 - With `managed`, the command loads the `current` version, and that version cannot be deleted until the command exits. It does not take the managed store lock.
 - From what it receives from the CA, the only thing it writes to standard error is the `type` of a problem document.
 - When it receives SIGINT or SIGTERM, it deletes the challenge files and exits at once.
-- The running proxy does not notice new certificates, so after the command, send it SIGUSR2 (`systemctl kill -s SIGUSR2 --kill-whom=main tukuyomi-core.service`).
+- The running proxy does not notice new certificates, so after the command, send it SIGUSR2 (`sudo systemctl kill -s SIGUSR2 --kill-whom=main tukuyomi-core.service`).
 - The exit codes are as follows.
   - 0: every certificate is `renewed` or `valid` (also when, with `managed`, no certificate has `acme`)
   - 1: at least one is `failed`, the command was stopped, it could not run, or it was run as root
@@ -1423,8 +1423,7 @@ Besides the range of each value, start and `config check` check the following re
 
 ## Request Body Limits and Inspected Length
 
-- The recommended values are 100 MiB for `max_body` and 16 KiB for `inspect_body`. We plan to review `inspect_body` after the inspection load has been measured.
-  - On a host with 1 vCPU, inspecting a JSON body of almost 1 MiB took about 7 seconds.
+- The recommended values are 100 MiB for `max_body` and 16 KiB for `inspect_body`. The time that an inspection takes depends on the rules, the content of the request, and the CPU of the host, and a larger `inspect_body` makes it longer.
   - If the inspection takes longer than `verdict_wait_ms`, the request gets 503. The inspector process keeps using CPU until that inspection finishes, even after the 503 has been returned.
   - If the inspection also exceeds `stop_after_ms`, the inspector process is stopped and restarted. Until the restart is complete, other requests to that engine also get 503. The restart also counts toward the number of restarts (`restarts`).
 - If a body ends within `inspect_body`, the proxy buffers the whole body, inspects it, and forwards it in the inspected form.
@@ -1594,7 +1593,7 @@ The memory estimate has three parts: the values measured for each inspector proc
   The 1 MiB column is the value with `proxy.inspect_body` set to 1 MiB and a 1 MiB body streamed. When `inspect_body` is the recommended 16 KiB, the values for up to 16 KiB apply.
 - The estimate made by adding. It adds up the values above that were taken under the same conditions, and is not a measured total. The proxy is not included.
   - When two engines are started, about 100 to 112 for ordinary requests (the sum of about 57 to 69 for Coraza and about 43 for ModSecurity). The maximum while a 1 MiB body is streamed is about 178.
-  - The worst case, when one generation switch and one trial overlap, is about 240 for ordinary requests and about 305 at the maximum while a 1 MiB body is streamed. The figures of about 240 and about 305 include an assumption: the process that runs the trial is assumed to use about 9 itself, the same as the proxy right after start (not measured).
+  - When one generation switch and one trial overlap, the estimate is about 240 for ordinary requests and about 305 at the maximum while a 1 MiB body is streamed. The figures of about 240 and about 305 include an assumption: the process that runs the trial is assumed to use about 9 itself, the same as the proxy right after start (not measured).
 - The measurement with two engines started. A Core Rule Set generation was chosen for both engines, and a few ordinary requests and a few SQL injection requests were sent. After that, the resident memory (VmRSS) was about 10 for the proxy, about 52 for the Coraza inspector process, and about 43 for the ModSecurity inspector process. The conditions (generation and requests) differ from those of the per-process measurements, so the values do not match. No 1 MiB body was streamed. During a generation switch, the number of inspector processes rose from 2 to at most 3.
 
 An engine that no upstream uses:
@@ -3317,7 +3316,7 @@ If the environment has `NOTIFY_SOCKET`, the proxy sends `READY=1` to that socket
    ```
 
    Lines like `2.1 renewed` are written (with `managed`, lines like `admin route renewed` and `site www renewed`).
-4. Send SIGUSR2 (`systemctl kill -s SIGUSR2 --kill-whom=main tukuyomi-core.service`), and the proxy starts to use the certificate.
+4. Send SIGUSR2 (`sudo systemctl kill -s SIGUSR2 --kill-whom=main tukuyomi-core.service`), and the proxy starts to use the certificate.
 5. When it works with the test CA, switch to the production CA.
    - The certificate from the test CA has not expired, so `acme renew` leaves it as it is (`valid`). Delete that certificate's files: `cert_file` and `key_file` for listeners and the admin route, and `chain` and `key` in `acme/<hosts-sha256>/` in the managed store for an ACME site.
    - Change `directory_url` to that of the production CA. If the server certificate of the production CA's API comes from a different root certificate, also change `ca_file`.
@@ -3350,7 +3349,7 @@ Before an update, back up the following:
 - The admin store (`admin.store.dir`, when you use the admin process)
 - The reputation store (`reputation_store.dir`, when you use IP reputation). It holds only the list that is chosen, so if you lose it, you can import the list again
 
-While you take the backup, keep the admin process, the proxy, and the records shipper stopped. Keep the owners and permissions as they are (the rules store and the other stores are checked for them). The backup also holds the admin store's password hashes and API tokens, the managed store's private keys, and so on, so put it in a directory that only root can read. The following commands are for the example units and directories in the [build and deployment guide](../build/binary-deployment.md). Leave out of the commands any unit and any directory that you do not use.
+While you take the backup, keep the admin process, the proxy, and the records shipper stopped. Keep the owners and permissions as they are (the rules store and the other stores are checked for them). The backup also holds the password hashes, the two-factor authentication secrets, and the SHA-256 of the secret of each API token in the admin store, and the private keys in the managed store, so put it in a directory that only root can read. The following commands are for the example units and directories in the [build and deployment guide](../build/binary-deployment.md). Leave out of the commands any unit and any directory that you do not use.
 
 First, stop the units. Stop the certificate renewal timer, and, if you fetch the reputation list, its timer. If you use notifications, stop the notification process before the proxy, or the stop of the proxy may be reported.
 

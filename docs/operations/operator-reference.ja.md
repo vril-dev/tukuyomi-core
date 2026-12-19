@@ -435,7 +435,7 @@ tukuyomi-proxy acme renew <config>
 - CA から受け取ったもののうち、標準エラーに出すのは、エラーの文書（problem document）の `type` だけです。
 - SIGINT と SIGTERM を受けると、チャレンジのファイルを削除して、すぐに終了します。
 - 動作中のプロキシは新しい証明書を検知しません。
-  新しい証明書を使わせるには、コマンドの後にプロキシへ SIGUSR2 を送ります（`systemctl kill -s SIGUSR2 --kill-whom=main tukuyomi-core.service`）。
+  新しい証明書を使わせるには、コマンドの後にプロキシへ SIGUSR2 を送ります（`sudo systemctl kill -s SIGUSR2 --kill-whom=main tukuyomi-core.service`）。
 - 終了コードは次のとおりです。
   - 0: すべてが `renewed` か `valid`（`managed` のある設定で、`acme` を持つ証明書が無いときも 0 です）
   - 1: 1 つでも `failed` がある、停止された、実行できない、root で実行した
@@ -2235,8 +2235,7 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
 ## リクエストボディの上限と検査する長さ
 
 - 推奨値は、`max_body` が 100 MiB、`inspect_body` が 16 KiB です。
-  `inspect_body` は検査の負荷を測定してから決め直す予定です。
-  - 1 vCPU のホストでは、1 MiB 近い JSON の検査に約 7 秒かかりました。
+  検査にかかる時間は、ルール、リクエストの内容、ホストの CPU によって変わり、`inspect_body` を大きくするほど長くなります。
   - 検査の時間が `verdict_wait_ms` を超えると、リクエストは 503 になります。
     503 を返した後も、検査プロセスはその検査が終わるまで CPU を使います。
   - さらに `stop_after_ms` を超えると、検査プロセスは停止され、再起動します。
@@ -2538,7 +2537,7 @@ Coraza の世代と違い、ModSecurity の世代では次のリクエストが�
   上の値のうち同じ条件の値を足したもので、測った合計ではありません。プロキシは含みません。
   - 2 つのエンジンを起動しているときは、通常のリクエストで約 100〜112（Coraza の約 57〜69 と、ModSecurity の約 43 の合計）です。
     1 MiB のボディを流している間の最大は約 178 です。
-  - 世代の切り替え 1 回と事前検証 1 回が重なったときの最悪は、通常のリクエストで約 240、1 MiB のボディを流している間の最大で約 305 です。
+  - 世代の切り替え 1 回と事前検証 1 回が重なったときの目安は、通常のリクエストで約 240、1 MiB のボディを流している間の最大で約 305 です。
     約 240 と約 305 には、仮定した値が含まれます。
     事前検証を行うプロセスの本体は、プロキシの起動の直後と同じ約 9 と仮定しました（測っていません）。
 - 2 つのエンジンを起動したときの測定値です。
@@ -5077,7 +5076,7 @@ def verify(key_hex, timestamp, body: bytes, signature_header, now, allowed=300):
 
    `2.1 renewed` のような行が出ます。
    `managed` のある設定では、`admin route renewed`、`site www renewed` のような行です。
-4. `systemctl kill -s SIGUSR2 --kill-whom=main tukuyomi-core.service` で SIGUSR2 を送ると、プロキシが証明書を使い始めます。
+4. `sudo systemctl kill -s SIGUSR2 --kill-whom=main tukuyomi-core.service` で SIGUSR2 を送ると、プロキシが証明書を使い始めます。
 5. テスト用の CA で通ったら、本番の CA に切り替えます。
    - テスト用の CA の証明書は有効期限が来ていないため、そのままでは置き換わりません（`valid`）。
      その証明書のファイルを削除します。
@@ -5130,7 +5129,7 @@ tukuyomi-core のバージョンを上げる手順と、前のバージョンへ
 バックアップを取る間は、管理プロセス、プロキシ、ログ送信プロセスを止めておきます。
 ルールストアなどは所有者と権限が検証されるため、どちらもそのまま保ちます。
 
-バックアップには、管理データの保存先にあるパスワードのハッシュと API トークン、managed ストアの秘密鍵なども入ります。
+バックアップには、管理データの保存先にあるパスワードのハッシュ、二要素認証のセットアップキー、API トークンの秘密の SHA-256、managed ストアの秘密鍵なども入ります。
 root だけが読めるディレクトリに置いてください。
 
 次のコマンドは、[ビルドと配置](../build/binary-deployment.ja.md) のディレクトリとユニットの例に合わせてあります。使っていないユニットとディレクトリは、外してください。

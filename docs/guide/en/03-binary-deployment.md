@@ -470,13 +470,13 @@ Send signals for the proxy to its main process only. In the unit's `ExecReload` 
 To make the proxy reload only the certificates and keys, send SIGUSR2 as follows. The ACME renewal timer in section 3.5 sends the same SIGUSR2 after a renewal.
 
 ```bash
-systemctl kill -s SIGUSR2 --kill-whom=main tukuyomi-core.service
+sudo systemctl kill -s SIGUSR2 --kill-whom=main tukuyomi-core.service
 ```
 
 To switch the generation of the rule set, send SIGUSR1 as follows.
 
 ```bash
-systemctl kill -s SIGUSR1 --kill-whom=main tukuyomi-core.service
+sudo systemctl kill -s SIGUSR1 --kill-whom=main tukuyomi-core.service
 ```
 
 On SIGUSR1, the proxy switches each engine to its chosen generation, one engine at a time. An engine that has a chosen generation but is not running is started at this point (see "SIGUSR1 (Generation Switch)" in Appendix A (Operator Reference)). For how generations are handled, see Chapter 4.

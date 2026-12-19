@@ -46,7 +46,7 @@ tukuyomi-core is derived from tukuyomi (the tukuyomi WAF) and aims to be a produ
 | Admin UI | Available. The admin process serves the screens built into the executable (see "Admin Process (Implemented)" below). The commands (`rules`, `managed`, `reputation import`, `reputation fetch`, `notify test`, `acme renew`, `config check`) can also be used. How far to reuse and improve tukuyomi's admin UI is undecided (OV-03) |
 | Isolation and privilege restriction on the OS | Does not run as root. At start, an inspector process restricts its own privileges with Landlock and a seccomp filter and by dropping capabilities. The inspector processes, the admin process, the records shipper, and the notification process run as the same OS user as the proxy (AR-04) |
 | Supported environments and deployment structure | Undecided (OV-06). The current implementation runs on a single Linux host, and a systemd example is provided |
-| Documents | [Documentation Index](../../README.md), the three documents in 00_overview (including this one; all are initial drafts), [Build and Deployment](../../build/binary-deployment.md), [Operator Reference](../../operations/operator-reference.md), [Admin Reference](../../operations/admin-reference.md) |
+| Documents | [Documentation Index](../../README.md), the three documents in 00_overview (including this one; all are initial drafts), [Build and Deployment](../../build/binary-deployment.md), [Operator Reference](../../operations/operator-reference.md), [Admin Reference](../../operations/admin-reference.md), [Operations Guide](../../guide/en/index.md) |
 
 ### Inspection Kernel (Implemented)
 

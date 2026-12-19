@@ -108,7 +108,7 @@ For the first issue, check first that the test CA can issue a certificate, and t
    ```
 
    It writes lines such as `2.1 renewed`. With `managed`, the lines look like `admin route renewed` and `site www renewed`.
-4. Send SIGUSR2 with `systemctl kill -s SIGUSR2 --kill-whom=main tukuyomi-core.service`; the proxy starts using the certificate.
+4. Send SIGUSR2 with `sudo systemctl kill -s SIGUSR2 --kill-whom=main tukuyomi-core.service`; the proxy starts using the certificate.
 5. When the test CA has issued the certificate, switch to the production CA.
    - The certificate from the test CA has not expired, so `acme renew` leaves it as it is (`valid`). Delete that certificate's files: `cert_file` and `key_file` for listener and admin route certificates, and `chain` and `key` in `acme/<hosts-sha256>/` of the managed store for an ACME site.
    - Change `directory_url` to the production CA's. If the server certificate of the production CA's API was issued by a different root certificate, change `ca_file` too.

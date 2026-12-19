@@ -627,7 +627,7 @@ SIGHUP を受けたプロキシは設定ファイルをリロードし、停止�
 証明書と鍵だけを再読み込みさせるときは、SIGUSR2 を次のように送ります。
 
 ```bash
-systemctl kill -s SIGUSR2 --kill-whom=main tukuyomi-core.service
+sudo systemctl kill -s SIGUSR2 --kill-whom=main tukuyomi-core.service
 ```
 
 ACME の更新のタイマー（3.5）も、更新の後に同じ SIGUSR2 を送っています。
@@ -635,7 +635,7 @@ ACME の更新のタイマー（3.5）も、更新の後に同じ SIGUSR2 を送
 ルールの世代を切り替えるときは、SIGUSR1 を次のように送ります。
 
 ```bash
-systemctl kill -s SIGUSR1 --kill-whom=main tukuyomi-core.service
+sudo systemctl kill -s SIGUSR1 --kill-whom=main tukuyomi-core.service
 ```
 
 SIGUSR1 を受けたプロキシは、エンジンを 1 つずつ順に、それぞれの選択中の世代へ切り替えます。

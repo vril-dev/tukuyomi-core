@@ -136,7 +136,7 @@ TLS のリスナーはチャレンジに応答しません。
 
    `2.1 renewed` のような行が出ます。
    `managed` のある設定では、`admin route renewed` や `site www renewed` のような行です。
-4. `systemctl kill -s SIGUSR2 --kill-whom=main tukuyomi-core.service` で SIGUSR2 を送ると、プロキシが証明書を使い始めます。
+4. `sudo systemctl kill -s SIGUSR2 --kill-whom=main tukuyomi-core.service` で SIGUSR2 を送ると、プロキシが証明書を使い始めます。
 5. テスト用の CA で発行できたら、本番の CA に切り替えます。
    - テスト用の CA の証明書は有効期限が来ていないので、そのままでは置き換わりません（`valid`）。
      本番の CA で発行し直すために、その証明書のファイルを削除します。

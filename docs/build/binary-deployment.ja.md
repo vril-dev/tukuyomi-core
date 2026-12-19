@@ -118,10 +118,11 @@
 
 ## ソースからのビルド
 
+この節のコマンドは、ソースツリーの最上位のディレクトリで実行します。
 `proxy/` でプロキシをビルドすると、検査カーネルも一緒にビルドされます。
 
 ```bash
-cd proxy && cargo build --release --locked
+(cd proxy && cargo build --release --locked)
 ```
 
 実行ファイルは `proxy/target/release/tukuyomi-proxy` にできます。
@@ -130,7 +131,7 @@ cd proxy && cargo build --release --locked
 検査プロセスは `inspector/` で cgo を使わずにビルドします。
 
 ```bash
-cd inspector && CGO_ENABLED=0 go build -mod=readonly -o tukuyomi-inspector .
+(cd inspector && CGO_ENABLED=0 go build -mod=readonly -o tukuyomi-inspector .)
 ```
 
 `CGO_ENABLED=0` は必ず指定してください。
@@ -146,10 +147,11 @@ cd inspector && CGO_ENABLED=0 go build -mod=readonly -o tukuyomi-inspector .
 ModSecurity の世代を使う場合だけビルドするもので、Coraza の世代だけを使うホストには不要です。
 まず、libmodsecurity（ModSecurity v3.0.17）を静的ライブラリとして新しいディレクトリ（prefix）にビルドします。
 次に、その prefix を指定して検査プロセスをビルドします。
+2 つのコマンドの `<new-dir>` には、同じ絶対パスを指定します。
 
 ```bash
 scripts/build-modsecurity.sh <new-dir>
-cd inspector-modsecurity && TUKUYOMI_MODSECURITY_PREFIX=<new-dir> cargo build --release --locked
+(cd inspector-modsecurity && TUKUYOMI_MODSECURITY_PREFIX=<new-dir> cargo build --release --locked)
 ```
 
 実行ファイルは `inspector-modsecurity/target/release/tukuyomi-inspector-modsecurity` にできます。
@@ -198,7 +200,7 @@ cd inspector-modsecurity && TUKUYOMI_MODSECURITY_PREFIX=<new-dir> cargo build --
 プロキシのライブラリも一緒にビルドされます。
 
 ```bash
-cd records-ship && cargo build --release --locked
+(cd records-ship && cargo build --release --locked)
 ```
 
 実行ファイルは `records-ship/target/release/tukuyomi-records-ship` にできます。
@@ -527,13 +529,13 @@ WantedBy=multi-user.target
 - 証明書と鍵だけを読み込み直させるとき（SIGUSR2）は、次のように送ります。
 
   ```bash
-  systemctl kill -s SIGUSR2 --kill-whom=main tukuyomi-core.service
+  sudo systemctl kill -s SIGUSR2 --kill-whom=main tukuyomi-core.service
   ```
 
 - ルールの世代の切り替え（SIGUSR1）は、次のように送ります。
 
   ```bash
-  systemctl kill -s SIGUSR1 --kill-whom=main tukuyomi-core.service
+  sudo systemctl kill -s SIGUSR1 --kill-whom=main tukuyomi-core.service
   ```
 
   SIGUSR1 はエンジンを 1 つずつ順に、エンジンごとの選択中の世代へ切り替えます。
