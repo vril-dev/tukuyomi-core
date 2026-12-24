@@ -289,6 +289,9 @@ class ImportScreen {
     this.detectOnly = false;
     /** The request that the last trial refused for a block, which the user may send again with the block accepted. */
     this.pending = null;
+    /** Counts the changes of the form, and the count at which the form was when it was sent (or drawn: the end of an import that an earlier screen sent may be told here). */
+    this.revision = 0;
+    this.sent = 0;
 
     this.running = el('div', { class: 'tc-stack', 'aria-live': 'polite' });
     this.rulesBox = el('div');
@@ -350,6 +353,7 @@ class ImportScreen {
     this.routeRows.add(false);
     this.onWorking(working.name);
     this.changed();
+    this.sent = this.revision;
     this.tellEnd();
   }
 
@@ -405,6 +409,7 @@ class ImportScreen {
 
   /** The form changed: draws the lists, the counts and the problems again, and drops the request that waited. */
   changed() {
+    this.revision += 1;
     this.pending = null;
     mount(this.offer);
     const check = this.check();
@@ -575,6 +580,7 @@ class ImportScreen {
         fields[0].focus();
         return;
       }
+      this.sent = this.revision;
     }
     let body;
     if (acceptBlock) {
@@ -648,8 +654,15 @@ class ImportScreen {
     mount(this.results, notice(error.kind === 'conflict' ? 'warn' : 'bad', this.ctx.describe(error, { change: true }), subject === null ? null : [' ', el('code', {}, subject)]));
   }
 
-  /** The trial reported a block: the user may import the generation all the same, after a second confirmation. */
+  /**
+   * The trial reported a block: the user may import the generation all the same, after a second confirmation, but only
+   * while the form is as it was sent: the block was found for those files. If it is not, the user is told.
+   */
   offerAccept(trial, body) {
+    if (this.revision !== this.sent) {
+      mount(this.offer, notice('warn', w('import.accept.stale')));
+      return;
+    }
     this.pending = { body };
     mount(
       this.offer,

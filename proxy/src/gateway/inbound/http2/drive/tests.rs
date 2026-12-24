@@ -1256,6 +1256,14 @@ fn an_extended_connect_that_a_rule_blocks_with_a_2xx_is_reset_and_not_answered_w
             is_answer(blocked[0], "blocked", 200, "blocked by a rule"),
             "{blocked:?}"
         );
+        // The rules saw the `Upgrade` line that the proxy writes for an extended CONNECT, and the record says so; an
+        // ordinary request of the same connection has none.
+        assert_eq!(blocked[0]["upgrade"], true, "{blocked:?}");
+        let plain = records
+            .iter()
+            .find(|l| l["type"] == "request" && l["path"] == "/ok")
+            .unwrap();
+        assert_eq!(plain.get("upgrade"), None, "{plain}");
     });
 }
 

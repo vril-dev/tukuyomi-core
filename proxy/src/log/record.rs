@@ -7,7 +7,8 @@
 //! the process, see `Log::line`), `audit` (a line of the audit log of the admin process, see `admin::audit`) and
 //! `dropped` (how many records could not be queued since the last report). A
 //! `request` that the rules judged also shows what they matched, as numbers of the rule set and never as text of the
-//! request: `rules`, `rules_more`, `severity` and `score`.
+//! request: `rules`, `rules_more`, `severity` and `score`. A `request` whose head has an `Upgrade` line says so
+//! (`upgrade`), and never what the line holds.
 //!
 //! Text that comes from a request (method, `Host`, path) is written in a form that cannot hurt the reader: every
 //! byte outside 0x21 to 0x7e, and `"` and `\`, becomes `%XX` in upper-case hexadecimal (a `%` stays as it is, so a
@@ -95,18 +96,19 @@ impl Raw {
     }
 }
 
-/// The method, `Host` and path of a request, as copied for the record.
+/// The method, `Host` and path of a request, as copied for the record, and whether its head has an `Upgrade` line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Seen {
     pub method: Raw,
     pub host: Option<Raw>,
     pub path: Raw,
+    pub upgrade: bool,
 }
 
 impl Seen {
     /// What the record keeps of a request with this `method`, `host` and `target`: the path is the target up to the
-    /// first `?`, as received.
-    pub fn of(method: &[u8], host: Option<&[u8]>, target: &[u8]) -> Seen {
+    /// first `?`, as received. `upgrade` is whether the head that the rules saw has an `Upgrade` line.
+    pub fn of(method: &[u8], host: Option<&[u8]>, target: &[u8], upgrade: bool) -> Seen {
         let end = target
             .iter()
             .position(|&b| b == b'?')
@@ -115,6 +117,7 @@ impl Seen {
             method: Raw::copy(method, METHOD_MAX),
             host: host.map(|host| Raw::copy(host, HOST_MAX)),
             path: Raw::copy(&target[..end], PATH_MAX),
+            upgrade,
         }
     }
 }
@@ -222,6 +225,8 @@ struct RequestBody<'a> {
     host: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     path: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    upgrade: Option<bool>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     cut: Vec<&'static str>,
     class: &'static str,
@@ -364,6 +369,7 @@ fn encode_request(at: SystemTime, r: &Request) -> Option<String> {
         .seen
         .as_ref()
         .map(|seen| field("path", &seen.path, PATH_MAX));
+    let upgrade = r.seen.as_ref().is_some_and(|seen| seen.upgrade);
     let matched = &r.matched;
     framed(
         at,
@@ -378,6 +384,7 @@ fn encode_request(at: SystemTime, r: &Request) -> Option<String> {
             method: method.as_deref(),
             host: host.as_deref(),
             path: path.as_deref(),
+            upgrade: upgrade.then_some(true),
             cut,
             class: r.class,
             status: r.status,

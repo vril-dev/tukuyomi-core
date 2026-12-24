@@ -896,6 +896,7 @@ fn an_upgrade_that_is_not_a_websocket_goes_on_without_it_and_the_connection_ends
             let up = Raw::start(|sock, seen| reply(sock, seen, OK)).await;
             let forward = streaming(up.addr, stream(5_000, 20_000, allowed));
             let rig = Rig::with(kept(), Mode::Answer(ALLOW), &forward).await;
+            let lines = rig.lines.clone();
             let (client, task) = rig.connect().await;
             let mut peer = Peer::new(client);
             // A second request is in the same write: it is neither inspected nor sent on.
@@ -915,6 +916,10 @@ fn an_upgrade_that_is_not_a_websocket_goes_on_without_it_and_the_connection_ends
                 !lower.contains("upgrade") && !lower.contains("smuggled"),
                 "{asked}"
             );
+            // The record says that the request had an `Upgrade` line, whether a tunnel came of it or not.
+            let records = lines.take();
+            let request = records.iter().find(|l| l["type"] == "request").unwrap();
+            assert_eq!(request["upgrade"], true, "{records:?}");
         }
     });
 }

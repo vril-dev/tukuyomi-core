@@ -46,6 +46,11 @@ test('requests are counted by engine, generation, mode, host, path, method and r
   assert.equal(rows.filter((row) => row[3] === 'a' || row[3] === 'a/b').length, 2);
 });
 
+test('the requests that had an `Upgrade` header are rows of their own, and only the value `true` says that there was one', () => {
+  const found = candidatesOf([record({ id: 'b-1', upgrade: true }), record({ id: 'b-2' }), record({ id: 'b-3', upgrade: 'true' }), record({ id: 'b-4', upgrade: true })]);
+  assert.deepEqual(found.candidates.map((row) => [row.upgrade, row.count, row.latestId]).sort(), [[false, 2, 'b-2'], [true, 2, 'b-1']]);
+});
+
 test('the first and the last time are those of the records, the latest request is the one of the latest time, and the clients are the different ones', () => {
   const found = candidatesOf([
     record({ id: 'c-1', ts: '2026-12-13T01:00:00Z', client: '192.0.2.1' }),
@@ -135,6 +140,9 @@ test('an exclusion is made by an operator, of a rule that the record names, for 
   assert.equal(problem({ generation: '0123456789abcdee' }), 'generation');
   assert.equal(problem({ generation: '' }), 'generation');
   assert.equal(problem({ rule: 949110 }), 'rule');
+  // An exclusion never works for a request with an `Upgrade` header, so that is told before what another record could mend.
+  assert.equal(problem({ upgrade: true, generation: '' }), 'upgrade');
+  assert.equal(problem({ upgrade: false }), null);
   assert.equal(problem({ cut: ['path'] }), 'cut');
   assert.equal(problem({ cut: undefined }), 'cut');
   // A candidate whose records have no request number that can be named is refused, and not at the text.

@@ -5,7 +5,7 @@
 // the generation and the time, which the address names, as on the screen of the records. The screen reads when it is
 // opened and when the user asks, and nothing is polled. Nothing runs when the module is loaded.
 
-import { button, buttonClass, el, mount, notice } from '../../dom.js';
+import { badge, button, buttonClass, el, mount, notice } from '../../dom.js';
 import { formatNumber, lazy, t, w } from '../../i18n.js';
 import { ENGINE_IDS, Field, canChange, checkFields, engineBadge, engineName, engineStates, hashOf, modeBadge, modeName, pageHead, restoreFocus, setBusy, textInput, timeCell, timeLabel, timeView } from '../../parts.js';
 import { Table } from '../../table.js';
@@ -82,12 +82,12 @@ class CandidatesScreen {
           key: 'request',
           label: w('fp.col.request'),
           value: (candidate) => requestText(candidate),
-          text: (candidate) => `${requestText(candidate)} ${engineName(candidate.engine)} ${candidate.generation} ${modeName(candidate.mode)}`,
+          text: (candidate) => `${requestText(candidate)} ${candidate.upgrade ? 'Upgrade ' : ''}${engineName(candidate.engine)} ${candidate.generation} ${modeName(candidate.mode)}`,
           long: true,
-          // The request as the record has it, then where it was judged (the engine, the mode and the generation of the record).
+          // The request as the record has it, with a mark when it had an `Upgrade` header, then where it was judged (the engine, the mode and the generation of the record).
           cell: (candidate) => [
             el('span', { class: 'tc-mono' }, requestText(candidate)),
-            el('div', { class: 'tc-actions' }, candidate.engine === '' ? null : engineBadge(candidate.engine), candidate.mode === '' ? null : modeBadge(candidate.mode), candidate.generation === '' ? null : el('span', { class: 'tc-mono tc-small' }, candidate.generation)),
+            el('div', { class: 'tc-actions' }, candidate.upgrade ? badge('plain', 'Upgrade') : null, candidate.engine === '' ? null : engineBadge(candidate.engine), candidate.mode === '' ? null : modeBadge(candidate.mode), candidate.generation === '' ? null : el('span', { class: 'tc-mono tc-small' }, candidate.generation)),
           ],
         },
         { key: 'rule', label: w('fp.col.rule'), value: (candidate) => candidate.rule, num: true, mono: true },

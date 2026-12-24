@@ -20,7 +20,7 @@ import { forgetRuleDraft } from './waf/edit/draft.js';
 import { forgetSaved } from './waf/edit/save.js';
 import { forgetDraft } from './managed/edit/draft.js';
 import { screens as managedScreens } from './managed/managed.js';
-import { Field, checkFields, clock, emptyField, hashOf, keepFocus, textInput } from './parts.js';
+import { Field, checkFields, clock, emptyField, forgetWorking, hashOf, keepFocus, textInput } from './parts.js';
 import { refilter } from './table.js';
 import { screens as userScreens } from './account/users.js';
 import { screens as upstreamScreens } from './upstreams/state.js';
@@ -323,6 +323,7 @@ class App {
     forgetHeld();
     forgetEnded();
     forgetSaved();
+    forgetWorking();
     // A draft of either kind that held what was not saved is told once.
     const draftDropped = [forgetDraft(), forgetRuleDraft()].some(Boolean);
     this.user = null;
@@ -475,7 +476,8 @@ class App {
   }
 
   async refreshStatus() {
-    if (this.status.busy) return;
+    // A change whose end came after the sign-in had ended asks for this too: there is no session to read it in, and the form of the sign-in is not drawn again.
+    if (this.user === null || this.status.busy) return;
     // The status belongs to the session, not to the view: a read goes on when the user goes to another screen, and the
     // view that is shown when it ends gets the answer. Only a sign-in puts a new status in its place (`showLogin`), and
     // then the answer for the old session is dropped, with its busy state gone.

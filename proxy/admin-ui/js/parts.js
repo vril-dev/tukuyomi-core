@@ -474,11 +474,14 @@ const WORKING = {
 /**
  * Which change this page has sent and not yet had an answer to (of the rules, or of the managed configuration). The
  * page holds one at a time, whatever screen is shown (the server takes one at a time as well), and a screen that is
- * drawn while it runs finds it here.
+ * drawn while it runs finds it here. The end of the sign-in gives it up (see `forget`): the next user may start a change,
+ * which the server refuses if the one before still runs there.
  */
 class Working {
   #name = null;
   #watchers = new Set();
+  /** Counts the times that the change was given up; the end of a change that was started before is dropped. */
+  turn = 0;
 
   /** The name of the change that runs (a key of `WORKING`), or null. */
   get name() {
@@ -500,6 +503,12 @@ class Working {
     this.#tell();
   }
 
+  /** Gives up the change that runs, for the end of a sign-in: its end is not the end of a change of the next one. */
+  forget() {
+    this.turn += 1;
+    if (this.#name !== null) this.end();
+  }
+
   /** Calls `watcher` whenever a change starts or ends; gives back a function that stops that. */
   watch(watcher) {
     this.#watchers.add(watcher);
@@ -513,6 +522,11 @@ class Working {
 
 export const working = new Working();
 
+/** Gives up the change that runs: the sign-in has ended. */
+export function forgetWorking() {
+  working.forget();
+}
+
 /**
  * Runs the call of a change that may take long (`name` is `activate`, `rollback`, `remove`, `import`,
  * `managed-activate`, `managed-rollback`, `managed-apply` or `managed-remove`). The answer or the error comes back as `{ body, error }`, never thrown, so
@@ -521,12 +535,13 @@ export const working = new Working();
 export async function perform(name, call) {
   if (working.name !== null) return { body: null, error: null, skipped: true };
   working.start(name);
+  const { turn } = working;
   try {
     return { body: await call(), error: null, skipped: false };
   } catch (error) {
     return { body: null, error, skipped: false };
   } finally {
-    working.end();
+    if (turn === working.turn) working.end();
   }
 }
 

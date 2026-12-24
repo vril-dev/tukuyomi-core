@@ -390,7 +390,12 @@ impl Noted {
     /// The same, for a request whose head passed the check.
     pub(super) fn of(self, head: &Head) -> Noted {
         Noted {
-            seen: Some(Seen::of(head.method(), head.host(), head.target())),
+            seen: Some(Seen::of(
+                head.method(),
+                head.host(),
+                head.target(),
+                head.upgrade(),
+            )),
             ..self
         }
     }

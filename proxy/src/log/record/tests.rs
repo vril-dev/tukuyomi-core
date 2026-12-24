@@ -106,7 +106,7 @@ fn matched(ids: &[i64], more: bool, severity: u8, score: i32) -> Matched {
 
 #[test]
 fn a_request_record_has_its_fields_in_order_and_leaves_out_what_it_does_not_have() {
-    let seen = Seen::of(b"GET", Some(b"Example.test"), b"/a b?q=\"1\"");
+    let seen = Seen::of(b"GET", Some(b"Example.test"), b"/a b?q=\"1\"", false);
     let line = encode(
         SystemTime::UNIX_EPOCH,
         &Record::Request(Box::new(request(Some(seen)))),
@@ -123,6 +123,17 @@ fn a_request_record_has_its_fields_in_order_and_leaves_out_what_it_does_not_have
             "\"upstream\":\"web\",\"server\":\"192.0.2.7:8080\",\"mode\":\"block\",\"engine\":\"coraza\",",
             "\"generation\":\"abababababababab\",\"body\":10,\"sent\":5}"
         )
+    );
+    // An `Upgrade` line of the request is told after the path, and only when there is one.
+    let seen = Seen::of(b"GET", Some(b"a.test"), b"/ws", true);
+    let line = encode(
+        SystemTime::UNIX_EPOCH,
+        &Record::Request(Box::new(request(Some(seen)))),
+    )
+    .unwrap();
+    assert!(
+        line.contains("\"path\":\"/ws\",\"upgrade\":true,\"class\":\"forwarded\""),
+        "{line}"
     );
     // A request whose head did not pass has no method, host or path; an address in its mapped form is written as v4.
     let mut bare = request(None);
@@ -142,6 +153,7 @@ fn a_request_record_has_its_fields_in_order_and_leaves_out_what_it_does_not_have
         "method",
         "host",
         "path",
+        "upgrade",
         "cut",
         "upstream",
         "server",
@@ -195,7 +207,7 @@ fn the_rules_that_matched_come_after_the_rule_and_what_is_none_is_left_out() {
 #[test]
 fn the_largest_request_record_is_a_json_line_under_the_limit() {
     // Every field at its limit, and every byte of the received text one that is escaped.
-    let seen = Seen::of(&[0x80; 100], Some(&[0x01; 400]), &[0x7f; 3000]);
+    let seen = Seen::of(&[0x80; 100], Some(&[0x01; 400]), &[0x7f; 3000], true);
     let mut largest = request(Some(seen));
     largest.client = IpAddr::V6(Ipv6Addr::new(
         0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xfffe,

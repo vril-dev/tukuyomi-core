@@ -2,6 +2,72 @@
 
 The release notes as they were published, newest first.
 
+## 0.4.1
+
+### Summary
+
+- **The request log now says whether the request had an `Upgrade` header (`upgrade`).**
+  - A line of the `request` log has `"upgrade":true` when the request has an `Upgrade` header, such as a WebSocket connection. A request without the header, and a request that the header checks refused, do not have the field. The value of the header is not recorded.
+  - A WebSocket that is opened with an extended CONNECT on HTTP/2 or HTTP/3 has it too.
+  - Logs written by 0.4.0 or earlier do not have it.
+- **On the Possible false positives screen, requests that have an `Upgrade` header are counted in their own rows, and no exclusion can be made from them.**
+  - A WebSocket connection is logged as `GET`, so it used to be counted in the row of the ordinary `GET` requests to the same path. An exclusion does not apply to a request that has an `Upgrade` header. An exclusion made from that row applied only to the ordinary `GET` requests, and the rule still applied to the connection.
+  - The row of such requests shows "Upgrade" in the "Request" column, and shows the reason in place of the button for an exclusion. A row is now one combination of engine, generation, mode, host, path, method, whether the request had an `Upgrade` header, and rule ID.
+  - A log written by 0.4.0 or earlier does not say whether a request had the header, so a WebSocket connection in it is still counted with the ordinary `GET` requests, and an exclusion made from that row does not apply to the connection. The screen says so.
+- **Three problems of the admin screens are fixed.** All three were in 0.4.0.
+  - A change that was started before a user logged out kept the next user from starting a change in the same browser tab until it ended. The next user can now start a change at once. If the earlier change still runs on the server, the server refuses the next change, as before.
+  - When a change that was started in an earlier login ended after the user had logged out, the login screen was drawn again and what had been typed disappeared. It is not drawn again now.
+  - On the import screen, the form could be changed while the trial of an import ran. If the trial reported a block, "Accept the block and import" could then send the content from before the change. It is no longer offered when the form changed after the import was sent, and the screen asks you to press "Import" again.
+  - As before, the server checks each request against the role of the session that sent it. None of the three let a user do more than the role of the user who was logged in at that moment allows.
+- **The EPUB and PDF books of the operations guide use navy and grey in place of red.**
+  - In the PDF, the cover and the headings are navy, and the tables and the code are grey. The links are blue.
+  - In the EPUB, the lines and frames are navy, and the table heads and the code are grey. The headings, the emphasis, and the links have no colour of their own, so the reader's colours apply.
+- **Documentation.** The operator reference and the admin reference describe `upgrade`, the new rows, and the import screen after the form changes. Chapter 7 of the operations guide says that the log records whether a request had an `Upgrade` header.
+
+### Upgrade notes
+
+- **Updates are supported from 0.4.0.**
+  - Until 1.0, only updates from the previous release are supported.
+  - Setting keys, commands, and the admin API are the same as in 0.4.0, so the 0.4.0 configuration file and stores are used as they are. There is no new setting key.
+  - The request log has a new field, and the Possible false positives screen makes its rows in a new way (see above). If a program of your own reads the log and rejects a field it does not know, change it before you update.
+  - The text of the admin screens changed in English and Japanese (the Possible false positives screen and the rule import screen). Check any runbook or script that relies on that text.
+- **Before you update from 0.4.0, take a backup.**
+  - The steps are in "Backup Before an Update" in the operator reference.
+  - After taking the backup, replace all the executables with those of this release.
+  - The admin process, the proxy, the records shipper, and the inspector process must be of the same release.
+  - Start the admin process, the proxy, and the records shipper in this order, and then start the certificate renewal timer.
+- **If you run 0.3.0 or earlier, update to 0.4.0 first.**
+  - Follow the upgrade notes of the 0.4.0 release.
+- **To go back to 0.4.0, restore the backup taken before the update.**
+  - The steps are in "Going Back to the Previous Version" in the operator reference. Changes made after the update, such as generations imported or chosen and users created, are lost.
+  - No setting key was added, so the configuration file needs no change on the way back.
+  - 0.4.0 does not write `upgrade`. The lines that 0.4.1 wrote keep it.
+
+### Validation
+
+- The whole test suite passed on the release tree, built with `--offline --locked`:
+  - the inspection kernel;
+  - the proxy: 1334 unit tests and 183 process tests;
+  - the Go inspector: 450 tests;
+  - the ModSecurity inspector;
+  - the records shipper with its database tests;
+  - clippy and fmt.
+- The 250 admin UI tests also passed.
+- With the release executables, the acceptance run for the Possible false positives screen passed on a Coraza generation and on a ModSecurity generation (Core Rule Set 4.23.0), in a headless browser: from a log to an exclusion, saving, switching, and undoing.
+  - It includes a WebSocket handshake and a request with an empty `Upgrade:` header. The log has `upgrade` for both.
+  - The screen counts the handshake in a row of its own, with no button for an exclusion.
+  - After an exclusion made from the row of the ordinary `GET`, the ordinary `GET` passed and the handshake was still blocked.
+- Not checked: a WebSocket opened with an extended CONNECT on HTTP/3 (the HTTP/2 case has a unit test, and the HTTP/3 case was not run), the three fixes of the admin screens in a real browser (the admin UI tests cover them), and the records shipper sending a line that has `upgrade` to a database.
+- Built the four executables and the tarball, and verified the checksums. Two builds of the tarball are byte-identical.
+  - The release ModSecurity inspector, with a Core Rule Set generation, passed an ordinary request and blocked SQL injection.
+  - The dependencies are the same as in 0.4.0 in all four executables.
+  - Requirements: Linux x86_64 with Landlock (5.13 or later) and seccomp filters, glibc 2.39 or later, and for the ModSecurity inspector, libstdc++ with `GLIBCXX_3.4.29` and `CXXABI_1.3.15`.
+- Built the EPUB and PDF books from the same commit as the tarball. Two builds of each EPUB are byte-identical.
+  - Two builds of a PDF differ, because Chrome writes the build time and identifiers into it.
+  - The SHA-256 values of the PDFs are in `tukuyomi-core_v0.4.1_SHA256SUMS`.
+
+**Full changelog:** https://github.com/vril-dev/tukuyomi-core/compare/v0.4.0...v0.4.1
+
 ## 0.4.0
 
 ### Summary
