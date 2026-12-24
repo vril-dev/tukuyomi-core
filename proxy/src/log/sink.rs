@@ -10,8 +10,9 @@
 //! each line and after the standard error. What was queued before the file was handed over is not in it.
 //!
 //! The same file keeps the audit log of the admin process (see `admin::audit`), under the stem `audit` in place of
-//! `records`: `audit.log`, `audit.N.log` and `audit.rotating`. What is written here of the names holds for it with
-//! the stem changed (`RecordFile::open_in`).
+//! `records`: `audit.log`, `audit.N.log` and `audit.rotating`, and the copies of the requests that the capture
+//! keeps (see `capture`), under the stem `capture`. What is written here of the names holds for them with the stem
+//! changed (`RecordFile::open_in`).
 //!
 //! A line that would take the file above `file_bytes` first starts the next file. The file in use is renamed to
 //! `records.rotating` first; if that fails nothing has moved. Then `records.N.log` becomes `records.N+1.log` for N
@@ -44,7 +45,7 @@ use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::config::{MAX_RECORD_FILES, Records};
+use crate::config::{Capture, MAX_RECORD_FILES, Records};
 use crate::rules::file_store::{O_NOCTTY, O_NOFOLLOW, O_NONBLOCK};
 use crate::run::host;
 
@@ -54,6 +55,8 @@ const RETRY: Duration = Duration::from_secs(1);
 const LOOK: Duration = Duration::from_secs(1);
 /// The stem of the names of the record files.
 pub(crate) const RECORDS: &str = "records";
+/// The stem of the names of the files of the capture.
+const CAPTURE: &str = "capture";
 
 /// The file in use, its size, and its device and inode.
 struct Current {
@@ -159,6 +162,15 @@ impl RecordFile {
     /// Looks at the directory and opens the file in use. A refusal is a sentence.
     pub fn open(config: &Records) -> Result<RecordFile, &'static str> {
         let mut file = RecordFile::open_in(RECORDS, &config.dir, config.file_bytes, config.files)?;
+        file.sync_every = config
+            .sync_ms
+            .map(|ms| Duration::from_millis(u64::from(ms)));
+        Ok(file)
+    }
+
+    /// The same for the files of the capture, which begin with `capture`.
+    pub fn open_capture(config: &Capture) -> Result<RecordFile, &'static str> {
+        let mut file = RecordFile::open_in(CAPTURE, &config.dir, config.file_bytes, config.files)?;
         file.sync_every = config
             .sync_ms
             .map(|ms| Duration::from_millis(u64::from(ms)));

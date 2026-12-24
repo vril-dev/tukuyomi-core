@@ -519,18 +519,18 @@ export class Screen {
   /**
    * The values of the configuration file that the screens use (its SHA-256, the time of the lookup of the names, the
    * limit of a body of the proxy, whether it names a country database, a place for the lists of the IP reputation, an
-   * ACME account, records and an inspector of ModSecurity, and the host of the route to this admin screen; `geo`,
-   * `reputationStore`, `acme`, `records`, `modsecurity` and `adminHost` are null when the file could not be read, and so
+   * ACME account, records, capture and an inspector of ModSecurity, and the host of the route to this admin screen; `geo`,
+   * `reputationStore`, `acme`, `records`, `capture`, `modsecurity` and `adminHost` are null when the file could not be read, and so
    * is an answer that has no SHA-256, as one whose body was cut short comes as nothing), or why it was refused (a 409):
    * its other values are not kept.
    */
   async readFile() {
-    const unread = (refused) => ({ sha256: null, resolveMs: null, maxBody: null, geo: null, reputationStore: null, acme: null, records: null, modsecurity: null, adminHost: null, refused });
+    const unread = (refused) => ({ sha256: null, resolveMs: null, maxBody: null, geo: null, reputationStore: null, acme: null, records: null, capture: null, modsecurity: null, adminHost: null, refused });
     try {
       const answer = await this.ctx.api.call('GET', '/api/config');
       if (!isFingerprint(answer?.sha256)) return unread(null);
       const present = (value) => value !== undefined && value !== null;
-      return { sha256: answer.sha256, resolveMs: answer.forward?.resolve_timeout_ms, maxBody: answer.proxy?.max_body, geo: present(answer.geo), reputationStore: present(answer.reputation_store), acme: present(answer.acme), records: present(answer.records), modsecurity: present(answer.kernel?.engines?.modsecurity?.inspector), adminHost: answer.admin?.route?.host ?? null, refused: null };
+      return { sha256: answer.sha256, resolveMs: answer.forward?.resolve_timeout_ms, maxBody: answer.proxy?.max_body, geo: present(answer.geo), reputationStore: present(answer.reputation_store), acme: present(answer.acme), records: present(answer.records), capture: present(answer.capture), modsecurity: present(answer.kernel?.engines?.modsecurity?.inspector), adminHost: answer.admin?.route?.host ?? null, refused: null };
     } catch (error) {
       return unread(error instanceof ApiError && error.status === 409 ? error : null);
     }

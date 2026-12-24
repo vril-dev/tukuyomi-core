@@ -9,6 +9,7 @@ use tukuyomi_kernel::limits::{BODY, HEADER_TOTAL};
 
 use super::listeners::{self, status};
 
+pub(super) mod capture;
 pub(super) mod notifications;
 
 use super::{
@@ -39,6 +40,7 @@ pub(super) fn build(file: RawFile, sha256: [u8; 32]) -> Result<Built, ConfigErro
         reputation_store: rs,
         reputation: rp,
         notifications: nt,
+        capture: cp,
     } = file;
     // The routing of a file with `managed` is in its version. Without `managed`, the three keys of the routing are
     // required, and a missing one is found before any value is checked, as serde finds a missing key that is not
@@ -184,6 +186,10 @@ pub(super) fn build(file: RawFile, sha256: [u8; 32]) -> Result<Built, ConfigErro
     if let Some(forward) = &forward {
         records::consistent(records.as_ref(), forward)?;
     }
+    let capture = capture::check(cp)?;
+    if let Some(forward) = &forward {
+        capture::consistent(capture.as_ref(), forward)?;
+    }
     ensure(
         managed.is_none() || (ac.is_none() && rl.is_none()),
         "the configuration has access or rate_limit while it has managed",
@@ -237,6 +243,7 @@ pub(super) fn build(file: RawFile, sha256: [u8; 32]) -> Result<Built, ConfigErro
     places::separate(
         &dir,
         records.as_ref(),
+        capture.as_ref(),
         admin.as_ref(),
         managed.as_ref(),
         acme.as_ref(),
@@ -255,6 +262,7 @@ pub(super) fn build(file: RawFile, sha256: [u8; 32]) -> Result<Built, ConfigErro
                 rules: &dir,
                 kernel: &kernel,
                 records: records.as_ref(),
+                capture: capture.as_ref(),
                 admin: admin.as_ref(),
                 managed: managed.as_ref(),
                 acme: acme.as_ref(),
@@ -315,6 +323,7 @@ pub(super) fn build(file: RawFile, sha256: [u8; 32]) -> Result<Built, ConfigErro
         managed,
         reputation_store,
         notifications,
+        capture,
         sha256,
     };
     let routing = match forward {

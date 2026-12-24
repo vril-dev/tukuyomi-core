@@ -49,6 +49,9 @@ pub(super) struct Scrape<'a> {
     pub(super) records_admitting: bool,
     /// How much of the record files the shipper has not shipped; none: there is no shipper.
     pub(super) records_unshipped: Option<Unshipped>,
+    /// The copies dropped and the lines of the capture file that could not be written; none: the configuration has no
+    /// `capture`.
+    pub(super) capture: Option<(u64, u64)>,
     /// The list of the reputation store as it is now; none: the configuration has no `reputation_store`.
     pub(super) reputation: Option<Standing>,
 }
@@ -368,6 +371,20 @@ pub(super) fn render(scrape: &Scrape<'_>) -> String {
         "1 if a request of a route whose records are required would be let in now, 0 if it would be answered with 503.",
         u8::from(scrape.records_admitting),
     );
+    if let Some((dropped, write_errors)) = scrape.capture {
+        page.single(
+            "tukuyomi_captures_dropped_total",
+            "counter",
+            "Copies of requests dropped because the queue was full or had no room for their bytes, there was no writer, or the line was too long.",
+            dropped,
+        );
+        page.single(
+            "tukuyomi_capture_write_errors_total",
+            "counter",
+            "Copies of requests that could not be written to the capture file, and syncs of it that failed.",
+            write_errors,
+        );
+    }
     if let Some(unshipped) = scrape.records_unshipped {
         page.family(
             "tukuyomi_records_unshipped_bytes",

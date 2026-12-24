@@ -154,6 +154,10 @@ pub(super) struct Conn {
     ctx: Arc<Ctx>,
     /// The number of the connection, for the record.
     id: u64,
+    /// The place of the listener that took the connection among the listeners of the configuration, and what the
+    /// connection speaks, as the record shows them.
+    listener: usize,
+    proto: &'static str,
     /// The number of the request: in the record, to the upstream and in the response.
     request: String,
     head: Head,
@@ -210,6 +214,8 @@ impl Conn {
     pub(super) fn new(
         ctx: &Arc<Ctx>,
         id: u64,
+        listener: usize,
+        proto: &'static str,
         request: String,
         head: Head,
         peer: SocketAddr,
@@ -221,6 +227,8 @@ impl Conn {
         Conn {
             ctx: ctx.clone(),
             id,
+            listener,
+            proto,
             request,
             country: country_of(ctx, client.ip()),
             client,
@@ -426,7 +434,8 @@ impl Conn {
         let passed = if bypass {
             self.bypassed()
         } else {
-            self.ask(engine, headers, field_bytes, &body, cut)
+            let captures = self.capturing(route.capture);
+            self.ask(engine, headers, field_bytes, &body, cut, captures)
                 .await
                 .inspect_err(|_| self.inspection_stopped())?
         };

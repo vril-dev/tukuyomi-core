@@ -24,7 +24,7 @@ tukuyomi-proxy <config>
   3. Upstream server name resolution, and the upstream CA files
   4. The TLS listeners' certificates and keys
   5. The rules store, and the chosen generation of each engine. When the configuration has `reputation_store`, also the reputation store and the list that it has chosen
-  6. Opening the log files (when the configuration has `records`)
+  6. Opening the log files (when the configuration has `records`) and the capture files (when it has `capture`)
   7. Binding the monitoring listener (when the configuration has `status`)
   8. Binding the control socket (when the configuration has `admin`)
   9. Starting the inspection kernel and preparing the inspector process (for each engine that starts)
@@ -33,7 +33,7 @@ tukuyomi-proxy <config>
   - The default engine and the upstream engines need a chosen generation. If one has none, the proxy writes a `start: rules store refused: no generation is chosen` line and stops (exit 1).
   - If the default engine has no chosen generation but another engine has one, the proxy writes a `start: rules store refused: no generation is chosen for kernel.default_engine, but one is chosen for another engine` line and stops (exit 1). Set `kernel.default_engine`, or choose a generation for the default engine.
   - An engine that no upstream uses also starts if it has a chosen generation (see "Choosing the Inspection Engine" below).
-- The log files are opened before the inspector processes. If a log file cannot be opened, the proxy writes a `start: record file refused: ...` line and stops without starting the inspector processes (exit 1).
+- The log files are opened before the inspector processes. If a log file cannot be opened, the proxy writes a `start: record file refused: ...` line and stops without starting the inspector processes (exit 1). The capture files are opened right after them, and if one cannot be opened the proxy writes a `start: capture file refused: <reason>` line and stops in the same way (exit 1).
 - The monitoring listener and the control socket are bound before the inspector processes. If either cannot be bound, the proxy stops without starting the inspector processes (exit 1). For the control socket, it writes a `start: control socket refused: ...` line.
 - All listeners are bound only after the inspection kernels of every starting engine are ready. If even one cannot be bound, none is used and the proxy stops.
 - Signal handling becomes active after step 6. Any signal that arrives earlier (name resolution can take up to `resolve_timeout_ms`) simply ends the proxy.
@@ -44,7 +44,7 @@ tukuyomi-proxy <config>
 | Exit code | Meaning |
 |---|---|
 | 0 | Stopped by a signal, and the inspection kernels were confirmed to have stopped (the inspector processes ended and the work directories were removed) |
-| 1 | Any other exit. This includes starting as root, a failed check before start, an upstream name that cannot be resolved, an unusable CA file, a rejected certificate or key, a rejected rules store or generation, a rejected reputation store or list, a default engine or upstream engine without a chosen generation, a rejected managed store or version, a log file that cannot be opened, and a monitoring listener or control socket that cannot be bound (nothing has started in these cases) |
+| 1 | Any other exit. This includes starting as root, a failed check before start, an upstream name that cannot be resolved, an unusable CA file, a rejected certificate or key, a rejected rules store or generation, a rejected reputation store or list, a default engine or upstream engine without a chosen generation, a rejected managed store or version, a log file or a capture file that cannot be opened, and a monitoring listener or control socket that cannot be bound (nothing has started in these cases) |
 | 2 | An argument error, or a configuration file that was rejected |
 
 ### `config check`
@@ -70,7 +70,7 @@ tukuyomi-proxy config check <config>
   - The work directory (`kernel.tmp_root`). It is checked when an inspector process starts
   - That the inspector process executable can start, and that Landlock and seccomp are available
   - That the generation's engine (Coraza or ModSecurity) can build the rules. This is checked at start. `rules import` runs the trial on the rules before it makes them a generation
-  - That the log files can be opened (step 6 above)
+  - That the log files and the capture files can be opened (step 6 above)
   - That the ports of the listeners and of the monitoring listener, and the control socket, can be bound
   - systemd settings
   - The reasons a running proxy refuses a configuration reload (a difference in a setting key that cannot change while running, an upstream engine that is not running, and binding a new listener; see "SIGHUP (Configuration Reload)" below)
@@ -315,7 +315,8 @@ Earlier versions stop when they receive SIGHUP. When upgrading from such a versi
   - The global `access` and `rate_limit`, `reputation`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, and `geo` (the country database is loaded). The list of IP reputation is not read by a reload: the proxy takes up a new list by itself (see "IP Reputation" under "Access Control and Rate Limits" below)
   - The admin route's certificate and `access`
   - `records.keep`
-- Setting keys that cannot change while running: `proxy.max_conns`, `max_buffered_bytes`, `drive_slice_ms`, `ready_wait_ms`, `stop_inspect_ms`, `stop_wait_ms`, `records` (everything except `keep`, and whether it is present), `status`, `admin`, `admin.route.host`, `rules.store`, `reputation_store` (everything, and whether it is present), `notifications` (everything, and whether it is present), `managed` (whether it is present, and `dir`), and `kernel` (everything, including `default_engine`). A configuration in which any of them differs from start is refused as a whole (`reload: configuration refused: <key> cannot change while running`). To change them, restart.
+  - `capture.requests`, and the `capture` of a route
+- Setting keys that cannot change while running: `proxy.max_conns`, `max_buffered_bytes`, `drive_slice_ms`, `ready_wait_ms`, `stop_inspect_ms`, `stop_wait_ms`, `records` (everything except `keep`, and whether it is present), `capture` (everything except `requests`, and whether it is present), `status`, `admin`, `admin.route.host`, `rules.store`, `reputation_store` (everything, and whether it is present), `notifications` (everything, and whether it is present), `managed` (whether it is present, and `dir`), and `kernel` (everything, including `default_engine`). A configuration in which any of them differs from start is refused as a whole (`reload: configuration refused: <key> cannot change while running`). To change them, restart.
   - The admin process and the records shipper also read `records`, `status`, `admin`, `rules.store`, `managed`, and `kernel` from the same file at start, and the notification process reads `status` and `notifications`, so if only the proxy changed them, the values would no longer match. `admin.route.host` is used together with `admin.origin`, which the admin process reads at start, so it cannot change.
 - Connections:
   - Connections accepted after the switch use the new configuration. Open connections keep using the configuration they were accepted with, and are closed as follows. Requests are not refused.
@@ -385,7 +386,7 @@ Earlier versions stop when they receive SIGHUP. When upgrading from such a versi
 
 The following are read at start and stay as they are until the proxy is restarted.
 
-- The setting keys that cannot change while running, listed under "SIGHUP (Configuration Reload)" above (the location and size of `records`, `status`, the control socket path of `admin`, `admin.route.host`, `rules.store`, `reputation_store`, `notifications`, `managed`, `kernel`, and so on)
+- The setting keys that cannot change while running, listed under "SIGHUP (Configuration Reload)" above (the location and size of `records`, the setting keys of `capture` other than `requests`, `status`, the control socket path of `admin`, `admin.route.host`, `rules.store`, `reputation_store`, `notifications`, `managed`, `kernel`, and so on)
 - The admin process, the records shipper, and the notification process do not reload the configuration (all three stop on SIGHUP). After you change the configuration, restart them (see the [admin reference](admin-reference.md), "Records Shipper" below, and "Notifications" under "Monitoring" below).
 
 ## Stopping
@@ -396,7 +397,7 @@ Here, t0 is the time of the first reason to stop (a signal, or a failure at star
 2. Inspection ends by `t0 + stop_inspect`.
 3. The proxy waits until `t0 + stop_wait` for connections to finish, and cuts off the rest. WebSocket tunnels do not end when a stop begins, so they are cut off at this point. After this, it closes the monitoring listener.
 4. It waits until `t0 + stop_wait + kill_grace` for the inspection kernels of all running engines to end.
-5. It flushes the logs for at most 200 ms and exits.
+5. It makes the thread that writes the capture write the copies it holds (when the configuration has `capture`), and flushes the logs, each for at most 200 ms, and exits.
 
 At the end, a `stop: kernel ..., engine <engine>, bye ..., exit_confirmed ..., dir_removed ..., held_left ..., waiting_left ..., results ..., retired_clean ...` line is written. If an inspection kernel could not be confirmed to have ended, a `stop: the driver stopped: ...` or `stop: the driver gave no end` line is written instead.
 
@@ -412,10 +413,10 @@ At the end, a `stop: kernel ..., engine <engine>, bye ..., exit_confirmed ..., d
 This lists every top-level setting key. A configuration file that has `managed` cannot have `access`, `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, or `reputation` (see below).
 
 ```text
-{"proxy": {..}, "forward": {..}, "kernel": {..}, "rules": {"store": {..}}, "acme": {..}, "status": {..}, "records": {..}, "access": {..}, "rate_limit": {..}, "host_policies": [..], "expose_waf_debug_headers": true, "block_response": {..}, "upstream_error_response": {..}, "reputation_store": {..}, "reputation": true, "notifications": {..}, "geo": {..}, "admin": {..}, "managed": {..}}
+{"proxy": {..}, "forward": {..}, "kernel": {..}, "rules": {"store": {..}}, "acme": {..}, "status": {..}, "records": {..}, "capture": {..}, "access": {..}, "rate_limit": {..}, "host_policies": [..], "expose_waf_debug_headers": true, "block_response": {..}, "upstream_error_response": {..}, "reputation_store": {..}, "reputation": true, "notifications": {..}, "geo": {..}, "admin": {..}, "managed": {..}}
 ```
 
-- `acme`, `status`, `records`, `access`, `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `reputation_store`, `reputation`, `notifications`, `geo`, `admin`, and `managed` can be omitted (see the sections below). For `reputation_store` and `reputation`, see "IP Reputation" under "Access Control and Rate Limits" below. For `notifications`, see "Notifications" under "Monitoring" below; it is a setting key of the configuration file also with `managed`, and a version cannot have it.
+- `acme`, `status`, `records`, `capture`, `access`, `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `reputation_store`, `reputation`, `notifications`, `geo`, `admin`, and `managed` can be omitted (see the sections below). For `reputation_store` and `reputation`, see "IP Reputation" under "Access Control and Rate Limits" below. For `notifications`, see "Notifications" under "Monitoring" below; it is a setting key of the configuration file also with `managed`, and a version cannot have it. For `capture`, see "Request Capture" below; it too is a setting key of the configuration file also with `managed`, and a version cannot have it (a route of a version can have `capture`).
 
 - The file is one JSON object in UTF-8, up to 256 KiB.
 - A setting key that is not described as optional has no default value, so write it. What happens when an optional setting key is omitted is described with that setting key.
@@ -991,7 +992,7 @@ Sending a small share of an upstream's requests to a server of a new version (a 
 - A status code that the new server returns (500, for example) is not a failure (see above), so the proxy does not take the server out of use for answering with errors. The request log has `upstream`, `server`, and `status` for each request (see "Request Log (`request`)" under "Logs" below), and counting its lines by `server` shows how the new server is doing.
 - The new server is in the same upstream, which has one `engine`, so the generation of that engine (its mode and its bypass routes included) inspects a request in the same way whichever server it goes to.
 
-A route is `{"host"?, "path"?, "path_regex"?, "priority"?, "upstream", "access"?, "rewrite"?, "stream"?, "max_body"?, "records"?}`.
+A route is `{"host"?, "path"?, "path_regex"?, "priority"?, "upstream", "access"?, "rewrite"?, "stream"?, "max_body"?, "records"?, "capture"?}`.
 
 | Setting key | Meaning |
 |---|---|
@@ -1005,6 +1006,7 @@ A route is `{"host"?, "path"?, "path_regex"?, "priority"?, "upstream", "access"?
 | `stream` | `{"idle_ms", "total_ms", "websocket"}`. Write all three (see "Streaming Responses and WebSocket (`stream`)" below) |
 | `max_body` | The body limit for that route. It is at most `proxy.max_body`, so it can only lower the limit. If 0, no body is accepted |
 | `records` | How logs are kept for that route's requests: one of `best_effort`, `required`, and `security`. If omitted, it follows `records.keep` (see "How Logs Are Kept (`keep` and the `records` of a Route)" under "Logs" below) |
+| `capture` | Whether the requests that a rule blocked, or would have blocked in detect-only mode, are copied to the capture files: `off` or `judged`. If omitted, it follows `capture.requests`. `judged` needs the setting key `capture` in the configuration file (see "Request Capture" below) |
 
 - A route compares the request's `Host`, and the request target up to the first `?`, as the bytes received.
   - Nothing is decoded or normalized. The path is case-sensitive.
@@ -1016,7 +1018,7 @@ A route is `{"host"?, "path"?, "path_regex"?, "priority"?, "upstream", "access"?
   - Then `priority`: the smaller number first.
   - Then the path: a route for exactly that path before a route with a `path_regex`, a route with a `path_regex` before a prefix, a longer prefix before a shorter one, and a route with a path before one without.
   - Of two routes with a `path_regex` that are equal in all of these, the one written first is used.
-- The default upstream has no `access`, `rewrite`, `stream`, `max_body`, or `records`. The log of a request that goes to the default upstream follows `records.keep`.
+- The default upstream has no `access`, `rewrite`, `stream`, `max_body`, `records`, or `capture`. The log of a request that goes to the default upstream follows `records.keep`, and whether it is copied follows `capture.requests`.
 - Before a route is chosen, the proxy handles the admin route, applies the global `access`, `reputation`, and `rate_limit` and the host policies, and checks `Host` on TLS connections (see "Order of Request Checks" under "Access Control and Rate Limits" below).
 - After a route is chosen, and before reading the body or inspecting, the proxy responds as follows.
   - No route matches and there is no default upstream: 404
@@ -1185,7 +1187,7 @@ Without `managed`, write it only when a certificate has `acme`. With `managed`, 
 
 - `account_key_file`, `ca_file`, and the `cert_file` and `key_file` of every certificate that has `acme` (including the admin route's certificate) must all be different files. The `cert_file` and `key_file` of certificates without `acme` must also differ from all of these.
 - Do not place these files, or the `cert_file` and `key_file` of other certificates, directly under `challenge_dir` (see "Placement Notes" below).
-- `challenge_dir` and the rules store, `records.dir`, the admin store (`admin.store.dir`), the control socket's directory, the managed store, the reputation store (`reputation_store.dir`), and the directory of the notifications (`notifications.dir`) cannot be the same directory, and none of them can be inside another. This also applies without `managed`. Overlaps are compared by the path as written, so do not use symbolic links (see "Relations Between Values" below).
+- `challenge_dir` and the rules store, `records.dir`, `capture.dir`, the admin store (`admin.store.dir`), the control socket's directory, the managed store, the reputation store (`reputation_store.dir`), and the directory of the notifications (`notifications.dir`) cannot be the same directory, and none of them can be inside another. This also applies without `managed`. Overlaps are compared by the path as written, so do not use symbolic links (see "Relations Between Values" below).
 - With `managed`, `account_key_file` and `ca_file` cannot be placed inside the managed store.
 - At least one normal listener or redirect listener is needed, because the CA fetches the challenge over plaintext HTTP.
 
@@ -1409,14 +1411,17 @@ Besides the range of each value, start and `config check` check the following re
 | `rules.store.dir`, `records.dir`, `admin.store.dir`, and the directory of `admin.control` are not the same as one another, and none is inside another. `admin.control` itself is not inside any of the first three | Prevents rotating or rewriting one from replacing the contents of another |
 | `managed.dir` is not the same as any of the four directories above, is not inside any of them, and does not contain any of them | Same as above |
 | `acme.challenge_dir` is not the same as any of the five above (including `managed.dir`), is not inside any of them, and does not contain any of them. This also applies without `managed` | `acme renew` replaces and deletes the challenge files, and a challenge response must never return a file inside another directory |
-| `reputation_store.dir` is not the same as any of the other working directories (`rules.store.dir`, `records.dir`, `admin.store.dir`, the directory of `admin.control`, `managed.dir`, `acme.challenge_dir`, `kernel.tmp_root`, and `notifications.dir`), is not inside any of them, and does not contain any of them. This also applies without `managed` | `reputation import` and `reputation fetch` check every item in the directory of the reputation store, and refuse a name that is not the store's own. Start, `config check`, and the state API check `current` and the list that it names, and, while there is no `current`, the names, the kinds, and the number of the items. So no other directory can be inside it, around it, or the same |
-| If `reputation_store` has `feed`, `feed.url_file` and `feed.ca_file` are not inside any of the working directories (`rules.store.dir`, `kernel.tmp_root`, `records.dir`, `admin.store.dir`, the directory of `admin.control`, `managed.dir`, `acme.challenge_dir`, and `reputation_store.dir`) or inside `notifications.dir`; `feed.url_file` is not inside `admin.crs_dir`; `feed.url_file` is different from `feed.ca_file` and from the other secret and kept files of the configuration (the URL file, the key file, and the CA file of the notifications, certificates and keys, the DSN file, the country database, the ACME account key, and the CA files of ACME and of the upstreams); `feed.ca_file` is different from the secret and kept files in the same way, but can be the same file as a CA file of the notifications, ACME, or an upstream; and none of the certificates, the keys, the DSN file, the country database, the ACME account key, and the CA files of ACME and of the upstreams is inside `reputation_store.dir`. This also applies without `managed` | `reputation fetch` reads these files and writes in `reputation_store.dir` as the same OS user as the proxy, so the directory of the store keeps nothing that another part must keep secret, and the URL is not in a place that an import or the store can replace. These checks of the paths do not keep another process from reading the files: hide them with the lines of the units (see "Reputation List Update Timer" in the [build and deployment guide](../build/binary-deployment.md)) |
+| `reputation_store.dir` is not the same as any of the other working directories (`rules.store.dir`, `records.dir`, `capture.dir`, `admin.store.dir`, the directory of `admin.control`, `managed.dir`, `acme.challenge_dir`, `kernel.tmp_root`, and `notifications.dir`), is not inside any of them, and does not contain any of them. This also applies without `managed` | `reputation import` and `reputation fetch` check every item in the directory of the reputation store, and refuse a name that is not the store's own. Start, `config check`, and the state API check `current` and the list that it names, and, while there is no `current`, the names, the kinds, and the number of the items. So no other directory can be inside it, around it, or the same |
+| If `reputation_store` has `feed`, `feed.url_file` and `feed.ca_file` are not inside any of the working directories (`rules.store.dir`, `kernel.tmp_root`, `records.dir`, `capture.dir`, `admin.store.dir`, the directory of `admin.control`, `managed.dir`, `acme.challenge_dir`, and `reputation_store.dir`) or inside `notifications.dir`; `feed.url_file` is not inside `admin.crs_dir`; `feed.url_file` is different from `feed.ca_file` and from the other secret and kept files of the configuration (the URL file, the key file, and the CA file of the notifications, certificates and keys, the DSN file, the country database, the ACME account key, and the CA files of ACME and of the upstreams); `feed.ca_file` is different from the secret and kept files in the same way, but can be the same file as a CA file of the notifications, ACME, or an upstream; and none of the certificates, the keys, the DSN file, the country database, the ACME account key, and the CA files of ACME and of the upstreams is inside `reputation_store.dir`. This also applies without `managed` | `reputation fetch` reads these files and writes in `reputation_store.dir` as the same OS user as the proxy, so the directory of the store keeps nothing that another part must keep secret, and the URL is not in a place that an import or the store can replace. These checks of the paths do not keep another process from reading the files: hide them with the lines of the units (see "Reputation List Update Timer" in the [build and deployment guide](../build/binary-deployment.md)) |
 | If `notifications` is present, `status` is present | The notification process reads the monitoring listener |
-| `notifications.dir` is not the same as any of the other working directories (`rules.store.dir`, `kernel.tmp_root`, `records.dir`, `admin.store.dir`, the directory of `admin.control`, `managed.dir`, `acme.challenge_dir`, and `reputation_store.dir`), is not inside any of them, and does not contain any of them. The URL file, the key file, and the CA file are not inside any of those directories or inside `notifications.dir`. The URL file and the key file are not inside `admin.crs_dir`, and are different from each other, from the CA file, and from the other files of the configuration (certificates and keys, the DSN file, the country database, the ACME account key, the CA files). Those other files are not inside `notifications.dir`. The CA file is none of the certificates, keys, DSN file, country database, and ACME account key, but it can be the same file as another CA file of the configuration (`acme.ca_file` or the CA file of an upstream) | The URL and the key are hidden from the other services: the notification process, and `notify test` run as the service user, read them, and the admin process reads the state file. No import may read or replace these files or the state directory |
+| `notifications.dir` is not the same as any of the other working directories (`rules.store.dir`, `kernel.tmp_root`, `records.dir`, `capture.dir`, `admin.store.dir`, the directory of `admin.control`, `managed.dir`, `acme.challenge_dir`, and `reputation_store.dir`), is not inside any of them, and does not contain any of them. The URL file, the key file, and the CA file are not inside any of those directories or inside `notifications.dir`. The URL file and the key file are not inside `admin.crs_dir`, and are different from each other, from the CA file, and from the other files of the configuration (certificates and keys, the DSN file, the country database, the ACME account key, the CA files). Those other files are not inside `notifications.dir`. The CA file is none of the certificates, keys, DSN file, country database, and ACME account key, but it can be the same file as another CA file of the configuration (`acme.ca_file` or the CA file of an upstream) | The URL and the key are hidden from the other services: the notification process, and `notify test` run as the service user, read them, and the admin process reads the state file. No import may read or replace these files or the state directory |
+| `capture.dir` is not the same as any of the other working directories (`rules.store.dir`, `kernel.tmp_root`, `records.dir`, `admin.store.dir`, the directory of `admin.control`, `managed.dir`, `acme.challenge_dir`, `reputation_store.dir`, and `notifications.dir`), is not inside any of them, and does not contain any of them. This also applies without `managed` | The proxy writes and rotates the capture files there, and nothing else may write in the directory (see "Request Capture" below) |
+| `capture.file_bytes` is at least the longest line that `capture.body_bytes` allows, and `capture.queue_bytes` is at least `capture.body_bytes + 28704` | A file always holds one whole line, and the queue always holds the largest copy that one request can make (see "Request Capture" below) |
 | If `reputation` is `true` in the configuration file, the version, or any host policy, `reputation_store` is present | The list that the check reads is kept in the reputation store |
 | With `managed`, `acme.account_key_file`, `acme.ca_file`, and the `cert_file` and `key_file` of `admin.route` are not inside `managed.dir` | Keeps `acme renew` from overwriting a name inside the managed store |
 | `admin.listen` does not overlap `proxy.listeners` and `status.listen` | The same port cannot be bound by two listeners |
 | If `records` of a route is `required`, `records` is present | A file to keep the logs in is needed |
+| If `capture` of a route is `judged`, `capture` is present | A file to keep the copies in is needed |
 | If `records.ship` is present and `records.keep` or the `records` of a route has `required`, `records.files ≥ 3` | Keeps the threshold at which requests are refused because the records shipper lags (`files − 2` files) from becoming 0 |
 
 - In the time relations, the setting key names are written without `_ms`.
@@ -1718,7 +1723,7 @@ What you can do:
 
 What you need instead:
 
-- Some setting keys can no longer be written in the configuration file. `forward` can have only `resolve_timeout_ms`, and the `certificates` of a TLS listener, the global `access` and `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, and `reputation` cannot be written either (the configuration is rejected if you write them). Write these in a version. `reputation_store`, which says where the list of IP reputation is kept, stays in the configuration file.
+- Some setting keys can no longer be written in the configuration file. `forward` can have only `resolve_timeout_ms`, and the `certificates` of a TLS listener, the global `access` and `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, and `reputation` cannot be written either (the configuration is rejected if you write them). Write these in a version. `reputation_store`, which says where the list of IP reputation is kept, stays in the configuration file, and so does `capture`, which says where the copies of requests are kept (the `capture` of a route is written in a version).
 - If the configuration has `admin`, the admin route (`admin.route`) is required (see "`admin`" above). The proxy creates the admin route, and neither the global settings nor the host policies apply to it. The only network restriction that applies to the admin route is `allow_cidrs` of `admin.route.access`.
 - `managed` (whether it is present) and `managed.dir` are setting keys that cannot change while running, so when you add or remove `managed`, restart the proxy and the admin process (a configuration reload is refused).
 - Requests to the admin route are also inspected by the WAF, with the default engine. Check and save requests from the admin screens can contain a certificate and a private key, and the HTML of a response body, so a generation in block mode can block them. For the default engine, use a generation that has those two paths as bypass routes (see "Admin Route with the Managed Configuration" in the [admin reference](admin-reference.md)). When you change the default engine, put the same routes into the new default engine's generation as well (see "Choosing the Inspection Engine" above).
@@ -1732,7 +1737,7 @@ If you manage the configuration with the file only and do not change it from the
 The setting key `managed` has only `{"dir"}`. `dir` is the managed store directory, an absolute path of at most 3840 bytes.
 
 - The directory must not be a symbolic link, must be owned by the proxy's OS user, and must have no permissions for the group and other users (0700). Neither the proxy nor the commands create this directory, so create it first. It is checked every time it is opened, and a directory that does not meet the conditions is rejected.
-- It cannot be the same directory as the rules store, `records.dir`, the admin store directory (`admin.store.dir`), the directory for the control socket, `acme.challenge_dir`, the reputation store (`reputation_store.dir`), or the directory of the notifications (`notifications.dir`), and none of them can be inside another. `acme.account_key_file`, `acme.ca_file`, and the certificate and private key files used by the admin route cannot be placed inside the managed store (see "Relations Between Values" above).
+- It cannot be the same directory as the rules store, `records.dir`, `capture.dir`, the admin store directory (`admin.store.dir`), the directory for the control socket, `acme.challenge_dir`, the reputation store (`reputation_store.dir`), or the directory of the notifications (`notifications.dir`), and none of them can be inside another. `acme.account_key_file`, `acme.ca_file`, and the certificate and private key files used by the admin route cannot be placed inside the managed store (see "Relations Between Values" above).
 
 Contents of the managed store:
 
@@ -1761,7 +1766,7 @@ A version is JSON in the following form.
   - `hosts` has 1 to 64 entries and is written like the `hosts` of a listener's certificate (a name, or `*.` and a name). The same host cannot be written in two sites.
   - `certificate` is either `{"chain", "key"}` (the SHA-256 of the certificate chain and of the private key in `files/` of the managed store) or `{"acme": {"renew_before_days"}}` (see "ACME Sites" below).
 - Do not write paths in a version.
-- A version is checked together with the configuration file. The `engine` of an upstream is checked against `kernel` in the configuration file (`engines` and `default_engine`), and an upstream that omits `engine` uses the engine of `kernel.default_engine`. The host of the admin route (`admin.route.host`) cannot appear in the `hosts` of a site or in the `host` of a route (a `*.` site may contain it; the admin route matches first). An upstream server cannot use the address of `admin.listen` (this also applies to an address that a name resolves to). If there is a TLS listener, at least one certificate is required, from a site or from the admin route.
+- A version is checked together with the configuration file. The `engine` of an upstream is checked against `kernel` in the configuration file (`engines` and `default_engine`), and an upstream that omits `engine` uses the engine of `kernel.default_engine`. A route whose `capture` is `judged` needs `capture` in the configuration file. The host of the admin route (`admin.route.host`) cannot appear in the `hosts` of a site or in the `host` of a route (a `*.` site may contain it; the admin route matches first). An upstream server cannot use the address of `admin.listen` (this also applies to an address that a name resolves to). If there is a TLS listener, at least one certificate is required, from a site or from the admin route.
 - Each TLS listener chooses a certificate from those of the admin route and all the sites, by the host that the client sends in SNI. A certificate for exactly that name is chosen before one that covers the name through `*.`.
 
 The document for `managed import` has the same form as a version, but files are written as paths instead of SHA-256. The `certificate` of a site is `{"chain_file", "key_file"}` or `{"acme": {..}}`, and the `tls` of an upstream is `{"ca_file", "server_name"?}`. A path is absolute and at most 3840 bytes. The document can be up to 1 MiB, and its layout, such as whitespace, is up to you.
@@ -1885,7 +1890,7 @@ The settings move as follows.
 | The route for the host of the admin screens, among `forward.routes` | Remove it and copy its `access` to `admin.route.access` (`allow_cidrs` is required) |
 | Other routes and `default_upstream` | `routes` and `default_upstream` of the version |
 | Global `access` and `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, and `reputation` | The same setting keys of the version. Remove the host of the admin screens from the `hosts` of `host_policies`, and remove an entry that is left without a host (a `*.` host that covers it can stay) |
-| `forward.resolve_timeout_ms`, `acme`, `reputation_store`, `notifications`, and the other setting keys of `admin` (including `origin`) | Leave them as they are in the configuration file |
+| `forward.resolve_timeout_ms`, `acme`, `reputation_store`, `notifications`, `capture`, and the other setting keys of `admin` (including `origin`) | Leave them as they are in the configuration file |
 
 - Set `admin.route.host` to the current host of the admin screens (the host of `admin.origin`).
 - The global settings do not apply to the admin route, so if you forget to copy the `access` of the current route, who can reach the admin screens changes.
@@ -2485,7 +2490,7 @@ Follow the steps in this order. The proxy restarts only once, whether or not the
 9. Set `reputation` to `true` and reload, as in step 4 of "Getting Started" above.
 
 - **The URL is a secret.** The path and the query of the URL can carry a token of the provider. The URL is in a file (`feed.url_file`), never in the configuration, on a command line, or in a unit. The file belongs to the OS user of the service and has permissions 0600 and one name. The URL in it has 1 to 2048 bytes (one `LF` or `CRLF` at the end of the file is removed, so the file has at most 2050 bytes). A URL with a user name or a password is refused. The command sends no `Authorization` header, but the path and the query of the URL go to the provider, with any token in them. File permissions alone do not keep the URL from the other services that run as the same OS user, so the lines that hide the file from them are needed too (see "Reputation List Update Timer" in the [build and deployment guide](../build/binary-deployment.md)). The command writes no part of the URL, the host name, or the response in any message or log. The URL has the form of the URL of a webhook (see "The Destination Address" under "Notifications" below).
-- **Where the files go.** Keep the URL file and the CA file in a directory that you hide from the other services with the lines of their units, and that the service user cannot change (`/etc/tukuyomi-reputation` in the example). They cannot be inside a working directory (the rules store, `kernel.tmp_root`, `records.dir`, the admin store, the directory of the control socket, `managed.dir`, `acme.challenge_dir`, and the reputation store), or inside `notifications.dir`. The URL file cannot be inside `admin.crs_dir` either. The URL file is not any other secret, certificate, key, or CA file of the configuration. The CA file may be the same file as a CA file that an upstream, ACME, or the notifications use. In that case, put it where all of them can read it, not in the hidden directory. A certificate, a key, a secret file, a CA file, the DSN file, the country database, or the account key of ACME cannot be inside the directory of the reputation store (see "Relations Between Values" above).
+- **Where the files go.** Keep the URL file and the CA file in a directory that you hide from the other services with the lines of their units, and that the service user cannot change (`/etc/tukuyomi-reputation` in the example). They cannot be inside a working directory (the rules store, `kernel.tmp_root`, `records.dir`, `capture.dir`, the admin store, the directory of the control socket, `managed.dir`, `acme.challenge_dir`, and the reputation store), or inside `notifications.dir`. The URL file cannot be inside `admin.crs_dir` either. The URL file is not any other secret, certificate, key, or CA file of the configuration. The CA file may be the same file as a CA file that an upstream, ACME, or the notifications use. In that case, put it where all of them can read it, not in the hidden directory. A certificate, a key, a secret file, a CA file, the DSN file, the country database, or the account key of ACME cannot be inside the directory of the reputation store (see "Relations Between Values" above).
 - **The response that is accepted.** The command makes one GET request on a connection of its own. It uses port 443 only, follows no redirect (a 3xx is a failure), and sends `Accept-Encoding: identity`. A list is taken only from a response that is whole, and the response must be:
   - HTTP/1.1, with the status 200 (any other status is a failure);
   - without `Content-Encoding`, `Content-Range`, and `Trailer`;
@@ -2663,7 +2668,7 @@ Example (the `sha256` value is an example; write the value that `sha256sum` prin
 
 ## Logs
 
-Logs are written to standard error, one JSON object per line (to the journal under systemd). If the configuration has `records`, the proxy also writes the same lines to files (except some of the first lines at start; see "Log Files (`records`)" below). The notification process writes its log only to its own standard error, not to these files. If `records.ship` is also present, another process (the records shipper) sends the lines in the files to PostgreSQL or MySQL (see "Records Shipper" below). For each route, you can choose whether to let requests through or refuse them when logs cannot be kept (see "How Logs Are Kept (`keep` and the `records` of a Route)" below). The short-lived commands (`config check`, `rules`, `managed`, `reputation import`, `reputation fetch`, `notify test`, `acme`, `admin bootstrap`, `admin reset`) still write plain text lines for people to read.
+Logs are written to standard error, one JSON object per line (to the journal under systemd). If the configuration has `records`, the proxy also writes the same lines to files (except some of the first lines at start; see "Log Files (`records`)" below). The notification process writes its log only to its own standard error, not to these files. The copies of requests (see "Request Capture" below) are not log lines, and go only to files of their own. If `records.ship` is also present, another process (the records shipper) sends the lines in the files to PostgreSQL or MySQL (see "Records Shipper" below). For each route, you can choose whether to let requests through or refuse them when logs cannot be kept (see "How Logs Are Kept (`keep` and the `records` of a Route)" below). The short-lived commands (`config check`, `rules`, `managed`, `reputation import`, `reputation fetch`, `notify test`, `acme`, `admin bootstrap`, `admin reset`) still write plain text lines for people to read.
 
 Every log line starts with the following two fields. A field without a value is left out (it is not written as `null`).
 
@@ -2727,7 +2732,7 @@ The `reason` of `forwarded` is one of the following.
 
 In the fields that come from the request (`method`, `host`, `path`), bytes outside 0x21 to 0x7e, `"`, and `\` are turned into `%XX` (uppercase hexadecimal), and the fields are then cut at 32 bytes for `method`, 255 for `host`, and 1024 for `path`. They are not cut in the middle of a `%XX`. A `%` that was received is kept as it is, so a received `%80` and the byte 0x80 both become `%80`.
 
-The query, the body, headers other than `Host` (`User-Agent`, `Cookie`, and so on; for `Upgrade`, only whether the request had it is recorded), the values and variable names that matched a rule, and the `msg` of a rule are not recorded. On a site that puts a secret value in the path, that value ends up in the log.
+The query, the body, headers other than `Host` (`User-Agent`, `Cookie`, and so on; for `Upgrade`, only whether the request had it is recorded), the values and variable names that matched a rule, and the `msg` of a rule are not recorded. On a site that puts a secret value in the path, that value ends up in the log. To keep these for the requests that a rule blocked, use the request capture (see "Request Capture" below).
 
 ### Other Log Lines
 
@@ -2851,6 +2856,207 @@ A request that was cut after being accepted and before the response (on HTTP/1.1
 ### Users Who Can Read the Logs
 
 The logs contain the client address and the path. Users who can read the journal (root, and on Ubuntu the users in the groups `adm` and `systemd-journal`) can read them. Keep the OS users in these groups to a minimum. The journald settings decide the retention period and the size limit (see "systemd" in the [build and deployment guide](../build/binary-deployment.md)). The log file (`records`) is 0600 in a 0700 directory, so only the proxy's OS user and root can read it. The admin process reads this file as the same OS user and shows it to the users of the admin process (see the [admin reference](admin-reference.md)). When you use the records shipper, the same logs also go into a DB table. Keep the DB users who can read that table to a minimum as well.
+
+## Request Capture
+
+Request capture keeps a copy of a request that a rule blocked, or would have blocked in detect-only mode, in a file of its own. A copy has what the logs do not record: the query, the headers, and the beginning of the body (see "Request Log (`request`)" under "Logs" above). Use it to see what a blocked request really contained (for example, to find out why a rule blocked a request that should have passed), or to hand those requests to a program of your own.
+
+- It is off by default. You turn it on with the setting key `capture` in the configuration file, and choose the requests to copy with `capture.requests` or with the `capture` of each route.
+- The proxy writes the copies to files in a directory (`capture.dir`), one JSON object per line. The proxy does not send them anywhere. The admin process does not read them, and the admin API and the admin screens cannot show them. To send the lines to another system, use a program that follows files (see "Sending the Files" below).
+- A copy does not change how the request is handled, and no log line says that a request was copied. The copy has the request ID, so you can join it with the line of the request log.
+- A thread of its own writes the copies, and the request does not wait for it. A copy that cannot be kept is dropped and counted (see "When Copies Are Lost" below).
+
+### Getting Started
+
+1. Create a directory for the files, owned by the OS user of the service, with permissions 0700 (for example `/var/lib/tukuyomi-core/capture`). The proxy does not create it. Keep it apart from the other working directories (see "Relations Between Values" above) and, if you can, on a file system other than the one of `records.dir` (see "Files and Disk Use" below). Put it inside `ReadWritePaths` of the unit (see "systemd" in the [build and deployment guide](../build/binary-deployment.md)).
+2. Write `capture` in the configuration file. Do this only after the proxy, the admin process, and the records shipper are all replaced with the same build: an earlier build rejects `capture` as an unknown setting key.
+
+   ```json
+   "capture": {
+     "dir": "/var/lib/tukuyomi-core/capture",
+     "file_bytes": 16777216,
+     "files": 8,
+     "queue_bytes": 33554432,
+     "body_bytes": 16384,
+     "requests": "judged"
+   }
+   ```
+
+   With `"requests": "judged"`, every route that has no `capture` of its own copies. To copy only some routes, leave `requests` out and write `"capture": "judged"` in each of those routes.
+3. Run `config check`, and restart the proxy.
+4. Send a request that a rule blocks, and look at `capture.log` in the directory. Only the OS user of the service and root can read it (see "Cautions" below).
+
+### Setting Keys (`capture`)
+
+```text
+{"dir", "file_bytes", "files", "queue_bytes", "body_bytes", "sync_ms"?, "requests"?, "redact_headers"?, "redact_body_types"?}
+```
+
+`dir`, `file_bytes`, `files`, `queue_bytes`, and `body_bytes` are required.
+
+| Setting key | Range | Meaning |
+|---|---|---|
+| `dir` | An absolute path, up to 3840 bytes | The directory where the files are placed. The proxy does not create it, so create it first. It must be a directory, not a symbolic link, owned by the proxy's OS user, with no permissions for the group and other users. It cannot be the same directory as another working directory, inside one, or around one (see "Relations Between Values" above) |
+| `file_bytes` | The larger of 1 MiB and the longest line (below), to 1 GiB | The size of one file. A line that would make the file in use exceed this is written to the next file |
+| `files` | 2 to 64 | The number of files to keep (including the one in use) |
+| `queue_bytes` | `body_bytes + 28704` to 4 GiB | The most bytes that the copies waiting to be written may hold together. The lower limit is the largest copy that one request can make: the body, 24 KiB for the names and values of the header fields, 4096 bytes for the request target, and 32 bytes for the method |
+| `body_bytes` | 0 to 1 MiB | The most bytes of the body that a copy keeps. A copy keeps the smaller of this and the bytes that were inspected (`proxy.inspect_body`; see "Request Body Limits and Inspected Length" above), and the two are not compared when the configuration is read. 0 keeps no body |
+| `sync_ms` | 1 to 60000 | The longest time before written lines are synced to disk (`fsync`). If omitted, the proxy does not sync and leaves it to the OS (the same as `records.sync_ms`) |
+| `requests` | `off`, `judged` | What a route that has no `capture` of its own, and the default upstream, do. `off` copies nothing, and `judged` copies the requests in "Which Requests Are Copied" below. `off` if omitted |
+| `redact_headers` | A list of up to 64 header field names, each 1 to 256 token characters of HTTP (letters, digits, and symbols such as `-`) | The fields whose values are not kept: the line has `[REDACTED]` in place of the value. Names are compared without regard to case. If omitted, `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, and `X-API-Key`. A list that you write replaces these names, and an empty list keeps every value |
+| `redact_body_types` | A list of up to 16 media types (`type/subtype`, with no parameters), where each of `type` and `subtype` is 1 to 127 token characters of HTTP | The bodies whose `Content-Type` is one of these are not kept. The parameters of the field (`; boundary=...`) and case are ignored. If omitted, `multipart/form-data`. A list that you write replaces it, and an empty list keeps every body |
+
+- The longest line that `body_bytes` allows is `88289 + 4 × ceil(body_bytes / 3)` bytes (see "The Longest Line" below). `file_bytes` is at least this, so that a file always holds one whole line.
+- `redact_headers` and `redact_body_types` take the place of the default list. To redact one more name, write the default names too (see "Cautions" below).
+
+### Which Requests Are Copied
+
+The proxy copies a request when the verdict of the inspection comes, if the route of the request is `judged` (its own `capture`, or `capture.requests` when it has none).
+
+| The request | Copied |
+|---|---|
+| A rule blocked it (`verdict` is `block`) | Yes. This includes a block whose status code is outside 200 to 599 (the proxy answers 500), and a block by one of the rules that the inspector process adds, which block even in a detect-only generation (see "Settings and Rules Added by the Inspector" under "Rule Sets and Generations" above) |
+| A rule would have blocked it in detect-only mode, and the proxy let it through (`verdict` is `detect`) | Yes |
+| It was allowed, including a request that matched only rules that do not block | No |
+| It could not be inspected (the inspection queue is full, the inspector process is not available, and so on) | No. There is no verdict |
+| The route is `off`, or the route has no `capture` and `capture.requests` is `off` | No |
+| A bypass route of the rules let it through without inspection | No |
+| It was refused before the inspection: the header section checks, the global `access`, `reputation`, and `rate_limit` and the host policies, the `access` and `max_body` of the route, and the 404 and 421 answers | No |
+| It is a request to the admin route (`admin.route`) | No, whatever `capture.requests` is: the requests of the admin screens hold sessions and passwords |
+
+- In a configuration without `managed`, the route that you wrote for the host of the admin screens is an ordinary route. If `capture.requests` is `judged`, write `"capture": "off"` in that route.
+- The `records` of a route (`required`, `security`) has no relation to the capture: the copy does not change the log line or the answer (the 503 of a `required` route included).
+- A request that opens a WebSocket is copied as the rules saw it. An extended CONNECT of HTTP/2 or HTTP/3 has the method `GET` and the `Upgrade` and `Connection` fields.
+- What a copy keeps of the body is what the proxy inspected: the first `inspect_body` bytes, and at most `body_bytes` bytes of them. Bytes after them are not kept. A gzip body is kept as it is after decompression. A body with a `Content-Type` in `redact_body_types` is not kept.
+
+### The Line
+
+The file `capture.log` has one line for each copy. The line is a JSON object. Like a log line, it starts with `ts` (the time that the verdict came, in the same form as in the logs) and `type` (always `capture`), and a field without a value is left out.
+
+```text
+{"ts":"2026-10-27T03:53:27.121Z","type":"capture","id":"0186af5443bddbd9-2","conn":1,"listener":0,"proto":"h1","tls":false,"client":"192.0.2.10","verdict":"block","rule":949110,"rules":[942100,942180],"severity":2,"score":10,"mode":"block","engine":"coraza","generation":"2f3bda9b9ca7db60","method":"POST","target":"/login?next=%252Fhome","headers":[["Host","example.com"],["User-Agent","curl/8.5.0"],["Cookie","[REDACTED]"],["Content-Type","application/x-www-form-urlencoded"],["Content-Length","31"]],"body_base64":"dXNlcj1hZG1pbiZwYXNzd29yZD0nIE9SICcxJz0nMQ=="}
+```
+
+| Field | Content |
+|---|---|
+| `id`, `conn`, `listener`, `proto`, `tls`, `client` | The same as in the line of the request log. Join the two lines by `id` |
+| `verdict` | `block` (a rule blocked the request) or `detect` (a rule would have blocked it in detect-only mode) |
+| `rule`, `rules`, `rules_more`, `severity`, `score`, `mode`, `engine`, `generation` | The same as in the line of the request log. `mode` is the mode of the generation, so a request that a rule added by the inspector process blocked in a detect-only generation has `verdict` `block` and `mode` `detect` |
+| `method`, `target` | The method and the request target as the rules saw them. `target` is the whole request target, with the query |
+| `headers` | The header fields as the rules saw them, as a list of `[name, value]` in the order below. The value of a field in `redact_headers` is `[REDACTED]` |
+| `body_base64` | The body that was kept, in base64 (the standard alphabet, with padding). Not present when no body is kept |
+| `body_truncated` | `true` when the body is longer than what is kept: it goes on after the inspected bytes, or it has more than `body_bytes` bytes, or `body_bytes` is 0 and there is a body. It is not set when `body_redacted` is `true`. Not present otherwise |
+| `body_redacted` | `true` when the body is not kept because its `Content-Type` is in `redact_body_types` |
+| `body_gunzipped` | `true` when the bytes of `body_base64` are what a gzip body decompresses to |
+
+The text of the request (`method`, `target`, and the names and values in `headers`) is written as in the request log: a byte outside 0x21 to 0x7e, `"`, and `\` are written as `%XX` (uppercase hexadecimal). The difference is that `%` is written as `%25` as well. A `%` that appears in a line is always the start of a `%XX`, so a reader gets the bytes that the proxy received by replacing every `%XX` with its byte. In the example above, the target that was received is `/login?next=%2Fhome`.
+
+`headers` is the form of the request that the rules inspected, and not the bytes that the client sent.
+
+- `Host` is first (in HTTP/2 and HTTP/3, it is made from `:authority`), and the other fields follow in the order received. In HTTP/2 and HTTP/3, fields with the same name are listed together, and the `cookie` fields are joined into one `Cookie` field with `; `.
+- Names are written in the form of `Content-Type`: the first letter and each letter after a hyphen are in upper case, and the others in lower case, whatever the client sent.
+- A field whose name has `_`, and `Expect`, are not in the list (the proxy neither inspects nor forwards them).
+- When the proxy holds the whole body, it changes the fields that tell how the body is framed. A chunked body loses its `Transfer-Encoding` and gets a `Content-Length` of the length that the proxy holds, at the end of the list. For a gzip body that was decompressed, `Content-Encoding` and `Content-Length` are removed, and a `Content-Length` of the decompressed length is added at the end. A `POST`, `PUT`, or `PATCH` request that has neither gets `Content-Length: 0` at the end.
+- When the body goes on after the inspected bytes, the fields stay as the client sent them. In a chunked body of HTTP/1.1, `Transfer-Encoding: chunked` stays, and no `Content-Length` is added. HTTP/2 and HTTP/3 have no `Transfer-Encoding`, so it is never shown for them.
+
+### The Longest Line
+
+A line can be long, because each byte of the method, the request target, and the header fields can take three bytes (`%XX`). A request without a body can make a line of about 86 KiB. The longest line is
+
+```text
+88289 + 4 × ceil(body_bytes / 3)
+```
+
+bytes, including the line feed. The first number is 1024 for the fields other than those below, 3 × (32 + 4096 + 24576) for the method (up to 32 bytes), the request target (up to 4096 bytes), and the names and values of the header fields (up to 24 KiB together), 64 × 18 for the punctuation and `[REDACTED]` of up to 64 fields, and 1 for the line feed. The second term is the body in base64.
+
+| `body_bytes` | The longest line |
+|---|---|
+| 0 | 88289 bytes (about 86 KiB) |
+| 16384 | 110137 bytes (about 108 KiB) |
+| 1 MiB | 1486393 bytes (about 1.42 MiB) |
+
+Most lines are far shorter. Because a client can make a long line on purpose, the programs that read the file must accept the longest line (see "Sending the Files" below). `body_bytes` keeps the usual size of a line and the use of the disk small, and does not keep the line below a limit that is smaller than this.
+
+### Files and Disk Use
+
+- The files are written in the same way as the log files (see "Log Files (`records`)" above), with the name `capture` in place of `records`. The file in use is `capture.log`, the older files are `capture.1.log`, `capture.2.log`, and so on, and `capture.rotating` exists only during a rotation. The proxy creates them with 0600, and rotates them when a line would make the file larger than `file_bytes`. No file is cut in the middle of a line. Do not truncate the files (for example, with logrotate's `copytruncate`).
+- The directory is checked in the same way as `records.dir`: at start, before the file is opened again, and before a rotation. If the file cannot be opened at start, the proxy writes a `start: capture file refused: <reason>` line and stops without starting the inspector processes (exit 1).
+- If a write or a sync fails, that line is lost, the file is closed, and the failure is counted in `tukuyomi_capture_write_errors_total`. The first line that arrives at least 1 second after the failure opens the file again.
+- The disk that the capture uses is at most `file_bytes × files`.
+- If `capture.dir` is on the same file system as `records.dir`, and the capture fills the disk, the log files cannot be written either, and a route whose `records` is `required` answers 503 (see "How Logs Are Kept (`keep` and the `records` of a Route)" under "Logs" above). Put `capture.dir` on another file system, or choose sizes so that the total of `capture` and `records` fits in the free space.
+
+### When Copies Are Lost
+
+A copy is dropped, and counted, when:
+
+- The queue already holds 1024 copies, or the copy would make the bytes that the queue holds exceed `queue_bytes`.
+- The thread that writes the copies has stopped.
+- The line is 2 MiB or longer, not counting its line feed. This does not happen with the sizes that the configuration accepts.
+
+A line that the file does not take (the disk is full, for example) is lost, and counted apart. The request is not changed by any of these, and no log line is written for them. The proxy has two counters in `/metrics` (see "Metrics (`/metrics`)" under "Monitoring" below), which exist only when the configuration has `capture`. Copies that are still waiting when the proxy stops are written first, for at most 200 ms. If the queue is full at that time, the proxy does not wait for them. Copies that are not written by then, and those that wait when the proxy ends abnormally, are lost.
+
+### Sending the Files
+
+The file is JSON lines, so a program that follows files and reads JSON can send it to a place for analysis. Run the program as the OS user of the service, or as root, because the files are 0600 in a 0700 directory.
+
+The proxy renames the files at a rotation, so the program must go on reading a file after it is renamed. Vector keeps a renamed file open and reads it to the end, and needs no setting for it. Filebeat reads a renamed file only if `paths` matches both the file in use and the rotated files, so its example uses `capture*.log` (which does not match `capture.rotating`). The `tail` input of Fluent Bit handles rotation, according to its documentation; its `path` must not match the rotated files (as in the example, give only the name of the file in use).
+
+The program must also accept a line as long as the longest line (see "The Longest Line" above). A program that has a limit on the length of a line can stop reading the file, or lose the line, when a client sends a request that makes a long line. The limits of three programs are as follows (the default values are from their documentation).
+
+| Program | Setting | Default | What happens to a longer line |
+|---|---|---|---|
+| Fluent Bit (`tail` input) | `buffer_max_size` | 32k (in Fluent Bit, `k` is 1000 bytes) | The file is removed from the files that it monitors, unless `skip_long_lines` is on (default off), which skips the line and goes on |
+| Vector (`file` source) | `max_line_bytes` | 102400 bytes | The line is discarded |
+| Filebeat (`filestream` input) | `message_max_bytes` | 10MB | The bytes over the limit are discarded, so the line is cut and is no longer JSON |
+
+Set the limit to the longest line or more. The examples below are for `body_bytes` of 16384, whose longest line is 110137 bytes. For Fluent Bit, also turn `skip_long_lines` on.
+
+```yaml
+# Fluent Bit
+pipeline:
+  inputs:
+    - name: tail
+      path: /var/lib/tukuyomi-core/capture/capture.log
+      buffer_max_size: 128k
+      skip_long_lines: true
+```
+
+In Fluent Bit, `128k` is 128,000 bytes, which is larger than 110137.
+
+```toml
+# Vector
+[sources.tukuyomi_capture]
+type = "file"
+include = ["/var/lib/tukuyomi-core/capture/capture.log"]
+max_line_bytes = 131072
+```
+
+```yaml
+# Filebeat
+filebeat.inputs:
+  - type: filestream
+    id: tukuyomi-core-capture
+    paths:
+      - /var/lib/tukuyomi-core/capture/capture*.log
+    message_max_bytes: 2097152
+```
+
+The examples show only the input. Add the output (where the lines go) to suit the place you send them to. The default of Filebeat is larger than any line that the proxy writes (under 2 MiB), so you need to set it only if you made it smaller. Read the other settings of each program (where it keeps the position it has read, and so on) in its own documentation.
+
+### Changing the Settings
+
+- `capture.requests` and the `capture` of a route change by a configuration reload or by applying a managed version, and are used by the connections accepted after that (see "SIGHUP (Configuration Reload)" above).
+- The other setting keys of `capture`, and whether `capture` is present, cannot change while running. Change them and restart the proxy.
+- The records shipper does not use `capture`. The admin process uses only whether `capture` is present: to check a managed version (a route that is `judged` needs `capture`) and to tell the admin screens (`GET /api/config`). Both read the same file and check its values.
+
+### Cautions
+
+- The capture files hold, in plain text, what the logs do not record: the query, the body, and the values of the header fields that are not in `redact_headers`. A password or a token in the query or in the body stays in the file even when `redact_headers` hides the fields. The body is a copy of what the client sent, in base64, and it is not encrypted.
+- Only the OS user of the service and root can read the files (0600, in a 0700 directory). Do not change the permissions. Keep the users who can read them to a minimum.
+- `redact_headers` replaces the default list when you write it. If you write it to redact one more name, write the default names too: `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, and `X-API-Key`. Otherwise the values of the cookies and of the credentials are kept in the file. Do the same for `redact_body_types` and `multipart/form-data`.
+- Send the lines only to a private network for analysis, and send them over TLS.
+- Suricata and Zeek read packets from a network interface or a pcap file, not this form. They cannot read the capture files as they are.
+- An earlier build (0.4.x and before) rejects `capture`, and the `capture` of a route, as an unknown setting key. Before you go back, remove `capture` from the configuration file and from the routes of the managed versions (see "Going Back to the Previous Version" under "Version Updates" below).
 
 ## Records Shipper
 
@@ -3046,6 +3252,8 @@ The metric values are kept in the proxy's memory. The counters start again from 
 | `tukuyomi_records_refused_total` | `counter` | | Requests that a `required` route refused with 503 because logs could not be kept (see "How Logs Are Kept (`keep` and the `records` of a Route)" above) |
 | `tukuyomi_records_healthy` | `gauge` | | 1 if the last write to the log file succeeded and the thread that writes logs is running, 0 otherwise |
 | `tukuyomi_records_admitting` | `gauge` | | 1 if requests to `required` routes are accepted now, 0 if they are refused (the three conditions in "How Logs Are Kept (`keep` and the `records` of a Route)" above). It is also exposed when there is no `required` route |
+| `tukuyomi_captures_dropped_total` | `counter` | | Copies of requests that were dropped: the queue was full or had no room for their bytes, the thread that writes them was gone, or the line was too long (see "When Copies Are Lost" under "Request Capture" above). Exposed only when the configuration has `capture` |
+| `tukuyomi_capture_write_errors_total` | `counter` | | Lines of the capture files that could not be written, and failed syncs. Exposed only when the configuration has `capture` |
 | `tukuyomi_records_unshipped_bytes` | `gauge` | | The bytes of the log files that the records shipper has not sent yet. Exposed only when `records.ship` is present. While the proxy cannot tell how far the records shipper is behind, it has no value |
 | `tukuyomi_start_time_seconds` | `gauge` | | The start time (Unix time in seconds) |
 
@@ -3083,7 +3291,7 @@ Notifications send a short message to a webhook when something needs an operator
 
 - **Egress rules of the host.** The notification process refuses the addresses of the special-purpose ranges (see "The List" under "IP Reputation" above, and "The Destination Address" below), the IPv6 addresses outside `2000::/3` and in `2002::/16`, and a destination whose IP address and port 443 both match an entry of `proxy.listeners`, `status.listen`, or `admin.listen` in the configuration that it read at start. A listener on the same IP address at another port does not match. Restart the notification process after you change a listener address. It cannot know the public address of the host itself: if the proxy listens on all addresses (`0.0.0.0` or `::`) and the URL, or a name in it, resolves to a public address of this host, the notification process sends to the proxy itself. It does not refuse the host name of the admin screens (`admin.route`) either, so if that name is public, it can send to the admin screens. **Block, in the egress rules (the firewall) of the host, the connections to the public addresses of the host itself and to the admin screens on port 443, in a form that covers both `notify test` and the notification process.** If you write the rule for the OS user of the service, it also applies to the connections on port 443 that the proxy (the same user) makes to its upstreams that `acme renew` makes to the certificate authority, and that `reputation fetch` makes to the provider, when the destination matches the rule. The notification process connects only to `status.listen` (loopback), to the name servers (to resolve the name), to the destination on port 443, and to `NOTIFY_SOCKET`.
 - **The URL is a secret.** A Slack-compatible URL lets anyone who knows it post. The URL is kept in a file (`webhook.url_file`), not in the configuration, and the notification process does not write the URL or the key to any message or log. Do not write the URL on a command line, where it stays in the shell history: prepare it in a file that only root can read (see "Getting Started" below). The path of the URL can remain in the access logs of the receiver and of any relay. Make the file owned by the OS user of the service, with permissions 0600.
-- **Where the files go.** The URL file, the key file, and the CA file are not in the configuration: `notifications` has only their paths. Put them in a directory that the proxy, the admin process, and the other units cannot read (for example `/etc/tukuyomi-notifications`, with `InaccessiblePaths=-/etc/tukuyomi-notifications` in the other units; see "Notifications Unit" in the [build and deployment guide](../build/binary-deployment.md)). None of these files can be inside a working directory (the rules store, `kernel.tmp_root`, `records.dir`, the admin store, the directory of the control socket, `managed.dir`, `acme.challenge_dir`, and the reputation store), or inside `notifications.dir`. The URL file and the key file cannot be inside `admin.crs_dir` either: an import of the CRS puts the `.data` files in it into a generation, which the users of the admin screens can read. Keep the CA file out of `admin.crs_dir` too. The check of the configuration allows it, but the import of a CRS refuses a CRS directory that holds a file that is not part of the CRS (a `roots.pem`, for example). Certificates, private keys, the DSN file, the country database, the ACME account key, and the other CA files cannot be inside `notifications.dir`. The CA file can be the same file as a CA file that an upstream, ACME, or the `feed` of the reputation store uses. In that case, put it where they can read it, not in the hidden directory.
+- **Where the files go.** The URL file, the key file, and the CA file are not in the configuration: `notifications` has only their paths. Put them in a directory that the proxy, the admin process, and the other units cannot read (for example `/etc/tukuyomi-notifications`, with `InaccessiblePaths=-/etc/tukuyomi-notifications` in the other units; see "Notifications Unit" in the [build and deployment guide](../build/binary-deployment.md)). None of these files can be inside a working directory (the rules store, `kernel.tmp_root`, `records.dir`, `capture.dir`, the admin store, the directory of the control socket, `managed.dir`, `acme.challenge_dir`, and the reputation store), or inside `notifications.dir`. The URL file and the key file cannot be inside `admin.crs_dir` either: an import of the CRS puts the `.data` files in it into a generation, which the users of the admin screens can read. Keep the CA file out of `admin.crs_dir` too. The check of the configuration allows it, but the import of a CRS refuses a CRS directory that holds a file that is not part of the CRS (a `roots.pem`, for example). Certificates, private keys, the DSN file, the country database, the ACME account key, and the other CA files cannot be inside `notifications.dir`. The CA file can be the same file as a CA file that an upstream, ACME, or the `feed` of the reputation store uses. In that case, put it where they can read it, not in the hidden directory.
 - **A directory of its own.** `notifications.dir` is only for the notification process. It keeps `lock`, `notify.state`, and `notify.state.new` only. It cannot be the same directory as a working directory, inside one, or contain one, and must not have another purpose. `config check` checks only this relation. The notification process checks the directory itself at start (a real directory, owned by its user, permissions 0700).
 - **The same OS user.** Run the notification process as the same OS user as the proxy and the admin process. It does not run as root. If the admin process runs as another user, `GET /api/notifications` gives 503.
 - **`status` is required.** `notifications` needs the monitoring listener (`status`). The notification process reads it, and nothing else of the proxy.
@@ -3383,7 +3591,7 @@ sudo install -d -m 0700 /var/backups/tukuyomi-core
 sudo tar -C / -cpf /var/backups/tukuyomi-core/before-update.tar etc/tukuyomi-core/config.json var/lib/tukuyomi-core/store var/lib/tukuyomi-core/managed var/lib/tukuyomi-core/admin var/lib/tukuyomi-reputation
 ```
 
-The log directory (`records.dir`) and the work directory (`kernel.tmp_root`) are not backed up. The certificates and private keys in the managed store are in the backup, but those outside it (the files that the listeners and the other settings name) are not: back them up separately. The files of the notifications (the URL file, the key file, the CA file, and `notifications.dir`) and the two files of the `feed` of the reputation store are not in the backup either: keep a copy of the URLs, the key, and the CA files in a safe place (the state file need not be kept).
+The log directory (`records.dir`), the capture directory (`capture.dir`), and the work directory (`kernel.tmp_root`) are not backed up. The certificates and private keys in the managed store are in the backup, but those outside it (the files that the listeners and the other settings name) are not: back them up separately. The files of the notifications (the URL file, the key file, the CA file, and `notifications.dir`) and the two files of the `feed` of the reputation store are not in the backup either: keep a copy of the URLs, the key, and the CA files in a safe place (the state file need not be kept).
 
 ### Updating from 0.1.0
 
@@ -3445,9 +3653,9 @@ sudo tar -C / -xpf /var/backups/tukuyomi-core/before-update.tar
 - What you changed after the update is lost: the generations you imported or chose, the managed configuration versions and applies, the users, API tokens, and sessions you made, and the audit log lines in the admin store. The audit log lines were also written to standard error (the journal).
 - The selected list of IP reputation goes back to the list at the time of the backup only if you restore the reputation store too (the `reputation` lines in steps 2 and 3). The store before the restore stays under the name that you moved it to.
 - The log directory is not restored. Logs written after the update remain.
-- An earlier build rejects the setting keys `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `reputation_store`, `reputation`, and `notifications`, whatever their values (`false` and `{}` too). The backup taken before the update does not have the keys that you did not use then, so restoring it needs none of the following. To go back and keep the settings that you changed after the update, remove all these keys, and do the following instead of steps 2 and 3.
-  1. With `managed`, use the executables of the new version to make a version that the earlier build can read. Delete the keys from the document, in the top level and in every host policy. Delete a host policy that is left with only `name` and `hosts`, and check how this changes the policies that apply to its hosts. Then `managed import` the document and `managed activate` the new version (or `managed activate` an existing version that has none of these keys). A saved version does not change, and the admin screens keep a top-level `false` that the version already has (`expose_waf_debug_headers`, `reputation`), so the admin screens cannot do this.
-  2. Delete these keys from the configuration file: `reputation_store`, `notifications`, and the others if you wrote them there (without `managed`, clean the host policies in the same way).
+- An earlier build rejects the setting keys `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `reputation_store`, `reputation`, `notifications`, and `capture`, and the `capture` of a route, whatever their values (`false` and `{}` too). The backup taken before the update does not have the keys that you did not use then, so restoring it needs none of the following. To go back and keep the settings that you changed after the update, remove all these keys, and do the following instead of steps 2 and 3.
+  1. With `managed`, use the executables of the new version to make a version that the earlier build can read. Delete the keys from the document, in the top level and in every host policy, and delete the `capture` of every route. Delete a host policy that is left with only `name` and `hosts`, and check how this changes the policies that apply to its hosts. Then `managed import` the document and `managed activate` the new version (or `managed activate` an existing version that has none of these keys). A saved version does not change, and the admin screens keep a top-level `false` that the version already has (`expose_waf_debug_headers`, `reputation`), so the admin screens cannot do this.
+  2. Delete these keys from the configuration file: `reputation_store`, `notifications`, `capture`, and the others if you wrote them there (without `managed`, clean the host policies and the routes in the same way).
   3. Put back the executables of the previous version, and check that the previous version's `config check` writes `accepted`.
   An earlier build does not read the reputation store, so you can leave the directory as it is. A list is not part of a version, so going back to another version does not change the list. If you restore the reputation store from the backup, the list returns to the one at the time of the backup. The earlier build does not have the notification process: the unit was disabled in step 1, and you can remove its file.
 - The ACME site certificates in `acme/` in the managed store go back to those at the time of the backup. The next `acme renew` renews them depending on how much validity they have left (see "ACME" above).

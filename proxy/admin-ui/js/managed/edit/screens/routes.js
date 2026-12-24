@@ -29,9 +29,11 @@ const TAGS = {
   stream: () => w('edit.tag.stream'),
   max_body: () => w('edit.tag.max_body'),
   records: () => w('edit.tag.records'),
+  capture: () => w('edit.tag.capture'),
 };
 
 const RECORDS = ['best_effort', 'required', 'security'];
+const CAPTURE = ['off', 'judged'];
 
 /** What a route matches the path with, as the version writes it: its regular expression, or its path. */
 const pathOf = (shape) => shape.path_regex ?? shape.path;
@@ -226,6 +228,11 @@ class RoutesScreen extends EditScreen {
       onChange: (value) => draft.writeRoute(route, form, 'records', value),
     });
     this.placeField(route.cid, 'records', records);
+    const capture = selectBox(w('edit.route.capture'), [{ value: '', label: w('edit.route.capture_unset') }, ...CAPTURE.map((word) => ({ value: word, label: word }))], form.capture, {
+      hint: this.captureHint(),
+      onChange: (value) => draft.writeRoute(route, form, 'capture', value),
+    });
+    this.placeField(route.cid, 'capture', capture);
     // The path is one field: what it says is written as the path, or as a regular expression, as the choice below it says. Its help follows the choice.
     const pathHint = (regex) => (regex ? w('edit.route.path_regex_hint') : w('edit.route.path_hint'));
     const path = textBox(w('edit.route.path'), form.path, { hint: pathHint(form.regex), onInput: (value) => draft.writeRoute(route, form, 'path', value) });
@@ -247,6 +254,7 @@ class RoutesScreen extends EditScreen {
       upstream.node,
       maxBody.node,
       records.node,
+      capture.node,
     );
   }
 
@@ -260,6 +268,12 @@ class RoutesScreen extends EditScreen {
   recordsHint() {
     if (this.data?.file?.records !== false) return w('edit.route.records_hint');
     return lazy(() => `${t('edit.route.records_hint')} ${t('edit.route.no_records')}`);
+  }
+
+  /** The help of the capture; `judged` needs `capture` in the file, which is said only when the file was read and has none. */
+  captureHint() {
+    if (this.data?.file?.capture !== false) return w('edit.route.capture_hint');
+    return lazy(() => `${t('edit.route.capture_hint')} ${t('edit.route.no_capture')}`);
   }
 
   /** A part of the panel that folds, open when it holds a value (a fault opens it when it is told). Its content is added afterwards, as the fields need the element for that. */

@@ -21,11 +21,12 @@
 | 管理プロセス | 同じ実行ファイルの `tukuyomi-proxy admin <config>` です。プロキシとは別のユニットで動かします。ループバックアドレスで待ち受け、管理 API と管理画面（実行ファイルに組み込み済み）を提供します。ルールの世代を操作し、制御ソケットを通じてプロキシに切り替えを依頼します |
 | 通知プロセス | 同じ実行ファイルの `tukuyomi-proxy notify <config>` です。プロキシとは別のユニットで動かします。プロキシの監視用のリスナー（`status`）を読んで、通知を webhook へ送ります。通知を使うときだけ必要です（[運用リファレンス](../operations/operator-reference.ja.md) の「通知」）。通知が届くことは、保証しません |
 | レピュテーションリストの更新 | 同じ実行ファイルの `tukuyomi-proxy reputation fetch <config>` です。timer が、プロキシとは別のユニットで実行する短時間のコマンドです。IP レピュテーションのリストを 1 つの HTTPS のアドレス（`reputation_store.feed`）から取って選択します。リストを取得するときだけ必要です（[運用リファレンス](../operations/operator-reference.ja.md) の「IP レピュテーション」） |
-| 設定ファイル | 1 つの JSON ファイルです。省略できると決まっている設定キー（`acme`、`records`、`access`、`rate_limit`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation_store`、`reputation`、`geo`、`admin` など）以外には、デフォルト値がないので、すべて書きます。プロキシ、管理プロセス、ログ送信プロセス、通知プロセスが同じファイルを読みます |
+| 設定ファイル | 1 つの JSON ファイルです。省略できると決まっている設定キー（`acme`、`records`、`capture`、`access`、`rate_limit`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation_store`、`reputation`、`geo`、`admin` など）以外には、デフォルト値がないので、すべて書きます。プロキシ、管理プロセス、ログ送信プロセス、通知プロセスが同じファイルを読みます |
 | ルールストア | ルールの世代を置くディレクトリです（設定の `rules.store.dir`）。`rules import` が世代を作り、`rules activate` が使う世代をエンジン（Coraza か ModSecurity）ごとに選択します。管理プロセスも同じ操作をします |
 | 検査プロセスの作業ディレクトリ | 起動ごとの一時ディレクトリを作る親ディレクトリです（設定の `kernel.tmp_root`） |
 | 証明書と鍵 | TLS のリスナーで使います。`acme renew` で発行・更新するか、運用者が置きます |
 | ログのディレクトリ | 標準エラーに出すログのコピーを置くディレクトリです（設定の `records.dir`）。プロキシが書き、管理プロセスとログ送信プロセスが読みます。ログ送信プロセスは、送信済みの位置（`ship.state`）もここに書きます |
+| キャプチャのディレクトリ | ルールがブロックしたリクエストのキャプチャを置くディレクトリです（設定の `capture.dir`）。リクエストのキャプチャを使う場合だけ必要です。プロキシが書き、管理プロセスとログ送信プロセスは読みません |
 | 接続文字列のファイル | ログ送信プロセスが DB に接続するための文字列（パスワードを含む）を書いたファイルです（設定の `records.ship.db_dsn_file`）。ログ送信プロセスだけが読みます |
 | 管理データの保存先 | 管理プロセスが、ユーザー、API トークン、監査ログ、切り替えの履歴を置くディレクトリです（設定の `admin.store.dir`） |
 | 制御ソケット | プロキシが管理プロセスからの依頼を受ける Unix ドメインソケットです（設定の `admin.control`） |
@@ -263,6 +264,7 @@ sudo -u tukuyomi scripts/fetch-crs.sh /var/lib/tukuyomi-core/crs-4.23.0
 | `/var/lib/tukuyomi-core/acme/account.key` | `acme.account_key_file` | `acme renew` が初回の実行時に作ります（0600） |
 | `/var/lib/tukuyomi-core/challenges` | `acme.challenge_dir` | サービスの OS ユーザー。チャレンジ専用のディレクトリにします |
 | `/var/lib/tukuyomi-core/records` | `records.dir` | サービスの OS ユーザー。権限は 0700。中の `records.log` などはプロキシが、`ship.state` はログ送信プロセスが、0600 で作ります |
+| `/var/lib/tukuyomi-core/capture` | `capture.dir`（リクエストのキャプチャを使う場合） | サービスの OS ユーザー。権限は 0700。中の `capture.log` などはプロキシが、0600 で作ります |
 | `/etc/tukuyomi-core/records-db.dsn` | `records.ship.db_dsn_file`（ログ送信プロセスを使う場合） | 所有者はサービスの OS ユーザーで、権限は 0600。設定ファイルと違い、root を所有者にしません（ログ送信プロセスが所有者と権限を検証します） |
 | `/var/lib/tukuyomi-core/admin` | `admin.store.dir`（管理データの保存先） | サービスの OS ユーザー。権限は 0700。中の `users/`・`tokens/`・`audit/` などは管理プロセスが作ります |
 | `/var/lib/tukuyomi-reputation` | `reputation_store.dir`（IP レピュテーションを使う場合） | サービスの OS ユーザー。権限はちょうど 0700。ストアだけに使います。プロキシと管理プロセスは読むだけで、`reputation import` と `reputation fetch` が、中に `current`、`lock`、リストを 0600 で作ります |
@@ -282,17 +284,17 @@ sudo -u tukuyomi scripts/fetch-crs.sh /var/lib/tukuyomi-core/crs-4.23.0
   - ルールストアの中のもの（`generations/`、`staging/`、`using/` など）は、コマンドとプロキシ
   - managed ストアの中のものは、コマンド、管理プロセス、`acme renew`
   - 管理データの保存先の中身は、管理プロセス
-  - ログファイルと制御ソケットは、プロキシ
-- ルールストア、ログのディレクトリ、管理データの保存先、制御ソケットを置くディレクトリ、managed ストア、`challenge_dir`、レピュテーションストア、通知のディレクトリ（`notifications.dir`）は、別々のディレクトリにします。
+  - ログファイルとキャプチャのファイル、制御ソケットは、プロキシ
+- ルールストア、ログのディレクトリ、キャプチャのディレクトリ、管理データの保存先、制御ソケットを置くディレクトリ、managed ストア、`challenge_dir`、レピュテーションストア、通知のディレクトリ（`notifications.dir`）は、別々のディレクトリにします。
   同じディレクトリにすることも、互いの中に置くこともできません（設定を受け付けません）。
-  レピュテーションストアと通知のディレクトリは、`kernel.tmp_root` とも別にします（どちらも、もう一方の中には置けません）。
+  レピュテーションストア、通知のディレクトリ、キャプチャのディレクトリは、`kernel.tmp_root` とも別にします（どれも、もう一方の中には置けません）。
   上の表の例は、通知のディレクトリ（`/var/lib/tukuyomi-notifications`）とレピュテーションストア（`/var/lib/tukuyomi-reputation`）を除いて、どれも `/var/lib/tukuyomi-core` の下にある別々のディレクトリです。通知のユニットとレピュテーションリストの更新のユニットは `/var/lib/tukuyomi-core` を隠すので、この 2 つのディレクトリは、その下に置かないでください。
   重なりは書いたままのパスで比べます。シンボリックリンクは使わないでください。
 - 下の「systemd」にある例のユニットは、`ReadWritePaths=/var/lib/tukuyomi-core` で、この下のディレクトリに書き込めるようにしています。
-  managed ストアもこの下に置けば、ユニットを変更する必要はありません。
+  managed ストアとキャプチャのディレクトリもこの下に置けば、ユニットを変更する必要はありません。
   別の場所に置く場合は、`ReadWritePaths` に追加してください。
   プロキシと管理プロセスはレピュテーションストアを読むだけなので、`ReadWritePaths` に入れる必要はありません（例では `/var/lib/tukuyomi-core` の外にあり、書き込むのはレピュテーションリストの更新のユニットです。下の「レピュテーションリストの更新のタイマー」）。`reputation import` は、サービスの OS ユーザーで、ストアに書き込める場所から実行してください。
-- ルールストア、作業ディレクトリ、ログのディレクトリ、管理データの保存先、制御ソケットを置くディレクトリ、managed ストアについては、次の条件を検証します。
+- ルールストア、作業ディレクトリ、ログのディレクトリ、キャプチャのディレクトリ、管理データの保存先、制御ソケットを置くディレクトリ、managed ストアについては、次の条件を検証します。
   - シンボリックリンクではないディレクトリであること
   - 所有者がプロセスの OS ユーザーであること
   - グループとその他のユーザーに権限が無いこと
@@ -307,6 +309,9 @@ sudo -u tukuyomi scripts/fetch-crs.sh /var/lib/tukuyomi-core/crs-4.23.0
   - ログのディレクトリは、プロキシの起動時に検証します。
     条件を満たさなければ、プロキシは起動しません（exit 1）。
     ログファイルを開き直す前と、ローテーションする前にも検証します。
+  - キャプチャのディレクトリは、ログのディレクトリと同じように検証します。
+    プロキシの起動時に検証し、条件を満たさなければ、プロキシは起動しません（exit 1）。
+    キャプチャのファイルを開き直す前と、ローテーションする前にも検証します。
   - 制御ソケットを置くディレクトリは、プロキシの起動時に検証します。
     条件を満たさなければ、プロキシは起動しません（exit 1）。
   - 管理データの保存先は、管理プロセスの起動と、`admin bootstrap`・`admin reset` で検証します。
@@ -315,7 +320,7 @@ sudo -u tukuyomi scripts/fetch-crs.sh /var/lib/tukuyomi-core/crs-4.23.0
     ここまでのものより厳しく、ディレクトリの権限はちょうど 0700 で、中のファイルはどれも、サービスの OS ユーザーの持ち物の通常のファイルで、権限は 0600、ほかのハードリンクは無い、という条件です（[運用リファレンス](../operations/operator-reference.ja.md) の「IP レピュテーション」）。
   - 通知のディレクトリは、通知プロセスの起動時に検証します。条件は、本物のディレクトリで、プロセスの OS ユーザーが所有し、権限がちょうど 0700 であること、中の `lock` がそのユーザーの所有で権限 0600 であることです。満たさなければ、プロセスは起動しません（exit 1）。管理プロセスも、状態を読むとき（`GET /api/notifications`）にディレクトリと `notify.state` を検証し、満たさなければ 503 を返します（`lock` は検証しません）。`config check` が検証するのは、ほかの作業ディレクトリと重ならないことだけで、ディレクトリは開きません。
   - `config check` と `acme renew` は、作業ディレクトリを検証しません。
-    `config check` は、ログのディレクトリ、制御ソケットを置くディレクトリ、管理データの保存先も検証しません。
+    `config check` は、ログのディレクトリ、キャプチャのディレクトリ、制御ソケットを置くディレクトリ、管理データの保存先も検証しません。
 - 上のディレクトリの親ディレクトリは検証しません。
   ほかの OS ユーザーが親ディレクトリの中に名前を作ったり置き換えたりできないようにするのは、運用者の責任です。
 - 作業ディレクトリに setgid が付いていると、中に作るディレクトリがその属性を受け継いで権限の検証に失敗し、検査プロセスを起動できません。
@@ -437,6 +442,7 @@ managed 設定を使うかどうかは、同じ文書の「managed 設定を使�
    `reputation` は、リストが入った後で初めて有効にします。
    手順と、拒否してはいけないアドレスについては、[運用リファレンス](../operations/operator-reference.ja.md) の「アクセス制御とレート制限」の「IP レピュテーション」を参照してください。
 10. 通知を使う場合は、[運用リファレンス](../operations/operator-reference.ja.md) の「監視」の「通知」の「始め方」を、そこにある順に行います。ディレクトリを 2 つ作って設定に `notifications` を書き、ユニットとほかのユニットに足す行を置いたら（下の「通知のユニット」）、サービスを再起動します。そのあとファイルを置き、ホストの送信の規則で止めるべき接続を止め、`notify test` で試験を送ってから、ユニットを起動します。あとから足すユニットも、すでに使っている機能のファイルを隠します。ユニットの例には、レピュテーションリストの更新の 2 行が入っています。通知が届くことは保証しません。
+11. リクエストのキャプチャを使う場合は、[運用リファレンス](../operations/operator-reference.ja.md) の「リクエストのキャプチャ」の「始め方」に進みます。キャプチャのディレクトリ（権限 0700。`ReadWritePaths` の中に置きます。例は `/var/lib/tukuyomi-core/capture`）を作り、すべての実行ファイルを同じビルドに入れ替えてから、設定に `capture` を書いて、`config check` を実行し、プロキシを再起動します。キャプチャのファイルは、ログが記録しないものを平文のまま持つので、先に「注意」を読んでください。
 
 ## systemd
 
@@ -486,7 +492,7 @@ WantedBy=multi-user.target
   - 通知を送るのはプロキシのメインプロセスだけで、`NotifyAccess` はデフォルト（`main`）のままで問題ありません。
   - `TimeoutStartSec` は、アップストリームの名前解決の時間（`resolve_timeout_ms`）と、検査カーネルの準備を待つ時間（`ready_wait_ms`）の合計より長くします。
     この時間が過ぎても `READY=1` が届かないと、systemd はプロキシを停止します。
-- `TimeoutStopSec` は、`stop_wait_ms`、`kill_grace_ms`、ログの書き出しの 200 ms の合計より長くします。
+- `TimeoutStopSec` は、`stop_wait_ms`、`kill_grace_ms`、ログの書き出しの 200 ms（`capture` を使うときは、さらに 200 ms）の合計より長くします。
   短いと、systemd が先に SIGKILL を送ります。
   停止の流れは、[運用リファレンス](../operations/operator-reference.ja.md) の「停止」を参照してください。
 - `LogRateLimitIntervalSec=0` を指定します。
@@ -541,7 +547,7 @@ WantedBy=multi-user.target
   SIGUSR1 はエンジンを 1 つずつ順に、エンジンごとの選択中の世代へ切り替えます。
   選択中の世代があるのに稼働していないエンジンは、起動します（[運用リファレンス](../operations/operator-reference.ja.md) の「SIGUSR1（世代の切り替え）」）。
 
-- ログのディレクトリ、制御ソケットを置くディレクトリ、管理データの保存先、managed ストアは、`ReadWritePaths` の中に置きます（上の例では `/var/lib/tukuyomi-core` の下）。
+- ログのディレクトリ、キャプチャのディレクトリ、制御ソケットを置くディレクトリ、管理データの保存先、managed ストアは、`ReadWritePaths` の中に置きます（上の例では `/var/lib/tukuyomi-core` の下）。
   別の場所に置く場合は、`ReadWritePaths` に追加してください。
 - ポート 80・443 で待ち受けるには、`CAP_NET_BIND_SERVICE` が必要です。`http3` を使うときは、UDP のポート 443 も同じです。
   ambient ケーパビリティは検査プロセスにも引き継がれますが、検査プロセスは起動時にすべてのケーパビリティを破棄します。

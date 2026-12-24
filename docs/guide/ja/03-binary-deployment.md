@@ -122,6 +122,7 @@ CRS（OWASP Core Rule Set）は同梱していないので、第2章の 2.6 の�
 | `/var/lib/tukuyomi-core/acme/account.key` | `acme.account_key_file` | `acme renew` が初回の実行時に作ります（0600） |
 | `/var/lib/tukuyomi-core/challenges` | `acme.challenge_dir` | サービスの OS ユーザー。チャレンジ専用のディレクトリ |
 | `/var/lib/tukuyomi-core/records` | `records.dir` | サービスの OS ユーザー。0700 |
+| `/var/lib/tukuyomi-core/capture` | `capture.dir`（リクエストのキャプチャを使う場合） | サービスの OS ユーザー。0700 |
 | `/etc/tukuyomi-core/records-db.dsn` | `records.ship.db_dsn_file`（ログ送信プロセスを使う場合） | サービスの OS ユーザー。0600。root を所有者にしません |
 | `/var/lib/tukuyomi-core/admin` | `admin.store.dir` | サービスの OS ユーザー。0700 |
 | `/var/lib/tukuyomi-core/control` | `admin.control` を置くディレクトリ | サービスの OS ユーザー。0700。ソケットのパスは 107 バイトまで |
@@ -134,16 +135,16 @@ CRS（OWASP Core Rule Set）は同梱していないので、第2章の 2.6 の�
 - 表のディレクトリは、プロキシもコマンドも自動では作りません。先に作っておきます。
   ディレクトリの中身は、それぞれ次のものが作ります。
   - ルールストアの中の `generations/`・`staging/`・`using/` など: コマンドとプロキシ
-  - ログファイルと制御ソケット: プロキシ
+  - ログファイル、キャプチャのファイル、制御ソケット: プロキシ
   - 管理データの保存先の中身: 管理プロセス
   - レピュテーションリストの保管場所の中身: `reputation import` と `reputation fetch` のコマンド
   - 通知の `dir` の中身: 通知プロセス
-- ルールストア、ログのディレクトリ、管理データの保存先、制御ソケットを置くディレクトリ、managed ストア、レピュテーションリストの保管場所、通知の `dir`、`challenge_dir` は、別々のディレクトリにします。
-  レピュテーションリストの保管場所と通知の `dir` は、作業ディレクトリ（`kernel.tmp_root`）とも別にします。
+- ルールストア、ログのディレクトリ、キャプチャのディレクトリ、管理データの保存先、制御ソケットを置くディレクトリ、managed ストア、レピュテーションリストの保管場所、通知の `dir`、`challenge_dir` は、別々のディレクトリにします。
+  レピュテーションリストの保管場所、通知の `dir`、キャプチャのディレクトリは、作業ディレクトリ（`kernel.tmp_root`）とも別にします。
   同じディレクトリにした設定も、互いの中に置いた設定も受け付けません。
   `feed` の URL と CA のファイルも、これらのディレクトリの中には置けません。URL のファイルは、`admin.crs_dir` の中にも置けません。
   重なりは書いたままのパスで比べます。シンボリックリンクは使わないでください。
-- ルールストア、作業ディレクトリ、ログのディレクトリ、管理データの保存先、制御ソケットを置くディレクトリ、managed ストア、レピュテーションリストの保管場所、通知の `dir` については、次の条件を検証します。
+- ルールストア、作業ディレクトリ、ログのディレクトリ、キャプチャのディレクトリ、管理データの保存先、制御ソケットを置くディレクトリ、managed ストア、レピュテーションリストの保管場所、通知の `dir` については、次の条件を検証します。
   - シンボリックリンクではないこと
   - 所有者がプロセスの OS ユーザーであること
   - グループとその他のユーザーに権限が無いこと
@@ -224,7 +225,7 @@ WantedBy=multi-user.target
   検査プロセスは SIGTERM を処理しないので、その場で終了します。
   プロキシは残りの検査を終えて終了の通知を受ける、という順で検査プロセスを停止できなくなります。
   `mixed` では、SIGTERM はプロキシにだけ届き、プロキシが自分で検査プロセスを停止してから終了します。
-- `TimeoutStopSec` は、`stop_wait_ms`、`kill_grace_ms`、ログの書き出しの 200 ms の合計より長くします。
+- `TimeoutStopSec` は、`stop_wait_ms`、`kill_grace_ms`、ログの書き出しの 200 ms（`capture` を使うときは、さらに 200 ms）の合計より長くします。
   短いと、停止が終わる前に systemd が SIGKILL を送ります。
   停止の流れは、付録A 運用リファレンスの「停止」を参照してください。
 - `LogRateLimitIntervalSec=0` を指定します。
@@ -238,7 +239,7 @@ WantedBy=multi-user.target
   ambient ケーパビリティは検査プロセスにも引き継がれますが、検査プロセスは起動時にすべてのケーパビリティを破棄します。
 - `LimitNOFILE` は、受け付ける接続の数（`max_conns`）とアップストリームへの接続の数の合計より大きくします。
   接続ごとにファイルディスクリプターを使うためです。
-- ログのディレクトリ、制御ソケットを置くディレクトリ、管理データの保存先、managed ストアは、`ReadWritePaths` の中に置きます（上の例では `/var/lib/tukuyomi-core` の下）。
+- ログのディレクトリ、キャプチャのディレクトリ、制御ソケットを置くディレクトリ、管理データの保存先、managed ストアは、`ReadWritePaths` の中に置きます（上の例では `/var/lib/tukuyomi-core` の下）。
   別の場所に置く場合は、`ReadWritePaths` に追加してください。
   レピュテーションリストの保管場所は、プロキシが読むだけなので、書き込みの許可は要りません。
 - 設定のエラーなどで起動が拒否されると、`Restart=on-failure` によって `RestartSec` ごとに再起動します。

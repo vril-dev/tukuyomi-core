@@ -1,6 +1,6 @@
 # Chapter 7. Logs and the Records Shipper
 
-This chapter covers the format of the logs that tukuyomi core writes, the log files (`records`), what happens when logs cannot be kept, searching the logs in the admin screens, and the records shipper, which sends the logs to PostgreSQL or MySQL.
+This chapter covers the format of the logs that tukuyomi core writes, the log files (`records`), what happens when logs cannot be kept, searching the logs in the admin screens, the records shipper, which sends the logs to PostgreSQL or MySQL, and request capture, which keeps what the logs do not record for the requests that a rule blocked.
 
 How much logging you set up depends on how you use the product, so read the chapter in order and stop when you have what you need.
 
@@ -340,7 +340,7 @@ For the rules not covered here, see "Records Shipper" in Appendix A (Operator Re
 
 ## 7.8 Operational Notes
 
-To close the chapter, here are the points to watch when you manage logs.
+Here are the points to watch when you manage logs.
 
 - The logs contain the client address and the path. If a site puts secret values in the path, those values stay in the logs too. Keep the users who can read the journal, the log files, and the DB tables to a minimum.
 - For each route, you choose what happens when logs cannot be kept. `required` refuses new requests on that route with 503. `best_effort` and `security` let the requests through and lose the logs.
@@ -348,3 +348,65 @@ To close the chapter, here are the points to watch when you manage logs.
 - When you use both the records shipper and `required` routes, set `files` to 3 or more. Then, even if the records shipper falls behind or stops, the `required` routes refuse requests before logs are lost to rotation.
 - Use `tukuyomi_records_dropped_total`, `tukuyomi_record_write_errors_total`, `tukuyomi_record_file_errors_total`, `tukuyomi_records_unshipped_bytes`, and the other metrics in `/metrics` to check that logs are being written and shipped (see Chapter 9).
 - When you change `records` other than `records.keep`, restart the proxy, the admin process, and the records shipper. When you change the connection string file, restart the records shipper.
+
+## 7.9 Request Capture (`capture`)
+
+The logs do not record the query, the header fields other than `Host`, or the body of a request. When you need to see what a request that a rule blocked really contained (for example, to find out why a rule blocked a request that should have passed), use request capture. The proxy writes the requests that a rule blocked, or would have blocked in detect-only mode, to files of their own, one JSON object per line.
+
+- It is off by default. You turn it on with `capture` in the configuration file, and choose the routes that copy with `capture.requests` or with the `capture` of each route (`off` or `judged`).
+- The proxy only writes the files. It does not send them anywhere, and the admin process does not read them, so the admin API and the admin screens cannot show them. A program of your own that follows files sends them on (see "Sending the Files" below).
+- A copy does not change how the request is handled. The line has the request ID, so you can join it with the line of the request log.
+
+### What Is Copied
+
+A request on a route that is `judged` is copied when a rule blocked it (`verdict` is `block`), or would have blocked it in detect-only mode (`detect`). These are not copied: a request that was allowed, a request that could not be inspected, a request that a bypass route of the rules let through, a request that was refused before the inspection (by access control or a rate limit, for example), and every request to the admin route. In a configuration without `managed`, the route that you wrote for the host of the admin screens is an ordinary route, so write `"capture": "off"` in it when `capture.requests` is `judged`.
+
+What a copy keeps of the body is what the proxy inspected, at most `body_bytes` bytes of it (`body_truncated` is `true` when the body was longer). A gzip body is kept as it is after decompression (`body_gunzipped`). A body whose `Content-Type` is `multipart/form-data` is not kept by default (`body_redacted`).
+
+### Getting Started
+
+1. Create a directory for the files, owned by the OS user of the service, with permissions 0700 (for example `/var/lib/tukuyomi-core/capture`). Put it inside `ReadWritePaths` of the unit (see section 3.5), apart from the other working directories (see section 3.4) and, if you can, on a file system other than the one of `records.dir`.
+2. Replace the proxy, the admin process, and the records shipper with the same build, and then write `capture` in the configuration file. An earlier build rejects `capture` as an unknown setting key.
+
+   ```json
+   "capture": {
+     "dir": "/var/lib/tukuyomi-core/capture",
+     "file_bytes": 16777216,
+     "files": 8,
+     "queue_bytes": 33554432,
+     "body_bytes": 16384,
+     "requests": "judged"
+   }
+   ```
+
+3. Run `config check`, and restart the proxy.
+4. Send a request that a rule blocks, and read `capture.log` in the directory as the OS user of the service (or as root).
+
+`dir`, `file_bytes`, `files`, `queue_bytes`, and `body_bytes` are required. `file_bytes` is at least the longest line that `body_bytes` allows, `88289 + 4 × ceil(body_bytes / 3)` bytes, and `queue_bytes` is at least `body_bytes + 28704`. For the ranges, and for `sync_ms`, `redact_headers`, and `redact_body_types`, see "Setting Keys (`capture`)" under "Request Capture" in Appendix A (Operator Reference).
+
+Only `requests` and the `capture` of a route can change while running. To change the other setting keys, restart the proxy.
+
+### The Line
+
+A line has the verdict, the request ID, and the fields of the request log that tell which rule decided (`rule`, `rules`, `severity`, `score`, `mode`, `engine`, `generation`), and then the request: `method`, `target` (with the query), `headers`, and `body_base64`. A header field that is in `redact_headers` (by default `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, and `X-API-Key`) has `[REDACTED]` in place of its value.
+
+- The text of the request is written as in the request log, except that `%` is also written as `%25`. Replace every `%XX` with its byte to get the bytes that the proxy received.
+- `headers` is the form that the rules inspected, not the bytes that the client sent: `Host` first, names in the form of `Content-Type`, and the fields that the proxy changes when it holds the body (`Content-Length`, `Transfer-Encoding`, and `Content-Encoding`) as the rules saw them.
+- A line can be long: a request without a body can make a line of about 86 KiB, and a body of 1 MiB makes about 1.42 MiB.
+
+For the fields, an example, and the exact length, see "The Line" and "The Longest Line" under "Request Capture" in Appendix A (Operator Reference).
+
+### Sending the Files
+
+The file is JSON lines, so a program that follows files and reads JSON can send it to a place for analysis. Run the program as the OS user of the service or as root, and read `capture.log`. The proxy renames the files at a rotation, so the program must go on reading a file after it is renamed: Vector does so without a setting, and Filebeat needs `paths` to match both the file in use and the rotated files (`capture*.log`).
+
+Set the limit on the length of a line in the program to the longest line or more. A client can send a request that makes a long line on purpose, and a program with a smaller limit can stop reading the file or lose the line. The default of Fluent Bit (`buffer_max_size`, 32k) is smaller than the longest line even when `body_bytes` is 0, and the default of Vector (`max_line_bytes`, 102400 bytes) is smaller when `body_bytes` is 10582 or more. With Fluent Bit, also turn `skip_long_lines` on. Appendix A has an example of the input for each of Fluent Bit, Vector, and Filebeat.
+
+### Cautions
+
+- The files hold, in plain text, what the logs do not record. A password or a token in the query or in the body stays in the file even when the header fields are redacted. Only the OS user of the service and root can read the files, so keep the users who can read them to a minimum, and send the lines only to a closed network over TLS.
+- `redact_headers` and `redact_body_types` replace the default lists when you write them. To redact one more name, write the default names too.
+- If `capture.dir` is on the file system of `records.dir`, and the capture fills the disk, the log files cannot be written either, and a `required` route answers 503. The disk that the capture uses is at most `file_bytes × files`.
+- A copy that does not fit in the queue, or that the file does not take, is dropped and counted in `tukuyomi_captures_dropped_total` and `tukuyomi_capture_write_errors_total` (see section 9.1). Nothing else tells you.
+- Suricata and Zeek read packets, not these files.
+- Before you go back to 0.4.x, remove `capture` from the configuration file and from the routes of the managed versions (see section 9.4).

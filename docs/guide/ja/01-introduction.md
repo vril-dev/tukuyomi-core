@@ -20,6 +20,7 @@ tukuyomi core は、WAF を組み込んだ HTTP/HTTPS のリバースプロキ�
 - 運用者が用意したリストに載っている IP アドレスからのリクエストを拒否する IP レピュテーション（省略すると無効。全体とホストごと。リストは、インポートか HTTPS での取得で入れます）
 - 検査を通ったリクエストについて WAF が通知するルールの ID を、応答のヘッダーで確認できる WAF 検出ヘッダー（省略すると無効。全体とホストごと）
 - ステータスコードが 400〜599 のルールのブロックと、アップストリームの障害で返す 502 の応答に、設定した本文を付けること（省略すると本文の無い応答。全体とホストごと）
+- ルールがブロックしたリクエストと、検知のみのモードでブロックするはずだったリクエストを、クエリ、ヘッダー、ボディの先頭とともに専用のファイルへ書くリクエストのキャプチャ（省略すると使いません。ルートごと）
 - 拒否の急増、検査が使えないこと、プロキシの状態（起動中、停止処理中、読めないこと）を webhook で通知する機能（省略すると使いません）
 - ACME（HTTP-01）による証明書の発行と更新
 - 管理 API と管理画面（managed 設定の編集と、プロキシを止めない反映、ルールの世代の操作、ログの検索、誤検知の候補の集計と除外の作成、監査ログ）
@@ -144,10 +145,10 @@ DB に接続できない間は待ち、接続が戻れば続きから送りま�
 最上位の設定キーは次のとおりです。
 
 ```text
-{"proxy": {..}, "forward": {..}, "kernel": {..}, "rules": {"store": {..}}, "acme": {..}, "status": {..}, "records": {..}, "access": {..}, "rate_limit": {..}, "reputation_store": {..}, "reputation": .., "host_policies": [..], "expose_waf_debug_headers": .., "block_response": {..}, "upstream_error_response": {..}, "geo": {..}, "admin": {..}, "managed": {..}, "notifications": {..}}
+{"proxy": {..}, "forward": {..}, "kernel": {..}, "rules": {"store": {..}}, "acme": {..}, "status": {..}, "records": {..}, "capture": {..}, "access": {..}, "rate_limit": {..}, "reputation_store": {..}, "reputation": .., "host_policies": [..], "expose_waf_debug_headers": .., "block_response": {..}, "upstream_error_response": {..}, "geo": {..}, "admin": {..}, "managed": {..}, "notifications": {..}}
 ```
 
-このうち `acme`、`status`、`records`、`access`、`rate_limit`、`reputation_store`、`reputation`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`geo`、`admin`、`managed`、`notifications` は省略できます。
+このうち `acme`、`status`、`records`、`capture`、`access`、`rate_limit`、`reputation_store`、`reputation`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`geo`、`admin`、`managed`、`notifications` は省略できます。
 省略できると決まっている設定キーのほかは、すべて書く必要があります。
 省略したときの動作は、設定キーによって異なります。たとえば、最上位の `expose_waf_debug_headers` を省略すると無効になります。ホストごとの設定で省略すると、全体の値を引き継ぎます。
 `managed` を使う場合は、一部の設定をバージョンに移します（第5章）。
@@ -239,6 +240,7 @@ tukuyomi の機能や設定が tukuyomi core にあるかどうかは、1.7 と�
 | managed 設定 | サイトと証明書、アップストリーム、ルートなどをバージョンとして保存します。管理画面と管理 API から変更し、プロキシを止めずに反映します |
 | ログ | 1 行 1 件の JSON を標準エラーに出し、設定すればログファイルにも書きます。ログ送信プロセスで PostgreSQL か MySQL へ送れます。管理 API と管理画面で、ログファイルを検索できます |
 | 監視 | 監視用のリスナーの `/healthz`・`/readyz`・`/metrics`（Prometheus のテキスト形式）と、systemd の `Type=notify` への通知 |
+| リクエストのキャプチャ | ルールがブロックしたリクエストと、検知のみのモードでブロックするはずだったリクエストを、ログが記録しないクエリ、ヘッダー、ボディの先頭とともに、プロキシが専用のファイルへ書きます。取るルートは、設定ファイルとルートの `capture` で選びます。どこへも送らず、管理プロセスもファイルを読みません |
 | 通知 | 通知プロセスが、監視用のリスナーの状態を読んで、拒否数の急増、検査が使えないこと、プロキシの状態（起動中、停止処理中、読めないこと）を、webhook（署名つき JSON か Slack 互換）で通知します。届くことは保証しません。使うかどうかは、設定ファイルの `notifications` で決めます |
 | 証明書 | ファイルを置くか、`acme renew`（ACME の HTTP-01）で発行・更新します。SIGUSR2 で再読み込みします |
 | 管理プロセス | 管理 API と管理画面（日本語と英語）。ユーザー、ロール、セッション、API トークン、MFA（TOTP）、ログインの試行回数の制限、監査ログ |
@@ -254,6 +256,7 @@ tukuyomi の機能や設定が tukuyomi core にあるかどうかは、1.7 と�
 - 次のボディの検査: ModSecurity の世代での XML のボディ、`application/json` と `application/<name>+json` 以外の JSON の型（`text/json` など）、`gzip` 以外の Content-Encoding を持つボディ
 - 応答の検査
 - メールでの通知。通知は webhook だけです
+- キャプチャしたリクエストを、製品自身がほかのシステムへ送ること（ファイルは自分のプログラムで読みます）。ブロックしたリクエストのボディの全体を残すこと（キャプチャが残すのは、検査した先頭です）
 - 管理画面と管理 API から、レピュテーションリストを取得・インポートすること。リストは `reputation fetch` か `reputation import` のコマンドで入れ、管理画面は状態を表示するだけです
 - 設定ファイルそのものを管理 API や管理画面で編集すること。
   管理画面で編集できるのは managed 設定で、設定ファイルは値を表示するだけです

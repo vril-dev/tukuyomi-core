@@ -10,7 +10,7 @@ import { changesBetween, notReached, sitesToIssue } from '../js/managed/edit/cha
 import { Draft, caKey, forgetDraft, heldDraft, holdDraft, isOwnJob, readableVersion, savingRuns, settleSaving, settleSent, siteFileKey, syncDraft, watchDraft } from '../js/managed/edit/draft.js';
 import { barFault as barFaultOf, faultAt, locate } from '../js/managed/edit/locate.js';
 import { PEM_MAX, pemFromBytes, pickPem } from '../js/managed/edit/pem.js';
-import { headerPair, queryPair } from '../js/managed/edit/route-items.js';
+import { headerPair, queryPair, routeTags } from '../js/managed/edit/route-items.js';
 import { certificateIndex, certificateOf } from '../js/managed/edit/screens/sites.js';
 
 const FP = 'a'.repeat(64);
@@ -811,6 +811,7 @@ function routedVersion() {
       stream: { idle_ms: 5, total_ms: 9, websocket: true },
       max_body: 0,
       records: 'security',
+      capture: 'judged',
       rewrite: { host: 'b.internal', query: { remove: ['x'], set: [{ name: 'a', value: '' }] }, request_headers: {}, response_headers: { add: [{ name: 'X-A', value: 'a:b=c' }] } },
     },
     { path: '/', upstream: 'api' },
@@ -900,6 +901,25 @@ test('a part of a route takes away what was told about the part as a whole when 
     draft.write(part, field, part[field]);
     assert.equal(draft.faults.length, 0);
   }
+});
+
+test('the capture of a route is written as it is chosen, and left unset it is not written', () => {
+  const draft = draftOf(routedVersion());
+  const [first, second] = draft.routes;
+  assert.equal(draft.routeForm(first).capture, 'judged');
+  assert.equal(draft.routeForm(second).capture, '');
+  draft.write(draft.routeForm(second), 'capture', 'off');
+  assert.equal(draft.build().version.routes[1].capture, 'off');
+  draft.write(draft.routeForm(second), 'capture', 'judged');
+  assert.equal(draft.build().version.routes[1].capture, 'judged');
+  draft.write(draft.routeForm(second), 'capture', '');
+  assert.equal(Object.hasOwn(draft.build().version.routes[1], 'capture'), false);
+  draft.write(draft.routeForm(first), 'capture', '');
+  assert.equal(Object.hasOwn(draft.build().version.routes[0], 'capture'), false);
+  // The list tells the capture of a route as one of its settings.
+  assert.deepEqual(routeTags({ capture: 'off' }), ['capture']);
+  assert.deepEqual(routeTags({ records: 'security', capture: 'judged' }), ['records', 'capture']);
+  assert.deepEqual(routeTags({}), []);
 });
 
 test('the path of a route is written as a path or as a regular expression by its choice, and a priority left empty is not written', () => {
@@ -1009,6 +1029,8 @@ test('a version whose sites and routes are not in their forms is not edited', ()
   assert.equal(readableVersion(route({ upstream: 1 })), false);
   assert.equal(readableVersion(route({ host: 7 })), false);
   assert.equal(readableVersion(route({ max_body: '7' })), false);
+  assert.equal(readableVersion(route({ capture: 'judged' })), true);
+  assert.equal(readableVersion(route({ capture: 1 })), false);
   assert.equal(readableVersion(route({ path_regex: '^/a', priority: -3 })), true);
   assert.equal(readableVersion(route({ path_regex: 7 })), false);
   assert.equal(readableVersion(route({ priority: '1' })), false);
@@ -1040,15 +1062,16 @@ test('a fault of a field in a closed part opens the part before the focus goes t
   assert.equal(focused, true);
 });
 
-test('what the configuration file says of ACME, the records, the inspector of ModSecurity and the host of the admin route is read when it can be', async () => {
+test('what the configuration file says of ACME, the records, the capture, the inspector of ModSecurity and the host of the admin route is read when it can be', async () => {
   const reading = (call) => Screen.prototype.readFile.call({ ctx: { api: { call } } });
   const read = await reading(async () => ({ sha256: FP, acme: { directory: 'x' }, admin: { route: { host: 'admin.example' } }, kernel: { engines: { modsecurity: { inspector: true } } } }));
-  assert.deepEqual([read.acme, read.records, read.adminHost, read.modsecurity], [true, false, 'admin.example', true]);
+  assert.deepEqual([read.acme, read.records, read.capture, read.adminHost, read.modsecurity], [true, false, false, 'admin.example', true]);
+  assert.equal((await reading(async () => ({ sha256: FP, capture: { dir: '/x' } }))).capture, true);
   assert.equal((await reading(async () => ({ sha256: FP, kernel: { inspector: true } }))).modsecurity, false);
   const refused = await reading(async () => {
     throw new Error('gone');
   });
-  assert.deepEqual([refused.acme, refused.records, refused.adminHost, refused.modsecurity], [null, null, null, null]);
+  assert.deepEqual([refused.acme, refused.records, refused.capture, refused.adminHost, refused.modsecurity], [null, null, null, null, null]);
 });
 
 test('a refusal about a site or a route is found at its field, at the note of its part, or at its panel', () => {
@@ -1075,6 +1098,7 @@ test('a refusal about a site or a route is found at its field, at the note of it
   // The regular expression is typed in the field of the path.
   assert.deepEqual(locate('routes[0].path_regex', map), { screen: 'routes', panel: route.cid, cid: route.cid, field: 'path' });
   assert.deepEqual(locate('routes[0].priority', map), { screen: 'routes', panel: route.cid, cid: route.cid, field: 'priority' });
+  assert.deepEqual(locate('routes[0].capture', map), { screen: 'routes', panel: route.cid, cid: route.cid, field: 'capture' });
   assert.deepEqual(locate('routes[0].rewrite.query', map), { screen: 'routes', panel: route.cid, cid: `${route.cid}.query`, field: 'notice' });
   assert.deepEqual(locate('routes[0].access', map), { screen: 'routes', panel: route.cid, cid: `${route.cid}.access`, field: 'notice' });
   assert.deepEqual(locate('routes[0].stream', map), { screen: 'routes', panel: route.cid, cid: `${route.cid}.stream`, field: 'notice' });

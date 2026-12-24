@@ -1,8 +1,8 @@
 // The words of how a request is sent on, in Japanese and in English, with the sentences of the API that a check and a
-// saving can give about them: the path of a route as a regular expression and its priority, how an upstream chooses
-// one of its servers (the method and, for a hash, its key), how it checks them (its health check), and how it keeps a
-// client on the server that answered (its sticky sessions). `i18n.js` puts them in the dictionaries. This file imports
-// nothing.
+// saving can give about them: the path of a route as a regular expression and its priority, whether a route captures
+// the requests that a rule blocked or detected, how an upstream chooses one of its servers (the method and, for a
+// hash, its key), how it checks them (its health check), and how it keeps a client on the server that answered (its
+// sticky sessions). `i18n.js` puts them in the dictionaries. This file imports nothing.
 
 export const ja = {
   'edit.col.regex': '正規表現',
@@ -11,6 +11,11 @@ export const ja = {
   'edit.route.path_regex_hint': '任意です。空欄のときは、すべてのパスに一致します。プロキシが受け取ったままのパス（URL デコードなし）の一部に一致すれば、このルートに一致します。パス全体に一致させるときは、^ と $ を書いてください。正規表現のルートには、アクセス制御と書き換え後のパスを設定できません。',
   'edit.route.priority': '優先度',
   'edit.route.priority_hint': '任意です。-1000〜1000 の整数を入力してください。空欄のときは 0 です。数が小さいルートが先に選ばれますが、比べるのは、ホストの一致の仕方が同じルートの間だけです。ホストを書いたルートは、数にかかわらず、ホストを書いていないルートより先に選ばれます。',
+  'edit.tag.capture': 'キャプチャ',
+  'edit.route.capture': 'キャプチャ',
+  'edit.route.capture_unset': '指定しない',
+  'edit.route.capture_hint': '指定しないときは、設定ファイルの capture.requests を使います。off: このルートのリクエストをキャプチャしません。judged: ルールがブロックしたリクエストと、「検知のみ」でなければブロックしていたリクエストを、クエリ・ヘッダー・ボディの先頭とともに、capture.dir のファイルに書きます。',
+  'edit.route.no_capture': 'judged を使うには、設定ファイルに capture が必要です。',
 
   'edit.balance.round_robin': '重み付きラウンドロビン',
   'edit.balance.least_conn': '最小接続数',
@@ -72,6 +77,8 @@ export const ja = {
   'a route with a path regex has an access list': 'パスが正規表現のルートには、アクセス制御を設定できません。このルートのアクセス制御を使わないか、パスを正規表現にしないでください。',
   'a rewrite path is set on a route with a path regex': 'パスが正規表現のルートには、書き換え後のパスを設定できません。書き換え後のパスを空にするか、パスを正規表現にしないでください。',
   'a route priority is not -1000 to 1000': '優先度は -1000〜1000 の整数で入力してください。',
+  'a route capture is not off or judged': 'キャプチャは off か judged のどちらかにしてください。',
+  'a route has capture judged while the file has no capture object': 'キャプチャの judged を使うには、設定ファイルに capture が必要です。',
   'an upstream balance is not round_robin, least_conn or hash': '負荷分散方式は、重み付きラウンドロビン、最小接続数、ハッシュのいずれかを選んでください。',
   'an upstream with balance hash has no hash_policy': 'ハッシュのキーを選んでください。ハッシュ方式にはキーが必要です。',
   'an upstream hash_policy is not client_ip, header or cookie': 'ハッシュのキーは、クライアントの IP アドレス、ヘッダー、クッキーのいずれかを選んでください。',
@@ -105,6 +112,11 @@ export const en = {
   'edit.route.path_regex_hint': 'Optional. If empty, the route matches any path. The route matches when the expression matches any part of the path as the proxy received it, without URL decoding. To match the whole path, write ^ and $. A route with a regular expression cannot have access control or a path to rewrite to.',
   'edit.route.priority': 'Priority',
   'edit.route.priority_hint': 'Optional. An integer from -1000 to 1000; if empty, 0. A route with a smaller number is chosen first, but only among routes whose host matches the request in the same way. A route that has a host always comes before one that has none.',
+  'edit.tag.capture': 'Capture',
+  'edit.route.capture': 'Capture',
+  'edit.route.capture_unset': 'Not set',
+  'edit.route.capture_hint': 'When not set, capture.requests in the configuration file applies. off: requests on this route are not captured. judged: requests that a rule blocked, and requests that would have been blocked if the mode were not Detect only, are written to the file in capture.dir, with their query, headers, and the start of the body.',
+  'edit.route.no_capture': 'To set capture to judged, the configuration file needs capture.',
 
   'edit.balance.round_robin': 'Weighted round robin',
   'edit.balance.least_conn': 'Least connections',
@@ -166,6 +178,8 @@ export const en = {
   'a route with a path regex has an access list': 'A route whose path is a regular expression cannot have access control. Turn off the route\'s access control, or use a path that is not a regular expression.',
   'a rewrite path is set on a route with a path regex': 'A route whose path is a regular expression cannot have a path to rewrite to. Clear the path to rewrite to, or use a path that is not a regular expression.',
   'a route priority is not -1000 to 1000': 'Priority must be an integer from -1000 to 1000.',
+  'a route capture is not off or judged': 'Capture must be off or judged.',
+  'a route has capture judged while the file has no capture object': 'To set capture to judged, the configuration file needs capture.',
   'an upstream balance is not round_robin, least_conn or hash': 'The load balancing method must be weighted round robin, least connections, or hash.',
   'an upstream with balance hash has no hash_policy': 'Choose a hash key. The hash method needs one.',
   'an upstream hash_policy is not client_ip, header or cookie': 'The hash key must be the client IP address, a header, or a cookie.',

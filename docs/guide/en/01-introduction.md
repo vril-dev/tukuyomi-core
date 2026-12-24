@@ -16,6 +16,7 @@ Main features:
 - IP reputation, which refuses requests from IP addresses on a list that the operator provides (off when omitted; global and per host; the list is put in by import or by a fetch over HTTPS)
 - WAF detection headers, which show in the response headers the rule IDs that the WAF reports for a request that passed inspection (off when omitted; global and per host)
 - Bodies that you set for the response to a request that a rule blocked with a status code of 400 to 599, and for the 502 that the proxy returns when the upstream fails (no body when omitted; global and per host)
+- Request capture, which writes the requests that a rule blocked, or would have blocked in detect-only mode, with their query, headers, and the beginning of the body, to files of their own (off when omitted; per route)
 - Notifications through a webhook of a surge of refusals, inspection that is unavailable, and the state of the proxy (starting, stopping, or cannot be read) (not used when omitted)
 - Certificate issuance and renewal with ACME (HTTP-01)
 - Admin API and admin screens (editing the managed configuration and applying it without stopping the proxy, operations on rule set generations, log search, summarizing possible false positives and making exclusions from them, and an audit log)
@@ -102,10 +103,10 @@ Keep the following in mind when you run tukuyomi core:
 The proxy, the admin process, the records shipper, and the notification process read the same configuration file. The file is one JSON object in UTF-8, up to 256 KiB. The top-level setting keys are as follows.
 
 ```text
-{"proxy": {..}, "forward": {..}, "kernel": {..}, "rules": {"store": {..}}, "acme": {..}, "status": {..}, "records": {..}, "access": {..}, "rate_limit": {..}, "reputation_store": {..}, "reputation": .., "host_policies": [..], "expose_waf_debug_headers": .., "block_response": {..}, "upstream_error_response": {..}, "geo": {..}, "admin": {..}, "managed": {..}, "notifications": {..}}
+{"proxy": {..}, "forward": {..}, "kernel": {..}, "rules": {"store": {..}}, "acme": {..}, "status": {..}, "records": {..}, "capture": {..}, "access": {..}, "rate_limit": {..}, "reputation_store": {..}, "reputation": .., "host_policies": [..], "expose_waf_debug_headers": .., "block_response": {..}, "upstream_error_response": {..}, "geo": {..}, "admin": {..}, "managed": {..}, "notifications": {..}}
 ```
 
-Of these, `acme`, `status`, `records`, `access`, `rate_limit`, `reputation_store`, `reputation`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `geo`, `admin`, `managed`, and `notifications` are optional. Every setting key must be written unless it is defined as optional. The effect of omitting a setting key depends on the setting key and where it appears. Omitting the top-level `expose_waf_debug_headers` turns the headers off. Omitting it from a host policy inherits the global value. With `managed`, some settings belong in a version (see Chapter 5). The first configuration file is long because many setting keys must be written (see Chapter 2).
+Of these, `acme`, `status`, `records`, `capture`, `access`, `rate_limit`, `reputation_store`, `reputation`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `geo`, `admin`, `managed`, and `notifications` are optional. Every setting key must be written unless it is defined as optional. The effect of omitting a setting key depends on the setting key and where it appears. Omitting the top-level `expose_waf_debug_headers` turns the headers off. Omitting it from a host policy inherits the global value. With `managed`, some settings belong in a version (see Chapter 5). The first configuration file is long because many setting keys must be written (see Chapter 2).
 
 Keep the following in mind about the configuration file:
 
@@ -167,6 +168,7 @@ This section summarizes what 0.4.1 implements, following the items of "Current S
 | Managed configuration | Sites and certificates, upstreams, routes, and so on are saved as versions. They are changed from the admin screens and the admin API and applied without stopping the proxy |
 | Logs | One JSON object per line is written to standard error and, if configured, also to log files. The records shipper can ship the lines to PostgreSQL or MySQL. The admin API and the admin screens can search the log files |
 | Monitoring | `/healthz`, `/readyz`, and `/metrics` (Prometheus text format) on the monitoring listener, and notifications to systemd (`Type=notify`) |
+| Request capture | The proxy writes the requests that a rule blocked, or would have blocked in detect-only mode, to files of their own, with the query, the headers, and the beginning of the body that the logs do not record. You choose the routes with `capture` in the configuration file and in the routes. Nothing is sent anywhere, and the admin process does not read the files |
 | Notifications | The notification process reads the state of the monitoring listener and tells you through a webhook (signed JSON or Slack-compatible) of a surge of refusals, inspection that is unavailable, and the state of the proxy (starting, stopping, or cannot be read). Delivery is not guaranteed. You choose whether to use it with `notifications` in the configuration file |
 | Certificates | Placed as files, or issued and renewed with `acme renew` (ACME HTTP-01). Reloaded with SIGUSR2 |
 | Admin process | Admin API and admin screens (Japanese and English). Users, roles, sessions, API tokens, MFA (TOTP), a limit on login attempts, and an audit log |
@@ -182,6 +184,7 @@ For the changes since 0.1.0, see Appendix C (Release Notes).
 - Inspection of the following bodies: XML bodies in ModSecurity generations, JSON types other than `application/json` and `application/<name>+json` (such as `text/json`), and bodies with a Content-Encoding other than `gzip`
 - Response inspection
 - Notifications by e-mail. Notifications go only through a webhook
+- Sending the captured requests to another system by the product itself (a program of your own reads the files), and keeping the whole body of a blocked request (the capture keeps the beginning that was inspected)
 - Fetching or importing the reputation list from the admin screens or the admin API. The list is put in with the `reputation fetch` or `reputation import` command, and the admin screens only show its state
 - Editing the configuration file itself through the admin API or the admin screens. What the admin screens can edit is the managed configuration; the configuration file is only displayed
 - The admin process, the records shipper, and the notification process changing the values of their own configuration while running

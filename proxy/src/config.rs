@@ -1,8 +1,8 @@
 //! The configuration file: one JSON object `{"proxy": {..}, "forward": {..}, "kernel": {..}, "rules": {"store":
 //! {..}}, "acme": {..}, "status": {..}, "records": {..}, "access": {..}, "rate_limit": {..}, "host_policies": [..],
 //! "expose_waf_debug_headers": true, "block_response": {..}, "upstream_error_response": {..}, "geo": {..},
-//! "admin": {..}, "managed": {..}, "reputation_store": {..}, "reputation": true, "notifications": {..}}`; every value is chosen by the
-//! operator and checked here.
+//! "admin": {..}, "managed": {..}, "reputation_store": {..}, "reputation": true, "notifications": {..}, "capture":
+//! {..}}`; every value is chosen by the operator and checked here.
 //!
 //! The file is read whole (at most 256 KiB, UTF-8) and deserialized into plain structs; the result keeps the
 //! SHA-256 of the bytes that were read. Every key must be present (a route may leave out its `host`, its `path`,
@@ -25,7 +25,8 @@
 //! no server may be at its address), the `rules.store` values and the conversion of the `kernel` object into
 //! `tukuyomi_kernel::Config` with that type's own check (before `forward`, for the engine of a group is checked against
 //! them), the `forward` values (see `forward`; the names of the servers are not looked up here, `forward::resolve` does
-//! that when the proxy starts), the `records` object (and that the `records` of the routes suit it), the `access`,
+//! that when the proxy starts), the `records` object (and that the `records` of the routes suit it), the `capture`
+//! object (and that the `capture` of the routes suits it), the `access`,
 //! `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`,
 //! `reputation` and `geo` objects (see `policy`), that `geo` is there
 //! if a list of countries is and that `reputation_store` is there if `reputation` is `true` anywhere, the `admin`
@@ -36,6 +37,12 @@
 //! `notifications` may be left out; the process that sends the notices reads it (see `build::notifications`: the
 //! window, the two counts, the directory of its state and the webhook, whose URL and key are in files of mode 0600). It
 //! needs `status`, is the main file's alone with or without `managed`, and cannot change while the proxy runs.
+//!
+//! `capture` may be left out; when it is there, the proxy keeps a copy of the requests that a rule blocked or detected
+//! in files of their own (see `build::capture`: the directory, the sizes of the files and of the queue, the part of the
+//! body that is kept, the fields and the body types that are not kept, and `requests`, which a route may say for
+//! itself). A route that has `capture` as `judged` needs the object, and the object cannot change while the proxy runs
+//! but for its `requests` (see `run::reload`).
 //!
 //! `reputation_store` may have a `feed`, the two files that the command which fetches the list reads: the one that
 //! holds the URL, which is a secret, and the authorities. They are checked against the other places of the file like
@@ -116,6 +123,8 @@ mod rewrite;
 
 pub use acme::AcmeConfig;
 pub use admin::{AdminConfig, AdminRoute, AdminStoreConfig, Mfa};
+pub(crate) use build::capture::consistent as capture_consistent;
+pub use build::capture::{Capture, CaptureMode, FIXED_MAX, REDACTED, longest_line};
 pub use build::notifications::{Format, Notifications, Webhook};
 pub use forward::{
     Address, AdminWay, Balance, ForwardConfig, ForwardSettings, GroupConfig, HashKey, Health,
@@ -249,6 +258,8 @@ pub struct Loaded {
     pub managed: Option<ManagedConfig>,
     /// There if the file has the `notifications` object. It is the main file's alone, with or without `managed`.
     pub notifications: Option<Notifications>,
+    /// There if the file has the `capture` object. It is the main file's alone, with or without `managed`.
+    pub capture: Option<Capture>,
     /// The version that was read, there if and only if `managed` is.
     pub version: Option<Version>,
     /// There if the file has the `reputation_store` object.
@@ -271,6 +282,7 @@ pub struct MainFile {
     pub managed: Option<ManagedConfig>,
     pub reputation_store: Option<ReputationStore>,
     pub notifications: Option<Notifications>,
+    pub capture: Option<Capture>,
     pub sha256: [u8; 32],
 }
 
@@ -337,6 +349,8 @@ struct RawFile {
     reputation: Option<bool>,
     #[serde(default, deserialize_with = "present")]
     notifications: Option<Object<build::notifications::RawNotifications>>,
+    #[serde(default, deserialize_with = "present")]
+    capture: Option<Object<build::capture::RawCapture>>,
 }
 
 #[derive(Deserialize)]

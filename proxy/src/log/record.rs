@@ -34,7 +34,7 @@ pub const PATH_MAX: usize = 1024;
 /// Longest line in bytes, its line feed included.
 pub const RECORD_MAX: usize = 4096;
 
-const HEX: &[u8; 16] = b"0123456789ABCDEF";
+pub(super) const HEX: &[u8; 16] = b"0123456789ABCDEF";
 
 /// The time in milliseconds, for the records.
 pub fn millis(time: Duration) -> u64 {
@@ -193,12 +193,12 @@ pub enum Record {
 
 /// The first two fields of every line, and the fields of its type.
 #[derive(Serialize)]
-struct Framed<'a, T: Serialize> {
-    ts: &'a str,
+pub(super) struct Framed<'a, T: Serialize> {
+    pub(super) ts: &'a str,
     #[serde(rename = "type")]
-    kind: &'static str,
+    pub(super) kind: &'static str,
     #[serde(flatten)]
-    body: T,
+    pub(super) body: T,
 }
 
 #[derive(Serialize)]

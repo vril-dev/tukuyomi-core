@@ -35,7 +35,7 @@ use super::{
 /// The most files that `files` can keep.
 pub(crate) const MAX_RECORD_FILES: usize = 64;
 /// The longest `sync_ms`.
-const MAX_SYNC_MS: u64 = 60_000;
+pub(super) const MAX_SYNC_MS: u64 = 60_000;
 
 /// The `records` object, checked.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,7 +129,12 @@ struct RawShip {
 }
 
 /// `value` as a `u32` if it is from `low` to `high`, else `text` is the refusal.
-fn number(value: u64, low: u64, high: u64, text: &'static str) -> Result<u32, ConfigError> {
+pub(super) fn number(
+    value: u64,
+    low: u64,
+    high: u64,
+    text: &'static str,
+) -> Result<u32, ConfigError> {
     u32::try_from(value)
         .ok()
         .filter(|n| (low..=high).contains(&u64::from(*n)))

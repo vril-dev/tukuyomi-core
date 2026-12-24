@@ -36,7 +36,7 @@ use tokio::sync::{oneshot, watch};
 use tukuyomi_kernel::Phase;
 
 use super::{Fixed, reload_certificates};
-use crate::config::{Keep, addresses};
+use crate::config::{CaptureMode, Keep, addresses};
 use crate::forward::group::Probes;
 use crate::inbound::conn::{Setup, Shared};
 use crate::inbound::http3::{Endpoints, Fault};
@@ -270,6 +270,10 @@ impl Reloader {
             .records
             .as_ref()
             .map_or(Keep::BestEffort, |records| records.keep);
+        let capture = parts
+            .capture
+            .as_ref()
+            .map_or(CaptureMode::Off, |capture| capture.requests);
         let earlier = shared.setup.current();
         let setup = Setup::new(
             parts.proxy,
@@ -279,6 +283,7 @@ impl Reloader {
             parts.challenge,
             parts.policy,
             keep,
+            capture,
             &shared.sticky,
             Some(&earlier),
         )

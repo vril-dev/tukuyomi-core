@@ -35,8 +35,8 @@ This book rearranges the English documentation in the tukuyomi core repository (
   (source: "Managed Configuration" in docs/operations/operator-reference.md, docs/operations/admin-reference.md)
 - **Chapter 6. Access Control and Rate Limiting** — `access`, rate limiting, IP reputation, host policies, the WAF detection headers, response bodies, and the country database
   (source: "Access Control and Rate Limits", "IP Reputation", "WAF Detection Headers", and "Response Bodies for Blocked Requests and Upstream Errors" in docs/operations/operator-reference.md)
-- **Chapter 7. Logs and the Records Shipper** — request logs, log files, and the records shipper
-  (source: "Logs" and "Records Shipper" in docs/operations/operator-reference.md)
+- **Chapter 7. Logs and the Records Shipper** — request logs, log files, the records shipper, and request capture
+  (source: "Logs", "Request Capture", and "Records Shipper" in docs/operations/operator-reference.md)
 - **Chapter 8. Certificates with ACME** — requirements, the first issue, and renewal
   (source: "ACME" and "ACME Sites" in docs/operations/operator-reference.md)
 - **Chapter 9. Operations** — monitoring, notifications, configuration reload, stopping, version updates, going back, taking an upstream server out of service, servers that fail the health check, keeping a client on the same server, and sending a small share of requests to a new version

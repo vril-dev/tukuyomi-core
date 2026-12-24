@@ -10,7 +10,8 @@ use tukuyomi_kernel::Engine;
 
 use super::*;
 use crate::config::{
-    self, AdminWay, Balance, ForwardConfig, GroupConfig, Keep, PolicyConfig, ServerConfig,
+    self, AdminWay, Balance, CaptureMode, ForwardConfig, GroupConfig, Keep, PolicyConfig,
+    ServerConfig,
 };
 use crate::forward::client_ip::Access;
 use crate::forward::group::{Change, Secret};
@@ -104,6 +105,7 @@ fn shared_with(policy: PolicyConfig) -> Shared {
         budget: Arc::new(Semaphore::new(proxy.max_buffered_bytes)),
         gates: Gates::new(1),
         log: recording().0,
+        captures: None,
         ingress: Arc::new(Ingress::new(to_driver)),
         ids: RequestIds::new().unwrap(),
         counters: Counters::start(),
@@ -115,6 +117,7 @@ fn shared_with(policy: PolicyConfig) -> Shared {
             None,
             policy,
             Keep::BestEffort,
+            CaptureMode::Off,
             &Secret::fixed(),
             None,
         )),

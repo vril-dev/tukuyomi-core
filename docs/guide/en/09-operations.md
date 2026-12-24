@@ -40,7 +40,7 @@ The `/metrics` counters are held in the proxy's memory, so they start again from
 - **IP reputation**: `tukuyomi_reputation_loaded` (1 if a list is in use, otherwise 0), `tukuyomi_reputation_age_seconds` (seconds since the list was imported or fetched), `tukuyomi_reputation_stale` (1 if the age is `max_age_ms` or more), and `tukuyomi_reputation_reload_errors_total` (how many times the list could not be read again while running). They appear only when `reputation_store` is written, and the age and stale values are not shown while no list is loaded (see section 6.12)
 - **Inspector processes and rule generations**: `tukuyomi_inspector_up` (1 if the inspection kernels of all started engines are ready, 0 otherwise), `tukuyomi_inspector_restarts_total`, `tukuyomi_inspector_engine_up` and `tukuyomi_inspector_engine_restarts_total` for each engine, and `tukuyomi_rules_generation_info`, which shows the generation that is receiving requests
 - **Results of operations (the `result` label)**: `tukuyomi_rules_switches_total` (generation switches by SIGUSR1 and by the control socket), `tukuyomi_certificate_reloads_total` (SIGUSR2), `tukuyomi_config_reloads_total` (SIGHUP and `reload` on the control socket)
-- **Logs**: `tukuyomi_records_dropped_total`, `tukuyomi_record_write_errors_total`, `tukuyomi_record_file_errors_total`, `tukuyomi_records_refused_total`, `tukuyomi_records_healthy`, `tukuyomi_records_admitting`, `tukuyomi_records_unshipped_bytes` (see Chapter 7)
+- **Logs**: `tukuyomi_records_dropped_total`, `tukuyomi_record_write_errors_total`, `tukuyomi_record_file_errors_total`, `tukuyomi_records_refused_total`, `tukuyomi_records_healthy`, `tukuyomi_records_admitting`, `tukuyomi_records_unshipped_bytes` (see Chapter 7), and, when the configuration has `capture`, `tukuyomi_captures_dropped_total` and `tukuyomi_capture_write_errors_total` (see section 7.9)
 - **Connections and upstreams**: `tukuyomi_connections_open` (QUIC connections included), `tukuyomi_tls_handshake_failures_total`, `tukuyomi_proxy_protocol_refusals_total` (connections closed for the PROXY protocol header, counted by `reason`), `tukuyomi_upstream_failures_total` (reset to 0 on a configuration reload), `tukuyomi_upstream_server_usable`, `tukuyomi_upstream_server_draining`, `tukuyomi_upstream_server_excluded`, `tukuyomi_upstream_server_unhealthy`, and `tukuyomi_upstream_server_requests_in_progress` (one value for each server of each upstream, with the labels `group` and `server`), and others
 - **QUIC (HTTP/3)**: `tukuyomi_quic_retries_total` (connection attempts of clients whose address was not verified, answered with a Retry), `tukuyomi_quic_refusals_total` (connection attempts that were refused), and `tukuyomi_quic_handshake_failures_total` (handshakes that failed or were not finished in time)
 
@@ -95,11 +95,12 @@ A configuration reload can change the following.
 - The global `access`, `rate_limit`, `reputation`, `expose_waf_debug_headers`, `block_response`, and `upstream_error_response`, `host_policies`, and `geo`
 - The certificate and `access` of the admin route
 - `records.keep`
+- `capture.requests`, and the `capture` of a route
 
 The setting keys that cannot change while running are as follows. If any of them differs from start, the whole configuration is refused (`reload: configuration refused: <key> cannot change while running`). To change them, restart with `systemctl restart`.
 
 - `proxy.max_conns`, `max_buffered_bytes`, `drive_slice_ms`, `ready_wait_ms`, `stop_inspect_ms`, `stop_wait_ms`
-- `records` (everything except `keep`, and whether it is present), `status`, `admin`, `admin.route.host`
+- `records` (everything except `keep`, and whether it is present), `capture` (everything except `requests`, and whether it is present), `status`, `admin`, `admin.route.host`
 - `rules.store`, `managed` (whether it is present, and `dir`), `reputation_store` (whether it is present, and everything in it), `notifications` (whether it is present, and everything in it), `kernel` (everything, including `default_engine`)
 
 ### Connections and Listeners
@@ -143,7 +144,7 @@ The proxy stops when it receives SIGTERM or SIGINT. Let t0 be the time when the 
 2. Inspection ends by `t0 + stop_inspect`.
 3. The proxy waits for connections until `t0 + stop_wait` and then cuts off any that remain. WebSocket tunnels do not end when a stop begins; they are cut off at this point. The proxy then closes the monitoring listener.
 4. It waits until `t0 + stop_wait + kill_grace` for the inspection kernels of all the running engines to end.
-5. It spends at most 200 ms flushing the logs, and exits.
+5. It spends at most 200 ms making the thread that writes the capture write what it holds (when you use `capture`), and at most 200 ms flushing the logs, and exits.
 
 The log has a `driver: stop, engine <engine>, records <count>, held <count>, waiting <count>` line for each running engine. At the end, a `stop: kernel ..., engine <engine>, bye ..., exit_confirmed ..., dir_removed ..., held_left ..., waiting_left ..., results ..., retired_clean ...` line is written.
 
@@ -152,7 +153,7 @@ The exit code is 0 only when both of the following hold.
 - The reason to stop is not a failure
 - For every stopped inspection kernel, the end of its inspector process and the removal of its work directory were confirmed
 
-Set the unit's `TimeoutStopSec` longer than the sum of `stop_wait_ms`, `kill_grace_ms`, and the 200 ms log flush. If it is shorter, systemd sends SIGKILL before the proxy exits (see section 3.5).
+Set the unit's `TimeoutStopSec` longer than the sum of `stop_wait_ms`, `kill_grace_ms`, and the 200 ms log flush (another 200 ms when you use `capture`). If it is shorter, systemd sends SIGKILL before the proxy exits (see section 3.5).
 
 The admin process, the records shipper, and the notification process stop differently from the proxy.
 
@@ -169,6 +170,7 @@ Until 1.0, only updates from the previous release are supported. To move up two 
 Before an update, check the following.
 
 - Notifications (see section 9.10) need nothing from you if you do not use them. If you use them, replace the executables first, and then write `notifications`. An earlier build rejects `notifications` as an unknown setting key, and so do the records shipper and the certificate renewal, which read the same configuration file, so they would not start.
+- Request capture (see section 7.9) needs nothing from you if you do not use it. If you use it, replace the executables first, and then write `capture`. An earlier build rejects `capture` and the `capture` of a route as unknown setting keys, and so do the records shipper and the certificate renewal, which read the same configuration file.
 - IP reputation (see section 6.12) needs nothing from you if you do not use it. If you use it, replace the executables first, and then write `reputation_store` and `reputation`. An earlier build rejects both as unknown setting keys.
 - A Coraza generation now inspects XML bodies that the proxy used to refuse with 415, and forwards the request to the upstream if it passes inspection. To refuse XML from the first start of the new proxy, prepare a generation in block mode with the `Content-Type` rule in section 4.10. Import it and choose it with `rules activate` before you start the new proxy (importing alone does not change the chosen generation). If you import it in 0.3.0, the trial has no XML request and `--accept-block` is not needed. If you import it in 0.4.0, see "Accepting a Block in the Trial" in section 4.2.
 - Check that the operator rules loaded by each Coraza generation use neither ID 4000004 nor the reserved variable name `reserved_xml_error` (the name is rejected even inside `msg`). From 0.4.0, a `setvar` without a value (`setvar:tx.name` or `setvar:!tx.name`) and the macro `%{JSON}` are also rejected. Give the `setvar` a value (`setvar:tx.name=1` or `setvar:!tx.name=1`), and remove `%{JSON}`. If necessary, correct the rules, import the generation again, and choose it before updating. Using the chosen generation as it is does not run the trial, and `config check` does not show whether the new inspector process can build it.
@@ -257,7 +259,7 @@ If you wrote `expose_waf_debug_headers`, `block_response`, or `upstream_error_re
 
 A managed version cannot be changed. Select an existing version that does not have these setting keys, or import a document without them with `managed import` and select that version. If the original version has an explicit `false` for the global `expose_waf_debug_headers`, turning the headers off in the admin screens leaves the `false` in place. Finally, run `config check` with the previous version.
 
-For how to go back after you wrote `reputation_store`, `reputation`, and `notifications`, and for other notes, see "Going Back to the Previous Version" in Appendix A (Operator Reference).
+For how to go back after you wrote `reputation_store`, `reputation`, `notifications`, and `capture`, and for other notes, see "Going Back to the Previous Version" in Appendix A (Operator Reference).
 
 ## 9.5 Taking an Upstream Server Out of Service
 

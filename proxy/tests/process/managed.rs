@@ -43,7 +43,7 @@ fn forward(addresses: &[SocketAddr]) -> Value {
     })
 }
 
-fn knobs() -> Knobs {
+pub(crate) fn knobs() -> Knobs {
     Knobs {
         upstreams: 3,
         forward,
@@ -58,7 +58,7 @@ fn socket(root: &Path) -> PathBuf {
 }
 
 /// A TLS listener at `port` without certificates of its own, which speaks HTTP/2 if `http2` says so.
-fn tls_listener(port: u16, http2: bool) -> Value {
+pub(crate) fn tls_listener(port: u16, http2: bool) -> Value {
     let mut listener =
         json!({"address": format!("127.0.0.1:{port}"), "tls": {"min_version": "1.2"}});
     if http2 {
@@ -73,7 +73,12 @@ fn tls_listener(port: u16, http2: bool) -> Value {
 /// The `admin` object of `root` with the way to the admin process for `admin.a.example`, whose certificate is
 /// `files`, to the server of the group `admin` of `document`, which leaves the document. It lets in the network that
 /// the `access` of the version turns away, and the client itself.
-fn with_admin(root: &Path, main: &mut Value, document: &mut Value, files: &(PathBuf, PathBuf)) {
+pub(crate) fn with_admin(
+    root: &Path,
+    main: &mut Value,
+    document: &mut Value,
+    files: &(PathBuf, PathBuf),
+) {
     let groups = document["upstreams"].as_object_mut().unwrap();
     let listen = groups.remove("admin").unwrap()["servers"][0]["address"].clone();
     fs::DirBuilder::new()
@@ -99,7 +104,7 @@ fn with_admin(root: &Path, main: &mut Value, document: &mut Value, files: &(Path
 
 /// One request over TLS to `port` with `name` as the server name, and the answer until the proxy ends the connection,
 /// with the certificate that the server showed.
-fn over_tls(pki: &Pki, port: u16, name: &str, request: &str) -> (Message, Vec<u8>) {
+pub(crate) fn over_tls(pki: &Pki, port: u16, name: &str, request: &str) -> (Message, Vec<u8>) {
     let mut stream = pki.client(name, port);
     stream
         .write_all(request.as_bytes())
@@ -157,7 +162,7 @@ fn document(root: &Path) -> Value {
 
 /// Stops the proxy and leaves its root as `finish` wants it: the store of the version and the document go, and so
 /// does the directory of the control socket once the proxy has removed the socket.
-fn finish(proxy: Proxy, upstream_connections: usize) {
+pub(crate) fn finish(proxy: Proxy, upstream_connections: usize) {
     let root = proxy.root().to_path_buf();
     let since = proxy.term();
     let deadline = Instant::now() + MARGIN;

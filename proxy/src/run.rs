@@ -60,13 +60,13 @@
 //! file and puts it in the place of the old one in a single step, with the listeners put in the order of the file; the
 //! endpoints of QUIC are put in that order too, and are given the new TLS and values for the connections that start
 //! from then on. Those values are `proxy.max_conns`, `max_buffered_bytes`, `drive_slice_ms`, `ready_wait_ms`,
-//! `stop_inspect_ms`, `stop_wait_ms`, `records` but for its `keep`, `status`, `admin`, `rules.store`, `managed`,
-//! `kernel`, `reputation_store` and `notifications`. A setup is what the configuration gives the connections: the other values of `proxy`, the upstream groups
+//! `stop_inspect_ms`, `stop_wait_ms`, `records` but for its `keep`, `capture` but for its `requests`, `status`,
+//! `admin`, `rules.store`, `managed`, `kernel`, `reputation_store` and `notifications`. A setup is what the configuration gives the connections: the other values of `proxy`, the upstream groups
 //! and the routes to them (the names of the servers are looked up again, and the CA files of the groups that have `tls`
 //! are read again), the TLS of the listeners with the hosts of their certificates (the certificate and key files are
 //! read again) and the answer to the challenge of the CA, the `access`, the `rate_limit`, the host policies, the
 //! `expose_waf_debug_headers`, whether `reputation` is on and the country database (see `policy`), and the
-//! `records.keep`. The list of the reputation store is not a part of the setup: it is made when the proxy starts, and a
+//! `records.keep` and the `capture.requests`. The list of the reputation store is not a part of the setup: it is made when the proxy starts, and a
 //! thread of its own follows the choice of the store (see `policy::reputation`). A connection that starts
 //! after that takes the new setup. A connection that is open keeps the setup it started with for its requests, and is
 //! wound down: an HTTP/1.1 connection that waits for its next request is closed, one with a request under way, or with
@@ -145,9 +145,9 @@
 //! cannot be looked up, a CA file of an upstream group that cannot be used, a refused certificate or key file, a
 //! refused rules store or generation, a refused managed store or version, no random number for the numbers of the
 //! requests (or, at the bind of an endpoint of QUIC, for its keys), a status address that cannot be bound, a record
-//! file that cannot be opened, or a control socket that cannot be bound (nothing has been started then, the inspector
-//! included); 2 for a wrong argument or a refused configuration (the main file). The log is flushed for at most 200 ms
-//! at the end.
+//! file or a capture file that cannot be opened, or a control socket that cannot be bound (nothing has been started then, the inspector
+//! included); 2 for a wrong argument or a refused configuration (the main file). The log, and the writer of the capture if there is one, are each flushed for at most 200 ms
+//! (`log::FLUSH_WAIT`): the writer once the stop is over, the log at the end of the process.
 
 mod control;
 pub(crate) mod delivery;

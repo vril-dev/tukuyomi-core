@@ -18,8 +18,8 @@ use super::status::{self, Readiness, View};
 use super::stop::{Cause, stop};
 use super::{EXIT_FAILED, control};
 use crate::config::{
-    AdminConfig, ForwardConfig, Keep, MAX_LISTENERS, PolicyConfig, ProxyConfig, StatusConfig,
-    addresses,
+    AdminConfig, CaptureMode, ForwardConfig, Keep, MAX_LISTENERS, PolicyConfig, ProxyConfig,
+    StatusConfig, addresses,
 };
 use crate::forward::group::{Probes, Secret};
 use crate::inbound::challenge::Challenge;
@@ -31,6 +31,7 @@ use crate::inbound::transport::tls::Tls;
 use crate::inspect::driver::{self, Driver, Ingress, Limits, Msg, Start};
 use crate::inspect::engines::Gates;
 use crate::log::Log;
+use crate::log::capture::Captures;
 use crate::log::counters::{Counters, SwitchResult};
 use crate::managed::Hold;
 use crate::policy::reputation::{self, Reputation};
@@ -54,12 +55,14 @@ pub(super) async fn run(
     admin: Option<AdminConfig>,
     policy: PolicyConfig,
     keep: Keep,
+    capture: CaptureMode,
     path: PathBuf,
     sha256: [u8; 32],
     managed: Option<[u8; 32]>,
     hold: Option<Hold>,
     fixed: Fixed,
     reputation: Option<Reputation>,
+    captures: Option<Captures>,
     log: Log,
 ) -> u8 {
     let signals = match Signals::install() {
@@ -140,6 +143,7 @@ pub(super) async fn run(
         budget: Arc::new(Semaphore::new(proxy.max_buffered_bytes)),
         gates,
         log: log.clone(),
+        captures,
         ingress: Arc::new(Ingress::new(ingress.clone())),
         ids,
         counters: Counters::start(),
@@ -152,6 +156,7 @@ pub(super) async fn run(
                 challenge,
                 policy,
                 keep,
+                capture,
                 &sticky,
                 None,
             )

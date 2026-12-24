@@ -24,6 +24,11 @@
 //! `reputation_store`, with or without `notifications`: the command that fetches the list reads them, and it writes in
 //! the directory of `reputation_store`.
 //!
+//! The directory of `capture`, when it is there, is checked after all of these in the same way, against every one of
+//! them (the directory of `reputation_store` and `tmp_root` of the kernel included), with a sentence of its own: the
+//! proxy writes the copies of the requests there and nothing else may write there. The directory of `notifications`
+//! and its files are checked against it as against the others (see `delivery`).
+//!
 //! The `managed` object itself, `{"dir"}`, is read here too: its directory is written as the rules store `dir` is.
 
 use std::os::unix::ffi::OsStrExt;
@@ -33,9 +38,9 @@ use serde::Deserialize;
 
 use super::acme::certificates;
 use super::{
-    AcmeConfig, AdminConfig, AdminRoute, AdminStoreConfig, ConfigError, ForwardSettings, GeoConfig,
-    KernelSettings, ListenerConfig, MAX_STORE_DIR, Notifications, Records, ReputationStore,
-    clean_abs, ensure,
+    AcmeConfig, AdminConfig, AdminRoute, AdminStoreConfig, Capture, ConfigError, ForwardSettings,
+    GeoConfig, KernelSettings, ListenerConfig, MAX_STORE_DIR, Notifications, Records,
+    ReputationStore, clean_abs, ensure,
 };
 use crate::forward::tls::Authorities;
 
@@ -73,6 +78,7 @@ fn overlap(a: &Path, b: &Path) -> bool {
 pub(super) fn separate(
     rules: &Path,
     records: Option<&Records>,
+    capture: Option<&Capture>,
     admin: Option<&AdminConfig>,
     managed: Option<&ManagedConfig>,
     acme: Option<&AcmeConfig>,
@@ -134,6 +140,15 @@ pub(super) fn separate(
             "the reputation_store dir overlaps another working directory",
         )?;
     }
+    if let Some(capture) = capture {
+        // The directory of `reputation_store` is a place of the file as well, and so is `tmp_root` of the kernel.
+        places.extend(reputation.map(|reputation| reputation.dir.as_path()));
+        places.push(&kernel.0.tmp_root);
+        ensure(
+            places.iter().all(|place| !overlap(&capture.dir, place)),
+            "the capture dir overlaps another working directory",
+        )?;
+    }
     Ok(())
 }
 
@@ -143,6 +158,7 @@ pub(super) struct Others<'a> {
     pub rules: &'a Path,
     pub kernel: &'a KernelSettings,
     pub records: Option<&'a Records>,
+    pub capture: Option<&'a Capture>,
     pub admin: Option<&'a AdminConfig>,
     pub managed: Option<&'a ManagedConfig>,
     pub acme: Option<&'a AcmeConfig>,
@@ -169,6 +185,7 @@ struct Held<'a> {
 fn held<'a>(others: &Others<'a>) -> Held<'a> {
     let mut dirs: Vec<&Path> = vec![others.rules, &others.kernel.0.tmp_root];
     dirs.extend(others.records.map(|records| records.dir.as_path()));
+    dirs.extend(others.capture.map(|capture| capture.dir.as_path()));
     if let Some(admin) = others.admin {
         let AdminStoreConfig::File { dir } = &admin.store;
         dirs.push(dir);

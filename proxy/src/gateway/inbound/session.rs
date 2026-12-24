@@ -493,6 +493,8 @@ impl Session {
         Conn::new(
             &self.ctx,
             self.id,
+            self.listener,
+            self.proto.name(),
             self.ctx.shared.ids.mint(),
             head,
             peer,

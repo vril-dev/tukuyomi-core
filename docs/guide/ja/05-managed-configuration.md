@@ -489,7 +489,7 @@ ACME のサイトを使う場合は、付録A 運用リファレンスの「ACME
   管理画面のルートには全体の設定が適用されないので、コピーし損ねると、管理画面に到達できる相手が変わります。
   移行前に、全体の `access` やホストごとの設定の `access` で管理画面への接続を制限していたときは、その制限も `admin.route.access` に書きます。
 - **全体の設定**: 設定ファイルにある全体の `access`・`rate_limit`・`reputation`・`expose_waf_debug_headers`・`block_response`・`upstream_error_response` と `host_policies` は、バージョンに移し、設定ファイルからは消します。
-  `reputation_store` と `notifications` は、設定ファイルに残します。
+  `reputation_store`、`notifications`、`capture` は、設定ファイルに残します。
   `host_policies` の項目では、`hosts` から `admin.route.host` と同じホストを外し、ホストが残らない項目は消します。バージョンには、管理画面のルートのホストを書けないためです。
 - **ACME のサイト**: 現在の証明書チェーンと秘密鍵は、managed ストアの `acme/<hosts-sha256>/` にコピーします。
   コピーしないと、`acme renew` と SIGUSR2 の後まで、そのサイトのホストに TLS で接続できません。

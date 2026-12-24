@@ -4206,3 +4206,261 @@ fn the_url_file_of_the_feed_is_no_other_secret_and_the_authorities_may_be_the_au
         "a notification secret file is used more than once",
     );
 }
+
+// ---- capture ----
+
+/// The `capture` object with these keys changed or added.
+fn capture_keys(keys: &[(&'static str, Value)]) -> Edit {
+    let mut object = serde_json::json!({
+        "dir": "/var/lib/tukuyomi/capture",
+        "file_bytes": 4 * MIB,
+        "files": 2,
+        "queue_bytes": 8 * MIB,
+        "body_bytes": 16 * KIB,
+    });
+    for (key, value) in keys {
+        object[*key] = value.clone();
+    }
+    ("", "capture", object)
+}
+
+fn capture(key: &'static str, value: impl Into<Value>) -> Edit {
+    capture_keys(&[(key, value.into())])
+}
+
+/// The `capture` of the first route of the file.
+fn route_capture(value: impl Into<Value>) -> Edit {
+    ("/forward/routes/0", "capture", value.into())
+}
+
+#[test]
+fn the_capture_object_is_left_out_or_has_a_dir_sizes_and_what_is_not_kept() {
+    assert!(parse(BASE.as_bytes()).unwrap().capture.is_none());
+    let loaded = parse(&doc(&[capture("files", 64)])).unwrap();
+    assert_eq!(
+        loaded.capture,
+        Some(Capture {
+            dir: PathBuf::from("/var/lib/tukuyomi/capture"),
+            file_bytes: 4 * MIB,
+            files: 64,
+            queue_bytes: usize::try_from(8 * MIB).unwrap(),
+            body_bytes: usize::try_from(16 * KIB).unwrap(),
+            sync_ms: None,
+            requests: CaptureMode::Off,
+            redact_headers: [
+                "authorization",
+                "proxy-authorization",
+                "cookie",
+                "set-cookie",
+                "x-api-key",
+            ]
+            .map(String::from)
+            .to_vec(),
+            redact_body_types: vec!["multipart/form-data".to_string()],
+        })
+    );
+
+    // Each limit and the first value past it.
+    let dir = "capture dir is not an absolute clean path of at most 3840 bytes";
+    pass(&[capture("dir", format!("/{}", "d".repeat(3839)))]);
+    refuse(&[capture("dir", format!("/{}", "d".repeat(3840)))], dir);
+    for bad in ["capture", "/var/lib/../capture", "/var/lib/capture/", "/"] {
+        refuse(&[capture("dir", bad)], dir);
+    }
+    let body = "capture body_bytes is not 0 to 1 MiB";
+    pass(&[capture("body_bytes", 0)]);
+    pass(&[capture_keys(&[
+        ("body_bytes", MIB.into()),
+        ("file_bytes", (2 * MIB).into()),
+        ("queue_bytes", (2 * MIB).into()),
+    ])]);
+    refuse(&[capture("body_bytes", MIB + 1)], body);
+    refuse(
+        &[capture("body_bytes", -1)],
+        "configuration has a value of the wrong type",
+    );
+    let count = "capture files is not 2 to 64";
+    pass(&[capture("files", 2)]);
+    refuse(&[capture("files", 1)], count);
+    refuse(&[capture("files", 65)], count);
+    let sync = "capture sync_ms is not 1 to 60000";
+    pass(&[capture("sync_ms", 1)]);
+    pass(&[capture("sync_ms", 60_000)]);
+    refuse(&[capture("sync_ms", 0)], sync);
+    refuse(&[capture("sync_ms", 60_001)], sync);
+    let requests = "capture requests is not off or judged";
+    pass(&[capture("requests", "off")]);
+    pass(&[capture("requests", "judged")]);
+    for bad in ["", "Judged", "all", "block"] {
+        refuse(&[capture("requests", bad)], requests);
+    }
+
+    // Every key that has no default, as an object, and never null.
+    refuse(
+        &[(
+            "",
+            "capture",
+            serde_json::json!({"dir": "/var/lib/c", "files": 2}),
+        )],
+        "configuration has a missing key",
+    );
+    refuse(
+        &[capture("path", "/var/lib/c")],
+        "configuration has an unknown key",
+    );
+    refuse(
+        &[capture("files", Value::Null)],
+        "configuration has a value of the wrong type",
+    );
+    refuse(
+        &[("", "capture", Value::Null)],
+        "configuration has a value of the wrong type",
+    );
+}
+
+#[test]
+fn a_file_is_at_least_a_megabyte_and_holds_the_longest_line_and_the_queue_holds_the_largest_copy() {
+    use tukuyomi_kernel::limits::{HEADER_TOTAL, METHOD, URI};
+    let size = "capture file_bytes is below 1 MiB or the longest line, or above 1 GiB";
+    // With no body the longest line is under a megabyte, so 1 MiB is the least.
+    pass(&[capture_keys(&[
+        ("body_bytes", 0.into()),
+        ("file_bytes", MIB.into()),
+    ])]);
+    refuse(
+        &[capture_keys(&[
+            ("body_bytes", 0.into()),
+            ("file_bytes", (MIB - 1).into()),
+        ])],
+        size,
+    );
+    // With the most body, the longest line is above it: the line and not the megabyte is the least.
+    let longest = u64::try_from(longest_line(usize::try_from(MIB).unwrap())).unwrap();
+    assert!(longest > MIB);
+    let full = |file_bytes: u64| {
+        capture_keys(&[
+            ("body_bytes", MIB.into()),
+            ("file_bytes", file_bytes.into()),
+            ("queue_bytes", (2 * MIB).into()),
+        ])
+    };
+    pass(&[full(longest)]);
+    refuse(&[full(longest - 1)], size);
+    pass(&[full(GIB)]);
+    refuse(&[full(GIB + 1)], size);
+
+    let queue = "capture queue_bytes is below the largest copy or above 4 GiB";
+    let largest = 16 * KIB + u64::try_from(HEADER_TOTAL + URI + METHOD).unwrap();
+    pass(&[capture("queue_bytes", largest)]);
+    refuse(&[capture("queue_bytes", largest - 1)], queue);
+    pass(&[capture("queue_bytes", 4 * GIB)]);
+    refuse(&[capture("queue_bytes", 4 * GIB + 1)], queue);
+}
+
+#[test]
+fn the_fields_and_the_body_types_that_are_not_kept_are_a_list_that_replaces_the_default() {
+    let loaded = |edits: &[Edit]| parse(&doc(edits)).unwrap().capture.unwrap();
+    // A list that is there takes the place of the default, an empty one included, and names are kept in lower case.
+    let kept = loaded(&[capture_keys(&[
+        ("redact_headers", serde_json::json!(["X-Token", "COOKIE"])),
+        ("redact_body_types", serde_json::json!(["Text/Plain"])),
+    ])]);
+    assert_eq!(kept.redact_headers, ["x-token", "cookie"]);
+    assert_eq!(kept.redact_body_types, ["text/plain"]);
+    let none = loaded(&[capture_keys(&[
+        ("redact_headers", serde_json::json!([])),
+        ("redact_body_types", serde_json::json!([])),
+    ])]);
+    assert!(none.redact_headers.is_empty() && none.redact_body_types.is_empty());
+
+    let names = "capture redact_headers is not a list of at most 64 field names";
+    let many = |n: usize| (0..n).map(|i| format!("x-{i}")).collect::<Vec<_>>();
+    pass(&[capture("redact_headers", many(64))]);
+    refuse(&[capture("redact_headers", many(65))], names);
+    for bad in ["", "a b", "a:b", "x\u{e9}", &"a".repeat(257)] {
+        refuse(&[capture("redact_headers", vec![bad])], names);
+    }
+    pass(&[capture("redact_headers", vec!["a".repeat(256)])]);
+
+    let types = "capture redact_body_types is not a list of at most 16 media types";
+    let many = |n: usize| (0..n).map(|i| format!("text/x-{i}")).collect::<Vec<_>>();
+    pass(&[capture("redact_body_types", many(16))]);
+    refuse(&[capture("redact_body_types", many(17))], types);
+    for bad in [
+        "",
+        "text",
+        "text/",
+        "/plain",
+        "a/b/c",
+        "text/plain; charset=x",
+        "text/pl ain",
+    ] {
+        refuse(&[capture("redact_body_types", vec![bad])], types);
+    }
+}
+
+#[test]
+fn a_route_capture_is_off_or_judged_and_judged_needs_the_capture_object() {
+    let routes = |edits: &[Edit]| parse(&doc(edits)).unwrap().forward.routes;
+    assert!(routes(&[]).targets().all(|route| route.capture.is_none()));
+    for (text, mode) in [("off", CaptureMode::Off), ("judged", CaptureMode::Judged)] {
+        let edits = [capture("files", 2), route_capture(text)];
+        assert!(
+            routes(&edits)
+                .targets()
+                .all(|route| route.capture == Some(mode))
+        );
+    }
+    refuse(
+        &[capture("files", 2), route_capture("always")],
+        "a route capture is not off or judged",
+    );
+    refuse(
+        &[route_capture(Value::Null)],
+        "configuration has a value of the wrong type",
+    );
+    // Without the capture object a route can say that it copies nothing, not that it copies.
+    pass(&[route_capture("off")]);
+    refuse(
+        &[route_capture("judged")],
+        "a route has capture judged while the file has no capture object",
+    );
+    // A route may say `off` under a file that copies, and the other way round.
+    pass(&[capture("requests", "judged"), route_capture("off")]);
+    pass(&[capture("requests", "off"), route_capture("judged")]);
+    assert_eq!(
+        CaptureMode::Judged.for_route(Some(CaptureMode::Off)),
+        CaptureMode::Off
+    );
+    assert_eq!(CaptureMode::Judged.for_route(None), CaptureMode::Judged);
+}
+
+#[test]
+fn the_directory_of_the_capture_is_none_of_the_other_working_directories_nor_inside_or_around_one()
+{
+    let overlap = "the capture dir overlaps another working directory";
+    // The records, the rules store and the temporary directory of the kernel, the directory itself, inside and around.
+    for dir in [
+        "/var/lib/tukuyomi/records",
+        "/var/lib/tukuyomi/records/c",
+        "/var/lib/tukuyomi/rules",
+        "/var/lib/tukuyomi/rules/c",
+        "/var/lib/tukuyomi/tmp",
+        "/var/lib/tukuyomi",
+        "/var",
+    ] {
+        refuse(&[records("files", 2), capture("dir", dir)], overlap);
+    }
+    // A directory beside them is fine, also one whose name starts with the name of another.
+    for dir in ["/var/lib/tukuyomi/records2", "/var/lib/tukuyomi-capture"] {
+        pass(&[records("files", 2), capture("dir", dir)]);
+    }
+    // The directory of the notifications is checked against it as against the others.
+    let mut notes = notes(|object| object["dir"] = "/var/lib/tukuyomi/capture/n".into());
+    refuse(
+        &[notes[0].clone(), notes[1].clone(), capture("files", 2)],
+        "the notifications dir overlaps another working directory",
+    );
+    notes[1].2["dir"] = "/var/lib/tukuyomi-notifications".into();
+    pass(&[notes[0].clone(), notes[1].clone(), capture("files", 2)]);
+}

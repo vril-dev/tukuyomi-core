@@ -161,6 +161,18 @@ test('the sentences that the configuration file and a reading of it again give a
   setLanguage('en');
 });
 
+test('the sentences that the API gives for the capture of a route have their words in both languages, spelled as the API gives them', () => {
+  const sentences = ['a route capture is not off or judged', 'a route has capture judged while the file has no capture object'];
+  for (const text of sentences) {
+    setLanguage('ja');
+    assert.notEqual(sentence(text), text, text);
+    assert.equal(Object.hasOwn(dictionaries.en, text), true, text);
+    setLanguage('en');
+    assert.notEqual(sentence(text), text, text);
+  }
+  setLanguage('en');
+});
+
 test('the language is the saved one, else the first language of the browser that we have, else English', () => {
   assert.equal(pickLanguage('ja', ['en-US']), 'ja');
   assert.equal(pickLanguage(null, ['fr-FR', 'ja-JP']), 'ja');

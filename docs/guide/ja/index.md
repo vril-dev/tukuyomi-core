@@ -38,8 +38,8 @@ build: "pandoc → EPUB 3、pandoc → HTML → Chrome → PDF"
   （source: docs/operations/operator-reference.ja.md の「managed 設定」、docs/operations/admin-reference.ja.md）
 - **第6章　アクセス制御とレート制限** — `access`、レート制限、IP レピュテーション、ホストごとの設定、WAF 検出ヘッダー、応答の本文、国のデータベース
   （source: docs/operations/operator-reference.ja.md の「アクセス制御とレート制限」「IP レピュテーション」「WAF 検出ヘッダー」「ブロック時とアップストリーム障害時の応答本文」）
-- **第7章　ログとログ送信** — リクエストのログ、ログファイル、ログ送信プロセス
-  （source: docs/operations/operator-reference.ja.md の「ログ」「ログ送信プロセス」）
+- **第7章　ログとログ送信** — リクエストのログ、ログファイル、ログ送信プロセス、リクエストのキャプチャ
+  （source: docs/operations/operator-reference.ja.md の「ログ」「リクエストのキャプチャ」「ログ送信プロセス」）
 - **第8章　ACME による証明書** — 必要なもの、初回の発行、更新
   （source: docs/operations/operator-reference.ja.md の「ACME」「ACME のサイト」）
 - **第9章　運用** — 監視、通知、設定のリロード、停止、バージョンの更新と切り戻し、アップストリームのサーバーを止めずに外す手順、ヘルスチェックで異常になったサーバーの見方、クライアントを同じサーバーに送り続ける方法、新しいバージョンのサーバーに少しずつリクエストを送る方法

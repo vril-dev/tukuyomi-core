@@ -18,6 +18,7 @@ Main features:
 - Optional bodies for rule-blocked responses and for the 502 on upstream failures (disabled by default)
 - Access control by IP address and country, and rate limiting (global and per host)
 - Optional IP reputation: requests from IP addresses on a list that the operator imports or fetches (with a command that a timer can run) are refused with 403 (disabled by default)
+- Optional request capture: the proxy writes the requests that a rule blocked, or would have blocked in detect-only mode, with their query, headers, and the beginning of the body, to files of their own (disabled by default)
 - Optional notifications: a separate process sends a webhook message when the refused requests in a time window reach a threshold, when the inspection becomes unavailable, when the proxy is starting or stopping, or when its status cannot be read (delivery is not guaranteed; disabled by default)
 - Certificate issuance and renewal with ACME (HTTP-01)
 - Admin API and admin UI (editing the managed configuration and applying it without stopping the proxy, rule set generations, log search, summarizing possible false positives and making exclusions from them, audit log)
