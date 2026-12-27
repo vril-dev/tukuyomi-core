@@ -92,6 +92,45 @@ fn a_file_with_another_value_that_cannot_change_is_refused_by_the_first_such_key
     assert_eq!(running.first_difference(&both), Some("proxy.max_conns"));
 }
 
+/// A `capture` object, which each case of the test changes in one place.
+fn capture_object() -> Value {
+    json!({
+        "dir": "/var/lib/tukuyomi/capture", "file_bytes": 4_194_304, "files": 2, "queue_bytes": 8_388_608,
+        "body_bytes": 16384,
+    })
+}
+
+#[test]
+fn the_capture_cannot_change_while_running_but_for_its_requests() {
+    let dir = scratch();
+    let running = fixed_after(&dir, "running.json", |c| c["capture"] = capture_object());
+    // `requests` is each setup's own, as `records.keep` is.
+    let judged = fixed_after(&dir, "judged.json", |c| {
+        c["capture"] = capture_object();
+        c["capture"]["requests"] = json!("judged");
+    });
+    assert_eq!(running.first_difference(&judged), None);
+    let cases: [(&str, Edit); 4] = [
+        ("dir", |c| {
+            c["capture"]["dir"] = json!("/var/lib/tukuyomi/other-capture");
+        }),
+        ("body_bytes", |c| c["capture"]["body_bytes"] = json!(1024)),
+        ("redact_headers", |c| {
+            c["capture"]["redact_headers"] = json!(["cookie"]);
+        }),
+        ("left out", |c| {
+            c.as_object_mut().unwrap().remove("capture");
+        }),
+    ];
+    for (n, (what, edit)) in cases.into_iter().enumerate() {
+        let other = fixed_after(&dir, &format!("capture{n}.json"), |c| {
+            c["capture"] = capture_object();
+            edit(c);
+        });
+        assert_eq!(running.first_difference(&other), Some("capture"), "{what}");
+    }
+}
+
 #[test]
 fn a_file_with_managed_keeps_its_dir_and_may_read_another_version() {
     let (one, two) = (Fixture::new(), Fixture::new());

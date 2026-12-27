@@ -20,8 +20,8 @@ use super::serve::run;
 use crate::acme;
 use crate::admin;
 use crate::config::{
-    self, AdminConfig, AdminWay, ForwardConfig, Keep, KernelSettings, PolicyConfig, ProxyConfig,
-    Records, ReputationStore, StatusConfig, StoreConfig, addresses,
+    self, AdminConfig, AdminWay, Capture, CaptureMode, ForwardConfig, Keep, KernelSettings,
+    PolicyConfig, ProxyConfig, Records, ReputationStore, StatusConfig, StoreConfig, addresses,
 };
 use crate::forward::group::Secret;
 use crate::forward::resolve;
@@ -30,8 +30,8 @@ use crate::inbound::challenge::Challenge;
 use crate::inbound::session::RequestIds;
 use crate::inbound::transport::tls::{Files, Tls};
 use crate::inspect::driver::Start;
-use crate::log::Log;
 use crate::log::sink::RecordFile;
+use crate::log::{FLUSH_WAIT, Log, capture};
 use crate::managed::{self, Choice, LoadError};
 use crate::policy::reputation::{self, Reputation, Selection};
 use crate::rules::bundle::{Mode, hex};
@@ -135,6 +135,7 @@ pub fn start(log: &Log) -> u8 {
         switcher,
         status,
         records,
+        capture,
         admin,
         policy,
         sha256,
@@ -168,6 +169,19 @@ pub fn start(log: &Log) -> u8 {
     let keep = records
         .as_ref()
         .map_or(Keep::BestEffort, |records| records.keep);
+    let requests = capture
+        .as_ref()
+        .map_or(CaptureMode::Off, |capture| capture.requests);
+    let captures = match &capture {
+        Some(capture) => match capture::start(capture) {
+            Ok(captures) => Some(captures),
+            Err(why) => {
+                log.line(&format!("start: capture file refused: {why}"));
+                return EXIT_FAILED;
+            }
+        },
+        None => None,
+    };
     let Some(ids) = RequestIds::new() else {
         log.line("start: no random number is available for the request numbers");
         return EXIT_FAILED;
@@ -186,7 +200,7 @@ pub fn start(log: &Log) -> u8 {
             return EXIT_FAILED;
         }
     };
-    runtime.block_on(run(
+    let code = runtime.block_on(run(
         proxy,
         forward,
         tls,
@@ -199,14 +213,22 @@ pub fn start(log: &Log) -> u8 {
         admin,
         policy,
         keep,
+        requests,
         path,
         sha256,
         managed,
         hold,
         fixed,
         reputation,
+        captures.clone(),
         log.clone(),
-    ))
+    ));
+    // The connections are over: what the writer of the capture has not written yet is written, as the logger's is when
+    // the process ends (see `main`).
+    if let Some(captures) = &captures {
+        captures.flush(FLUSH_WAIT);
+    }
+    code
 }
 
 /// What the steps of start-up before the runtime give.
@@ -224,6 +246,8 @@ struct Prepared {
     status: Option<StatusConfig>,
     /// Where the record file is kept, if the configuration has one.
     records: Option<Records>,
+    /// Where the copies of the requests are kept, if the configuration has the object.
+    capture: Option<Capture>,
     /// The admin process settings, if the configuration has them; the proxy binds its control socket.
     admin: Option<AdminConfig>,
     /// The `access`, the `rate_limit`, the host policies, the `expose_waf_debug_headers` and the `reputation` of the
@@ -253,6 +277,7 @@ pub(crate) struct Parts {
     pub(super) store: StoreConfig,
     pub(super) status: Option<StatusConfig>,
     pub(super) records: Option<Records>,
+    pub(super) capture: Option<Capture>,
     pub(super) admin: Option<AdminConfig>,
     pub(super) policy: PolicyConfig,
     /// The values that a reading of the file again may not change, as this file has them.
@@ -455,6 +480,7 @@ pub(crate) fn read_parts(
         store: loaded.store,
         status: loaded.status,
         records: loaded.records,
+        capture: loaded.capture,
         admin: loaded.admin,
         policy: loaded.policy,
         fixed,
@@ -569,6 +595,7 @@ fn prepare(path: &Path, name: &str, log: &Log) -> Result<Prepared, u8> {
         switcher: Switcher::new(rules, parts.kernel, held),
         status: parts.status,
         records: parts.records,
+        capture: parts.capture,
         admin: parts.admin,
         policy: parts.policy,
         sha256: parts.sha256,

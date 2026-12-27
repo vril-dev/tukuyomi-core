@@ -90,6 +90,7 @@ export function makeForm(route) {
     priority: raw.priority === undefined ? '' : String(raw.priority),
     max_body: raw.max_body === undefined ? '' : String(raw.max_body),
     records: textOf(raw.records),
+    capture: textOf(raw.capture),
     access: accessOf(raw.access, `${cid}.access`),
     stream: streamOf(raw.stream, `${cid}.stream`),
     rewrite_host: textOf(rewrite.host),
@@ -132,7 +133,7 @@ function readableAccess(raw) {
 
 /** Whether the route `raw` of a version has the form that its form is made from. */
 export function readableRoute(raw) {
-  if (!plain(raw) || typeof raw.upstream !== 'string' || !textOrAbsent(raw.host) || !textOrAbsent(raw.path) || !textOrAbsent(raw.path_regex) || !textOrAbsent(raw.records)) return false;
+  if (!plain(raw) || typeof raw.upstream !== 'string' || !textOrAbsent(raw.host) || !textOrAbsent(raw.path) || !textOrAbsent(raw.path_regex) || !textOrAbsent(raw.records) || !textOrAbsent(raw.capture)) return false;
   if (raw.max_body !== undefined && typeof raw.max_body !== 'number') return false;
   if (raw.priority !== undefined && typeof raw.priority !== 'number') return false;
   return readableAccess(raw.access) && readableStream(raw.stream) && readableRewrite(raw.rewrite);
@@ -185,7 +186,7 @@ function filled(value) {
 
 /** Which of the parts of a route, in a version's shape, hold something: for its marks in the list. */
 export function routeTags(shape) {
-  return ['access', 'rewrite', 'stream', 'max_body', 'records'].filter((key) => filled(shape[key]));
+  return ['access', 'rewrite', 'stream', 'max_body', 'records', 'capture'].filter((key) => filled(shape[key]));
 }
 
 /** What the list of the routes shows of `route` besides its group, as one text: it changes only when a line of the list would. */
@@ -215,6 +216,8 @@ export function builtRoute(route, upstream, faults) {
   else built.max_body = numberOf(form.max_body, WIDE, 15, report('max_body'));
   if (form.records === '') delete built.records;
   else built.records = form.records;
+  if (form.capture === '') delete built.capture;
+  else built.capture = form.capture;
   for (const [key, value] of [
     ['access', builtAccess(form.access, 'routes', route.cid, faults)],
     ['stream', builtStream(route, form.stream, faults)],

@@ -179,7 +179,7 @@ dependencies = [
 
 [[package]]
 name = "tukuyomi-inspector-modsecurity"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "cc",
  "libc",

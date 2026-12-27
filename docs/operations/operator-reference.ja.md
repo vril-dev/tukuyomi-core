@@ -33,7 +33,7 @@ tukuyomi-proxy <config>
   3. アップストリームのサーバーの名前解決と、アップストリームの CA のファイル
   4. TLS のリスナーの証明書と鍵
   5. ルールストアと、エンジンごとの選択中の世代。設定に `reputation_store` があるときは、レピュテーションストアと、その選択中のリストも
-  6. ログファイルを開く（設定に `records` があるとき）
+  6. ログファイルを開く（設定に `records` があるとき）と、キャプチャのファイルを開く（設定に `capture` があるとき）
   7. 監視用のリスナーのバインド（設定に `status` があるとき）
   8. 制御ソケットのバインド（設定に `admin` があるとき）
   9. 検査カーネルの起動と、検査プロセスの準備（起動するエンジンごと）
@@ -47,6 +47,8 @@ tukuyomi-proxy <config>
   - どのアップストリームも使わないエンジンも、選択中の世代があれば起動します（下の「検査エンジンの選択」）。
 - ログファイルは検査プロセスより前に開きます。
   開けなければ、`start: record file refused: ...` の行を出し、検査プロセスを起動せずに停止します（exit 1）。
+  キャプチャのファイルは、その直後に開きます。
+  開けなければ、`start: capture file refused: <reason>` の行を出し、同じように停止します（exit 1）。
 - 監視用のリスナーと制御ソケットも検査プロセスより前にバインドします。
   バインドできなければ、検査プロセスを起動せずに停止します（exit 1）。
   制御ソケットのときは、`start: control socket refused: ...` の行が出ます。
@@ -63,7 +65,7 @@ tukuyomi-proxy <config>
 | 終了コード | 意味 |
 |---|---|
 | 0 | シグナルで停止し、検査カーネルの停止（検査プロセスの終了と作業ディレクトリの削除）まで確認できたとき |
-| 1 | それ以外の終了です。root での起動、起動前の検証の失敗、名前解決できないアップストリームの名前、使えない CA のファイル、受け付けない証明書や鍵、受け付けないルールストアや世代、受け付けないレピュテーションストアやリスト、選択中の世代が無いデフォルトのエンジンやアップストリームのエンジン、受け付けない managed ストアやバージョン、開けないログファイル、バインドできない監視用のリスナーや制御ソケットを含みます。これらの場合は何も起動していません |
+| 1 | それ以外の終了です。root での起動、起動前の検証の失敗、名前解決できないアップストリームの名前、使えない CA のファイル、受け付けない証明書や鍵、受け付けないルールストアや世代、受け付けないレピュテーションストアやリスト、選択中の世代が無いデフォルトのエンジンやアップストリームのエンジン、受け付けない managed ストアやバージョン、開けないログファイルやキャプチャのファイル、バインドできない監視用のリスナーや制御ソケットを含みます。これらの場合は何も起動していません |
 | 2 | 引数のエラー、または設定ファイルを受け付けなかったとき |
 
 ### `config check`
@@ -103,7 +105,7 @@ tukuyomi-proxy config check <config>
   - 作業ディレクトリ（`kernel.tmp_root`。検査プロセスを起動するときに検証します）
   - 検査プロセスの実行ファイルが起動できること、Landlock と seccomp のフィルターが使えること
   - 世代のエンジン（Coraza か ModSecurity）でルールを組み立てられること（起動のときに検証します。ルールは `rules import` が事前検証してから世代にします）
-  - ログファイルを開けること（上の 6）
+  - ログファイルとキャプチャのファイルを開けること（上の 6）
   - リスナーと監視用のリスナーのポート、制御ソケットをバインドできること
   - systemd の設定
   - 動作中のプロキシが設定のリロードで拒否する理由（動作中に変更できない設定キーが変わっていること、アップストリームのエンジンが稼働していないこと、新しいリスナーをバインドできないこと。下の「SIGHUP（設定のリロード）」）
@@ -519,7 +521,8 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
     IP レピュテーションのリストは、リロードでは読みません。新しいリストは、プロキシが自分で取り込みます（下の「アクセス制御とレート制限」の「IP レピュテーション」）
   - 管理画面のルートの証明書と `access`
   - `records.keep`
-- 動作中に変更できない設定キーは、`proxy.max_conns`、`max_buffered_bytes`、`drive_slice_ms`、`ready_wait_ms`、`stop_inspect_ms`、`stop_wait_ms`、`records`（`keep` を除くすべてと、有無）、`status`、`admin`、`admin.route.host`、`rules.store`、`reputation_store`（有無と中身のすべて）、`notifications`（有無と中身のすべて）、`managed`（有無と `dir`）、`kernel`（`default_engine` を含むすべて）です。
+  - `capture.requests` と、ルートの `capture`
+- 動作中に変更できない設定キーは、`proxy.max_conns`、`max_buffered_bytes`、`drive_slice_ms`、`ready_wait_ms`、`stop_inspect_ms`、`stop_wait_ms`、`records`（`keep` を除くすべてと、有無）、`capture`（`requests` を除くすべてと、有無）、`status`、`admin`、`admin.route.host`、`rules.store`、`reputation_store`（有無と中身のすべて）、`notifications`（有無と中身のすべて）、`managed`（有無と `dir`）、`kernel`（`default_engine` を含むすべて）です。
   どれかが起動のときと違えば、設定の全体を拒否します（`reload: configuration refused: <key> cannot change while running`）。
   これらを変更するときは、再起動してください。
   - `records`・`status`・`admin`・`rules.store`・`managed`・`kernel` を変更できないのは、管理プロセスとログ送信プロセスも、起動時に同じファイルからこれらを読み込むためです（通知プロセスは `status` と `notifications` を読み込みます）。
@@ -663,7 +666,7 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 
 次のものは起動のときに読み込み、プロキシを再起動するまでそのままです。
 
-- 上の「SIGHUP（設定のリロード）」にある、動作中に変更できない設定キー（`records` の保存先とサイズ、`status`、`admin` の制御ソケットのパス、`admin.route.host`、`rules.store`、`reputation_store`、`notifications`、`managed`、`kernel` など）
+- 上の「SIGHUP（設定のリロード）」にある、動作中に変更できない設定キー（`records` の保存先とサイズ、`capture` の `requests` 以外の設定キー、`status`、`admin` の制御ソケットのパス、`admin.route.host`、`rules.store`、`reputation_store`、`notifications`、`managed`、`kernel` など）
 - 管理プロセス、ログ送信プロセス、通知プロセスは設定をリロードしません。
   どれも SIGHUP を受けると停止します。
   設定を変更したら、この 3 つも再起動してください（[管理リファレンス](admin-reference.ja.md)、下の「ログ送信プロセス」と「監視」の「通知」）。
@@ -686,7 +689,7 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
    WebSocket のトンネルは停止が始まっても終了しないので、このときに打ち切られます。
    この後に監視用のリスナーを閉じます。
 4. 起動しているエンジンの検査カーネルがすべて終了するのを `t0 + stop_wait + kill_grace` まで待ちます。
-5. ログを最長 200 ms 書き出して、終了します。
+5. キャプチャを書くスレッドに、ためているキャプチャを書き出させ（設定に `capture` があるとき）、ログを書き出します。どちらも最長 200 ms で、その後に終了します。
 
 最後に `stop: kernel ..., engine <engine>, bye ..., exit_confirmed ..., dir_removed ..., held_left ..., waiting_left ..., results ..., retired_clean ...` の行が出ます。
 検査カーネルの終了が確認できなかったときは、代わりに `stop: the driver stopped: ...` か `stop: the driver gave no end` が出ます。
@@ -707,11 +710,12 @@ systemd では、`systemctl reload` か `systemctl kill --kill-whom=main` を使
 最上位の設定キーをすべて示します。`managed` のある設定ファイルには、`access`・`rate_limit`・`host_policies`・`expose_waf_debug_headers`・`block_response`・`upstream_error_response`・`reputation` は書けません（下の説明）。
 
 ```text
-{"proxy": {..}, "forward": {..}, "kernel": {..}, "rules": {"store": {..}}, "acme": {..}, "status": {..}, "records": {..}, "access": {..}, "rate_limit": {..}, "host_policies": [..], "expose_waf_debug_headers": true, "block_response": {..}, "upstream_error_response": {..}, "reputation_store": {..}, "reputation": true, "notifications": {..}, "geo": {..}, "admin": {..}, "managed": {..}}
+{"proxy": {..}, "forward": {..}, "kernel": {..}, "rules": {"store": {..}}, "acme": {..}, "status": {..}, "records": {..}, "capture": {..}, "access": {..}, "rate_limit": {..}, "host_policies": [..], "expose_waf_debug_headers": true, "block_response": {..}, "upstream_error_response": {..}, "reputation_store": {..}, "reputation": true, "notifications": {..}, "geo": {..}, "admin": {..}, "managed": {..}}
 ```
 
-- `acme`、`status`、`records`、`access`、`rate_limit`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation_store`、`reputation`、`notifications`、`geo`、`admin`、`managed` は省略できます（下のそれぞれの節）。
+- `acme`、`status`、`records`、`capture`、`access`、`rate_limit`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation_store`、`reputation`、`notifications`、`geo`、`admin`、`managed` は省略できます（下のそれぞれの節）。
   `notifications` は、下の「監視」の「通知」を参照してください。`managed` があっても設定ファイルの設定キーで、バージョンには書けません。
+  `capture` は、下の「リクエストのキャプチャ」を参照してください。これも `managed` があっても設定ファイルの設定キーで、バージョンには書けません（バージョンのルートには `capture` を書けます）。
   `reputation_store` と `reputation` は、下の「アクセス制御とレート制限」の「IP レピュテーション」を参照してください。
 
 - 設定ファイルは UTF-8 の JSON で、1 つのオブジェクトです。大きさは 256 KiB までです。
@@ -1581,7 +1585,7 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
   リクエストのログには、リクエストごとに `upstream`・`server`・`status` があります（下の「ログ」の「リクエストのログ（`request`）」）。`server` ごとに行を数えると、新しいサーバーの様子が分かります。
 - 新しいサーバーは同じアップストリームにあり、アップストリームの `engine` は 1 つです。そのエンジンの世代（モードと検査除外のルートを含みます）が、どのサーバーへ行くリクエストも同じように検査します。
 
-ルートは `{"host"?, "path"?, "path_regex"?, "priority"?, "upstream", "access"?, "rewrite"?, "stream"?, "max_body"?, "records"?}` です。
+ルートは `{"host"?, "path"?, "path_regex"?, "priority"?, "upstream", "access"?, "rewrite"?, "stream"?, "max_body"?, "records"?, "capture"?}` です。
 
 | 設定キー | 意味 |
 |---|---|
@@ -1595,6 +1599,7 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
 | `stream` | `{"idle_ms", "total_ms", "websocket"}`。3 つとも書きます（下の「ストリーミング応答と WebSocket」） |
 | `max_body` | そのルートのボディの上限。`proxy.max_body` 以下で、下げることしかできません。0 なら、ボディを受け付けません |
 | `records` | そのルートのリクエストに対するログの残し方。`best_effort`、`required`、`security` のどれかです。省略すると、`records.keep` に従います（下の「ログ」の「ログの残し方」） |
+| `capture` | ルールがブロックしたリクエストと、検知のみのモードでブロックするはずだったリクエストを、キャプチャのファイルに書くかどうか。`off` か `judged` です。省略すると、`capture.requests` に従います。`judged` にするには、設定ファイルに `capture` が必要です（下の「リクエストのキャプチャ」） |
 
 - ルートは、受信したバイトのまま、リクエストの `Host` とリクエストターゲットの最初の `?` までを比較します。
   - デコードや整形はせず、パスの英字の大小は区別します。
@@ -1611,8 +1616,8 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
   - 最後にパスで決めます。
     そのパスだけのルートが `path_regex` のルートより先、`path_regex` のルートがプレフィックスより先、長いプレフィックスが短いものより先、パスのあるルートが無いものより先です。
   - ここまでがすべて同じ `path_regex` のルートが 2 つあるときは、先に書いたほうを使います。
-- デフォルトのアップストリームには `access`・`rewrite`・`stream`・`max_body`・`records` がありません。
-  そこへ回るリクエストのログは `records.keep` に従います。
+- デフォルトのアップストリームには `access`・`rewrite`・`stream`・`max_body`・`records`・`capture` がありません。
+  そこへ回るリクエストのログは `records.keep` に従い、キャプチャを取るかどうかは `capture.requests` に従います。
 - ルートを選ぶ前には、管理画面のルート、全体の `access`・`rate_limit`・`reputation` とホストごとの設定、TLS の接続の `Host` の検証があります（下の「アクセス制御とレート制限」の「リクエストの検証の順序」）。
 - ルートを選んだ後は、ボディを読み込む前と検査の前に、次のように応答します。
   - どのルートにも一致せず、デフォルトのアップストリームも無い: 404
@@ -1915,7 +1920,7 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
 - `account_key_file`、`ca_file`、`acme` を持つ証明書（管理画面のルートの証明書を含みます）の `cert_file`・`key_file` は、すべて別のファイルにします。
   `acme` を持たない証明書の `cert_file`・`key_file` も、これらのどれとも別のファイルにします。
 - `challenge_dir` の直下に、これらのファイルや、ほかの証明書の `cert_file`・`key_file` を置かないでください（下の「配置の注意」）。
-- `challenge_dir` は、ルールストア、`records.dir`、管理データの保存先（`admin.store.dir`）、制御ソケットのあるディレクトリ、managed ストア、レピュテーションストア（`reputation_store.dir`）、通知のディレクトリ（`notifications.dir`）のどれとも同じにはできません。
+- `challenge_dir` は、ルールストア、`records.dir`、`capture.dir`、管理データの保存先（`admin.store.dir`）、制御ソケットのあるディレクトリ、managed ストア、レピュテーションストア（`reputation_store.dir`）、通知のディレクトリ（`notifications.dir`）のどれとも同じにはできません。
   互いの中に置くこともできません。`managed` の無い設定でも同じです。
   重なりは書いたままのパスで比べます。シンボリックリンクは使わないでください（下の「値どうしの関係」）。
 - `managed` のある設定では、`account_key_file` と `ca_file` を managed ストアの中に置けません。
@@ -2221,14 +2226,17 @@ TCP のロードバランサー（AWS の Network Load Balancer など）が接�
 | `rules.store.dir`、`records.dir`、`admin.store.dir`、`admin.control` のあるディレクトリは、互いに同じでなく、どれも他の中にありません。`admin.control` 自身は、前の 3 つの中にありません | 一方のローテーションや書き換えが、他方の内容を置き換えないようにするためです |
 | `managed.dir` は、上の 4 つのディレクトリと同じでなく、どれの中にもなく、どれを含むこともありません | 同上 |
 | `acme.challenge_dir` は、上の 5 つ（`managed.dir` を含みます）と同じでなく、どれの中にもなく、どれを含むこともありません。`managed` の無い設定でも同じです | `acme renew` は、チャレンジのファイルを置き換えて削除します。チャレンジの応答で、ほかのディレクトリの中のファイルを返さないようにするためです |
-| `reputation_store.dir` は、ほかの作業ディレクトリ（`rules.store.dir`、`records.dir`、`admin.store.dir`、`admin.control` のあるディレクトリ、`managed.dir`、`acme.challenge_dir`、`kernel.tmp_root`、`notifications.dir`）のどれとも同じでなく、どれの中にもなく、どれを含むこともありません。`managed` の無い設定でも同じです | `reputation import` と `reputation fetch` は、レピュテーションストアのディレクトリの中の項目をすべて調べ、ストアのものではない名前を拒否します。起動、`config check`、状態の API は、`current` と、それが指すリストを調べ、`current` が無いときは、項目の名前、種類、数を調べます。そのため、ほかのディレクトリを、その中に置いたり、同じにしたり、それを含めたりできません |
-| `reputation_store` に `feed` があれば、`feed.url_file` と `feed.ca_file` は、作業ディレクトリ（`rules.store.dir`、`kernel.tmp_root`、`records.dir`、`admin.store.dir`、`admin.control` のあるディレクトリ、`managed.dir`、`acme.challenge_dir`、`reputation_store.dir`）の中にも、`notifications.dir` の中にもありません。`feed.url_file` は `admin.crs_dir` の中になく、`feed.ca_file` とも、設定のほかの秘密や置いておくファイル（通知の URL・鍵・CA のファイル、証明書と鍵、DSN のファイル、国のデータベース、ACME のアカウント鍵、ACME とアップストリームの CA のファイル）とも別です。`feed.ca_file` も、秘密や置いておくファイルとは別ですが、通知、ACME、アップストリームの CA のファイルとは、同じファイルにできます。証明書、鍵、DSN のファイル、国のデータベース、ACME のアカウント鍵、ACME とアップストリームの CA のファイルは、`reputation_store.dir` の中にもありません。`managed` の無い設定でも同じです | `reputation fetch` は、これらのファイルを読み、`reputation_store.dir` に書き込みます。プロキシと同じ OS ユーザーで動くので、ストアのディレクトリには、ほかの部分が秘密にしておくものを置けないようにします。URL も、インポートやストアが置き換えられる場所には置けないようにします。このパスの検査では、別のプロセスが読むことは防げません。ユニットの行で隠してください（[ビルドと配置](../build/binary-deployment.ja.md) の「レピュテーションリストの更新のタイマー」） |
+| `reputation_store.dir` は、ほかの作業ディレクトリ（`rules.store.dir`、`records.dir`、`capture.dir`、`admin.store.dir`、`admin.control` のあるディレクトリ、`managed.dir`、`acme.challenge_dir`、`kernel.tmp_root`、`notifications.dir`）のどれとも同じでなく、どれの中にもなく、どれを含むこともありません。`managed` の無い設定でも同じです | `reputation import` と `reputation fetch` は、レピュテーションストアのディレクトリの中の項目をすべて調べ、ストアのものではない名前を拒否します。起動、`config check`、状態の API は、`current` と、それが指すリストを調べ、`current` が無いときは、項目の名前、種類、数を調べます。そのため、ほかのディレクトリを、その中に置いたり、同じにしたり、それを含めたりできません |
+| `reputation_store` に `feed` があれば、`feed.url_file` と `feed.ca_file` は、作業ディレクトリ（`rules.store.dir`、`kernel.tmp_root`、`records.dir`、`capture.dir`、`admin.store.dir`、`admin.control` のあるディレクトリ、`managed.dir`、`acme.challenge_dir`、`reputation_store.dir`）の中にも、`notifications.dir` の中にもありません。`feed.url_file` は `admin.crs_dir` の中になく、`feed.ca_file` とも、設定のほかの秘密や置いておくファイル（通知の URL・鍵・CA のファイル、証明書と鍵、DSN のファイル、国のデータベース、ACME のアカウント鍵、ACME とアップストリームの CA のファイル）とも別です。`feed.ca_file` も、秘密や置いておくファイルとは別ですが、通知、ACME、アップストリームの CA のファイルとは、同じファイルにできます。証明書、鍵、DSN のファイル、国のデータベース、ACME のアカウント鍵、ACME とアップストリームの CA のファイルは、`reputation_store.dir` の中にもありません。`managed` の無い設定でも同じです | `reputation fetch` は、これらのファイルを読み、`reputation_store.dir` に書き込みます。プロキシと同じ OS ユーザーで動くので、ストアのディレクトリには、ほかの部分が秘密にしておくものを置けないようにします。URL も、インポートやストアが置き換えられる場所には置けないようにします。このパスの検査では、別のプロセスが読むことは防げません。ユニットの行で隠してください（[ビルドと配置](../build/binary-deployment.ja.md) の「レピュテーションリストの更新のタイマー」） |
 | `notifications` があれば、`status` もあります | 通知プロセスが、監視用のリスナーを読むためです |
-| `notifications.dir` は、ほかの作業ディレクトリ（`rules.store.dir`、`kernel.tmp_root`、`records.dir`、`admin.store.dir`、`admin.control` のあるディレクトリ、`managed.dir`、`acme.challenge_dir`、`reputation_store.dir`）のどれとも同じでなく、どれの中にもなく、どれを含むこともありません。URL・鍵・CA のファイルは、それらのディレクトリの中にも `notifications.dir` の中にもありません。URL のファイルと鍵のファイルは `admin.crs_dir` の中になく、互いに別のファイルで、CA のファイルとも、設定のほかのファイル（証明書と鍵、DSN のファイル、国のデータベース、ACME のアカウント鍵、CA のファイル）とも別です。これらのほかのファイルも `notifications.dir` の中にはありません。CA のファイルは、証明書、鍵、DSN のファイル、国のデータベース、ACME のアカウント鍵とは別ですが、設定のほかの CA のファイル（`acme.ca_file` やアップストリームの CA のファイル）と同じファイルにできます | URL と鍵は、ほかのサービスから隠します。読むのは通知プロセスと、サービスのユーザーで実行する `notify test` で、管理プロセスは状態のファイルを読みます。インポートが、これらのファイルや状態のディレクトリを読んだり置き換えたりしないようにするためです |
+| `notifications.dir` は、ほかの作業ディレクトリ（`rules.store.dir`、`kernel.tmp_root`、`records.dir`、`capture.dir`、`admin.store.dir`、`admin.control` のあるディレクトリ、`managed.dir`、`acme.challenge_dir`、`reputation_store.dir`）のどれとも同じでなく、どれの中にもなく、どれを含むこともありません。URL・鍵・CA のファイルは、それらのディレクトリの中にも `notifications.dir` の中にもありません。URL のファイルと鍵のファイルは `admin.crs_dir` の中になく、互いに別のファイルで、CA のファイルとも、設定のほかのファイル（証明書と鍵、DSN のファイル、国のデータベース、ACME のアカウント鍵、CA のファイル）とも別です。これらのほかのファイルも `notifications.dir` の中にはありません。CA のファイルは、証明書、鍵、DSN のファイル、国のデータベース、ACME のアカウント鍵とは別ですが、設定のほかの CA のファイル（`acme.ca_file` やアップストリームの CA のファイル）と同じファイルにできます | URL と鍵は、ほかのサービスから隠します。読むのは通知プロセスと、サービスのユーザーで実行する `notify test` で、管理プロセスは状態のファイルを読みます。インポートが、これらのファイルや状態のディレクトリを読んだり置き換えたりしないようにするためです |
+| `capture.dir` は、ほかの作業ディレクトリ（`rules.store.dir`、`kernel.tmp_root`、`records.dir`、`admin.store.dir`、`admin.control` のあるディレクトリ、`managed.dir`、`acme.challenge_dir`、`reputation_store.dir`、`notifications.dir`）のどれとも同じでなく、どれの中にもなく、どれを含むこともありません。`managed` の無い設定でも同じです | プロキシがキャプチャのファイルを書いてローテーションするディレクトリなので、ほかのものが書き込んではいけないためです（下の「リクエストのキャプチャ」） |
+| `capture.file_bytes` は、`capture.body_bytes` から決まる最も長い行以上で、`capture.queue_bytes` は `capture.body_bytes + 28704` 以上です | ファイルには必ず 1 行全体が入り、待ち行列には 1 つのリクエストが作る最も大きなキャプチャが必ず入るようにするためです（下の「リクエストのキャプチャ」） |
 | `reputation` が設定ファイル、バージョン、どれかのホストごとの設定で `true` なら、`reputation_store` もあります | 拒否の判定が読むリストは、レピュテーションストアに置くためです |
 | `managed` のある設定では、`acme.account_key_file`・`acme.ca_file`、`admin.route` の `cert_file`・`key_file` は `managed.dir` の中にありません | `acme renew` が、managed ストアの中の名前を上書きしないようにするためです |
 | `admin.listen` は、`proxy.listeners` と `status.listen` に重なりません | 同じポートを 2 つのリスナーでバインドできません |
 | ルートの `records` が `required` なら、`records` があります | 残す先のファイルが必要です |
+| ルートの `capture` が `judged` なら、`capture` があります | 書き込む先のファイルが必要です |
 | `records.ship` があり、`records.keep` かルートの `records` に `required` があれば、`records.files ≥ 3` | ログ送信プロセスの遅れでリクエストを拒否するしきい値（ファイル `files − 2` 個分）が、0 にならないようにするためです |
 
 - 時間の関係は、設定キーの名前から `_ms` を除いて書いています。
@@ -2736,6 +2744,7 @@ managed 設定でできることは、次のとおりです。
 - **設定ファイルに書けなくなる設定キーがある**: `forward` に書けるのは `resolve_timeout_ms` だけになります。
   TLS のリスナーの `certificates`、全体の `access`・`rate_limit`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation` も書けません。書くと、設定を受け付けません。
   `reputation` を含め、これらはバージョンに書きます。IP レピュテーションのリストを置く場所を決める `reputation_store` は、設定ファイルに残します。
+  リクエストのキャプチャを書く場所を決める `capture` も、設定ファイルに残します（ルートの `capture` は、バージョンに書きます）。
 - **設定に `admin` があれば、管理画面のルートが必須**: 管理画面のルート（`admin.route`。上の「`admin`」）はプロキシが作ります。
   このルートには、全体の設定もホストごとの設定も適用されません。
   適用されるネットワークの制限は、`admin.route.access` の `allow_cidrs` だけです。
@@ -2764,7 +2773,7 @@ managed 設定でできることは、次のとおりです。
 - **ディレクトリの条件**: シンボリックリンクではないディレクトリであること、所有者がプロキシの OS ユーザーであること、グループとその他のユーザーに権限が無いこと（0700）です。
   開くたびに検証し、条件に合わなければ受け付けません。
   このディレクトリはプロキシもコマンドも作らないので、先に作っておきます。
-- **ほかのディレクトリとの関係**: ルールストア、`records.dir`、管理データの保存先（`admin.store.dir`）、制御ソケットのあるディレクトリ、`acme.challenge_dir`、レピュテーションストア（`reputation_store.dir`）、通知のディレクトリ（`notifications.dir`）とは、同じディレクトリにできません。
+- **ほかのディレクトリとの関係**: ルールストア、`records.dir`、`capture.dir`、管理データの保存先（`admin.store.dir`）、制御ソケットのあるディレクトリ、`acme.challenge_dir`、レピュテーションストア（`reputation_store.dir`）、通知のディレクトリ（`notifications.dir`）とは、同じディレクトリにできません。
   どちらかがもう一方の中にある配置もできません。
   `acme.account_key_file`・`acme.ca_file` と、管理画面のルートが使う証明書と秘密鍵のファイルは、managed ストアの中に置けません（上の「値どうしの関係」）。
 
@@ -2812,6 +2821,7 @@ managed ストアの中身は次のとおりです。
   - 管理画面のルートのホスト（`admin.route.host`）は、サイトの `hosts` にも、ルートの `host` にも書けません。
     管理画面のルートが先に一致するため、`*.` のサイトがそのホストを含むのはかまいません。
   - アップストリームのサーバーには、名前を解決したアドレスも含めて、`admin.listen` のアドレスを使えません。
+  - ルートの `capture` が `judged` なら、設定ファイルに `capture` が必要です。
   - TLS のリスナーがあれば、サイトか管理画面のルートの証明書が 1 つ以上必要です。
 - どの TLS のリスナーも、管理画面のルートとすべてのサイトが持つ証明書から、クライアントが SNI で指定したホストに合う証明書を選びます。
   `*.` で含む証明書より先に、ホストと同じ名前の証明書を選びます。
@@ -2973,7 +2983,7 @@ ACME のサイトについては、下の「ACME のサイト」を参照して�
 | `forward.routes` のうち、管理画面のホストのルート | 外し、その `access` を `admin.route.access` にコピーします（`allow_cidrs` が必要です） |
 | ほかのルートと `default_upstream` | バージョンの `routes`・`default_upstream` |
 | 全体の `access`・`rate_limit`、`host_policies`、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation` | バージョンの同じ設定キー。`host_policies` の `hosts` から管理画面のホストを外し、ホストが残らない項目は削除します（そのホストを含む `*.` のホストは残せます） |
-| `forward.resolve_timeout_ms`、`acme`、`reputation_store`、`notifications`、`admin` のほかの設定キー（`origin` を含む） | 設定ファイルにそのまま残します |
+| `forward.resolve_timeout_ms`、`acme`、`reputation_store`、`notifications`、`capture`、`admin` のほかの設定キー（`origin` を含む） | 設定ファイルにそのまま残します |
 
 - `admin.route.host` は、現在の管理画面のホスト（`admin.origin` のホスト）にします。
 - 管理画面のルートには全体の設定が適用されないので、現在のルートの `access` を正しくコピーしないと、管理画面に到達できる相手が変わります。
@@ -3888,7 +3898,7 @@ IP レピュテーションは、レピュテーションリストに載って�
 9. `reputation` を `true` にして、リロードします（上の「始め方」の 4 と同じです）。
 
 - **URL は秘密です。** URL のパスやクエリに、配布元のトークンが入っていることがあります。URL はファイル（`feed.url_file`）に書き、設定、コマンド行、ユニットには書きません。ファイルの所有者はサービスの OS ユーザーにして、権限は 0600、名前は 1 つです。中の URL は 1〜2048 バイトです（ファイルの末尾の `LF` か `CRLF` は 1 つだけ取り除くので、ファイルは 2050 バイトまでです）。ユーザー名やパスワードの付いた URL は拒否します。コマンドは `Authorization` ヘッダーを付けませんが、URL のパスとクエリは、含まれるトークンも含めて、配布元に送ります。ファイルの権限だけでは、同じ OS ユーザーで動くほかのサービスから URL を守れないので、ファイルをそれらから隠す行も必要です（[ビルドと配置](../build/binary-deployment.ja.md) の「レピュテーションリストの更新のタイマー」）。コマンドは、URL、ホスト名、応答の内容を、どのメッセージにもログにも出しません。URL の形は、webhook の URL と同じです（下の「通知」の「送信先のアドレス」）。
-- **ファイルを置く場所。** URL のファイルと CA のファイルは、ほかのユニットの行で隠し、サービスのユーザーが変更できないディレクトリに置きます（例では `/etc/tukuyomi-reputation`）。作業ディレクトリ（ルールストア、`kernel.tmp_root`、`records.dir`、管理データの保存先、制御ソケットのディレクトリ、`managed.dir`、`acme.challenge_dir`、レピュテーションストア）と `notifications.dir` の中には置けません。URL のファイルは `admin.crs_dir` の中にも置けません。URL のファイルは、設定のほかの秘密、証明書、鍵、CA のファイルと同じにできません。CA のファイルは、アップストリーム、ACME、通知が使う CA のファイルと同じものにできます。その場合は、隠したディレクトリではなく、それらのすべてが読める場所に置きます。ほかの設定の証明書、鍵、秘密のファイル、CA のファイル、DSN のファイル、国のデータベース、ACME のアカウント鍵は、レピュテーションストアのディレクトリの中に置けません（上の「値どうしの関係」）。
+- **ファイルを置く場所。** URL のファイルと CA のファイルは、ほかのユニットの行で隠し、サービスのユーザーが変更できないディレクトリに置きます（例では `/etc/tukuyomi-reputation`）。作業ディレクトリ（ルールストア、`kernel.tmp_root`、`records.dir`、`capture.dir`、管理データの保存先、制御ソケットのディレクトリ、`managed.dir`、`acme.challenge_dir`、レピュテーションストア）と `notifications.dir` の中には置けません。URL のファイルは `admin.crs_dir` の中にも置けません。URL のファイルは、設定のほかの秘密、証明書、鍵、CA のファイルと同じにできません。CA のファイルは、アップストリーム、ACME、通知が使う CA のファイルと同じものにできます。その場合は、隠したディレクトリではなく、それらのすべてが読める場所に置きます。ほかの設定の証明書、鍵、秘密のファイル、CA のファイル、DSN のファイル、国のデータベース、ACME のアカウント鍵は、レピュテーションストアのディレクトリの中に置けません（上の「値どうしの関係」）。
 - **受け付ける応答。** コマンドは、専用の接続で GET のリクエストを 1 回送ります。ポートは 443 だけで、リダイレクトには従わず（3xx は失敗です）、`Accept-Encoding: identity` を付けます。完全な応答からだけ、リストを取ります。応答は、次の条件を満たす必要があります。
   - HTTP/1.1 で、ステータスは 200 です（ほかのステータスは失敗です）。
   - `Content-Encoding`、`Content-Range`、`Trailer` がありません。
@@ -4135,6 +4145,7 @@ IP レピュテーションは、レピュテーションリストに載って�
 ログは標準エラーに 1 行 1 件の JSON で出ます。systemd では、ジャーナルに入ります。
 設定に `records` があれば、プロキシは同じ行をファイルにも書きます。起動の最初の行の一部は除きます（下の「ログファイル」）。
 通知プロセスのログは、自分の標準エラーだけに出て、このファイルには書きません。
+リクエストのキャプチャ（下の「リクエストのキャプチャ」）はログの行ではなく、専用のファイルにだけ書きます。
 さらに `records.ship` があれば、別のプロセス（ログ送信プロセス）がファイルの行を PostgreSQL か MySQL へ送ります（下の「ログ送信プロセス」）。
 
 ログを残せないときにリクエストを通すか拒否するかは、ルートごとに選べます（下の「ログの残し方」）。
@@ -4211,6 +4222,7 @@ IP レピュテーションは、レピュテーションリストに載って�
 
 クエリ、ボディ、`Host` 以外のヘッダー（`User-Agent`、`Cookie` など。`Upgrade` は、有無だけを記録します）、ルールに一致した値と変数の名前、ルールの `msg` は記録しません。
 パスに秘密の値を入れる作りのサイトでは、その値がログに残ります。
+ルールがブロックしたリクエストについて、これらも残したいときは、リクエストのキャプチャを使います（下の「リクエストのキャプチャ」）。
 
 ### ほかのログ
 
@@ -4397,6 +4409,291 @@ IP レピュテーションは、レピュテーションリストに載って�
   管理プロセスは同じ OS ユーザーとしてこのファイルを読み、管理プロセスのユーザーに見せます（[管理リファレンス](admin-reference.ja.md)）。
 - **DB のテーブル**: ログ送信プロセスを使うときは、ここにも同じログが入ります。
   テーブルを読める DB のユーザーも最小限にしてください。
+
+## リクエストのキャプチャ
+
+リクエストのキャプチャは、ルールがブロックしたリクエストと、検知のみのモードでブロックするはずだったリクエストを、専用のファイルに書く機能です。
+ログが記録しないクエリ、ヘッダー、ボディの先頭も書きます（上の「ログ」の「リクエストのログ（`request`）」）。
+ブロックしたリクエストが実際に何を含んでいたかを確かめたいとき（たとえば、通すべきリクエストをルールがブロックした理由を調べるとき）や、そのリクエストを自分のプログラムに渡したいときに使います。
+
+- 既定では使いません。
+  設定ファイルの `capture` で使い始め、`capture.requests` かルートの `capture` で、取るリクエストを選びます。
+- プロキシが、ディレクトリ（`capture.dir`）のファイルに、1 行 1 件の JSON で書きます。
+  プロキシは、どこへも送りません。
+  管理プロセスはこのファイルを読まず、管理 API と管理画面でも見られません。
+  ほかのシステムへ送るときは、ファイルの新しい行を読んで転送するプログラムを使います（下の「ファイルの送り方」）。
+- キャプチャを取っても、リクエストの扱いは変わりません。
+  取ったことを知らせるログの行もありません。
+  行にはリクエスト ID があるので、リクエストのログの行とつなげられます。
+- 専用のスレッドが書き、リクエストの処理は待ちません。
+  残せないキャプチャは、捨てて数えます（下の「キャプチャを失うとき」）。
+
+### 始め方
+
+1. ファイルを置くディレクトリを作ります。
+   所有者はサービスの OS ユーザー、権限は 0700 にします（例: `/var/lib/tukuyomi-core/capture`）。
+   プロキシは作りません。
+   ほかの作業ディレクトリとは別にします（上の「値どうしの関係」）。
+   できれば、`records.dir` とは別のファイルシステムに置きます（下の「ファイルとディスクの使用量」）。
+   ユニットの `ReadWritePaths` の中に置きます（[ビルドと配置](../build/binary-deployment.ja.md) の「systemd」）。
+2. 設定ファイルに `capture` を書きます。
+   書くのは、プロキシ、管理プロセス、ログ送信プロセスのすべてを、同じビルドの実行ファイルに入れ替えた後にしてください。
+   前のビルドは、`capture` を未知の設定キーとして受け付けません。
+
+   ```json
+   "capture": {
+     "dir": "/var/lib/tukuyomi-core/capture",
+     "file_bytes": 16777216,
+     "files": 8,
+     "queue_bytes": 33554432,
+     "body_bytes": 16384,
+     "requests": "judged"
+   }
+   ```
+
+   `"requests": "judged"` にすると、自分の `capture` を持たないルートは、すべてキャプチャを取ります。
+   一部のルートだけで取るときは、`requests` を書かずに、そのルートに `"capture": "judged"` を書きます。
+3. `config check` を実行して、プロキシを再起動します。
+4. ルールがブロックするリクエストを送り、ディレクトリの `capture.log` を見ます。
+   読めるのは、サービスの OS ユーザーと root だけです（下の「注意」）。
+
+### 設定キー（`capture`）
+
+```text
+{"dir", "file_bytes", "files", "queue_bytes", "body_bytes", "sync_ms"?, "requests"?, "redact_headers"?, "redact_body_types"?}
+```
+
+`dir`、`file_bytes`、`files`、`queue_bytes`、`body_bytes` は必ず書きます。
+
+| 設定キー | 範囲 | 意味 |
+|---|---|---|
+| `dir` | 絶対パス、3840 バイトまで | ファイルを置くディレクトリ。プロキシは作らないので、先に作ります。条件は、シンボリックリンクではないディレクトリであること、所有者がプロキシの OS ユーザーであること、グループとその他のユーザーに権限が無いことです。ほかの作業ディレクトリと同じにすることも、その中や外側に置くこともできません（上の「値どうしの関係」） |
+| `file_bytes` | 1 MiB と最も長い行（下）の大きいほう〜1 GiB | 1 つのファイルのサイズ。使用中のファイルに書くとこれを超える行は、次のファイルから書きます |
+| `files` | 2〜64 | 残すファイルの数（使用中のものを含む） |
+| `queue_bytes` | `body_bytes + 28704`〜4 GiB | 書く前の待ち行列に、キャプチャをためておけるバイト数の合計。下限は、1 つのリクエストが作る最も大きなキャプチャです。ボディ、ヘッダーの名前と値の 24 KiB、リクエストターゲットの 4096 バイト、メソッドの 32 バイトを足したものです |
+| `body_bytes` | 0〜1 MiB | キャプチャに残すボディの最大バイト数。残すのは、この値と、検査したバイト数（`proxy.inspect_body`。上の「リクエストボディの上限と検査する長さ」）の小さいほうです。この 2 つの大小は、設定を読むときには比べません。0 なら、ボディは残しません |
+| `sync_ms` | 1〜60000 | 書いた行をディスクへ同期する（`fsync`）間隔の上限。省略すると同期せず、OS に任せます（`records.sync_ms` と同じです） |
+| `requests` | `off`、`judged` | 自分の `capture` を持たないルートとデフォルトのアップストリームの扱い。`off` は何も取らず、`judged` は下の「キャプチャを取るリクエスト」のリクエストを取ります。省略すると `off` |
+| `redact_headers` | ヘッダーの名前の一覧、64 個まで（1 つは、HTTP のトークンの文字（英数字と、`-` などの記号）で 1〜256 文字） | 値を残さないヘッダー。行には値の代わりに `[REDACTED]` を書きます。名前は大文字と小文字を区別しません。省略すると、`Authorization`、`Proxy-Authorization`、`Cookie`、`Set-Cookie`、`X-API-Key` です。一覧を書くと、この名前の代わりになります。空の一覧なら、すべての値を残します |
+| `redact_body_types` | メディアタイプ（`type/subtype`。パラメーターは付けません）の一覧、16 個まで（`type` と `subtype` は、それぞれ HTTP のトークンの文字で 1〜127 文字） | `Content-Type` がこれらのどれかのリクエストの、ボディを残しません。ヘッダーのパラメーター（`; boundary=...`）と大文字小文字は見ません。省略すると `multipart/form-data` です。一覧を書くと、これの代わりになります。空の一覧なら、すべてのボディを残します |
+
+- `body_bytes` から決まる最も長い行は、`88289 + 4 × ceil(body_bytes / 3)` バイトです（下の「最も長い行」）。
+  `file_bytes` はこれ以上にします。ファイルに必ず 1 行全体が入るようにするためです。
+- `redact_headers` と `redact_body_types` は、書くと既定の一覧の代わりになります。
+  名前を 1 つ足したいときは、既定の名前も書いてください（下の「注意」）。
+
+### キャプチャを取るリクエスト
+
+ルートが `judged`（ルートの `capture`、無ければ `capture.requests`）のとき、検査の判定が出た時点で、そのリクエストのキャプチャを取ります。
+
+| リクエスト | キャプチャを取るか |
+|---|---|
+| ルールがブロックした（`verdict` が `block`） | 取ります。ルールが返したステータスコードが 200〜599 の外のとき（プロキシは 500 で応答します）と、検査プロセスが追加するルール（検知のみの世代でもブロックします。上の「ルールセットと世代」の「検査プロセスが追加する設定とルール」）がブロックしたときも取ります |
+| 検知のみのモードで、ルールがブロックするはずだったリクエストを、プロキシが通した（`verdict` が `detect`） | 取ります |
+| 許可した。ブロックしないルールにだけ一致したリクエストを含みます | 取りません |
+| 検査できなかった（検査の待ち行列が満杯、検査プロセスを使えない、など） | 取りません。判定がありません |
+| ルートが `off`、またはルートに `capture` が無く `capture.requests` が `off` | 取りません |
+| ルールの検査除外のルートが、検査せずに通した | 取りません |
+| 検査の前に拒否した。ヘッダー部の検証、全体の `access`・`reputation`・`rate_limit` とホストごとの設定、ルートの `access` と `max_body`、404 と 421 の応答 | 取りません |
+| 管理画面のルート（`admin.route`）へのリクエスト | `capture.requests` にかかわらず取りません。管理画面のリクエストには、セッションとパスワードが入るためです |
+
+- `managed` の無い設定で、管理画面のホストのために自分で書いたルートは、ふつうのルートです。
+  `capture.requests` が `judged` のときは、そのルートに `"capture": "off"` を書いてください。
+- ルートの `records`（`required`、`security`）は、キャプチャと関係しません。
+  キャプチャを取っても、ログの行も応答も（`required` のルートの 503 も）変わりません。
+- WebSocket を開くリクエストは、ルールが見た形で取ります。
+  HTTP/2 と HTTP/3 の拡張 CONNECT は、メソッドが `GET` で、`Upgrade` と `Connection` のヘッダーがあります。
+- ボディについてキャプチャに残るのは、プロキシが検査した部分です。
+  先頭の `inspect_body` バイトまでのうち、`body_bytes` バイトまでを残します。
+  それより後のバイトは残しません。
+  gzip のボディは、伸長した後のバイト列を残します。
+  `Content-Type` が `redact_body_types` にあるボディは残しません。
+
+### 行の形
+
+ファイル `capture.log` には、キャプチャ 1 件につき 1 行を書きます。
+行は JSON のオブジェクトです。
+ログの行と同じように、最初の 2 つは `ts`（判定が出た時刻。形はログと同じ）と `type`（いつも `capture`）で、値の無い項目は書きません。
+
+```text
+{"ts":"2026-10-27T03:53:27.121Z","type":"capture","id":"0186af5443bddbd9-2","conn":1,"listener":0,"proto":"h1","tls":false,"client":"192.0.2.10","verdict":"block","rule":949110,"rules":[942100,942180],"severity":2,"score":10,"mode":"block","engine":"coraza","generation":"2f3bda9b9ca7db60","method":"POST","target":"/login?next=%252Fhome","headers":[["Host","example.com"],["User-Agent","curl/8.5.0"],["Cookie","[REDACTED]"],["Content-Type","application/x-www-form-urlencoded"],["Content-Length","31"]],"body_base64":"dXNlcj1hZG1pbiZwYXNzd29yZD0nIE9SICcxJz0nMQ=="}
+```
+
+| 項目 | 内容 |
+|---|---|
+| `id`、`conn`、`listener`、`proto`、`tls`、`client` | リクエストのログの行と同じです。`id` で 2 つの行をつなげます |
+| `verdict` | `block`（ルールがブロックした）か、`detect`（検知のみのモードで、ルールがブロックするはずだった） |
+| `rule`、`rules`、`rules_more`、`severity`、`score`、`mode`、`engine`、`generation` | リクエストのログの行と同じです。`mode` は世代のモードなので、検知のみの世代で、検査プロセスが追加したルールがブロックしたリクエストは、`verdict` が `block`、`mode` が `detect` になります |
+| `method`、`target` | ルールが見たメソッドとリクエストターゲット。`target` は、クエリを含むリクエストターゲットの全体です |
+| `headers` | ルールが見たヘッダーを、`[name, value]` の配列にしたもの。順は下のとおりです。`redact_headers` にあるヘッダーの値は `[REDACTED]` です |
+| `body_base64` | 残したボディの base64（標準の文字集合で、パディングあり）。ボディを残さないときはありません |
+| `body_truncated` | ボディが、残した部分より長いとき `true`。検査したバイトの後も続く、`body_bytes` バイトより長い、`body_bytes` が 0 でボディがある、のどれかの場合です。ただし、`body_redacted` が `true` のときは付きません。それ以外の場合は、ありません |
+| `body_redacted` | `Content-Type` が `redact_body_types` にあるために、ボディを残さなかったとき `true` |
+| `body_gunzipped` | `body_base64` のバイト列が、gzip のボディを伸長したものであるとき `true` |
+
+リクエストから来る文字（`method`、`target`、`headers` の名前と値）は、リクエストのログと同じように、0x21〜0x7e の外のバイトと `"`・`\` を `%XX`（大文字の 16 進数）にして書きます。
+違うのは、`%` も `%25` にすることです。
+行に出る `%` は、いつも `%XX` の先頭なので、すべての `%XX` を元のバイトに置き換えれば、プロキシが受け取ったバイト列に戻ります。
+上の例で受け取ったターゲットは、`/login?next=%2Fhome` です。
+
+`headers` は、ルールが検査した形のリクエストで、クライアントが送ったバイト列そのものではありません。
+
+- `Host` が先頭で（HTTP/2 と HTTP/3 では `:authority` から作ります）、ほかのヘッダーは受けた順に続きます。
+  HTTP/2 と HTTP/3 では、同じ名前のヘッダーを続けて並べ、複数の `cookie` は、`; ` でつないだ 1 つの `Cookie` にします。
+- 名前は、`Content-Type` の形で書きます。
+  先頭の文字とハイフンの後の文字を大文字、ほかを小文字にし、クライアントが送った書き方は残しません。
+- 名前に `_` を含むヘッダーと `Expect` は、一覧にありません（プロキシは検査も転送もしません）。
+- プロキシがボディの全体を持っているときは、ボディの区切りを示すヘッダーを書き換えます。
+  chunked のボディは `Transfer-Encoding` が無くなり、持っている長さの `Content-Length` が、一覧の最後に付きます。
+  伸長した gzip のボディは、`Content-Encoding` と `Content-Length` が無くなり、伸長した後の長さの `Content-Length` が最後に付きます。
+  どちらも持たない `POST`・`PUT`・`PATCH` は、最後に `Content-Length: 0` が付きます。
+- ボディが検査したバイトの後も続くときは、クライアントが送ったままです。
+  HTTP/1.1 の chunked のボディは、`Transfer-Encoding: chunked` が残り、`Content-Length` は付きません。
+  HTTP/2 と HTTP/3 には `Transfer-Encoding` が無いので、いつも出ません。
+
+### 最も長い行
+
+メソッド、リクエストターゲット、ヘッダーの 1 バイトは、`%XX` で最大 3 バイトになるので、行は長くなることがあります。
+ボディの無いリクエストでも、約 86 KiB の行を作れます。
+最も長い行は、改行を含めて次のバイト数です。
+
+```text
+88289 + 4 × ceil(body_bytes / 3)
+```
+
+最初の数は、次の合計です。
+1024 は、下の 3 つ以外の項目です。
+3 × (32 + 4096 + 24576) は、メソッド（32 バイトまで）、リクエストターゲット（4096 バイトまで）、ヘッダーの名前と値（合わせて 24 KiB まで）です。
+64 × 18 は、64 個までのヘッダーの区切りと `[REDACTED]` です。
+最後の 1 は、改行です。
+次の項は、base64 にしたボディです。
+
+| `body_bytes` | 最も長い行 |
+|---|---|
+| 0 | 88289 バイト（約 86 KiB） |
+| 16384 | 110137 バイト（約 108 KiB） |
+| 1 MiB | 1486393 バイト（約 1.42 MiB） |
+
+ふつうの行は、これよりずっと短くなります。
+クライアントが、わざと長い行を作ることもできるので、ファイルを読むプログラムは、最も長い行を受け付けられるようにしてください（下の「ファイルの送り方」）。
+`body_bytes` は、ふだんの行の長さとディスクの使い方を抑えるためのもので、行の長さをこの値より短く保証するものではありません。
+
+### ファイルとディスクの使用量
+
+- ファイルは、ログファイルと同じように書きます（上の「ログファイル（`records`）」）。
+  名前だけが、`records` でなく `capture` です。
+  使用中のファイルは `capture.log`、古いファイルは `capture.1.log`、`capture.2.log` と続き、`capture.rotating` はローテーションの間だけあります。
+  プロキシは 0600 で作り、書くと `file_bytes` を超える行は、次のファイルに書きます。
+  どのファイルも、行の途中では切れません。
+  ファイルを切り詰めないでください（logrotate の `copytruncate` など）。
+- ディレクトリは、`records.dir` と同じように、起動のとき、ファイルを開き直す前、ローテーションの前に検証します。
+  起動のときにファイルを開けなければ、`start: capture file refused: <reason>` の行を出し、検査プロセスを起動せずに停止します（exit 1）。
+- 書き込みか同期に失敗すると、その行は失われ、ファイルを閉じて、`tukuyomi_capture_write_errors_total` に数えます。
+  失敗から 1 秒以上たってから来た最初の行で、ファイルを開き直します。
+- キャプチャが使うディスクは、多くても `file_bytes × files` です。
+- `capture.dir` が `records.dir` と同じファイルシステムにあると、キャプチャでディスクが一杯になったとき、ログファイルも書けなくなり、`records` が `required` のルートは 503 で応答します（上の「ログ」の「ログの残し方（`keep` とルートの `records`）」）。
+  `capture.dir` は別のファイルシステムに置くか、`capture` と `records` の合計が空き容量に収まる大きさにしてください。
+
+### キャプチャを失うとき
+
+次のときは、キャプチャを捨てて数えます。
+
+- 待ち行列がいっぱい（1024 件）のとき、またはそのキャプチャを入れるとためたバイト数が `queue_bytes` を超えるとき
+- キャプチャを書くスレッドが止まっているとき
+- 行が、改行を数えずに 2 MiB 以上のとき。設定が受け付ける大きさでは、起こりません
+
+ファイルが受け取らなかった行（ディスクが一杯のときなど）は、失われ、別に数えます。
+どの場合でも、リクエストは変わらず、ログの行も出ません。
+数は、`/metrics` の 2 つの値で見られます（下の「監視」の「メトリクス（`/metrics`）」）。設定に `capture` があるときだけ出ます。
+プロキシが止まるときは、待っているキャプチャを先に書きます（最長 200 ms）。
+そのときに待ち行列が満杯なら、待たずに終わります。
+書けなかったものと、プロキシが異常終了したときに待っていたものは、失われます。
+
+### ファイルの送り方
+
+ファイルは JSON の行なので、ファイルの新しい行を読んで転送するプログラムで、ほかの場所へ送れます。
+ファイルは、0700 のディレクトリの 0600 なので、プログラムは、サービスの OS ユーザーか root で動かします。
+
+プロキシはローテーションでファイルをリネームするので、プログラムは、リネームされた後のファイルも読み続けなければなりません。
+Vector は、リネームされたファイルを開いたまま、最後まで読みます。そのための設定は要りません。
+Filebeat は、`paths` が、使用中のファイルとローテーションした後のファイルの両方に当たるときだけ、リネームされたファイルも読みます。そのため、例では `capture*.log` にしています（`capture.rotating` には当たりません）。
+Fluent Bit の `tail` の入力は、その文書によるとローテーションを扱います。`path` には、ローテーションした後のファイルが当たらないようにします（例のとおり、使用中のファイルの名前だけを書きます）。
+
+プログラムは、最も長い行（上の「最も長い行」）と同じ長さの行も受け付けられなければなりません。
+1 行の長さに上限があるプログラムは、クライアントが長い行になるリクエストを送ると、ファイルを読むのをやめたり、その行を失ったりすることがあります。
+3 つのプログラムの上限は、次のとおりです（既定の値は、それぞれのプログラムの文書によります）。
+
+| プログラム | 設定 | 既定 | 上限を超える行 |
+|---|---|---|---|
+| Fluent Bit（`tail` の入力） | `buffer_max_size` | 32k（Fluent Bit では、`k` は 1000 バイト） | `skip_long_lines` が有効でなければ（既定は無効）、そのファイルを監視の対象から外します。有効なら、その行を飛ばして続けます |
+| Vector（`file` の source） | `max_line_bytes` | 102400 バイト | その行を捨てます |
+| Filebeat（`filestream` の input） | `message_max_bytes` | 10MB | 超えたバイトを捨てるので、行が途中で切れ、JSON として読めなくなります |
+
+上限は、最も長い行以上にしてください。
+次の例は、`body_bytes` が 16384 で、最も長い行が 110137 バイトの場合です。
+Fluent Bit は、`skip_long_lines` も有効にします。
+
+```yaml
+# Fluent Bit
+pipeline:
+  inputs:
+    - name: tail
+      path: /var/lib/tukuyomi-core/capture/capture.log
+      buffer_max_size: 128k
+      skip_long_lines: true
+```
+
+Fluent Bit では、`128k` は 128,000 バイトで、110137 より大きい値です。
+
+```toml
+# Vector
+[sources.tukuyomi_capture]
+type = "file"
+include = ["/var/lib/tukuyomi-core/capture/capture.log"]
+max_line_bytes = 131072
+```
+
+```yaml
+# Filebeat
+filebeat.inputs:
+  - type: filestream
+    id: tukuyomi-core-capture
+    paths:
+      - /var/lib/tukuyomi-core/capture/capture*.log
+    message_max_bytes: 2097152
+```
+
+例は入力の部分だけです。出力（行の送り先）は、送る場所に合わせて足してください。
+Filebeat の既定は、プロキシが書く行（2 MiB 未満）より大きいので、小さくしたときだけ設定してください。
+読んだ位置の保存先など、ほかの設定は、それぞれのプログラムの文書を参照してください。
+
+### 設定の変更
+
+- `capture.requests` とルートの `capture` は、設定のリロードか、managed 設定のバージョンの反映で変えられます。
+  変更の後に受け付けた接続から使います（上の「SIGHUP（設定のリロード）」）。
+- `capture` のほかの設定キーと、`capture` の有無は、動作中に変更できません。
+  変更するときは、プロキシを再起動してください。
+- ログ送信プロセスは `capture` を使いません。
+  管理プロセスが使うのは、`capture` があるかどうかだけです。managed 設定のバージョンの検証（`judged` のルートには `capture` が必要です）と、管理画面への情報（`GET /api/config`）に使います。
+  どちらも同じファイルを読み、値を検証します。
+
+### 注意
+
+- キャプチャのファイルは、ログが記録しないもの（クエリ、ボディ、`redact_headers` に入れていないヘッダーの値）を、平文のまま持ちます。
+  クエリやボディに入ったパスワードやトークンは、`redact_headers` でヘッダーの値を残さないようにしても残ります。
+  ボディは、クライアントが送ったものの base64 で、暗号化はしません。
+- ファイルを読めるのは、サービスの OS ユーザーと root だけです（0700 のディレクトリの 0600）。
+  権限は変えないでください。
+  読める人は最小限にしてください。
+- `redact_headers` は、書くと既定の一覧の代わりになります。
+  名前を 1 つ足すつもりで書くときは、既定の名前（`Authorization`、`Proxy-Authorization`、`Cookie`、`Set-Cookie`、`X-API-Key`）も書いてください。
+  書かないと、クッキーや認証情報の値が、ファイルに残ります。
+  `redact_body_types` と `multipart/form-data` も同じです。
+- 行は、外部から届かないネットワークへだけ、TLS で送ってください。
+- Suricata と Zeek は、ネットワークインターフェースか pcap ファイルのパケットを読みます。
+  この形のファイルは、そのままでは読めません。
+- 前のビルド（0.4.x とそれ以前）は、`capture` とルートの `capture` を、未知の設定キーとして受け付けません。
+  戻す前に、設定ファイルと、managed ストアのバージョンのルートから、`capture` を消してください（下の「バージョンの更新」の「前のバージョンへの切り戻し」）。
 
 ## ログ送信プロセス
 
@@ -4678,6 +4975,8 @@ GRANT SELECT ON tukuyomi_records_schema TO tukuyomi_ship;
 | `tukuyomi_records_refused_total` | `counter` | | `required` のルートで、ログを残せないために 503 で拒否したリクエスト（上の「ログの残し方」） |
 | `tukuyomi_records_healthy` | `gauge` | | ログファイルへの最後の書き込みが通り、ログを書くスレッドが動作中なら 1、そうでなければ 0 |
 | `tukuyomi_records_admitting` | `gauge` | | `required` のルートのリクエストを今受け付けるなら 1、拒否するなら 0（上の「ログの残し方」の 3 つの条件）。`required` のルートが無くても出ます |
+| `tukuyomi_captures_dropped_total` | `counter` | | 捨てたキャプチャの数。待ち行列が満杯だった、そのバイト数を入れる余裕が無かった、書くスレッドが無かった、行が長すぎた、のどれかです（上の「リクエストのキャプチャ」の「キャプチャを失うとき」）。設定に `capture` があるときだけ出ます |
+| `tukuyomi_capture_write_errors_total` | `counter` | | キャプチャのファイルに書けなかった行の数と、失敗した同期の数。設定に `capture` があるときだけ出ます |
 | `tukuyomi_records_unshipped_bytes` | `gauge` | | ログ送信プロセスがまだ送っていない、ログファイルのバイト数。`records.ship` があるときだけ出ます。ログ送信プロセスの遅れが分からない間は、値がありません |
 | `tukuyomi_start_time_seconds` | `gauge` | | 起動した時刻（Unix 時間の秒） |
 
@@ -4771,7 +5070,7 @@ URL の全体が秘密になることもあります。
 - **ファイルを置く場所。**
   URL、鍵、CA のファイルは設定に書かず、`notifications` にはパスだけを書きます。
   プロキシ、管理プロセス、ほかのユニットから読めないディレクトリに置いてください（たとえば `/etc/tukuyomi-notifications`。ほかのユニットには `InaccessiblePaths=-/etc/tukuyomi-notifications` を足します。[ビルドと配置](../build/binary-deployment.ja.md) の「通知のユニット」）。
-  どのファイルも、作業ディレクトリの中にも `notifications.dir` の中にも置けません。作業ディレクトリは、ルールストア、`kernel.tmp_root`、`records.dir`、管理データの保存先、制御ソケットのディレクトリ、`managed.dir`、`acme.challenge_dir`、レピュテーションストアです。
+  どのファイルも、作業ディレクトリの中にも `notifications.dir` の中にも置けません。作業ディレクトリは、ルールストア、`kernel.tmp_root`、`records.dir`、`capture.dir`、管理データの保存先、制御ソケットのディレクトリ、`managed.dir`、`acme.challenge_dir`、レピュテーションストアです。
   URL のファイルと鍵のファイルは、`admin.crs_dir` の中にも置けません。CRS のインポートが、中の `.data` ファイルを世代に取り込み、管理画面の利用者が読めるようになるためです。
   CA のファイルも `admin.crs_dir` の外に置いてください。設定の検証は通りますが、CRS のものではないファイル（たとえば `roots.pem`）があるディレクトリは、CRS のインポートが拒否します。
   証明書、秘密鍵、DSN のファイル、国のデータベース、ACME のアカウント鍵、ほかの CA のファイルは、`notifications.dir` の中に置けません。
@@ -5175,7 +5474,7 @@ sudo install -d -m 0700 /var/backups/tukuyomi-core
 sudo tar -C / -cpf /var/backups/tukuyomi-core/before-update.tar etc/tukuyomi-core/config.json var/lib/tukuyomi-core/store var/lib/tukuyomi-core/managed var/lib/tukuyomi-core/admin var/lib/tukuyomi-reputation
 ```
 
-ログのディレクトリ（`records.dir`）と作業ディレクトリ（`kernel.tmp_root`）は、バックアップに含めません。
+ログのディレクトリ（`records.dir`）、キャプチャのディレクトリ（`capture.dir`）、作業ディレクトリ（`kernel.tmp_root`）は、バックアップに含めません。
 managed ストアの中の証明書と秘密鍵はバックアップに入りますが、ストアの外にあるもの（リスナーなどの設定が指すファイル）は入らないので、別に保管してください。
 通知のファイル（URL のファイル、鍵のファイル、CA のファイル、`notifications.dir`）と、レピュテーションストアの `feed` の 2 つのファイルも含めません。URL、鍵、CA のファイルは、安全な場所に控えを保管してください（状態のファイルは、残さなくて構いません）。
 
@@ -5280,11 +5579,11 @@ sudo tar -C / -xpf /var/backups/tukuyomi-core/before-update.tar
   監査ログの行は標準エラー（ジャーナル）にも出ています。
 - 選択中の IP レピュテーションのリストは、レピュテーションストアも復元したとき（2 と 3 の `reputation` の行）だけ、バックアップを取ったときのものに戻ります。復元の前のストアは、移した名前のまま残ります。
 - ログのディレクトリは戻さないので、更新の後のログは残ります。
-- 前のビルドは、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation_store`、`reputation`、`notifications` を、値にかかわらず受け付けません（`false` と `{}` も同じです）。
+- 前のビルドは、`expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation_store`、`reputation`、`notifications`、`capture` と、ルートの `capture` を、値にかかわらず受け付けません（`false` と `{}` も同じです）。
   更新前のバックアップには、そのときに使っていなかった設定キーが無いので、バックアップを戻す場合は、次のことは要りません。
   更新の後に変更した設定のまま戻すときは、これらの設定キーをすべて消して、2 と 3 の代わりに次の手順を行います。
-  1. `managed` を使うときは、新しいバージョンの実行ファイルで、前のビルドが読めるバージョンを作ります。バージョンとして取り込む文書から、これらの設定キーを消します。最上位と、すべてのホストごとの設定が対象です。`name` と `hosts` だけが残るホストごとの設定は、項目ごと消し、消したことで、そのホストに適用される設定がどう変わるかも確認してください。そのあと、文書を `managed import` で取り込んで、できたバージョンを `managed activate` で選択します（これらの設定キーが無い既存のバージョンを `managed activate` で選択してもかまいません）。保存したバージョンは変わらず、管理画面は、バージョンの最上位にすでにある `false`（`expose_waf_debug_headers`、`reputation`）を残すので、管理画面ではできません。
-  2. 設定ファイルから、これらの設定キー（`reputation_store`、`notifications` と、設定ファイルに書いていたほかのもの）を消します。`managed` を使わないときは、ホストごとの設定も、1 と同じように直します。
+  1. `managed` を使うときは、新しいバージョンの実行ファイルで、前のビルドが読めるバージョンを作ります。バージョンとして取り込む文書から、これらの設定キーを消します。最上位と、すべてのホストごとの設定が対象で、すべてのルートの `capture` も消します。`name` と `hosts` だけが残るホストごとの設定は、項目ごと消し、消したことで、そのホストに適用される設定がどう変わるかも確認してください。そのあと、文書を `managed import` で取り込んで、できたバージョンを `managed activate` で選択します（これらの設定キーが無い既存のバージョンを `managed activate` で選択してもかまいません）。保存したバージョンは変わらず、管理画面は、バージョンの最上位にすでにある `false`（`expose_waf_debug_headers`、`reputation`）を残すので、管理画面ではできません。
+  2. 設定ファイルから、これらの設定キー（`reputation_store`、`notifications`、`capture` と、設定ファイルに書いていたほかのもの）を消します。`managed` を使わないときは、ホストごとの設定とルートも、1 と同じように直します。
   3. 実行ファイルを前のバージョンに戻し、前のバージョンの `config check` が `accepted` を出すことを確認します。
   前のビルドはレピュテーションストアを読まないので、ディレクトリはそのままで構いません。リストはバージョンに含まれないので、別のバージョンに戻しても、リストは変わりません。レピュテーションストアをバックアップから戻したときは、バックアップを取ったときのリストに戻ります。前のビルドには通知プロセスが無いので、そのユニットは 1 で無効にしてあり、ユニットのファイルは削除してもかまいません。
 - managed ストアの `acme/` にある ACME のサイトの証明書は、バックアップを取ったときのものに戻ります。

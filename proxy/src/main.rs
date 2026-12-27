@@ -19,13 +19,9 @@
 use std::io::{self, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::process::ExitCode;
-use std::time::Duration;
 
-use tukuyomi_proxy::log::{self, Format};
+use tukuyomi_proxy::log::{self, FLUSH_WAIT, Format};
 use tukuyomi_proxy::run::{EXIT_FAILED, start};
-
-/// The longest the end of the process waits for the logger.
-const FLUSH_WAIT: Duration = Duration::from_millis(200);
 
 fn main() -> ExitCode {
     // The short commands write texts for a person; the proxy and the admin process write JSON, also when their

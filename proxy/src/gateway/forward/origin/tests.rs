@@ -19,7 +19,7 @@ use super::handshake::Key;
 use super::head::{check_head, check_switch};
 use super::*;
 use crate::acme::base64;
-use crate::config::{ForwardConfig, Keep, PolicyConfig, ProxyConfig};
+use crate::config::{CaptureMode, ForwardConfig, Keep, PolicyConfig, ProxyConfig};
 use crate::forward::connect::connect_error;
 use crate::forward::group::Secret;
 use crate::inbound::conn::{Setup, Shared, SharedSetup};
@@ -88,6 +88,7 @@ pub(in crate::gateway::forward) fn ctx_of(forward: &ForwardConfig, cfg: ProxyCon
         budget: Arc::new(Semaphore::new(cfg.max_buffered_bytes)),
         gates: Gates::new(1),
         log: start_logger(Format::Json).unwrap(),
+        captures: None,
         ingress: Arc::new(Ingress::new(to_driver)),
         ids: RequestIds::new().unwrap(),
         counters: Counters::start(),
@@ -99,6 +100,7 @@ pub(in crate::gateway::forward) fn ctx_of(forward: &ForwardConfig, cfg: ProxyCon
             None,
             PolicyConfig::default(),
             Keep::BestEffort,
+            CaptureMode::Off,
             &Secret::fixed(),
             None,
         )),

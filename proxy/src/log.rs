@@ -35,6 +35,9 @@
 //! If the record file has a sync interval the logger makes the lines written to it reach the disk when the oldest
 //! of them has waited that long, also when no line comes after them, and when it is asked to flush. A sync that fails
 //! is counted with the lines the file did not take and makes the logger unhealthy like a write that fails.
+//!
+//! The copies of the requests that a rule blocked or detected are not written by the logger: they have a queue and a
+//! writer of their own, and no line of them goes to the standard error or to the record file (see `capture`).
 
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -47,12 +50,16 @@ use self::record::Record;
 use self::sink::RecordFile;
 use crate::config::Records;
 
+pub mod capture;
 pub mod counters;
 pub mod record;
 pub mod ship;
 pub mod sink;
 pub(crate) mod time;
 
+/// The longest the end of the process waits for the logger and, when there is one, for the writer of the capture to
+/// write what they have (`Log::flush`, `Captures::flush`).
+pub const FLUSH_WAIT: Duration = Duration::from_millis(200);
 /// Longest text of a line item in bytes; a longer text is cut.
 pub const LOG_LINE: usize = 512;
 /// Items the queue holds; an item sent to a full queue is dropped and counted.

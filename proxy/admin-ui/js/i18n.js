@@ -2,9 +2,10 @@
 // API gives for a refusal are keys too, so that the page can show them in the chosen language; a sentence that is not
 // in the dictionaries is shown as the API gave it. Here are the words of the frame of the page and of its shared parts,
 // and the sentences that the frame or more than one folder of screens can show; a folder of screens keeps the words
-// that only it uses in its `words.js` (and the words of how a request is sent on, how its servers are checked and how a
-// client is kept on one of them, in `route-words.js`, the words of the card of the notifications in
-// `notification-words.js`, and the words of the card of the IP reputation in `waf/reputation/words.js`), and
+// that only it uses in its `words.js` (and the words of how a request is sent on, whether a route captures the
+// requests that a rule blocked or detected, how its servers are checked and how a client is kept on one of them, in
+// `route-words.js`, the words of the card of the notifications in `notification-words.js`, and the words of the card
+// of the IP reputation in `waf/reputation/words.js`), and
 // `dictionaries` is all of them together. Nothing runs when the module is loaded.
 
 import { en as accountEnglish, ja as accountJapanese } from './account/words.js';

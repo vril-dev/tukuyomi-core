@@ -17,7 +17,9 @@ use tokio::time::{sleep, timeout};
 use tukuyomi_kernel::{Engine, Matched, Reason, Verdict};
 
 use super::*;
-use crate::config::{ForwardConfig, Keep, PolicyConfig, ProxyConfig, RouteConfig};
+use crate::config::{
+    Capture, CaptureMode, ForwardConfig, Keep, PolicyConfig, ProxyConfig, RouteConfig,
+};
 use crate::forward::group::Secret;
 use crate::inbound::challenge::Challenge;
 use crate::inbound::http1::run as run_session;
@@ -25,6 +27,7 @@ use crate::inbound::session::{RequestIds, serve, serve_on};
 use crate::inbound::transport::tls::Tls;
 use crate::inspect::driver::{Answer, Ingress, Outcome};
 use crate::inspect::engines::Gates;
+use crate::log::capture::{self, Captures};
 use crate::log::counters::Counters;
 use crate::log::{Lines, recording};
 use crate::policy::RateLimit;
@@ -256,6 +259,7 @@ impl Rig {
             budget,
             gates: Gates::new(PERMITS),
             log,
+            captures: None,
             ingress: Arc::new(Ingress::new(tx.clone())),
             ids: RequestIds::new().unwrap(),
             counters: Counters::start(),
@@ -267,6 +271,7 @@ impl Rig {
                 None,
                 PolicyConfig::default(),
                 Keep::BestEffort,
+                CaptureMode::Off,
                 &Secret::fixed(),
                 None,
             )),
@@ -311,6 +316,7 @@ impl Rig {
             budget,
             gates,
             log,
+            captures,
             ingress,
             ids,
             counters,
@@ -327,6 +333,7 @@ impl Rig {
             budget,
             gates,
             log,
+            captures,
             ingress,
             ids,
             counters,
@@ -348,6 +355,20 @@ impl Rig {
         let mut shared =
             Arc::try_unwrap(shared).unwrap_or_else(|_| panic!("no connection has started"));
         shared.reputation = Some(Arc::new(reputation));
+        self.ctx = Arc::new(Ctx {
+            setup,
+            shared: Arc::new(shared),
+        });
+        self
+    }
+
+    /// The same rig, with the queue of the copies of the requests that a rule judged. No connection has started.
+    fn with_captures(mut self, captures: Captures) -> Rig {
+        let Ctx { shared, setup } =
+            Arc::try_unwrap(self.ctx).unwrap_or_else(|_| panic!("no connection has started"));
+        let mut shared =
+            Arc::try_unwrap(shared).unwrap_or_else(|_| panic!("no connection has started"));
+        shared.captures = Some(captures);
         self.ctx = Arc::new(Ctx {
             setup,
             shared: Arc::new(shared),
@@ -2263,5 +2284,148 @@ fn a_failure_that_is_the_upstreams_has_its_body_and_no_other_answer_of_the_proxy
         assert_eq!(response.status, 503);
         assert!(response.body.is_empty() && response.all("content-type").is_empty());
         rig.finish(tokio::spawn(async {})).await;
+    });
+}
+
+// ---- the copies of the requests that a rule judged ----
+
+use serde_json::json;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// A forwarding configuration whose one route holds for every request and has this `capture`.
+fn capturing(capture: Option<CaptureMode>) -> ForwardConfig {
+    let route = RouteConfig {
+        capture,
+        ..RouteConfig::plain(0)
+    };
+    let mut forward = ForwardConfig::of(&["127.0.0.1:2".parse().unwrap()]);
+    forward.routes = Table::new(vec![(Rule::forward(None, None).unwrap(), route)]).unwrap();
+    forward.default = None;
+    forward
+}
+
+/// One request to a route with this `capture`, in a setup whose `capture.requests` is `requests`, that the driver
+/// answers with `outcome`: the response, and the lines that the writer of the capture wrote.
+async fn copied(
+    requests: CaptureMode,
+    route: Option<CaptureMode>,
+    outcome: Outcome,
+    request: &[u8],
+) -> (Parsed, Vec<serde_json::Value>) {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "tukuyomi-proxy-conn-capture-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let settings = Capture {
+        dir: dir.clone(),
+        file_bytes: 4 << 20,
+        files: 2,
+        queue_bytes: 1 << 20,
+        body_bytes: 1024,
+        sync_ms: None,
+        requests,
+        redact_headers: vec!["cookie".to_string()],
+        redact_body_types: Vec::new(),
+    };
+    let captures = capture::start(&settings).unwrap();
+    let rig = Rig::with(config(), Mode::Answer(outcome), &capturing(route))
+        .await
+        .amended(|setup| setup.capture = requests)
+        .with_captures(captures.clone());
+    let (client, task) = rig.connect().await;
+    put(&client, request).await;
+    let response = parse_response(&read_all(&client).await);
+    drop(client);
+    rig.finish(task).await;
+    assert!(captures.flush(Duration::from_secs(10)));
+    let text = std::fs::read_to_string(dir.join("capture.log")).unwrap_or_default();
+    let lines = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let _ = std::fs::remove_dir_all(&dir);
+    (response, lines)
+}
+
+#[test]
+fn a_request_that_a_rule_blocked_or_detected_is_copied_when_its_route_or_the_file_says_judged() {
+    let request =
+        b"POST /p?q=1 HTTP/1.1\r\nHost: h\r\nCookie: s=hidden\r\nContent-Type: application/json\r\n\
+        Content-Length: 9\r\n\r\n{\"a\":\"b\"}";
+    let detect = Outcome::Verdict(Verdict::Detected {
+        rule_id: 9202,
+        status: 403,
+    });
+    run(async {
+        // The file says `judged`: a blocked request has its line, with the number that the response has.
+        let (response, lines) = copied(CaptureMode::Judged, None, BLOCK, request).await;
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let line = &lines[0];
+        assert_eq!(line["id"], response.all("x-request-id")[0]);
+        assert_eq!(
+            (
+                &line["verdict"],
+                &line["rule"],
+                &line["proto"],
+                &line["tls"]
+            ),
+            (&json!("block"), &json!(9202), &json!("h1"), &json!(false))
+        );
+        assert_eq!(
+            (&line["method"], &line["target"]),
+            (&json!("POST"), &json!("/p?q=1"))
+        );
+        assert_eq!(
+            line["headers"],
+            json!([
+                ["Host", "h"],
+                ["Cookie", "[REDACTED]"],
+                ["Content-Type", "application/json"],
+                ["Content-Length", "9"]
+            ])
+        );
+        assert_eq!(line["body_base64"], "eyJhIjoiYiJ9");
+        // A rule that only detects has a line too, with the verdict `detect`.
+        let (_, lines) = copied(CaptureMode::Judged, None, detect, request).await;
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["verdict"], "detect");
+        // A request that is allowed has none.
+        let (_, lines) = copied(CaptureMode::Judged, None, ALLOW, request).await;
+        assert!(lines.is_empty(), "{lines:?}");
+        // The route says `off` under a file that says `judged`: none. The route says `judged` under a file that does not:
+        // a line.
+        let (_, lines) = copied(CaptureMode::Judged, Some(CaptureMode::Off), BLOCK, request).await;
+        assert!(lines.is_empty(), "{lines:?}");
+        let (_, lines) = copied(CaptureMode::Off, Some(CaptureMode::Judged), BLOCK, request).await;
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        // Neither says it: none.
+        let (_, lines) = copied(CaptureMode::Off, None, BLOCK, request).await;
+        assert!(lines.is_empty(), "{lines:?}");
+    });
+}
+
+#[test]
+fn a_block_whose_status_is_out_of_range_is_copied_as_a_block_though_the_answer_is_a_failure() {
+    let request = b"GET /a HTTP/1.1\r\nHost: h\r\n\r\n";
+    // The rule blocks with a status that is no HTTP status: the answer is 500, and its class is not `blocked`, but the
+    // verdict is the rule's, and it is that that decides whether the request is copied.
+    let odd = Outcome::Verdict(Verdict::Block {
+        phase: 2,
+        rule_id: 9202,
+        status: 700,
+    });
+    run(async {
+        let (response, lines) = copied(CaptureMode::Judged, None, odd, request).await;
+        assert_eq!(response.status, 500);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(
+            (&lines[0]["verdict"], &lines[0]["rule"]),
+            (&json!("block"), &json!(9202))
+        );
     });
 }

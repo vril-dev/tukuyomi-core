@@ -51,7 +51,7 @@
 - **IP レピュテーション**: `reputation_store` を書いたときだけ出る `tukuyomi_reputation_loaded`（リストを使っていれば 1、そうでなければ 0）、`tukuyomi_reputation_age_seconds`（リストをインポートか取得してからの秒数）、`tukuyomi_reputation_stale`（経過時間が `max_age_ms` 以上なら 1）、`tukuyomi_reputation_reload_errors_total`（動作中にリストを読み直せなかった数）。リストが無いときは、経過時間と古さの値は出ません（6.12）
 - **検査プロセスとルールの世代**: `tukuyomi_inspector_up`（起動しているエンジンの検査カーネルがすべて準備できていれば 1、そうでなければ 0）、`tukuyomi_inspector_restarts_total`、エンジンごとの `tukuyomi_inspector_engine_up` と `tukuyomi_inspector_engine_restarts_total`、リクエストを受けている世代を示す `tukuyomi_rules_generation_info`
 - **操作の結果（`result` ラベル）**: `tukuyomi_rules_switches_total`（SIGUSR1 と制御ソケットによる世代の切り替え）、`tukuyomi_certificate_reloads_total`（SIGUSR2）、`tukuyomi_config_reloads_total`（SIGHUP と制御ソケットの `reload`）
-- **ログ**: `tukuyomi_records_dropped_total`、`tukuyomi_record_write_errors_total`、`tukuyomi_record_file_errors_total`、`tukuyomi_records_refused_total`、`tukuyomi_records_healthy`、`tukuyomi_records_admitting`、`tukuyomi_records_unshipped_bytes`（第7章）
+- **ログ**: `tukuyomi_records_dropped_total`、`tukuyomi_record_write_errors_total`、`tukuyomi_record_file_errors_total`、`tukuyomi_records_refused_total`、`tukuyomi_records_healthy`、`tukuyomi_records_admitting`、`tukuyomi_records_unshipped_bytes`（第7章）。設定に `capture` があるときは、`tukuyomi_captures_dropped_total` と `tukuyomi_capture_write_errors_total` もあります（7.9）
 - **接続とアップストリーム**: `tukuyomi_connections_open`（QUIC の接続も含みます）、`tukuyomi_tls_handshake_failures_total`、`tukuyomi_proxy_protocol_refusals_total`（PROXY protocol のヘッダーのために閉じた接続で、`reason` ごとに数えます）、`tukuyomi_upstream_failures_total`（設定のリロードで 0 から数え直します）、`tukuyomi_upstream_server_usable`、`tukuyomi_upstream_server_draining`、`tukuyomi_upstream_server_excluded`、`tukuyomi_upstream_server_unhealthy`、`tukuyomi_upstream_server_requests_in_progress`（アップストリームのサーバーごとの値で、ラベルは `group` と `server`）など
 - **QUIC（HTTP/3）**: `tukuyomi_quic_retries_total`（送信元のアドレスを確かめていないクライアントからの試みに、Retry を送った数）、`tukuyomi_quic_refusals_total`（拒否した接続の試みの数）、`tukuyomi_quic_handshake_failures_total`（失敗したか、時間内に終わらなかったハンドシェイクの数）
 
@@ -117,11 +117,12 @@ SIGHUP を受けると、プロキシは起動のときと同じパスの設定�
 - 全体の `access`・`rate_limit`・`reputation`・`expose_waf_debug_headers`・`block_response`・`upstream_error_response`、`host_policies`、`geo`
 - 管理画面のルートの証明書と `access`
 - `records.keep`
+- `capture.requests` と、ルートの `capture`
 
 動作中に変更できない設定キーは次のとおりです。
 
 - `proxy.max_conns`、`max_buffered_bytes`、`drive_slice_ms`、`ready_wait_ms`、`stop_inspect_ms`、`stop_wait_ms`
-- `records`（`keep` を除くすべてと、有無）、`status`、`admin`、`admin.route.host`
+- `records`（`keep` を除くすべてと、有無）、`capture`（`requests` を除くすべてと、有無）、`status`、`admin`、`admin.route.host`
 - `rules.store`、`managed`（有無と `dir`）、`reputation_store`（有無と中身のすべて）、`notifications`（有無と中身のすべて）、`kernel`（`default_engine` を含むすべて）
 
 どれかが起動のときと違うと、設定の全体を拒否します（`reload: configuration refused: <key> cannot change while running`）。
@@ -215,7 +216,7 @@ UDP のアドレスも切り替える前にバインドし、バインドでき�
    WebSocket のトンネルは停止が始まっても終了せず、このときに打ち切られます。
    その後、監視用のリスナーを閉じます。
 4. 起動しているエンジンの検査カーネルがすべて終了するのを `t0 + stop_wait + kill_grace` まで待ちます。
-5. ログを最長 200 ms かけて書き出し、終了します。
+5. キャプチャを書くスレッドに、ためているキャプチャを最長 200 ms で書き出させ（`capture` を使うとき）、ログを最長 200 ms かけて書き出して、終了します。
 
 ログには、起動しているエンジンごとに `driver: stop, engine <engine>, records <count>, held <count>, waiting <count>` の行が出ます。
 最後に `stop: kernel ..., engine <engine>, bye ..., exit_confirmed ..., dir_removed ..., held_left ..., waiting_left ..., results ..., retired_clean ...` の行が出ます。
@@ -225,7 +226,7 @@ UDP のアドレスも切り替える前にバインドし、バインドでき�
 - 停止の理由が失敗ではない
 - 停止したすべての検査カーネルで、検査プロセスの終了と作業ディレクトリの削除を確認できた
 
-ユニットの `TimeoutStopSec` は、`stop_wait_ms`、`kill_grace_ms`、ログの書き出しの 200 ms の合計より長くしてください。
+ユニットの `TimeoutStopSec` は、`stop_wait_ms`、`kill_grace_ms`、ログの書き出しの 200 ms（`capture` を使うときは、さらに 200 ms）の合計より長くしてください。
 これより短いと、プロキシが終了する前に systemd が SIGKILL を送ってしまいます（第3章の 3.5）。
 
 管理プロセス、ログ送信プロセス、通知プロセスの停止の仕方は、プロキシとは別です。
@@ -250,6 +251,8 @@ UDP のアドレスも切り替える前にバインドし、バインドでき�
 
 - 通知（9.10）は、使わなければ、何もしなくてかまいません。
   使うときは、先に実行ファイルを入れ替えてから、`notifications` を書きます。前のビルドは、`notifications` を未知の設定キーとして拒否し、同じ設定ファイルを読むログ送信プロセスと証明書の更新も、起動しません。
+- リクエストのキャプチャ（7.9）は、使わなければ、何もしなくてかまいません。
+  使うときは、先に実行ファイルを入れ替えてから、`capture` を書きます。前のビルドは、`capture` とルートの `capture` を未知の設定キーとして拒否し、同じ設定ファイルを読むログ送信プロセスと証明書の更新も、起動しません。
 - IP レピュテーション（6.12）は、使わなければ、何もしなくてかまいません。
   使うときは、先に実行ファイルを入れ替えてから、`reputation_store` と `reputation` を書きます。前のビルドは、この 2 つを未知の設定キーとして拒否します。
 - Coraza の世代は、これまで 415 で拒否していた XML のボディを検査し、検査を通ったリクエストをアップストリームへ転送するようになります。
@@ -373,7 +376,7 @@ managed 設定のバージョンは変えられません。これらの設定キ
 管理画面で全体の WAF 検出ヘッダーを無効にしても、元のバージョンの全体に `expose_waf_debug_headers` の `false` が書いてあれば、`false` が残ります。
 最後に、前のバージョンの `config check` で確かめます。
 
-`reputation_store`・`reputation`・`notifications` を書いたときの戻し方と、ほかの注意点は、付録A 運用リファレンスの「前のバージョンへの切り戻し」を参照してください。
+`reputation_store`・`reputation`・`notifications`・`capture` を書いたときの戻し方と、ほかの注意点は、付録A 運用リファレンスの「前のバージョンへの切り戻し」を参照してください。
 
 ## 9.5　アップストリームのサーバーを止めずに外す
 

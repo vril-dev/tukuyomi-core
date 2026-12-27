@@ -90,8 +90,8 @@ use tokio::time::Instant;
 use tukuyomi_kernel::Engine;
 
 use crate::config::{
-    AdminWay, Balance, ForwardConfig, GroupConfig, Health, ProxyConfig, RouteConfig, RouteKeep,
-    ServerConfig, Stream,
+    AdminWay, Balance, CaptureMode, ForwardConfig, GroupConfig, Health, ProxyConfig, RouteConfig,
+    RouteKeep, ServerConfig, Stream,
 };
 use crate::forward::client_ip::Access;
 use crate::forward::pool::Pool;
@@ -139,8 +139,8 @@ struct Admin {
 }
 
 /// The route a request takes: the group it goes to, how it edits the request and the response, the times of a
-/// response that may take long, the limit on the body of a request that is lower than the proxy's, and how the
-/// records of its requests are kept.
+/// response that may take long, the limit on the body of a request that is lower than the proxy's, how the
+/// records of its requests are kept, and whether the requests that a rule judged are copied.
 #[derive(Clone, Copy)]
 pub struct Route<'a> {
     pub group: &'a Group,
@@ -149,6 +149,10 @@ pub struct Route<'a> {
     pub max_body: Option<usize>,
     /// How the records of its requests are kept, if the route says; the default route does not.
     pub records: Option<RouteKeep>,
+    /// Whether the requests that a rule blocked or detected are copied, if the route says; the default route does not.
+    /// The way to the admin process says `Off`, whatever `capture.requests` is: its requests hold the sessions and the
+    /// passwords of the people who use it.
+    pub capture: Option<CaptureMode>,
 }
 
 impl Upstreams {
@@ -218,6 +222,7 @@ impl Upstreams {
                 stream: None,
                 max_body: None,
                 records: None,
+                capture: Some(CaptureMode::Off),
             },
             &admin.access,
         ))
@@ -239,6 +244,7 @@ impl Upstreams {
             stream: found.stream.as_ref(),
             max_body: found.max_body,
             records: found.records,
+            capture: found.capture,
         })
     }
 

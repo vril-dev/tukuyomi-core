@@ -26,7 +26,7 @@
 //! `kernel.default_engine`), that no route has the
 //! host of the way (with any port), that no server is at `admin.listen` (the way is the proxy's own; a name that comes
 //! to that address is refused when it is looked up), then the `records` of the routes with the `records` of the main
-//! file, then
+//! file, then the `capture` of the routes with the `capture` of the main file, then
 //! `access`, `rate_limit`, `host_policies` (no host of which is the host of the way), `expose_waf_debug_headers`,
 //! `block_response`, `upstream_error_response` and `reputation`, and last that the main file has `geo` if a list of
 //! countries is there and `reputation_store` if `reputation` is `true` anywhere. The files that it names are read by
@@ -77,10 +77,10 @@ use serde_json::Value;
 
 use super::store::MAX_BYTES;
 use crate::config::{
-    self, Address, At, CertificateAcme, ConfigError, ForwardSettings, GeoConfig, Groups,
-    ListenerKind, MainFile, Object, PolicyConfig, RawAccess, RawCertificateAcme, RawHostPolicy,
-    RawRateLimit, RawResponse, RawRoute, RawTls, RouteKeep, StoredTls, addresses, certificate_acme,
-    clean_abs, ensure, host_ok_for_tls, name_ok, present, same,
+    self, Address, At, CaptureMode, CertificateAcme, ConfigError, ForwardSettings, GeoConfig,
+    Groups, ListenerKind, MainFile, Object, PolicyConfig, RawAccess, RawCertificateAcme,
+    RawHostPolicy, RawRateLimit, RawResponse, RawRoute, RawTls, RouteKeep, StoredTls, addresses,
+    certificate_acme, clean_abs, ensure, host_ok_for_tls, name_ok, present, same,
 };
 use crate::forward::tls::Authorities;
 use crate::rules::bundle::{Fingerprint, hex};
@@ -392,6 +392,15 @@ impl<C: Certificate, T> Raw<C, T> {
                 .position(|route| route.records == Some(RouteKeep::Required));
             let at = required.filter(|_| main.records.is_none());
             (e, at.map(|at| At::Route(at, Some("records"))))
+        })?;
+        config::capture_consistent(main.capture.as_ref(), &forward).map_err(|e| {
+            // Without `capture`, the refusal is about the first route that has it as `judged`.
+            let judged = forward
+                .routes
+                .targets()
+                .position(|route| route.capture == Some(CaptureMode::Judged));
+            let at = judged.filter(|_| main.capture.is_none());
+            (e, at.map(|at| At::Route(at, Some("capture"))))
         })?;
         let routed = config::routed(
             self.access,

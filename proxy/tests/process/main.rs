@@ -37,6 +37,7 @@ mod admin;
 mod admin_managed;
 mod admin_waf;
 mod bodies;
+mod capture;
 mod config_check;
 mod control;
 mod deadlines;

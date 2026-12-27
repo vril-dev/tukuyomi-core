@@ -274,6 +274,10 @@ fn a_version_is_checked_against_the_values_of_its_main_file() {
         refused(&|v| v["routes"] = json!([{"path": "/", "upstream": "app", "records": "required"}])),
         "a route has records required while the file has no records object"
     );
+    assert_eq!(
+        refused(&|v| v["routes"] = json!([{"path": "/", "upstream": "app", "capture": "judged"}])),
+        "a route has capture judged while the file has no capture object"
+    );
     // Not in the one written form: the same content with a space, or with its keys in another order.
     let version = fixture.plain_version(b"chain", b"key");
     let mut spaced = serde_json::to_vec(&version).unwrap();

@@ -3,7 +3,7 @@ use std::time::Duration;
 use tukuyomi_kernel::Engine;
 
 use super::*;
-use crate::config::{HashKey, SameSite, Sticky as Settings};
+use crate::config::{CaptureMode, HashKey, SameSite, Sticky as Settings};
 use crate::forward::origin::tests::config;
 
 const FAIL_TIMEOUT: Duration = Duration::from_secs(10);
@@ -219,6 +219,10 @@ fn the_way_to_the_admin_process_is_taken_by_the_name_of_its_host_alone() {
         assert_eq!(way(host), None, "{host:?}");
     }
     assert!(upstreams.admin(None).is_none());
+    // Its requests are never copied, whatever `capture.requests` says; those of a route that says nothing follow it.
+    let route = upstreams.admin(Some(b"admin.example")).unwrap().0;
+    assert_eq!(route.capture, Some(CaptureMode::Off));
+    assert_eq!(upstreams.find(None, b"/").unwrap().capture, None);
     // A configuration without the way has none.
     let plain = Upstreams::new(&ForwardConfig::of(&[]), &config(), &Secret::fixed());
     assert!(plain.admin(Some(b"admin.example")).is_none());

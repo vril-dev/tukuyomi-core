@@ -19,7 +19,7 @@ const RESPONSE_FIELD = /^(block_response|upstream_error_response)\.(content_type
 const FILE = /^files\[([0-9]{1,3})\]$/;
 const SITE = /^sites\[([0-9]{1,4})\](?:\.(name|hosts|certificate|certificate\.chain|certificate\.key|certificate\.acme))?$/;
 const SITE_HOST = /^sites\[([0-9]{1,4})\]\.hosts\[([0-9]{1,4})\]$/;
-const ROUTE = /^routes\[([0-9]{1,4})\](?:\.(host|path|path_regex|priority|upstream|max_body|records|access|stream|rewrite\.host|rewrite\.path|rewrite\.query|rewrite\.request_headers|rewrite\.response_headers))?$/;
+const ROUTE = /^routes\[([0-9]{1,4})\](?:\.(host|path|path_regex|priority|upstream|max_body|records|capture|access|stream|rewrite\.host|rewrite\.path|rewrite\.query|rewrite\.request_headers|rewrite\.response_headers))?$/;
 const HOST_POLICY = /^host_policies\[([0-9]{1,4})\](?:\.(name|hosts|access|rate_limit|rate_limit\.rate|rate_limit\.burst|rate_limit\.keys|rate_limit\.exempt_cidrs|expose_waf_debug_headers|block_response|block_response\.content_type|block_response\.body|upstream_error_response|upstream_error_response\.content_type|upstream_error_response\.body|reputation))?$/;
 const HOST_POLICY_HOST = /^host_policies\[([0-9]{1,4})\]\.hosts\[([0-9]{1,4})\]$/;
 
@@ -79,6 +79,7 @@ const ROUTE_FIELDS = new Map([
   ['upstream', 'upstream'],
   ['max_body', 'max_body'],
   ['records', 'records'],
+  ['capture', 'capture'],
   ['rewrite.host', 'rewrite_host'],
   ['rewrite.path', 'rewrite_path'],
 ]);

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use tokio::sync::{Semaphore, watch};
 
-use crate::config::{ForwardConfig, Keep, PolicyConfig, ProxyConfig};
+use crate::config::{CaptureMode, ForwardConfig, Keep, PolicyConfig, ProxyConfig};
 use crate::forward::group::{Secret, Upstreams};
 use crate::inbound::challenge::Challenge;
 use crate::inbound::session::RequestIds;
@@ -18,6 +18,7 @@ use crate::inbound::transport::tls::Tls;
 use crate::inspect::driver::Ingress;
 use crate::inspect::engines::Gates;
 use crate::log::Log;
+use crate::log::capture::Captures;
 use crate::log::counters::Counters;
 use crate::policy::country::Geo;
 use crate::policy::reputation::Reputation;
@@ -26,13 +27,15 @@ use crate::policy::{Scope, Scopes};
 /// What every connection shares for as long as the process runs: the byte budget of held bodies and of the kernel's
 /// copies, the gate of each engine (the inspection permits, as many as the kernel's waiting queue, and the routes of
 /// the generation that serves), the way to the driver, the numbers of the requests, the counters that `/metrics`
-/// shows, the logger, the setup that the connections that start now take, and the key that signs the cookies of the
+/// shows, the logger, the queue of the copies of the requests that a rule judged (there if the configuration has
+/// `capture`), the setup that the connections that start now take, and the key that signs the cookies of the
 /// upstream groups with `sticky` (the same for every setup, so that the cookies stay good when the configuration is
 /// read again), and the list of the reputation store, if the configuration has one (also the same for every setup).
 pub struct Shared {
     pub budget: Arc<Semaphore>,
     pub gates: Gates,
     pub log: Log,
+    pub captures: Option<Captures>,
     pub ingress: Arc<Ingress>,
     pub ids: RequestIds,
     pub counters: Counters,
@@ -45,8 +48,9 @@ pub struct Shared {
 /// the names of its servers could take, the upstream groups with the routes to them and the connections that wait to be
 /// used again, the TLS of the listeners that end it, the answer to the challenge of the CA, if the configuration has
 /// `acme`, the `access` and the rate limits of the configuration and of its host policies, the country database if some
-/// list of countries needs one, and what a route does with a request whose record
-/// cannot be kept when it does not say (`records.keep`). It is not
+/// list of countries needs one, what a route does with a request whose record
+/// cannot be kept when it does not say (`records.keep`), and whether a route copies the requests that a rule judged
+/// when it does not say (`capture.requests`). It is not
 /// changed once it is made, except that it can be retired, once, and that SIGUSR2 replaces the certificates in its
 /// `tls` (`Tls::reload`).
 pub struct Setup {
@@ -68,6 +72,8 @@ pub struct Setup {
     pub scopes: Scopes,
     /// What a route without `records` does when the record of a request cannot be kept.
     pub keep: Keep,
+    /// Whether a route without `capture` copies the requests that a rule blocked or detected.
+    pub capture: CaptureMode,
     /// Set once the setup has been replaced by another. The connections that hold it are told.
     retired: watch::Sender<bool>,
 }
@@ -90,6 +96,7 @@ impl Setup {
         challenge: Option<Challenge>,
         mut policy: PolicyConfig,
         keep: Keep,
+        capture: CaptureMode,
         sticky: &Secret,
         earlier: Option<&Setup>,
     ) -> Setup {
@@ -107,6 +114,7 @@ impl Setup {
             country: policy.country.take(),
             scopes: Scopes::new(policy, earlier.map(|earlier| &earlier.scopes)),
             keep,
+            capture,
             retired: watch::channel(false).0,
         }
     }

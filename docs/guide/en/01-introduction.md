@@ -1,6 +1,6 @@
 # Chapter 1. Introduction to tukuyomi core
 
-This chapter explains what kind of product tukuyomi core is. It looks at the processes that make it up, what each of them is responsible for, and what each of them does not have. It also lists what 0.4.1 implements, what it does not implement, and what is not decided.
+This chapter explains what kind of product tukuyomi core is. It looks at the processes that make it up, what each of them is responsible for, and what each of them does not have. It also lists what 0.5.0 implements, what it does not implement, and what is not decided.
 
 Concrete settings and commands come from Chapter 2 on. The goal here is to get the overall picture and the main terms.
 
@@ -16,6 +16,7 @@ Main features:
 - IP reputation, which refuses requests from IP addresses on a list that the operator provides (off when omitted; global and per host; the list is put in by import or by a fetch over HTTPS)
 - WAF detection headers, which show in the response headers the rule IDs that the WAF reports for a request that passed inspection (off when omitted; global and per host)
 - Bodies that you set for the response to a request that a rule blocked with a status code of 400 to 599, and for the 502 that the proxy returns when the upstream fails (no body when omitted; global and per host)
+- Request capture, which writes the requests that a rule blocked, or would have blocked in detect-only mode, with their query, headers, and the beginning of the body, to files of their own (off when omitted; per route)
 - Notifications through a webhook of a surge of refusals, inspection that is unavailable, and the state of the proxy (starting, stopping, or cannot be read) (not used when omitted)
 - Certificate issuance and renewal with ACME (HTTP-01)
 - Admin API and admin screens (editing the managed configuration and applying it without stopping the proxy, operations on rule set generations, log search, summarizing possible false positives and making exclusions from them, and an audit log)
@@ -78,7 +79,7 @@ The records shipper reads the log files that the proxy writes and ships their li
 
 All the processes run as the same OS user as the proxy, and none of them runs as root. The start and every command are refused if any of the user IDs is 0.
 
-Running the processes as different OS users is not implemented in 0.4.1, so the processes are separate but share one OS user. Where each process keeps its files, and with what permissions, is decided on this basis (see Chapter 3).
+Running the processes as different OS users is not implemented in 0.5.0, so the processes are separate but share one OS user. Where each process keeps its files, and with what permissions, is decided on this basis (see Chapter 3).
 
 ## 1.3 How a Request Is Handled
 
@@ -94,7 +95,7 @@ Keep the following in mind when you run tukuyomi core:
 
 - **A request that cannot be inspected is not allowed**: when inspection fails for a technical reason, such as an unavailable inspector process or a full inspection queue, the proxy responds with 503 and does not forward the request. Not inspecting on purpose, as on a bypass route, is handled separately from failing to inspect.
 - **Only the start of the body is inspected**: the proxy inspects the body up to the configured number of bytes (at most 1 MiB), and after allowing the request, passes the rest to the upstream without inspection. On an inspected route, a gzip body is decompressed and inspected as a whole, so the proxy refuses it with 413 unless both its compressed length and its decompressed length fit within the inspected length. The body types that can be inspected are also limited (XML is inspected only in Coraza generations). For details, see "Request Body Limits and Inspected Length" and "Body Types" in Appendix A (Operator Reference).
-- **Responses are not inspected**: 0.4.1 has no feature that inspects what comes back from the upstream.
+- **Responses are not inspected**: 0.5.0 has no feature that inspects what comes back from the upstream.
 - **Upstream failures get 502**: the proxy can return 502 if it cannot connect to the upstream or does not receive the response headers in time. You can set a body for that response (see Chapter 6). If the time limit for the whole request expires, the proxy returns 503. Once forwarding of the response has begun, a failure does not replace it with a 502 response.
 
 ## 1.4 The Configuration File and the Processes
@@ -102,10 +103,10 @@ Keep the following in mind when you run tukuyomi core:
 The proxy, the admin process, the records shipper, and the notification process read the same configuration file. The file is one JSON object in UTF-8, up to 256 KiB. The top-level setting keys are as follows.
 
 ```text
-{"proxy": {..}, "forward": {..}, "kernel": {..}, "rules": {"store": {..}}, "acme": {..}, "status": {..}, "records": {..}, "access": {..}, "rate_limit": {..}, "reputation_store": {..}, "reputation": .., "host_policies": [..], "expose_waf_debug_headers": .., "block_response": {..}, "upstream_error_response": {..}, "geo": {..}, "admin": {..}, "managed": {..}, "notifications": {..}}
+{"proxy": {..}, "forward": {..}, "kernel": {..}, "rules": {"store": {..}}, "acme": {..}, "status": {..}, "records": {..}, "capture": {..}, "access": {..}, "rate_limit": {..}, "reputation_store": {..}, "reputation": .., "host_policies": [..], "expose_waf_debug_headers": .., "block_response": {..}, "upstream_error_response": {..}, "geo": {..}, "admin": {..}, "managed": {..}, "notifications": {..}}
 ```
 
-Of these, `acme`, `status`, `records`, `access`, `rate_limit`, `reputation_store`, `reputation`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `geo`, `admin`, `managed`, and `notifications` are optional. Every setting key must be written unless it is defined as optional. The effect of omitting a setting key depends on the setting key and where it appears. Omitting the top-level `expose_waf_debug_headers` turns the headers off. Omitting it from a host policy inherits the global value. With `managed`, some settings belong in a version (see Chapter 5). The first configuration file is long because many setting keys must be written (see Chapter 2).
+Of these, `acme`, `status`, `records`, `capture`, `access`, `rate_limit`, `reputation_store`, `reputation`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `geo`, `admin`, `managed`, and `notifications` are optional. Every setting key must be written unless it is defined as optional. The effect of omitting a setting key depends on the setting key and where it appears. Omitting the top-level `expose_waf_debug_headers` turns the headers off. Omitting it from a host policy inherits the global value. With `managed`, some settings belong in a version (see Chapter 5). The first configuration file is long because many setting keys must be written (see Chapter 2).
 
 Keep the following in mind about the configuration file:
 
@@ -151,7 +152,7 @@ To find out whether a feature or setting of tukuyomi exists in tukuyomi core, ch
 
 ## 1.7 What Is Implemented and What Is Not
 
-This section summarizes what 0.4.1 implements, following the items of "Current Status" in System Overview. For each implemented part, the documentation notes that it "does not mean the WAF is complete".
+This section summarizes what 0.5.0 implements, following the items of "Current Status" in System Overview. For each implemented part, the documentation notes that it "does not mean the WAF is complete".
 
 ### Implemented
 
@@ -167,6 +168,7 @@ This section summarizes what 0.4.1 implements, following the items of "Current S
 | Managed configuration | Sites and certificates, upstreams, routes, and so on are saved as versions. They are changed from the admin screens and the admin API and applied without stopping the proxy |
 | Logs | One JSON object per line is written to standard error and, if configured, also to log files. The records shipper can ship the lines to PostgreSQL or MySQL. The admin API and the admin screens can search the log files |
 | Monitoring | `/healthz`, `/readyz`, and `/metrics` (Prometheus text format) on the monitoring listener, and notifications to systemd (`Type=notify`) |
+| Request capture | The proxy writes the requests that a rule blocked, or would have blocked in detect-only mode, to files of their own, with the query, the headers, and the beginning of the body that the logs do not record. You choose the routes with `capture` in the configuration file and in the routes. Nothing is sent anywhere, and the admin process does not read the files |
 | Notifications | The notification process reads the state of the monitoring listener and tells you through a webhook (signed JSON or Slack-compatible) of a surge of refusals, inspection that is unavailable, and the state of the proxy (starting, stopping, or cannot be read). Delivery is not guaranteed. You choose whether to use it with `notifications` in the configuration file |
 | Certificates | Placed as files, or issued and renewed with `acme renew` (ACME HTTP-01). Reloaded with SIGUSR2 |
 | Admin process | Admin API and admin screens (Japanese and English). Users, roles, sessions, API tokens, MFA (TOTP), a limit on login attempts, and an audit log |
@@ -182,6 +184,7 @@ For the changes since 0.1.0, see Appendix C (Release Notes).
 - Inspection of the following bodies: XML bodies in ModSecurity generations, JSON types other than `application/json` and `application/<name>+json` (such as `text/json`), and bodies with a Content-Encoding other than `gzip`
 - Response inspection
 - Notifications by e-mail. Notifications go only through a webhook
+- Sending the captured requests to another system by the product itself (a program of your own reads the files), and keeping the whole body of a blocked request (the capture keeps the beginning that was inspected)
 - Fetching or importing the reputation list from the admin screens or the admin API. The list is put in with the `reputation fetch` or `reputation import` command, and the admin screens only show its state
 - Editing the configuration file itself through the admin API or the admin screens. What the admin screens can edit is the managed configuration; the configuration file is only displayed
 - The admin process, the records shipper, and the notification process changing the values of their own configuration while running
@@ -197,7 +200,7 @@ For the changes since 0.1.0, see Appendix C (Release Notes).
 
 ### Not Decided
 
-The documentation states that these are undecided, and the 0.4.1 implementation does not settle them.
+The documentation states that these are undecided, and the 0.5.0 implementation does not settle them.
 
 - The criteria for which features to keep and which to remove (partly decided: the Center of tukuyomi is out of scope, and the other features are decided one by one)
 - Whether to inspect responses, and if so, the scope

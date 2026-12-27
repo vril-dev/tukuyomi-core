@@ -3,7 +3,7 @@ title: "tukuyomi core"
 subtitle: "Operations Guide ── English Edition"
 language: en
 audience: "Engineers who deploy and operate tukuyomi core (infrastructure, SRE, platform teams)"
-version: "based on 0.4.1"
+version: "based on 0.5.0"
 build: "pandoc → EPUB 3; pandoc → HTML → Chrome → PDF"
 ---
 
@@ -17,7 +17,7 @@ This book rearranges the English documentation in the tukuyomi core repository (
 - **Terms**: the same terms as the documentation.
 - **Structure**: each chapter follows the order overview → how it works → configuration examples → operational notes.
 - **Consistency**: setting keys, commands, log lines, and screen terms match the documentation. Every fact in this book is in the documentation or in the published release notes (Appendix C).
-- **Scope**: only what 0.4.1 implements. What is not implemented or not decided is marked as such.
+- **Scope**: only what 0.5.0 implements. What is not implemented or not decided is marked as such.
 - **Languages**: the English edition has the same chapters and sections as the Japanese edition (`docs/guide/ja/`).
 
 ## Contents
@@ -35,15 +35,15 @@ This book rearranges the English documentation in the tukuyomi core repository (
   (source: "Managed Configuration" in docs/operations/operator-reference.md, docs/operations/admin-reference.md)
 - **Chapter 6. Access Control and Rate Limiting** — `access`, rate limiting, IP reputation, host policies, the WAF detection headers, response bodies, and the country database
   (source: "Access Control and Rate Limits", "IP Reputation", "WAF Detection Headers", and "Response Bodies for Blocked Requests and Upstream Errors" in docs/operations/operator-reference.md)
-- **Chapter 7. Logs and the Records Shipper** — request logs, log files, and the records shipper
-  (source: "Logs" and "Records Shipper" in docs/operations/operator-reference.md)
+- **Chapter 7. Logs and the Records Shipper** — request logs, log files, the records shipper, and request capture
+  (source: "Logs", "Request Capture", and "Records Shipper" in docs/operations/operator-reference.md)
 - **Chapter 8. Certificates with ACME** — requirements, the first issue, and renewal
   (source: "ACME" and "ACME Sites" in docs/operations/operator-reference.md)
 - **Chapter 9. Operations** — monitoring, notifications, configuration reload, stopping, version updates, going back, taking an upstream server out of service, servers that fail the health check, keeping a client on the same server, and sending a small share of requests to a new version
   (source: "Signals", "Stopping", "Monitoring", "Notifications", and "Version Updates" in docs/operations/operator-reference.md)
 - **Appendix A. Operator Reference** — docs/operations/operator-reference.md, included when the book is built
 - **Appendix B. Admin Reference** — docs/operations/admin-reference.md, included when the book is built
-- **Appendix C. Release Notes** — 0.4.1, 0.4.0, 0.3.0, 0.2.2, 0.2.1, 0.2.0, and 0.1.0
+- **Appendix C. Release Notes** — 0.5.0, 0.4.1, 0.4.0, 0.3.0, 0.2.2, 0.2.1, 0.2.0, and 0.1.0
 
 ## Files
 

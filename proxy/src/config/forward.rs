@@ -37,7 +37,7 @@
 //! a group without it is not checked. `sticky` of a group is the cookie that brings a client back to the server that
 //! answered it (see `sticky`); a group without it sets none, and no two groups have the same cookie.
 //! `routes` has at most 1024 entries `{"host"?, "path"?, "path_regex"?, "priority"?, "upstream", "access"?, "rewrite"?,
-//! "stream"?, "max_body"?, "records"?}`.
+//! "stream"?, "max_body"?, "records"?, "capture"?}`.
 //! The `host` and the `path` follow the rules of `route` for a forwarding rule, `upstream` names a group, and `access`
 //! and `rewrite` are the networks and countries that may use the route and the edits it makes (see `rewrite`).
 //! `path_regex` is written in place of `path`, not with it, and is a regular expression that the path of a request
@@ -48,10 +48,13 @@
 //! from its head at the most (1 ms to 24 h) while the upstream may be silent for `idle_ms` (1 ms up to `total_ms`) and
 //! `websocket` tells whether a WebSocket handshake is let through. `records` is `best_effort`, `required` or `security`
 //! and says how the records of the requests of the route are kept (see `records`); left out, `records.keep` holds.
+//! `capture` is `off` or `judged` and says whether the requests of the route that a rule blocked or detected are
+//! copied (see `capture`); left out, `capture.requests` holds.
 //! `max_body` is the most bytes a request body may have on the route
 //! (0: none); it is not above the `max_body` of the proxy, which the route can only lower. `default_upstream` is the
 //! group that serves a request no route holds for, or the empty string, and then such a request is answered with 404.
-//! The default group has no `access`, no `rewrite`, no `stream`, no `max_body` and no `records`. The `path` of a route
+//! The default group has no `access`, no `rewrite`, no `stream`, no `max_body`, no `records` and no `capture`. The
+//! `path` of a route
 //! that has an access list is in its canonical form (see `route`): its escapes are in uppercase and none stands for a
 //! byte that a path holds as it is, for a request is held to the list of the route that its path in canonical form
 //! meets, and would not meet this one. If any route has an access list, no route has a port in its `host`: the client
@@ -73,9 +76,12 @@ use serde::Deserialize;
 use tukuyomi_kernel::Engine;
 
 use self::group::{MAX_GROUPS, engine, engines_apart, servers, tls};
+use super::build::capture;
 use super::records;
 use super::rewrite::{self, RawAccess, RawRewrite};
-use super::{ConfigError, KernelSettings, MAX_CONN_MS, Object, RouteKeep, ensure, millis};
+use super::{
+    CaptureMode, ConfigError, KernelSettings, MAX_CONN_MS, Object, RouteKeep, ensure, millis,
+};
 use crate::forward::client_ip::Access;
 use crate::forward::rewrite::Rewrite;
 use crate::forward::tls::{Authorities, Client, Settings};
@@ -225,6 +231,9 @@ pub struct RouteConfig {
     pub max_body: Option<usize>,
     /// How the records of the requests of this route are kept, if the route says; else `records.keep` holds.
     pub records: Option<RouteKeep>,
+    /// Whether the requests of this route that a rule blocked or detected are copied, if the route says; else
+    /// `capture.requests` holds.
+    pub capture: Option<CaptureMode>,
 }
 
 impl RouteConfig {
@@ -238,6 +247,7 @@ impl RouteConfig {
             stream: None,
             max_body: None,
             records: None,
+            capture: None,
         }
     }
 }
@@ -362,6 +372,8 @@ pub(crate) struct RawRoute {
     max_body: Option<usize>,
     #[serde(default, deserialize_with = "super::present")]
     records: Option<String>,
+    #[serde(default, deserialize_with = "super::present")]
+    capture: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -582,6 +594,12 @@ pub(crate) fn located<T>(
             .map(records::route_keep)
             .transpose()
             .map_err(key("records"))?;
+        let capture = route
+            .capture
+            .as_deref()
+            .map(capture::route_mode)
+            .transpose()
+            .map_err(key("capture"))?;
         entries.push((
             rule,
             RouteConfig {
@@ -591,6 +609,7 @@ pub(crate) fn located<T>(
                 stream,
                 max_body: route.max_body,
                 records,
+                capture,
             },
         ));
     }

@@ -1961,6 +1961,40 @@ test('the screen of the routes writes the path as a regular expression when it i
   assert.equal(forgetDraft(), true);
 });
 
+test('the screen of the routes offers the capture, writes what is chosen and tells a refusal at the choice, and says that the file needs capture only when it has none', async () => {
+  const version = { sites: [], upstreams: groupOfOne, routes: [{ path: '/', upstream: 'app' }], default_upstream: '' };
+  const hintOf = (root, input) => root.querySelector(`[id="${input.getAttribute('aria-describedby')}"]`).textContent;
+  const bare = await editScreen('routes', version, () => ({ at: 'routes[0].capture', sentence: 'a route has capture judged while the file has no capture object' }));
+  bare.pressed('Edit');
+  const choice = bare.control('Capture');
+  assert.deepEqual(choice.querySelectorAll('option').map((option) => [option.getAttribute('value'), option.textContent]), [['', 'Not set'], ['off', 'off'], ['judged', 'judged']]);
+  assert.equal(choice.value, '');
+  assert.equal(hintOf(bare.root, choice).includes('the configuration file needs capture'), true);
+  choice.value = 'judged';
+  choice.dispatch('change');
+  assert.equal(bare.root.querySelector('[data-row]').textContent.includes('Capture'), true);
+  bare.pressed('Close');
+  bare.pressed('Check');
+  await wait();
+  await wait();
+  assert.deepEqual(bare.sent[1].version.routes, [{ path: '/', upstream: 'app', capture: 'judged' }]);
+  const refused = bare.control('Capture');
+  assert.equal(refused.getAttribute('aria-invalid'), 'true');
+  assert.equal(bare.errorOf(refused), 'a route has capture judged while the file has no capture object');
+  bare.screen.stop();
+  assert.equal(forgetDraft(), true);
+  // With capture in the file, the help does not say it, and a route that has a choice shows it.
+  const set = await editScreen('routes', { ...version, routes: [{ path: '/', upstream: 'app', capture: 'off' }] }, () => ({ at: null, sentence: 'refused' }), { config: { capture: { dir: '/var/lib/example/capture' } } });
+  set.pressed('Edit');
+  const chosen = set.control('Capture');
+  assert.equal(chosen.value, 'off');
+  assert.equal(hintOf(set.root, chosen).includes('the configuration file needs capture'), false);
+  assert.equal(hintOf(set.root, chosen).includes('capture.requests'), true);
+  // Opening the panel changed nothing.
+  set.screen.stop();
+  assert.equal(forgetDraft(), false);
+});
+
 test('typing in a field of a route draws the list again only when a line of it would change', async () => {
   const version = { sites: [], upstreams: groupOfOne, routes: [{ path: '/', upstream: 'app', stream: { idle_ms: 5, total_ms: 9, websocket: false } }], default_upstream: '' };
   const { root, screen, pressed, control } = await editScreen('routes', version, () => ({ at: null, sentence: 'refused' }));

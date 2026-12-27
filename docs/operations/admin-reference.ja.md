@@ -257,7 +257,7 @@ TLS は使わず、HTTP/1.1 で応答します。
 - アップストリームのサーバーのアドレスには、プロキシのルートを通して外部から使うために `admin.listen` を書けます（下の「外部からの利用」）。
   リスナーと `status.listen` は書けません。
 - ディレクトリはそれぞれ別の場所にします。
-  ルールストア（`rules.store.dir`）、`records.dir`（あるとき）、`admin.store.dir`、`admin.control` を置くディレクトリ、`managed.dir`（あるとき）、`acme.challenge_dir`（あるとき）、`reputation_store.dir`（あるとき）、`notifications.dir`（あるとき）は、どれも同じディレクトリにすることも、互いの中に置くこともできません。
+  ルールストア（`rules.store.dir`）、`records.dir`（あるとき）、`capture.dir`（あるとき）、`admin.store.dir`、`admin.control` を置くディレクトリ、`managed.dir`（あるとき）、`acme.challenge_dir`（あるとき）、`reputation_store.dir`（あるとき）、`notifications.dir`（あるとき）は、どれも同じディレクトリにすることも、互いの中に置くこともできません。
   `admin.control` そのものも、ルールストア、`records.dir`、`admin.store.dir` の中には置けません。
 - `admin.route.host` を変更すると、ブラウザーで開く URL も変わります。
   `admin.origin` も新しいホストに合わせて（下の「外部からの利用」）、管理プロセスを再起動してください。
@@ -1239,6 +1239,9 @@ managed 設定を使うかどうか、managed ストアとバージョンの形�
   `expose_waf_debug_headers`、`block_response`、`upstream_error_response`、`reputation_store`、`reputation` は、設定ファイルにあるときだけ返します。`expose_waf_debug_headers` と `reputation` は `false` も返します。
   `reputation_store` の `dir` は `true` で返し、`max_age_ms` と `exempt_cidrs` は書いたとおりに返し（省略した既定値は補いません）、`feed` は、書かれているときだけ、パスを含めずに `{"url_file": true, "ca_file": true}` で返します。
   `notifications` は、設定ファイルにあるときに返します。`window_ms`、`active`、`escalated`、`cooldown_ms`、`webhook.format` は書いたとおりに返し（省略した既定値は補いません）、`dir`、`webhook.url_file`、`webhook.ca_file`、`webhook.secret_file` は、書かれていれば `true`、無ければ `null` で返します。
+  `capture` は、設定ファイルにあるときに返します。`file_bytes`、`files`、`queue_bytes`、`body_bytes`、`sync_ms`、`requests`、`redact_headers`、`redact_body_types` は書いたとおりに返し（省略した既定値は補いません）、`dir` は `true` で返します。
+  管理画面は、`capture` があるかどうかを、ルートの「キャプチャ」の欄の説明に注意を足すためだけに使います。
+  `judged` はいつでも選べ、`capture` が無いときに断るのは、サーバーでのバージョンの検証です。
   managed 設定のバージョンに書いた値は、この応答に含まれません。
 - operator 以上に限るのは、ルートの書き換えに秘密を書けるうえに、サーバーとリスナーのアドレスも含まれるためです。
 
@@ -1739,6 +1742,8 @@ managed 設定を使っていなくても使えます。
 - `audit` のログは、管理プロセスの標準エラーと、監査ログの保存先に出力されます。
   プロキシのログファイルには入らないので、`type=audit` で検索しても、このファイルからは見つかりません。
   監査ログは `GET /api/audit` で読みます。
+- キャプチャのファイル（`capture.dir`）は読みません。
+  この API は、リクエストのキャプチャを返さず、ほかの管理 API と管理画面でも見られません（[運用リファレンス](operator-reference.ja.md) の「リクエストのキャプチャ」）。
 - 1 回に返すのは 500 行まで、読み込むのは 256 MiB までです。
   どちらかに達したときにまだログが残っていれば、応答の `next` に続きの位置が入ります。
   条件に合う行を見つける前に、読み込む量の上限で止まったときは、`records` が空でも `next` が入ります。
@@ -2294,6 +2299,13 @@ SecRule REQUEST_URI_RAW "@rx ^/search([?]|$)" "t:none,ctl:ruleRemoveTargetById=9
   画面は、これらの欄を隠したり無効にしたりしません。検証が下書きを拒否し、拒否をアクセス制御の部分か「書き換え後のパス」の欄に表示します。
   正規表現の選択を切り替えると、「パス」、アクセス制御の部分、「書き換え後のパス」に表示していた拒否は消えます。
 - ルートの `path_regex` についての検証の拒否は「パス」の欄に、`priority` についての拒否は「優先度」の欄に表示します。
+- 「キャプチャ」は、ルートの `capture` を選びます。選択肢は「指定しない」、`off`、`judged` です。
+  「指定しない」にすると、ルートに `capture` は書かず、ルートは設定ファイルの `capture.requests` に従います。
+  欄の下の説明に、`judged` の動作を表示します。
+  設定ファイルに `capture` が無いときは、`judged` にするには設定ファイルに `capture` が必要であることも、説明に加えます。
+  どのリクエストをどこに書くかは、[運用リファレンス](operator-reference.ja.md) の「リクエストのキャプチャ」を参照してください。
+- ルートの `capture` についての検証の拒否は、「キャプチャ」の欄に表示します。
+  `a route capture is not off or judged` は「キャプチャは off か judged のどちらかにしてください。」、`a route has capture judged while the file has no capture object` は「キャプチャの judged を使うには、設定ファイルに capture が必要です。」と表示します。
 - 「保存して反映する」の確認では、ルートをホストとパスで示します。
   正規表現は、前に `~` を付けて書きます（例: `app.example.com ~ ^/api/`）。
   同じ文字のパスと正規表現は、別のルートです。優先度だけの変更は、そのルートの変更として並べます。

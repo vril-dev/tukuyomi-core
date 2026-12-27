@@ -164,6 +164,10 @@ impl Source for View {
             records_healthy: shared.log.healthy(),
             records_admitting: shared.log.admitting(),
             records_unshipped: shared.log.unshipped(),
+            capture: shared
+                .captures
+                .as_ref()
+                .map(|captures| (captures.dropped(), captures.write_errors())),
             reputation: shared
                 .reputation
                 .as_ref()

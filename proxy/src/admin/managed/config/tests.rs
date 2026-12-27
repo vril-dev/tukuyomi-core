@@ -189,3 +189,41 @@ fn the_feed_of_the_reputation_store_is_shown_with_its_paths_as_true_and_left_out
     );
     assert!(!answer.body.to_string().contains("tukuyomi-reputation"));
 }
+
+#[test]
+fn the_capture_is_shown_by_its_numbers_and_the_names_that_are_written_and_its_dir_is_true() {
+    let rig = rig(false);
+    let path = rig.fixture.root().join("config.json");
+    let mut file: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    file["capture"] = json!({
+        "dir": "/var/lib/tukuyomi-capture",
+        "file_bytes": 4_194_304,
+        "files": 4,
+        "queue_bytes": 8_388_608,
+        "body_bytes": 16_384,
+        "requests": "judged",
+        "redact_headers": ["cookie"],
+    });
+    fs::write(&path, file.to_string()).unwrap();
+    let answer = rig.get(Op::Config, "/api/config");
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    // What is written is shown and what is left out is not made up; the directory is `true`.
+    assert_eq!(
+        answer.body["capture"],
+        json!({
+            "dir": true,
+            "file_bytes": 4_194_304,
+            "files": 4,
+            "queue_bytes": 8_388_608,
+            "body_bytes": 16_384,
+            "requests": "judged",
+            "redact_headers": ["cookie"],
+        })
+    );
+    assert!(!answer.body.to_string().contains("tukuyomi-capture"));
+    // Left out, the key is not shown.
+    file.as_object_mut().unwrap().remove("capture");
+    fs::write(&path, file.to_string()).unwrap();
+    let answer = rig.get(Op::Config, "/api/config");
+    assert!(answer.body.get("capture").is_none(), "{}", answer.body);
+}

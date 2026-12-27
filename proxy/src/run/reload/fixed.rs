@@ -3,7 +3,8 @@
 //! They are the sizes and the times that the main loop, the byte budget and the driver took at the start
 //! (`proxy.max_conns`, `max_buffered_bytes`, `drive_slice_ms`, `ready_wait_ms`, `stop_inspect_ms` and
 //! `stop_wait_ms`), and the objects that the other processes read from the same file when they start: `records`
-//! (everything but its `keep`, which each setup has of its own), `status`, `admin`, the `host` of `admin.route` (the
+//! (everything but its `keep`, which each setup has of its own), `capture` (everything but its `requests`, which each
+//! setup has of its own), `status`, `admin`, the `host` of `admin.route` (the
 //! admin process takes `admin.origin` once and is never told of another host; the certificate and the access list of
 //! the route may change), `rules.store`, `managed` (whether it is there, and its `dir`; the version it reads may
 //! change), `kernel`, `reputation_store` (whether it is there, its `dir`, `max_age_ms`, `exempt_cidrs` and `feed`) and
@@ -14,8 +15,8 @@
 use std::time::Duration;
 
 use crate::config::{
-    AdminConfig, Keep, KernelSettings, Loaded, ManagedConfig, Notifications, Records,
-    ReputationStore, StatusConfig, StoreConfig,
+    AdminConfig, Capture, CaptureMode, Keep, KernelSettings, Loaded, ManagedConfig, Notifications,
+    Records, ReputationStore, StatusConfig, StoreConfig,
 };
 
 /// The values of one configuration file that a reading of the file again may not change.
@@ -28,6 +29,8 @@ pub(in crate::run) struct Fixed {
     stop_wait: Duration,
     /// With `keep` made the same in every file, so that a file that differs in nothing else is the same.
     records: Option<Records>,
+    /// With `requests` made the same in every file, for the same reason.
+    capture: Option<Capture>,
     status: Option<StatusConfig>,
     admin: Option<AdminConfig>,
     admin_host: Option<String>,
@@ -52,6 +55,10 @@ impl Fixed {
             records: loaded.records.clone().map(|records| Records {
                 keep: Keep::BestEffort,
                 ..records
+            }),
+            capture: loaded.capture.clone().map(|capture| Capture {
+                requests: CaptureMode::Off,
+                ..capture
             }),
             status: loaded.status,
             admin: loaded.admin.clone(),
@@ -83,6 +90,7 @@ impl Fixed {
             ),
             ("proxy.stop_wait_ms", self.stop_wait == other.stop_wait),
             ("records", self.records == other.records),
+            ("capture", self.capture == other.capture),
             ("status", self.status == other.status),
             ("admin", self.admin == other.admin),
             ("admin.route.host", self.admin_host == other.admin_host),

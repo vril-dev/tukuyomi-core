@@ -50,6 +50,7 @@ fn scrape<'a>(counters: &'a Counters, groups: Vec<(&'a str, u64)>) -> Scrape<'a>
         records_healthy: true,
         records_admitting: true,
         records_unshipped: Some(Unshipped::Bytes(11)),
+        capture: None,
         reputation: None,
     }
 }
@@ -164,6 +165,26 @@ fn the_health_of_the_records_is_1_or_0_and_the_unshipped_bytes_are_there_only_wi
     // No shipper: nothing of it.
     seen.records_unshipped = None;
     assert!(!render(&seen).contains("tukuyomi_records_unshipped_bytes"));
+}
+
+#[test]
+fn the_capture_has_two_families_only_with_a_capture() {
+    let counters = Counters::start();
+    let mut seen = scrape(&counters, Vec::new());
+    // Without `capture` there is nothing of it.
+    assert!(!render(&seen).contains("tukuyomi_capture"));
+    seen.capture = Some((14, 15));
+    let text = render(&seen);
+    for line in [
+        "# TYPE tukuyomi_captures_dropped_total counter",
+        "tukuyomi_captures_dropped_total 14",
+        "# TYPE tukuyomi_capture_write_errors_total counter",
+        "tukuyomi_capture_write_errors_total 15",
+    ] {
+        assert!(text.lines().any(|have| have == line), "{line} in {text}");
+    }
+    let families = text.lines().filter(|l| l.starts_with("# HELP ")).count();
+    assert_eq!(families, 40);
 }
 
 #[test]
