@@ -2,6 +2,100 @@
 
 The release notes as they were published, newest first.
 
+## 0.5.0
+
+### Summary
+
+- **The requests that a rule blocked can be kept in files of their own, with the query, the headers, and the beginning of the body (request capture).**
+  - The setting key `capture` turns it on. `capture.requests`, or the `capture` of each route, chooses the requests: `off` copies nothing, and `judged` copies the requests that a rule blocked, and the requests that a rule would have blocked in detect-only mode and that the proxy let through. `capture` is optional, and request capture is off by default.
+  - A request that was allowed, one that could not be inspected, one on a bypass route of the rules, one that was refused before the inspection, and one to the admin route are not copied.
+  - The proxy writes one JSON line for each copy to `capture.log` in `capture.dir`. The line has the request ID (the same as in the request log), the verdict, the rules, the method, the whole request target with the query, the header fields as the rules saw them, and the beginning of the body in base64. The body is the part that was inspected, up to `body_bytes` bytes. A gzip body is kept after decompression. A body whose `Content-Type` is `multipart/form-data` is not kept.
+  - The values of `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, and `X-API-Key` are written as `[REDACTED]`. A list that you write in `redact_headers` or `redact_body_types` replaces the default list, so write the default names too when you add one.
+  - A thread of its own writes the lines, and the request does not wait for it. The answer to the client and the log lines do not change. A copy that cannot be kept (the queue is full, the line is too long, or the write fails) is dropped and counted.
+  - The files are rotated like the log files (`file_bytes` and `files`), and are created with 0600 in a directory of 0700. A rotation replaces the oldest file, so how long a copy stays depends on `file_bytes` and `files`.
+  - The proxy sends the files nowhere, and the admin process, the admin API, and the admin screens do not read them. To send the lines to another system, use a program that follows files. The operator reference has examples for Fluent Bit, Vector, and Filebeat.
+  - The longest line is `88289 + 4 × ceil(body_bytes / 3)` bytes, and a client can make a long line on purpose. Set the limit on the length of a line in the program that reads the files to the longest line or more. Otherwise the program can stop reading a file, or lose the line.
+  - **The files hold in plain text what the logs do not record**: the query, the body, and the values of the header fields that are not in `redact_headers`. A password or a token in the query or in the body stays in the file. Keep the directory at 0700 and the files at 0600, keep the users who can read them to a minimum, and send the lines over TLS, and only to a private network for analysis.
+- **A route chooses whether to copy, in the configuration file and in the managed configuration.**
+  - The routes screen has a new field, "Capture", with "Not set", `off`, and `judged`. With "Not set", the route follows `capture.requests`.
+  - A route that is `judged` needs `capture` in the configuration file. A version of the managed configuration that has such a route is refused when the configuration file has no `capture`.
+  - `GET /api/config` returns `capture` when the configuration file has it (`dir` as `true`, and the other values as they are written).
+- **`/metrics` has two new metrics when the configuration has `capture`.**
+  - `tukuyomi_captures_dropped_total` counts the copies that were dropped, and `tukuyomi_capture_write_errors_total` counts the lines that could not be written.
+- **A stop takes up to 200 ms longer when the configuration has `capture`.**
+  - At a stop, the proxy writes the copies that are waiting, for at most 200 ms, and then flushes the logs, for at most 200 ms. If the queue is full at that time, the proxy does not wait. Make `TimeoutStopSec` of the unit longer by the 200 ms.
+- **`capture.requests` and the `capture` of a route change while the proxy runs.**
+  - A configuration reload, or applying a managed version, changes them. The connections accepted after that use the new values.
+  - The other setting keys of `capture`, and whether `capture` is present, cannot change while running. A reload that changes them is refused as a whole, so restart the proxy.
+- **Dependencies and documentation.**
+  - The dependencies are the same as in 0.4.1.
+  - The operator reference has a new section, "Request Capture".
+  - The admin reference describes the "Capture" field of the routes screen and the `capture` that `GET /api/config` returns.
+  - The build and deployment guide puts the capture directory in its table of directories and in `ReadWritePaths`, and adds the 200 ms to `TimeoutStopSec`.
+  - The operations guide has a new section 7.9, "Request Capture". The chapters that list the directories, the setting keys, the metrics, stopping, and version updates now include request capture.
+  - The sample of the routes screen in the admin reference is taken again with the screen of this release.
+
+### Upgrade notes
+
+- **Updates are supported from 0.4.1.**
+  - Until 1.0, only updates from the previous release are supported.
+  - The configuration file, the rules store, and the managed store of 0.4.1 are read as they are. No new setting key is required.
+  - If you do not use request capture, you need not change anything.
+- **Before you update from 0.4.1, take a backup.**
+  - The steps are in "Backup Before an Update" in the operator reference. The capture directory is not part of the backup.
+  - After taking the backup, replace all the executables with those of this release.
+  - The admin process, the proxy, the records shipper, and the inspector process must be of the same release.
+  - Start the admin process, the proxy, and the records shipper in this order, and then start the certificate renewal timer.
+  - Write `capture` only after all of them are replaced. An earlier executable rejects a configuration file that has `capture`, and the records shipper and the certificate renewal read the same file.
+- **If you run 0.4.0 or earlier, update to 0.4.1 first.**
+  - Follow the upgrade notes of the 0.4.1 release.
+- **Request capture is optional.**
+  - To use it, follow "Getting Started" under "Request Capture" in the operator reference.
+  - Make the directory first. It is owned by the OS user of the service, has permissions 0700, and is inside `ReadWritePaths` of the unit. The proxy does not create it. It cannot be the same directory as another working directory (`kernel.tmp_root` included), or inside one, or around one: the configuration is rejected. If the proxy cannot open the file at start, it writes a `start: capture file refused: <reason>` line and does not start (exit 1).
+  - If you can, put `capture.dir` on another file system than `records.dir`. If the capture fills the disk that the logs use too, the log files cannot be written either, and a route whose `records` is `required` answers 503. If you cannot, choose the sizes so that `capture` and `records` together fit in the free space.
+  - Adding `capture`, and changing its setting keys other than `requests`, need a restart of the proxy.
+  - If the configuration does not use `managed`, the route that you wrote for the host of the admin screens is an ordinary route. If you set `capture.requests` to `judged`, write `"capture": "off"` in that route: the requests of the admin screens hold sessions and passwords.
+- **To go back to 0.4.1, restore the backup taken before the update.**
+  - The steps are in "Going Back to the Previous Version" in the operator reference. Changes made after the update, such as generations imported or chosen and users created, are lost.
+  - Putting back only the executables is not enough once you have written `capture`. 0.4.1 rejects `capture` and the `capture` of a route with any value, with `configuration has an unknown key` (exit 2). If you do not restore the backup, remove `capture` from the configuration file and from the routes of the managed versions before you go back.
+  - With `managed`, if the chosen version has a route with `capture`, the proxy of 0.4.1 does not start (exit 1), and neither the certificate renewal (`acme renew`) nor `rules deactivate` runs. A saved version cannot be changed: make a document without the `capture` of the routes, import it with `managed import`, and choose it with `managed activate` (see "Going Back to the Previous Version").
+  - The admin screens write the `capture` of a route to a version only when you choose `off` or `judged`. With "Not set" they write nothing. A version in which you never chose one of them can be read by 0.4.1.
+  - The capture files stay in `capture.dir`. 0.4.1 neither reads nor deletes them. They hold the query and the body in plain text, so delete them yourself when you no longer need them.
+  - The rules store, the managed store, and the log files have the same form as in 0.4.1.
+
+### Validation
+
+- The whole test suite passed on the release tree, built with `--offline --locked`:
+  - the inspection kernel;
+  - the proxy: 1352 unit tests and 189 process tests;
+  - the Go inspector: 450 tests;
+  - the ModSecurity inspector;
+  - the records shipper with its database tests;
+  - clippy and fmt.
+- The 253 admin UI tests also passed.
+- With the release executables, the acceptance run for request capture passed on a Coraza generation and on a ModSecurity generation (Core Rule Set 4.23.0). The requests were sent over HTTP/1.1.
+  - A POST with an attack in the body was blocked. The line in `capture.log` had the same `id`, rules, and generation as the line of the request log, and it held the method, the request target with the query, and the headers that were sent. The body in base64 decoded to the body that was sent.
+  - The values of `Cookie` and `Authorization` were `[REDACTED]`. They were not in the file, and neither they nor the body were in the log files or on standard error.
+  - With detect-only generations, the same POST went through to the upstream, and the line had the verdict `detect`.
+  - An allowed request, a route with `off`, a route that does not have `capture` while `capture.requests` is `off`, the default upstream, and a bypass route of the rules had no line. The upstream did not see a request that a rule blocked.
+  - The file was 0600 in a directory of 0700, and the two new metrics were 0.
+- The acceptance run for the Possible false positives screen also passed on both generations, from a log to an exclusion, saving, switching, and undoing.
+- Not checked:
+  - switching `capture.requests` and the `capture` of a route by a reload of a running proxy;
+  - writing the waiting copies at a stop;
+  - request capture with HTTP/2 and HTTP/3 (the acceptance run used HTTP/1.1);
+  - a full disk, and `sync_ms`;
+  - operating the "Capture" field of the routes screen in a real browser (the admin UI tests cover it).
+- Built the four executables and the tarball, and verified the checksums. Two builds of the tarball are byte-identical.
+  - The release ModSecurity inspector, with a Core Rule Set generation, passed an ordinary request and blocked SQL injection.
+  - The dependencies are the same as in 0.4.1 in all four executables.
+  - Requirements: Linux x86_64 with Landlock (5.13 or later) and seccomp filters, glibc 2.39 or later, and for the ModSecurity inspector, libstdc++ with `GLIBCXX_3.4.29` and `CXXABI_1.3.15`.
+- Built the EPUB and PDF books from the same commit as the tarball. Two builds of each EPUB are byte-identical.
+  - Two builds of a PDF differ, because Chrome writes the build time and identifiers into it.
+  - The SHA-256 values of the PDFs are in `tukuyomi-core_v0.5.0_SHA256SUMS`.
+
+**Full changelog:** https://github.com/vril-dev/tukuyomi-core/compare/v0.4.1...v0.5.0
+
 ## 0.4.1
 
 ### Summary
