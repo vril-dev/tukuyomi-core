@@ -154,6 +154,11 @@ impl<'a> Target<'a> {
         self.canonical.as_deref()
     }
 
+    /// The bytes of the path.
+    pub(super) fn path_len(&self) -> usize {
+        self.path.len()
+    }
+
     /// Whether the path is `other`.
     pub(super) fn path_is(&self, other: &[u8]) -> bool {
         self.path == other

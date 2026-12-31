@@ -408,6 +408,32 @@ fn the_fifth_failure_locks_the_user_and_the_sixth_try_with_the_right_password_is
 }
 
 #[test]
+fn a_user_that_is_locked_from_one_address_logs_in_from_another() {
+    let rig = rig_trusting(&["127.0.0.1/32"]);
+    let from = |address: &str, password: &str| {
+        let body = json!({ "name": "vera", "password": password }).to_string();
+        let headers = [JSON_TYPE, ("x-forwarded-for", address)];
+        rig.send("POST", "/api/login", &headers, &body).status
+    };
+    for n in 1..=5 {
+        let status = from("192.0.2.1", &format!("wrong password {n}"));
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "failure {n}");
+    }
+    assert_eq!(from("192.0.2.1", PASSWORD), StatusCode::UNAUTHORIZED);
+    assert_eq!(from("192.0.2.2", PASSWORD), StatusCode::OK);
+    // The login from elsewhere does not end the lock.
+    assert_eq!(from("192.0.2.1", PASSWORD), StatusCode::UNAUTHORIZED);
+    // The audit log says which client the user was locked for.
+    let locks: Vec<_> = rig
+        .audit()
+        .into_iter()
+        .filter(|line| line["action"] == "lock")
+        .map(|line| line["client"].clone())
+        .collect();
+    assert_eq!(locks, ["192.0.2.1"]);
+}
+
+#[test]
 fn a_reset_of_a_locked_user_by_another_process_ends_the_lock_and_the_new_password_logs_in() {
     let rig = rig();
     for n in 1..=5 {

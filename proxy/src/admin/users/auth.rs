@@ -14,29 +14,29 @@
 //! every login. A user without one, under `admin.mfa` `required`, gets a session that counts, and is told
 //! (`Next::Setup`) to set one up; the server lets such a session do nothing else.
 //!
-//! Two limits protect the login. For each user, 5 failures in a row lock it for 15 minutes; a try while it is locked
-//! is a failure too and is refused whatever its password, and it starts the 15 minutes again. A success clears the
-//! count. For each client, at most 30 tries a minute are taken (`allow_client`); the others are refused before they
-//! cost a hash and before they count against any user. A client is an IPv4 address, or the /64 network of an IPv6
-//! address, as for the rate limit of the proxy (`policy::rate::Key`): the addresses of one network are as many as a
-//! person who has it wants. The check of the second factor counts against
-//! the same limit of the user, and so does the check of the password in the routes that ask for it (the change of
-//! the password, the setup and the removal of the second factor, the making of a token: `confirm_password`), which
-//! also take a try of the client first. These routes refuse a user who is locked, with the answer of a wrong
-//! password, before they compute a hash, and look at the lock again after it: tries of a burst that were counted
-//! while the hash was computed may have locked the user, and then even the right password is refused. A token that
-//! is not right counts against the limit of the client (`tokens`). The table holds at most `MAX_CLIENTS` clients.
-//! When it is full of clients that have tried in the last minute, a new one takes the place of the client whose last try
-//! is the oldest, which starts again with all its tries when it comes back: a new client is never refused for the lack
-//! of room, so that nobody can keep the others from the login by filling the table.
+//! Two limits protect the login. 5 wrong passwords in a row for one user from one client lock that user for that
+//! client for 15 minutes; a try while it is locked is a failure too and is refused whatever its password, and it
+//! starts the 15 minutes again. The right password clears the count. The client is part of it so that a person who
+//! only knows the name of a user cannot keep that user out from elsewhere. For each client, at most 30 tries a minute
+//! are taken (`allow_client`); the others are refused before they cost a hash and before they count against any user.
+//!
+//! What only a person who has the password or a session can try is counted for the user, whatever the client: the
+//! check of the second factor, and the check of the password in the routes that ask for it (the change of the
+//! password, the setup and the removal of the second factor, the making of a token: `confirm_password`), which also
+//! take a try of the client first. 5 such failures in a row lock the user for 15 minutes, for the logins from every
+//! client too; a login that is refused only for this lock is counted nowhere. The routes that ask for the password
+//! refuse a user who is locked, with the answer of a wrong password, before they compute a hash, and look at the lock
+//! again after it: tries of a burst that were counted while the hash was computed may have locked the user, and then
+//! even the right password is refused. A token that is not right counts against the limit of the client (`tokens`).
+//! The counts are kept in `guard`.
 //!
 //! The hashes of the passwords that are checked at once are bounded too (`checks`), for the logins and for the routes
 //! that ask for the password apart: a check that finds no place in time ends as `Busy`, which counts against no user
 //! and is not written to the audit log, like a try over the limit of the client.
 //!
-//! The failures of a user are kept with the `changed` of the user when they were counted. A user whose stored
-//! `changed` is later was changed since, by a password set again with `admin reset` in another process, for one:
-//! its failures and its lock no longer count, and the next failure starts the count again.
+//! Failures are kept with the `changed` of the user when they were counted. A user whose stored `changed` is later was
+//! changed since, by a password set again with `admin reset` in another process, for one: its failures and its locks
+//! no longer count, and the next failure starts the count again.
 //!
 //! A session is made by a login that passed, and is looked at again with the stored user at each request: it
 //! counts only while the user exists, is not disabled and has the `changed` that the session saw. A change of the
@@ -56,32 +56,23 @@
 //! it: a route that checks a password reads the user, checks the password, and then takes the lock and reads the
 //! user again, which fails if the user was changed meanwhile (`changed` is not the one the session saw).
 
-use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use self::checks::Checks;
+use self::guard::Guard;
 use self::session::{Opened, Sessions};
 use super::password::{Hash, PASSWORD_MAX, Secret, hex, random, valid_name, valid_password};
 use super::{Role, User, now_ms};
 use crate::admin::audit::{AuditLog, Event, Outcome};
 use crate::admin::store::{AdminError, AdminStore, CONFLICT};
-use crate::policy::rate::Key;
 
 mod checks;
+mod guard;
 pub mod session;
 pub mod tokens;
 pub mod totp;
-
-/// The failures in a row that lock a user.
-const LOCK_AFTER: u32 = 5;
-const LOCK_FOR: Duration = Duration::from_secs(15 * 60);
-/// The tries a client may make in `WINDOW`.
-const TRIES: usize = 30;
-const WINDOW: Duration = Duration::from_secs(60);
-/// The most clients kept in the table.
-const MAX_CLIENTS: usize = 4096;
 
 /// What an event needs of its request: its number and the address of its client.
 #[derive(Clone, Copy, Debug)]
@@ -238,126 +229,6 @@ pub enum Refusal {
     NotFound,
 }
 
-#[derive(Default)]
-struct Failures {
-    count: u32,
-    locked_until: Option<Instant>,
-    /// The `changed` of the user when the failures were counted.
-    changed: u64,
-}
-
-/// The limits of the login.
-pub struct Guard {
-    users: Mutex<HashMap<String, Failures>>,
-    clients: Mutex<HashMap<Key, VecDeque<Instant>>>,
-}
-
-impl Guard {
-    pub fn new() -> Guard {
-        Guard {
-            users: Mutex::new(HashMap::new()),
-            clients: Mutex::new(HashMap::new()),
-        }
-    }
-
-    /// Whether the client at `ip` may try at `now`; a try that is taken is counted.
-    pub fn allow_client(&self, ip: IpAddr, now: Instant) -> bool {
-        let client = Key::of(ip);
-        let mut clients = self.clients.lock().unwrap_or_else(PoisonError::into_inner);
-        let recent = |tries: &VecDeque<Instant>| {
-            tries
-                .back()
-                .is_some_and(|&last| now.saturating_duration_since(last) < WINDOW)
-        };
-        if !clients.contains_key(&client) && clients.len() >= MAX_CLIENTS {
-            clients.retain(|_, tries| recent(tries));
-            if clients.len() >= MAX_CLIENTS {
-                let oldest = clients
-                    .iter()
-                    .min_by_key(|(_, tries)| tries.back().copied())
-                    .map(|(&client, _)| client);
-                if let Some(oldest) = oldest {
-                    clients.remove(&oldest);
-                }
-            }
-        }
-        let tries = clients.entry(client).or_default();
-        while tries
-            .front()
-            .is_some_and(|&first| now.saturating_duration_since(first) >= WINDOW)
-        {
-            tries.pop_front();
-        }
-        if tries.len() >= TRIES {
-            return false;
-        }
-        tries.push_back(now);
-        true
-    }
-
-    /// Whether the client at `ip` has used all its tries at `now`. Nothing is counted.
-    pub fn exhausted(&self, ip: IpAddr, now: Instant) -> bool {
-        self.clients
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&Key::of(ip))
-            .is_some_and(|tries| {
-                tries
-                    .iter()
-                    .filter(|&&at| now.saturating_duration_since(at) < WINDOW)
-                    .count()
-                    >= TRIES
-            })
-    }
-
-    /// Whether the user `name`, whose stored `changed` is the one given, is locked at `now`. Failures that were counted
-    /// for an earlier `changed` do not count.
-    pub fn locked(&self, name: &str, changed: u64, now: Instant) -> bool {
-        self.users
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(name)
-            .filter(|failures| failures.changed >= changed)
-            .and_then(|failures| failures.locked_until)
-            .is_some_and(|until| now < until)
-    }
-
-    /// Counts a failure of the user `name`, whose stored `changed` is the one given, at `now`. True: this failure
-    /// locked the user, which was not locked before.
-    pub fn failed(&self, name: &str, changed: u64, now: Instant) -> bool {
-        let mut users = self.users.lock().unwrap_or_else(PoisonError::into_inner);
-        let failures = users.entry(name.to_owned()).or_default();
-        let changed_since = failures.changed < changed;
-        let was_locked = !changed_since && failures.locked_until.is_some_and(|until| now < until);
-        // A lock that has run out starts the count again, and so does a user who was changed since the failures
-        // were counted.
-        if changed_since || (!was_locked && failures.locked_until.is_some()) {
-            *failures = Failures::default();
-        }
-        failures.changed = failures.changed.max(changed);
-        failures.count = failures.count.saturating_add(1);
-        if failures.count >= LOCK_AFTER {
-            failures.locked_until = Some(now + LOCK_FOR);
-            return !was_locked;
-        }
-        false
-    }
-
-    /// The user `name` gave the right password, and the second factor if it has one.
-    pub fn succeeded(&self, name: &str) {
-        self.users
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(name);
-    }
-}
-
-impl Default for Guard {
-    fn default() -> Guard {
-        Guard::new()
-    }
-}
-
 /// A password as it is checked: one that is longer than any password can be is checked as an empty one, which no
 /// hash is of.
 fn bounded(secret: &Secret) -> &str {
@@ -470,7 +341,13 @@ impl Auth {
         drop(seat);
         let reason = match &user {
             None => Some("unknown user"),
-            Some(user) if self.guard.locked(&user.name, user.changed, now) => Some("locked"),
+            Some(user)
+                if self
+                    .guard
+                    .login_locked(&user.name, cx.client, user.changed, now) =>
+            {
+                Some("locked")
+            }
             Some(user) if user.disabled => Some("disabled"),
             Some(_) if !verified => Some("wrong password"),
             Some(_) => None,
@@ -496,7 +373,7 @@ impl Auth {
         );
     }
 
-    /// A login that failed: counted against the user if there is one, and written.
+    /// A login that failed: counted against the user and the client if there is such a user, and written.
     fn refuse(
         &self,
         user: Option<&User>,
@@ -504,7 +381,10 @@ impl Auth {
         cx: &Cx<'_>,
         now: Instant,
     ) -> Login {
-        let locking = user.is_some_and(|user| self.guard.failed(&user.name, user.changed, now));
+        let locking = user.is_some_and(|user| {
+            self.guard
+                .login_failed(&user.name, cx.client, user.changed, now)
+        });
         // The name is written only when it is the name of a user, so that what a client sends cannot fill the log
         // and a password typed in the field of the name does not reach it.
         let mut event = Event::new(cx.id, cx.client, "login", Outcome::Denied).reason(reason);
@@ -525,8 +405,9 @@ impl Auth {
     /// A login that passed: the audit log first, then the session.
     fn admit(&self, user: &User, cx: &Cx<'_>, now: Instant) -> Login {
         let second = user.mfa.is_some();
-        // With a second factor, the code clears the failures and the password does not: else a person who knows the
-        // password could start the count again at every login and try codes without end.
+        self.guard.login_passed(&user.name, cx.client);
+        // With a second factor, the code clears the failures of the user and the password does not: else a person who
+        // knows the password could start the count again at every login and try codes without end.
         if !second {
             self.guard.succeeded(&user.name);
         }

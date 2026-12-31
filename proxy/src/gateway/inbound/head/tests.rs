@@ -246,6 +246,25 @@ fn names_and_values_together_are_at_most_24_kib() {
 }
 
 #[test]
+fn the_cookie_lines_have_at_most_200_cookies_together() {
+    let line = |count: usize| format!("Cookie: {}", vec!["a"; count].join(";"));
+    ok(&head_with(&[&line(200)]));
+    assert_eq!(refused(&head_with(&[&line(201)])), Reject::FieldsTooLarge);
+    // The lines are counted together, whatever the case of the name.
+    ok(&head_with(&[&line(100), "cookie: b=1; c=2", &line(98)]));
+    assert_eq!(
+        refused(&head_with(&[&line(100), "cookie: b=1; c=2", &line(99)])),
+        Reject::FieldsTooLarge
+    );
+    // A blank part is no cookie, and a semicolon in another field makes none.
+    ok(&head_with(&[&format!("{}; \t ;;", line(200))]));
+    ok(&head_with(&[
+        &line(200),
+        &format!("X-A: {}", "a;".repeat(300)),
+    ]));
+}
+
+#[test]
 fn field_syntax_is_strict() {
     for line in ["X-A : v", "X@A: v"] {
         assert_eq!(

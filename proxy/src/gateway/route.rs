@@ -38,12 +38,12 @@
 //! without inspection, but it does where a rule limits who may use a path. `Table::could_hold` gives the targets of
 //! the rules that a request could be taken for. If its `Host` can be read and the path of its target has a canonical
 //! form, they are the rules that are the most exact for the path as received, for its canonical form, and for its
-//! canonical form with a `/` added at the end (unless it ends in one, or the rule for the path as received is for that
-//! path itself: the operator wrote a rule for it, and the path with a `/` after it is another one), each chosen by the
-//! ranks of the table and by the host and the path alone. A rule with a path regex has no access list, and the second
-//! way keeps a rule that is earlier by its priority, or by a path regex, from hiding the rule with the list that its
-//! path alone would have chosen. Otherwise they are every rule whose host holds for the request, whatever its path,
-//! and every rule if the `Host` cannot be read.
+//! canonical form with a `/` added at the end, or without the `/` it ends in (unless the rule for the path as received
+//! is for that path itself: the operator wrote a rule for it, and the path with or without the `/` is another one),
+//! each chosen by the ranks of the table and by the host and the path alone. A rule with a path regex has no access
+//! list, and the second way keeps a rule that is earlier by its priority, or by a path regex, from hiding the rule
+//! with the list that its path alone would have chosen. Otherwise they are every rule whose host holds for the
+//! request, whatever its path, and every rule if the `Host` cannot be read.
 //!
 //! The canonical form of a path is the path with each escape written one way: an escape of a byte that the path of
 //! a rule holds as it is becomes that byte (`%61` is `a`), and any other escape has uppercase digits (`%e3` is

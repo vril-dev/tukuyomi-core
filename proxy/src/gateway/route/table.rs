@@ -89,10 +89,10 @@ impl<T> Table<T> {
     }
 
     /// The most exact rule, by `ranking`, for the path as received, for its canonical form `canonical` and for
-    /// `canonical` with a `/` added at the end, as the positions of their entries. The second is left out if
-    /// `canonical` is the path as received, and the third if `canonical` ends in a `/`: they would be the rules of
-    /// the first and the second. The third is also left out if the first is for the path as received itself and not a
-    /// prefix of it: its operator wrote a rule for that path, and the path with a `/` after it is another one.
+    /// `canonical` with a `/` added at the end, or without the `/` it ends in, as the positions of their entries. The
+    /// second is left out if `canonical` is the path as received: it would be the rule of the first. The third is left
+    /// out if `canonical` is `/` alone, and if the first is for the path as received itself and not a shorter prefix of
+    /// it: its operator wrote a rule for that path, and the path with or without the `/` is another one.
     fn ways(
         &self,
         host: &RequestHost,
@@ -107,29 +107,33 @@ impl<T> Table<T> {
         } else {
             self.best(host, &Target::new(canonical), ranking)
         };
-        let slashed = if canonical.ends_with(b"/")
-            || received.is_some_and(|(rank, _)| rank.by_exact_path())
-        {
+        let other = if received.is_some_and(|(rank, _)| rank.by_own_path(target.path_len())) {
             None
         } else {
-            let mut path = canonical.to_vec();
-            path.push(b'/');
-            self.best(host, &Target::new(&path), ranking)
+            match canonical.strip_suffix(b"/") {
+                Some([]) => None,
+                Some(path) => self.best(host, &Target::new(path), ranking),
+                None => {
+                    let mut path = canonical.to_vec();
+                    path.push(b'/');
+                    self.best(host, &Target::new(&path), ranking)
+                }
+            }
         };
-        [received, spelt, slashed].map(|way| way.map(|(_, at)| at))
+        [received, spelt, other].map(|way| way.map(|(_, at)| at))
     }
 
-    /// The targets of the rules that a request could be taken for, however its target is written, each once and in
-    /// the order the rules were given. If the `Host` can be read and the path of the target has a canonical form,
-    /// these are the rule that is the most exact for the path as received, for its canonical form, and, if that does
-    /// not end in `/` and the rule for the path as received is not for that path itself, for the canonical form with
-    /// a `/` added (an application may answer for `/private` with what it has for `/private/`); the query is not part
-    /// of any of them. Each of the three is looked for in two ways, and the rules of both are taken: by the ranks of
-    /// the table, and by the host and the path alone, as if no rule had a path regex or a priority. The second way is
-    /// there so that a rule that comes first by its priority, or by its path regex (which has no access list), does
-    /// not hide the access list of the rule that the path alone would have chosen. A table that has no path regex and
-    /// no priority is ranked the same in both, and is looked up once. Otherwise they are the rules whose host holds
-    /// for the request, whatever their path, and every rule if the `Host` cannot be read.
+    /// The targets of the rules that a request could be taken for, however its target is written, each once and in the
+    /// order the rules were given. If the `Host` can be read and the path of the target has a canonical form, these
+    /// are the rule that is the most exact for the path as received, for its canonical form, and, if the rule for the
+    /// path as received is not for that path itself, for the canonical form with a `/` added, or without the `/` it
+    /// ends in (an application may answer for `/private` with what it has for `/private/`, and the other way round);
+    /// the query is not part of any of them. Each of the three is looked for in two ways, and the rules of both are
+    /// taken: by the ranks of the table, and by the host and the path alone, as if no rule had a path regex or a
+    /// priority. The second way is there so that a rule that comes first by its priority, or by its path regex (which
+    /// has no access list), does not hide the access list of the rule that the path alone would have chosen. A table
+    /// that has no path regex and no priority is ranked the same in both, and is looked up once. Otherwise they are
+    /// the rules whose host holds for the request, whatever their path, and every rule if the `Host` cannot be read.
     pub fn could_hold<'a>(
         &'a self,
         host: Option<&'a [u8]>,

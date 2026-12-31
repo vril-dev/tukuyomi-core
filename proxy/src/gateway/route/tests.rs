@@ -378,6 +378,31 @@ fn a_request_could_be_taken_for_the_rules_of_its_path_as_received_and_in_canonic
 }
 
 #[test]
+fn a_path_that_ends_in_a_slash_could_be_taken_for_the_rule_of_the_path_without_it() {
+    let paths = ["/admin", "/both", "/both/", "/pre/", "/pre/x", "/"];
+    let t = table(&paths.map(|path| (None, Some(path))));
+    let could = |target: &str| could_hold(&t, Some("h"), target);
+    assert_eq!(could("/admin/"), [0, 5]);
+    assert_eq!(could("/admin/?a=/"), [0, 5]);
+    assert_eq!(could("/%61dmin/"), [0, 5]);
+    assert_eq!(could("/pre/x/"), [3, 4]);
+    // The path has a rule of its own, which is then the only one.
+    assert_eq!(could("/both/"), [2]);
+    assert_eq!(could("/both"), [1]);
+    // Only the last `/` is another way to write the path.
+    assert_eq!(could("/admin/x"), [5]);
+    assert_eq!(could("/admin/x/"), [5]);
+    assert_eq!(could("/"), [5]);
+    // A rule that is chosen by its priority or by its path regex does not hide it.
+    let t = table_of(vec![
+        rule(None, Some("/admin")),
+        Rule::forward_with(None, None, Some("^/admin/$"), -1).unwrap(),
+    ]);
+    assert_eq!(could_hold(&t, Some("h"), "/admin/"), [0, 1]);
+    assert_eq!(t.find(Some(b"h"), b"/admin/"), Some(&1));
+}
+
+#[test]
 fn a_request_that_cannot_be_told_by_its_path_could_be_taken_for_every_rule_its_host_holds_for() {
     let t = table(&[
         (Some("a.test"), Some("/private/")),

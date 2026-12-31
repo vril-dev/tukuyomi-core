@@ -23,9 +23,14 @@ pub(super) struct Rank {
 }
 
 impl Rank {
-    /// Whether the rule holds by its path being the path of the request, and not a prefix of it or absent.
-    pub(super) fn by_exact_path(self) -> bool {
-        self.path == PathRank::Exact
+    /// Whether the rule holds by its path being the path of the request, which has `length` bytes, and not a shorter
+    /// prefix of it or absent. A path that ends in `/` is a prefix of itself.
+    pub(super) fn by_own_path(self, length: usize) -> bool {
+        match self.path {
+            PathRank::Exact => true,
+            PathRank::Prefix(prefix) => prefix == length,
+            PathRank::Any | PathRank::Pattern => false,
+        }
     }
 }
 

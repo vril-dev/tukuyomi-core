@@ -240,8 +240,8 @@ fn failed_codes_lock_the_user_like_failed_passwords_and_the_answer_is_the_same()
     let wrong_password = rig.try_login("vera", "wrong password 1");
     assert_eq!(wrong_password.status, StatusCode::UNAUTHORIZED);
     let pending = session_of(&rig.try_login("vera", PASSWORD));
-    // The password step did not clear the failure of the wrong password: four failures, and the next locks.
-    for n in 1..=3 {
+    // The wrong password was counted for its client, apart from the codes: four of them, and the next locks.
+    for n in 1..=4 {
         let answer = verify(&rig, &pending, json!({ "code": wrong_code() }));
         assert_eq!(answer.status, StatusCode::UNAUTHORIZED, "failure {n}");
         assert_eq!(answer.body, wrong_password.body);
@@ -270,7 +270,7 @@ fn failed_codes_lock_the_user_like_failed_passwords_and_the_answer_is_the_same()
         .iter()
         .filter(|line| line["action"] == "mfa" && line["result"] == "denied")
         .count();
-    assert_eq!(failures, 5);
+    assert_eq!(failures, 6);
 }
 
 #[test]

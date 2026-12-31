@@ -117,7 +117,7 @@ In a configuration with `managed`, write the route of the admin screens in `admi
 
 Write the following two in either configuration.
 
-- **`admin.trusted_proxies`**: the address from which the proxy connects to the admin process (`127.0.0.1/32` if it is the same host). Without it, every client is treated as having the proxy's address, so the limit on login attempts (per client) is shared by everyone, and `client` in the audit log is the proxy's address on every line.
+- **`admin.trusted_proxies`**: the address from which the proxy connects to the admin process (`127.0.0.1/32` if it is the same host). Without it, every client is treated as having the proxy's address, so the limit on login attempts (per client) and the lockout for wrong passwords are shared by everyone, and `client` in the audit log is the proxy's address on every line.
 - **`admin.origin`**: make it exactly the same as the origin of the URL that you open in the browser (do not write the port when it is 443). If it differs, changes (login included) get 403.
 
 For details, see "Access from Outside" in Appendix B (Admin Reference).
@@ -175,7 +175,7 @@ Two-factor authentication (MFA) uses time-based one-time passwords (RFC 6238). C
 
 - **Setup**: start it from the Account screen. The admin process returns the secret, and a verification code from the authenticator app confirms the setup. At the confirmation, the admin process returns 10 recovery codes, only this once. Each recovery code is 16 characters long and can be used once.
 - **Disabling with `required`**: users cannot disable two-factor authentication themselves, so an owner disables it for them. An owner asks another owner to disable theirs, or uses `admin reset`.
-- **Lockout and attempts**: after 5 failures in a row, a user is locked out for 15 minutes. Each client can make up to 30 attempts per minute.
+- **Lockout and attempts**: after 5 wrong passwords in a row for the same user from the same client, that user is locked out for 15 minutes for logins from that client. 5 wrong verification codes in a row lock the user out for logins from every client. Each client can make up to 30 attempts per minute.
 
 Requests that change something are checked in two ways.
 

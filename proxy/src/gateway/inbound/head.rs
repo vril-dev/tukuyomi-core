@@ -10,7 +10,9 @@
 //!    bytes and no `#`, and none of its bytes is one that hyper's URI parser refuses in that place (path or
 //!    query), so hyper never answers for a head that passed. The version is `HTTP/1.1` or `HTTP/1.0`.
 //! 3. At most 64 fields; a name has 1 to 256 bytes, a value (without the blanks around it) at most 4096, and the
-//!    names and values together at most 24 KiB. A value has no control byte except HTAB.
+//!    names and values together at most 24 KiB. The `Cookie` lines have at most 200 cookies together: the inspection
+//!    checks the name and the value of each against the rules, so many short ones cost it far more than their bytes
+//!    do. A value has no control byte except HTAB.
 //! 4. Exactly one non-empty `Host` without blank or control bytes.
 //! 5. `Transfer-Encoding` and `Content-Length` together are refused. `Transfer-Encoding` is one line that is
 //!    exactly `chunked`, and an `HTTP/1.0` request has none. `Content-Length` is one line of digits that fits in
@@ -278,6 +280,18 @@ fn range_in(whole: &[u8], part: &[u8]) -> Option<Range<usize>> {
     (end <= whole.len()).then_some(start..end)
 }
 
+/// The most cookies in the `Cookie` lines of a request.
+const MAX_COOKIES: usize = 200;
+
+/// The cookies of a `Cookie` line: what is between its semicolons, with or without a `=`, except the parts that are
+/// blank, which the inspection leaves out.
+fn cookies(value: &[u8]) -> usize {
+    value
+        .split(|&b| b == b';')
+        .filter(|part| !trim_ows(part).is_empty())
+        .count()
+}
+
 /// The slice without leading and trailing SP and HTAB.
 pub fn trim_ows(mut value: &[u8]) -> &[u8] {
     while let [b' ' | b'\t', rest @ ..] = value {
@@ -485,18 +499,21 @@ fn scan(buf: &[u8], lim: &Limits) -> Result<Option<Head>, Reject> {
         fields.push((name_at, value_at));
         lines.push((name, value));
     }
-    if lines
-        .iter()
-        .any(|(_, value)| value.iter().any(|&b| is_control(b)))
-    {
-        return Err(Reject::BadRequest);
-    }
     let named = |name: &'static [u8]| {
         lines
             .iter()
             .filter(move |(have, _)| have.eq_ignore_ascii_case(name))
             .map(|&(_, value)| value)
     };
+    if named(b"cookie").map(cookies).sum::<usize>() > MAX_COOKIES {
+        return Err(Reject::FieldsTooLarge);
+    }
+    if lines
+        .iter()
+        .any(|(_, value)| value.iter().any(|&b| is_control(b)))
+    {
+        return Err(Reject::BadRequest);
+    }
 
     // Rule 4.
     let mut hosts = named(b"host");

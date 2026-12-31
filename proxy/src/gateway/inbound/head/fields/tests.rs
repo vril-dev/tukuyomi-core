@@ -94,6 +94,10 @@ fn cookie_fields_are_one_line_and_the_other_fields_are_copied() {
         .map(|(_, value)| *value)
         .collect();
     assert_eq!(ones, [&b"1"[..], &b"2"[..]]);
+    // The limit on the cookies is that of the one line.
+    let many = |count| get("https://a.example/x", &vec![("cookie", "a"); count]);
+    assert!(many(200).is_ok());
+    assert_eq!(many(201).unwrap_err(), Reject::FieldsTooLarge);
 }
 
 #[test]

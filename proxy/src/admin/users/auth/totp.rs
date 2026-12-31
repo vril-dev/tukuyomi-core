@@ -15,7 +15,7 @@
 //!
 //! The parts of the account here, as methods of `Auth`:
 //! - `mfa_verify`: the second step of a login. The session is the pending one that the password opened. A wrong
-//!   code, and any code while the user is locked, counts as a failed login for the user and for the client; on
+//!   code, and any code while the user is locked, counts as a failure of the user and as a try of the client; on
 //!   success the failures are cleared, the pending session is closed and a session of the full kind is opened (so
 //!   the id and the CSRF token are new). The last step, or the recovery code, is written without a new `changed`:
 //!   it is no change of the rights, and the other sessions of the user must stay.
