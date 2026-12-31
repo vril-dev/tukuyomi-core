@@ -50,12 +50,19 @@ const xmlErrorVar = "reserved_xml_error"
 // The last SecRuleEngine On also avoids the switch of the body limit action to
 // ProcessPartial that NewWAF makes for DetectionOnly. A parse failure of the
 // body (a JSON body nested deeper than the limit is one), a dropped argument
-// and an unparsable URI become a block of phase 2.
+// and an unparsable URI become a block of phase 2. Coraza reports an argument of
+// the body that it dropped as a parse failure too, so rule 4000002 comes before
+// rule 4000001: the rule that blocks tells the reason.
 // A body that was cut ends inside what the client sent, so its parser can fail
 // on a body that is fine up to the cut. The owner puts bodyCutVar on the
 // transaction of such a body (markCut), and rule 4000001 is a chain that
-// blocks a parse failure only when the variable is absent. The other two rules
-// block whatever the variable says.
+// blocks a parse failure only when the variable is absent. Rules 4000002 and
+// 4000003 block whatever the variable says.
+// Coraza reads a multipart body that applications read in different ways (a
+// boundary that is not quoted and has an apostrophe, a file named by filename*
+// only) and marks it, so the rules may have seen another field than the
+// application does. Rule 4000005 blocks such a body. It is a chain like rule
+// 4000001, for a body that was cut has no closing boundary and gets the mark too.
 // A body of XML that was cut is read as far as it goes (its end is no error) but
 // an error in what was read is one that the cut did not cause, and rule 4000001
 // does not block it. The processor of XML puts xmlErrorVar on the transaction
@@ -65,7 +72,7 @@ const xmlErrorVar = "reserved_xml_error"
 // body that fails would run the actions (setvar) that a SecDefaultAction of the
 // operator gives to each rule of the chain that matches, and change what a
 // record of a failed body says. For a body that was not cut rule 4000001 blocks.
-// Ids 4000001 to 4000004 are reserved for these rules (4000010 and 4000011 for
+// Ids 4000001 to 4000005 are reserved for these rules (4000010 and 4000011 for
 // the rules of detectBegin and detectEnd). The start path rejects
 // SecIgnoreRuleCompilationErrors (checkRules) before newWAF, so a rule of the
 // operator with one of these ids stops NewWAF instead of displacing a reserved rule
@@ -74,15 +81,17 @@ const xmlErrorVar = "reserved_xml_error"
 // key that a macro builds at run time escapes the guard, so the owner reads the
 // flags itself before a phase 2 Continue (requestComplete): a parse failure
 // of a body that was not cut is no Continue, whatever the variable says.
-// t:none keeps the rules independent of a default transformation (v3.8.1
+// t:none keeps the rules independent of a default transformation (Coraza
 // refuses one in SecDefaultAction anyway).
 const reservedDirectives = `SecRuleEngine On
 SecRequestBodyAccess On
 SecRequestBodyLimitAction Reject
 SecRequestBodyJsonDepthLimit 64
+SecRule ARGUMENTS_LIMIT_REACHED "!@eq 0" "id:4000002,phase:2,t:none,deny"
 SecRule REQBODY_ERROR "!@eq 0" "id:4000001,phase:2,t:none,deny,chain"
 SecRule &TX:` + bodyCutVar + ` "@eq 0" "t:none"
-SecRule ARGUMENTS_LIMIT_REACHED "!@eq 0" "id:4000002,phase:2,t:none,deny"
+SecRule MULTIPART_STRICT_ERROR "!@eq 0" "id:4000005,phase:2,t:none,deny,chain"
+SecRule &TX:` + bodyCutVar + ` "@eq 0" "t:none"
 SecRule URI_PARSE_ERROR "!@eq 0" "id:4000003,phase:2,t:none,deny"
 SecRule TX:` + xmlErrorVar + ` "@streq 1" "id:4000004,phase:2,t:none,deny,status:403,chain"
 SecRule REQBODY_PROCESSOR "@streq XML" "t:none,chain"
@@ -119,8 +128,8 @@ const (
 func reservedID(id int) bool { return id >= reservedIDFirst && id <= reservedIDLast }
 
 // markCut puts bodyCutVar on the transaction of a body that was cut, which tells
-// rule 4000001 that the parse failure of the body is no reason to block (and the
-// processor of XML that the body was cut). When the body was not cut it takes
+// rules 4000001 and 4000005 that a failure to parse the body is no reason to
+// block (and the processor of XML that the body was cut). When the body was not cut it takes
 // the variable away: that is for a body of XML, whose processor reads it, and a
 // rule of the operator in phase 1 may have put it there (checkRules cannot see a
 // key that a macro builds). A transaction or collection that is not of the
@@ -145,13 +154,13 @@ func markCut(tx types.Transaction, cut bool) bool {
 // requestComplete is the guard before a Continue of phase 1 or 2: the rules
 // of the operator may have switched the rule engine or the body access off for
 // this transaction, may have replaced the request body processor, and a rule
-// of the reserved set (id 4000001 to 4000004) may have been skipped or
+// of the reserved set (id 4000001 to 4000005) may have been skipped or
 // dropped, so nothing is assumed from the rules. A rule engine Off or a body
 // that is not accessible make the inspection incomplete. Before the Continue
 // of phase 2 the raw value of each flag that the reserved rules test must be
-// empty or "0", except the parse failure of the body (REQBODY_ERROR) when the
-// body was cut (cut): the cut causes it, and rule 4000001 lets it pass then. For
-// a body that was not cut it stays a flag whatever bodyCutVar says, so a rule
+// empty or "0", except the parse failure of the body (REQBODY_ERROR and
+// MULTIPART_STRICT_ERROR) when the body was cut (cut): the cut causes it, and
+// rules 4000001 and 4000005 let it pass then. For a body that was not cut it stays a flag whatever bodyCutVar says, so a rule
 // that sets the variable on such a transaction by a key that a macro builds
 // (which checkRules cannot see) does not turn the block into a Continue. A body
 // of XML (wantProc XML) is no exception when it was cut: the processor reads it
@@ -185,13 +194,13 @@ func requestComplete(tx types.Transaction, phase2 bool, declared uint64, wantPro
 		return false
 	}
 	for _, v := range [...]variables.RuleVariable{
-		variables.ReqbodyError, variables.ArgumentsLimitReached, variables.URIParseError,
+		variables.ReqbodyError, variables.MultipartStrictError, variables.ArgumentsLimitReached, variables.URIParseError,
 	} {
 		s, ok := ts.Collection(v).(collection.Single)
 		if !ok {
 			return false
 		}
-		if cut && wantProc != "XML" && v == variables.ReqbodyError {
+		if cut && (v == variables.MultipartStrictError || v == variables.ReqbodyError && wantProc != "XML") {
 			continue
 		}
 		if g := s.Get(); g != "" && g != "0" {
@@ -237,10 +246,9 @@ func newWAF(b *bundle) (coraza.WAF, error) {
 // without a root Coraza reads files from the operating system, and the root is
 // set before any rule is read. Every rule file is read through that root, one
 // call each, so Coraza closes its continuation and backtick state at the end of
-// every file, as checkRules assumes. A panic inside Coraza (SecRuleRemoveByMsg
-// after a SecMarker is one) becomes a fixed error, so the start fails for good
-// with exit 11 and not with the exit code 2 of a panic; the panic value is
-// dropped.
+// every file, as checkRules assumes. A panic inside Coraza becomes a fixed
+// error, so the start fails for good with exit 11 and not with the exit code 2
+// of a panic; the panic value is dropped.
 func buildWAF(files map[string][]byte, load []string, detect bool) (waf coraza.WAF, err error) {
 	defer func() {
 		if recover() != nil {
@@ -300,11 +308,11 @@ func failingFile(files map[string][]byte, load []string, detect bool, budget tim
 // environment of the whole process, and ctl:requestBodyLimit sets the body
 // limit of one transaction. A rule that names bodyCutVar could set it on the
 // transaction of a body that was not cut, or remove it from one that was, and
-// so turn the block of rule 4000001 off or on; one that names xmlErrorVar could
-// do the same to rule 4000004. Coraza builds a setvar without a value
-// (setvar:!tx.name too) and a macro of the variable JSON, which it has no
-// collection for, and panics when it runs one of them, which ends the process
-// for every request in it. The operators that read a file
+// so turn the block of rules 4000001 and 4000005 off or on; one that names
+// xmlErrorVar could do the same to rule 4000004. A setvar without a value (setvar:!tx.name too) and
+// a macro of the variable JSON ended the process for every request in it when
+// Coraza v3.8.1 ran one of them. v3.9.0 runs them, but they stay refused, so that
+// what a bundle may hold does not change with the version. The operators that read a file
 // (@pmFromFile, @pmf, @ipMatchFromFile, @ipMatchF and @validateSchema) are not
 // rejected here: newWAF gives the rules a root that holds the files of the
 // bundle only, so a rule that names any other file fails NewWAF.
@@ -318,17 +326,17 @@ func failingFile(files map[string][]byte, load []string, detect bool, budget tim
 // of the directive replaces an earlier one. Rejecting every argument keeps the
 // guard independent of how the argument is read and of the directive order.
 // A directive name is matched by its start whatever its argument, so
-// SecDebugLogLevel, SecUploadFileMode and SecUploadFileLimit, which have no
-// effect of their own, are rejected too. The words @inspectFile, @rbl, setenv:,
-// ctl:requestBodyLimit, bodyCutVar, xmlErrorVar and the macro of JSON are looked
+// SecDebugLogLevel and SecUploadFileMode, which have no effect of their own, and
+// SecUploadFileLimit, which only counts the files of a body, are rejected too.
+// The words @inspectFile, @rbl, setenv:, ctl:requestBodyLimit, bodyCutVar, xmlErrorVar and the macro of JSON are looked
 // for in the whole reduced text with the case folded, while Coraza reads operator and ctl names with their
 // case, so a word that stands only in an argument or in a string such as msg is
 // rejected too. A setvar is looked for in the same way, directive by directive.
 //
 // The text is first reduced to its logical directives (logicalDirectives).
-// Coraza removes no backslash between the directive text and the comparison of
-// a ctl name (a quoted action value is unquoted, only the argument of an
-// operator has \" resolved), so the ctl check does not remove backslashes.
+// Between the directive text and the comparison of a ctl name Coraza removes a
+// backslash only before a quote, which no ctl name has (a quoted action value is
+// unquoted), so the ctl check does not remove backslashes.
 func checkRules(rules string) error {
 	logical, err := logicalDirectives(rules)
 	if err != nil {
@@ -403,24 +411,47 @@ func hasBareSetvar(directive string) bool {
 }
 
 // logicalDirectives reduces the text of one rule file to the logical
-// directives that Coraza v3.8.1 evaluates, with the same conditions in the same
-// order as its parseString: the same line splitting and per-line TrimSpace, a
-// line that starts with "#" is skipped (also inside a continuation or a
-// backtick block), a line that ends with a backtick opens and a line that
-// starts with one closes a block, and a trailing backslash joins the next line
-// without a separator. Coraza silently drops a continuation that is open at the
-// end and stops at a line over the Scanner limit; both are errors here. Coraza
-// closes the continuation and the backtick state at the end of every file, so
-// the guards run on one file at a time.
+// directives that Coraza v3.9.0 evaluates, with the same conditions in the same
+// order as its parseString: the same line splitting and trimming (in a backtick
+// block only ASCII white space is trimmed), an empty line ends a continuation, a
+// line that starts with "#" is skipped (also inside a continuation or a backtick
+// block, but not inside the quoted operator argument of a SecRule, where it is
+// text), an indented line that continues another keeps one space before it unless
+// it goes on inside a pattern, a line that ends with a backtick opens and a line
+// that starts with one closes a block, and a trailing backslash joins the next
+// line. Coraza evaluates a continuation that is open at the end and reads a line
+// of any length; the first and a line over the Scanner limit are errors here.
+// Coraza closes the continuation and the backtick state at the end of every file,
+// so the guards run on one file at a time. When the version of Coraza changes,
+// compare its parseString with this function: a directive that is read otherwise
+// here escapes the guards.
 func logicalDirectives(rules string) ([]string, error) {
 	sc := bufio.NewScanner(strings.NewReader(rules))
 	var logical []string
 	var buf strings.Builder
-	inBackticks, joined := false, false
+	inBackticks := false
 	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || line[0] == '#' {
+		raw := sc.Text()
+		line := strings.TrimSpace(raw)
+		if inBackticks && !strings.HasPrefix(line, "`") {
+			line = strings.Trim(raw, asciiSpace)
+		}
+		if line == "" {
+			if !inBackticks && buf.Len() > 0 {
+				logical = append(logical, strings.TrimSpace(buf.String()))
+				buf.Reset()
+			}
 			continue
+		}
+		pending := buf.String()
+		operator, open := openOperator(pending)
+		if line[0] == '#' && (inBackticks || !open) {
+			continue
+		}
+		if pending != "" && (raw[0] == ' ' || raw[0] == '\t') &&
+			!strings.ContainsRune(" \t\n", rune(pending[len(pending)-1])) &&
+			(!open || strings.EqualFold(strings.TrimPrefix(operator, "!"), "@pm")) {
+			buf.WriteByte(' ')
 		}
 		last := len(line) - 1
 		if !inBackticks && line[last] == '`' {
@@ -435,21 +466,48 @@ func logicalDirectives(rules string) ([]string, error) {
 		}
 		if line[last] == '\\' {
 			buf.WriteString(line[:last])
-			joined = true
 			continue
 		}
 		buf.WriteString(line)
 		logical = append(logical, buf.String())
 		buf.Reset()
-		joined = false
 	}
 	if sc.Err() != nil {
 		return nil, errors.New("a line is too long")
 	}
-	if inBackticks || joined {
+	if inBackticks || buf.Len() > 0 {
 		return nil, errors.New("a continuation or a backtick block is not closed")
 	}
 	return logical, nil
+}
+
+// openOperator reports whether pending, a directive that goes on in the next
+// line, is a SecRule whose quoted operator argument is still open, and returns
+// the first word of that argument (the name of the operator). It reads the
+// directive as endsInOperatorQuote and endsInOperatorPattern of Coraza do.
+func openOperator(pending string) (operator string, open bool) {
+	name, rest, _ := strings.Cut(strings.TrimLeft(pending, " \t"), " ")
+	if !strings.EqualFold(name, "SecRule") {
+		return "", false
+	}
+	_, rest, _ = strings.Cut(strings.TrimLeft(rest, " \t"), " ") // the variables
+	rest = strings.TrimLeft(rest, " \t")
+	if rest == "" || rest[0] != '"' {
+		return "", false
+	}
+	escaped := false
+	for i := 1; i < len(rest); i++ {
+		switch {
+		case escaped:
+			escaped = false
+		case rest[i] == '\\':
+			escaped = true
+		case rest[i] == '"':
+			return "", false
+		}
+	}
+	operator, _, _ = strings.Cut(rest[1:], " ")
+	return operator, true
 }
 
 var errUnreadable = errors.New("a skipAfter or SecMarker cannot be read")
@@ -549,17 +607,15 @@ func asciiLower(s string) string {
 const asciiSpace = " \t\n\v\f\r"
 
 // markerName reads the name of the SecMarker directive l as Coraza does: the
-// text after the first space (none: empty) is the argument; one of 3 bytes or
-// more that starts and ends with a double quote loses all double quotes at both
-// ends; no white space is trimmed, so "SecMarker  X" names " X", which no
-// skipAfter reaches. The name has to be of nameByte.
+// text after the first space (none: empty), without the white space around it,
+// is the argument; one of 3 bytes or more loses one pair of double or single
+// quotes around it. The name has to be of nameByte, so the escape \" that Coraza
+// resolves in it is not in a name that is accepted.
 func markerName(l string) (string, bool) {
-	arg := ""
-	if i := strings.IndexByte(l, ' '); i >= 0 {
-		arg = l[i+1:]
-	}
-	if len(arg) >= 3 && arg[0] == '"' && arg[len(arg)-1] == '"' {
-		arg = strings.Trim(arg, "\"")
+	_, arg, _ := strings.Cut(l, " ")
+	arg = strings.TrimSpace(arg)
+	if n := len(arg); n >= 3 && (arg[0] == '"' || arg[0] == '\'') && arg[n-1] == arg[0] {
+		arg = arg[1 : n-1]
 	}
 	return arg, isName(arg)
 }

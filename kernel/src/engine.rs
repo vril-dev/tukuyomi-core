@@ -28,8 +28,8 @@ pub(crate) struct Build {
 /// `go.mod` and `go.sum`.
 const CORAZA: Build = Build {
     toolchain: b"go1.27.2",
-    version: b"v3.8.1",
-    source: b"h1:dMV55FbMR2vOks/acrT43RShR+VkzU6jwp+XPdxay8o=",
+    version: b"v3.9.0",
+    source: b"h1:sIWqjwdm2WIAOa/+dODN4NpbgFri6phjbVeVARfnStc=",
 };
 
 /// Rust's toolchain, the libmodsecurity release and the SHA-256 of its source archive. Change these together with the

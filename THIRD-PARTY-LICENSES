@@ -215,8 +215,8 @@ Go modules (18)
 ---------------
 
 Name                                       Version                             License       In  Texts
-github.com/corazawaf/coraza/v3             v3.8.1                              Apache-2.0    I   109
-github.com/corazawaf/libinjection-go       v0.3.3                              BSD-3-Clause  I   110
+github.com/corazawaf/coraza/v3             v3.9.0                              Apache-2.0    I   109
+github.com/corazawaf/libinjection-go       v0.3.7                              BSD-3-Clause  I   110
 github.com/goccy/go-json                   v0.10.5                             MIT           I   111
 github.com/goccy/go-yaml                   v1.19.2                             MIT           I   112
 github.com/gotnospirit/makeplural          v0.0.0-20180622080156-a5f48d94d976  BSD-2-Clause  I   113
@@ -228,9 +228,9 @@ github.com/tidwall/gjson                   v1.18.0                             M
 github.com/tidwall/match                   v1.1.1                              MIT           I   117
 github.com/tidwall/pretty                  v1.2.1                              MIT           I   118
 github.com/valllabh/ocsf-schema-golang     v1.0.3                              Apache-2.0    I   119
-golang.org/x/net                           v0.58.0                             BSD-3-Clause  I   120, 121
-golang.org/x/sync                          v0.22.0                             BSD-3-Clause  I   120, 121
-golang.org/x/text                          v0.41.0                             BSD-3-Clause  I   120, 121
+golang.org/x/net                           v0.64.0                             BSD-3-Clause  I   120, 121
+golang.org/x/sync                          v0.25.0                             BSD-3-Clause  I   120, 121
+golang.org/x/text                          v0.44.0                             BSD-3-Clause  I   120, 121
 google.golang.org/protobuf                 v1.36.11                            BSD-3-Clause  I   122, 121
 rsc.io/binaryregexp                        v0.2.0                              BSD-3-Clause  I   123
 
@@ -4371,7 +4371,7 @@ DAMAGE.
 --------------------------------------------------------------------------------
 [109] Apache-2.0
 Used by:
-  github.com/corazawaf/coraza/v3 v3.8.1 (LICENSE in the module; line endings converted from CRLF to LF)
+  github.com/corazawaf/coraza/v3 v3.9.0 (LICENSE in the module; line endings converted from CRLF to LF)
 --------------------------------------------------------------------------------
 
                                  Apache License
@@ -4579,7 +4579,7 @@ Used by:
 --------------------------------------------------------------------------------
 [110] BSD-3-Clause
 Used by:
-  github.com/corazawaf/libinjection-go v0.3.3 (LICENSE in the module)
+  github.com/corazawaf/libinjection-go v0.3.7 (LICENSE in the module)
 --------------------------------------------------------------------------------
 
 Copyright (c) 2022-Present, Coraza
@@ -5046,9 +5046,9 @@ Used by:
 --------------------------------------------------------------------------------
 [120] BSD-3-Clause
 Used by:
-  golang.org/x/net v0.58.0 (LICENSE in the module)
-  golang.org/x/sync v0.22.0 (LICENSE in the module)
-  golang.org/x/text v0.41.0 (LICENSE in the module)
+  golang.org/x/net v0.64.0 (LICENSE in the module)
+  golang.org/x/sync v0.25.0 (LICENSE in the module)
+  golang.org/x/text v0.44.0 (LICENSE in the module)
   Go standard library go1.27.2 (LICENSE in the go1.27.2 distribution)
 --------------------------------------------------------------------------------
 
@@ -5083,9 +5083,9 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 --------------------------------------------------------------------------------
 [121] Additional IP Rights Grant (Patents)
 Used by:
-  golang.org/x/net v0.58.0 (PATENTS in the module)
-  golang.org/x/sync v0.22.0 (PATENTS in the module)
-  golang.org/x/text v0.41.0 (PATENTS in the module)
+  golang.org/x/net v0.64.0 (PATENTS in the module)
+  golang.org/x/sync v0.25.0 (PATENTS in the module)
+  golang.org/x/text v0.44.0 (PATENTS in the module)
   google.golang.org/protobuf v1.36.11 (PATENTS in the module)
   Go standard library go1.27.2 (PATENTS in the go1.27.2 distribution)
 --------------------------------------------------------------------------------

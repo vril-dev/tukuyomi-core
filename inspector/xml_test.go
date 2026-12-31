@@ -96,9 +96,8 @@ func TestXMLBodies(t *testing.T) {
 }
 
 // A rule that looks at the whole of XML and one that looks at XML:/* (or XML://@*) after it, both with a
-// transformation, see each value as it is: Coraza (v3.8.1) keeps what a transformation made of a value by the
-// address of the string of its key, the place in the list and the variable, and the list of the whole of XML is in
-// the order of a map, so the values of one key must not share the string of the key (see ProcessRequest).
+// transformation, see each value as it is: Coraza keeps what a transformation made of a value for the rules that
+// follow, and the list of the whole of XML is in the order of a map, so a value must not be known by its place.
 // The order of the map changes from one request to the next: the same request is played many times.
 func TestXMLValuesAreNotMixedUpByTheTransformations(t *testing.T) {
 	const whole = `SecRule XML "@streq never" "id:101,phase:2,pass,t:lowercase"` + "\n"
