@@ -179,9 +179,9 @@ We recommend running in detect-only mode first. Check for false positives and ad
 
 A detect-only generation and a generation in block mode use the same rule files and differ only in whether they block. Note the following:
 
-- Rules 4000001 to 4000003 block even in detect-only mode with either engine. In a Coraza generation, rule 4000004 also blocks errors in the inspected part of a cut XML body, and rule 4000005 blocks a multipart body that applications can read in different ways (see "Multipart Bodies" in Appendix A).
+- Rules 4000001 to 4000003, and rule 4000005 for a multipart body that applications can read in different ways (see "Multipart Bodies" in Appendix A), block even in detect-only mode with either engine. In a Coraza generation, rule 4000004 also blocks errors in the inspected part of a cut XML body.
 - A Coraza detect-only generation adds marker rules (IDs 4000010 and 4000011) before and after the rules. If an operator rule removes or skips them, the request is treated as one that could not be inspected and gets 503. It is never silently blocked or passed through. A ModSecurity generation does not add marker rules.
-- An upstream whose engine has a detect-only chosen generation does not block a request that matches a rule of the operator. The rules that the inspector process adds (4000001 to 4000003, and 4000004 and 4000005 in a Coraza generation) block even in a detect-only generation. At start, reload, and `config check`, the proxy writes an `upstream <name>: engine <engine>, mode detect` line for each such upstream (the line starts with `start:`, `reload:`, or `config check:`). This line shows which upstreams do not block.
+- An upstream whose engine has a detect-only chosen generation does not block a request that matches a rule of the operator. The rules that the inspector process adds (4000001 to 4000003 and 4000005, and 4000004 in a Coraza generation) block even in a detect-only generation. At start, reload, and `config check`, the proxy writes an `upstream <name>: engine <engine>, mode detect` line for each such upstream (the line starts with `start:`, `reload:`, or `config check:`). This line shows which upstreams do not block.
 
 ### Making an Exclusion from a Possible False Positive
 
@@ -414,9 +414,9 @@ For the detailed rules on the types and on the values that rules can see, see "I
 To close the chapter, here are the points to watch when you manage rule sets and generations.
 
 - **A generation needs three operations before it is in use**: import, choice, and switch (SIGUSR1). The commands alone do not change the running proxy.
-- **Start with `--detect-only`**: check for false positives, then import a generation in block mode again. Rules 4000001 to 4000003 block even in a detect-only generation (and rules 4000004 and 4000005 in a Coraza generation).
+- **Start with `--detect-only`**: check for false positives, then import a generation in block mode again. Rules 4000001 to 4000003 and 4000005 block even in a detect-only generation (and rule 4000004 in a Coraza generation).
 - **The file for an exclusion depends on how the rule is removed**: put `ctl:ruleRemoveById`, which removes a rule while a request is inspected, in the rules read before the CRS, and `SecRuleRemoveById`, which removes a rule when the rules are loaded, in the rules read after the CRS (see section 4.5).
-- **Only Coraza generations inspect XML bodies**: most CRS rules do not read the values of attributes. Add an operator rule if you need it (see section 4.10).
+- **Only Coraza generations inspect XML bodies**: the CRS rules read the values of attributes only with rule 900510 in `crs-setup.conf` (see section 4.10).
 - **Passing the trial does not mean that the rules are correct**: the trial shows only that the inspector process starts with the rule set and can inspect the fixed requests. With `--accept-block`, it passes even if a trial request is blocked (see section 4.2).
 - **The `path` of a bypass route cannot be only `/`**: that would remove inspection of all requests. For the engine that inspects requests to the admin screens, keep the same route for the admin screens in every generation.
 - **`rules deactivate` does not stop an engine of the running proxy**: restart to stop it.

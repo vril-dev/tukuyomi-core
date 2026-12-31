@@ -40,8 +40,8 @@ Requirements:
 Download the tarball and its checksum file from the [GitHub releases](https://github.com/vril-dev/tukuyomi-core/releases), verify the checksum, and extract the tarball.
 
 ```bash
-sha256sum -c tukuyomi-core_v0.5.1_linux_amd64.tar.gz.sha256
-tar -xzf tukuyomi-core_v0.5.1_linux_amd64.tar.gz
+sha256sum -c tukuyomi-core_v0.5.2_linux_amd64.tar.gz.sha256
+tar -xzf tukuyomi-core_v0.5.2_linux_amd64.tar.gz
 ```
 
 The CRS is not bundled. In the extracted directory, run `scripts/fetch-crs.sh <new-dir>` as the OS user of the service. `<new-dir>` is a directory that does not exist yet (see "Fetching the CRS" in [docs/build/binary-deployment.md](docs/build/binary-deployment.md)).

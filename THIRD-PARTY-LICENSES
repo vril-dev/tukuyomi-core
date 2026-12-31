@@ -1,9 +1,9 @@
 Third-Party Software Licenses and Copyright Notices
-tukuyomi-core 0.5.1
+tukuyomi-core 0.5.2
 ===================================================
 
 This file contains the licenses and copyright notices of the third-party
-software included in the four executables of tukuyomi-core 0.5.1:
+software included in the four executables of tukuyomi-core 0.5.2:
 tukuyomi-proxy, tukuyomi-records-ship, tukuyomi-inspector and
 tukuyomi-inspector-modsecurity.
 
@@ -238,8 +238,8 @@ C and C++ libraries (5)
 -----------------------
 
 Name                             Version                           License                     In  Texts
-libmodsecurity (ModSecurity v3)  3.0.17                            Apache-2.0                  M   119
-libinjection                     as bundled in ModSecurity 3.0.17  BSD-3-Clause                M   124
+libmodsecurity (ModSecurity v3)  3.0.19                            Apache-2.0                  M   119
+libinjection                     as bundled in ModSecurity 3.0.19  BSD-3-Clause                M   124
 Mbed TLS, TF-PSA-Crypto (part)   4.1.0, 1.1.0 (in ModSecurity)     Apache-2.0                  M   125, 126
 PCRE2 (8-bit library)            10.46 (Ubuntu 10.46-1ubuntu0.1)   BSD-3-Clause, BSD-2-Clause  M   127
 YAJL                             2.1.0 (Ubuntu 2.1.0-5.1)          ISC                         M   128
@@ -4838,7 +4838,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 [119] Apache-2.0
 Used by:
   github.com/valllabh/ocsf-schema-golang v1.0.3 (LICENSE in the module)
-  libmodsecurity 3.0.17 (LICENSE in the ModSecurity v3.0.17 release archive)
+  libmodsecurity 3.0.19 (LICENSE in the ModSecurity v3.0.19 release archive)
 --------------------------------------------------------------------------------
 
                                  Apache License
@@ -5184,7 +5184,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 --------------------------------------------------------------------------------
 [124] BSD-3-Clause
 Used by:
-  libinjection, bundled with ModSecurity 3.0.17 (others/libinjection/COPYING in the ModSecurity v3.0.17 release archive)
+  libinjection, bundled with ModSecurity 3.0.19 (others/libinjection/COPYING in the ModSecurity v3.0.19 release archive)
 --------------------------------------------------------------------------------
 
 Copyright (c) 2012-2016, Nick Galbreath
@@ -5224,7 +5224,7 @@ http://opensource.org/licenses/BSD-3-Clause
 --------------------------------------------------------------------------------
 [125] Apache-2.0 (the file also contains the GPL-2.0 text)
 Used by:
-  Mbed TLS 4.1.0, bundled with ModSecurity 3.0.17 (others/mbedtls/LICENSE in the ModSecurity v3.0.17 release archive)
+  Mbed TLS 4.1.0, bundled with ModSecurity 3.0.19 (others/mbedtls/LICENSE in the ModSecurity v3.0.19 release archive)
 --------------------------------------------------------------------------------
 
 Mbed TLS files are provided under a dual [Apache-2.0](https://spdx.org/licenses/Apache-2.0.html)
@@ -5784,7 +5784,7 @@ Public License instead of this License.
 --------------------------------------------------------------------------------
 [126] Apache-2.0 (the file also contains the GPL-2.0 text)
 Used by:
-  TF-PSA-Crypto 1.1.0, bundled with ModSecurity 3.0.17 (others/mbedtls/tf-psa-crypto/LICENSE in the ModSecurity v3.0.17 release archive)
+  TF-PSA-Crypto 1.1.0, bundled with ModSecurity 3.0.19 (others/mbedtls/tf-psa-crypto/LICENSE in the ModSecurity v3.0.19 release archive)
 --------------------------------------------------------------------------------
 
 TF-PSA-Crypto files are provided under a dual [Apache-2.0](https://spdx.org/licenses/Apache-2.0.html)

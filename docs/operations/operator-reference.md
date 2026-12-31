@@ -1617,18 +1617,18 @@ Number of processes and memory estimates:
 
 The memory estimate has three parts: the values measured for each inspector process, an estimate made by adding them, and a measurement with two engines started. The unit is MiB. The values change with the host and the content of the requests.
 
-- The values measured for each inspector process. They were measured with the same inspector executables as this version and CRS 4.23.0, on a Linux host with 4 logical CPUs and 8 GiB of memory, with only one engine started.
+- The values measured for each inspector process. They were measured with the executables of this version and CRS 4.25.3 as `scripts/fetch-crs.sh` fetches it, on a Linux host with 4 logical CPUs and 8 GiB of memory, with only one engine started.
 
   | Process | Right after start | After requests up to 16 KiB | After streaming a 1 MiB body |
   |---|---|---|---|
-  | Coraza inspector process | about 57 | about 69 | about 110 to 112 (maximum about 125). It does not go down after this |
-  | ModSecurity inspector process | about 43 | about 43 | about 43 (maximum about 52) |
+  | Coraza inspector process | about 57 to 60 | about 69 | about 80 to 88 (maximum about 93). It does not go back to the value for up to 16 KiB |
+  | ModSecurity inspector process | about 37 | about 37 | about 37 to 42 (maximum about 49) |
 
-  The 1 MiB column is the value with `proxy.inspect_body` set to 1 MiB and a 1 MiB body streamed. When `inspect_body` is the recommended 16 KiB, the values for up to 16 KiB apply.
+  The 1 MiB column is the value with `proxy.inspect_body` set to 1 MiB and 1 MiB form and JSON bodies streamed. When `inspect_body` is the recommended 16 KiB, the values for up to 16 KiB apply.
 - The estimate made by adding. It adds up the values above that were taken under the same conditions, and is not a measured total. The proxy is not included.
-  - When two engines are started, about 100 to 112 for ordinary requests (the sum of about 57 to 69 for Coraza and about 43 for ModSecurity). The maximum while a 1 MiB body is streamed is about 178.
-  - When one generation switch and one trial overlap, the estimate is about 240 for ordinary requests and about 305 at the maximum while a 1 MiB body is streamed. The figures of about 240 and about 305 include an assumption: the process that runs the trial is assumed to use about 9 itself, the same as the proxy right after start (not measured).
-- The measurement with two engines started. A Core Rule Set generation was chosen for both engines, and a few ordinary requests and a few SQL injection requests were sent. After that, the resident memory (VmRSS) was about 10 for the proxy, about 52 for the Coraza inspector process, and about 43 for the ModSecurity inspector process. The conditions (generation and requests) differ from those of the per-process measurements, so the values do not match. No 1 MiB body was streamed. During a generation switch, the number of inspector processes rose from 2 to at most 3.
+  - When two engines are started, about 94 to 106 for ordinary requests (the sum of about 57 to 69 for Coraza and about 37 for ModSecurity). The maximum while a 1 MiB body is streamed is about 142.
+  - When one generation switch and one trial overlap, the estimate is about 235 for ordinary requests and about 272 at the maximum while a 1 MiB body is streamed. The figures of about 235 and about 272 include an assumption: the process that runs the trial is assumed to use about 10 itself, the same as the proxy right after start (not measured).
+- The measurement with two engines started. A Core Rule Set generation was chosen for both engines, and a few ordinary requests and a few SQL injection requests were sent. After that, the resident memory (VmRSS) was about 11 for the proxy, about 64 for the Coraza inspector process, and about 36 for the ModSecurity inspector process. The conditions (generation and requests) differ from those of the per-process measurements, so the values do not match. No 1 MiB body was streamed. During a generation switch, the number of inspector processes rose from 2 to at most 3.
 
 An engine that no upstream uses:
 

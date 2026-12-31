@@ -2,6 +2,83 @@
 
 The release notes as they were published, newest first.
 
+## 0.5.2
+
+### Summary
+
+- **ModSecurity, the engine of the ModSecurity generations, is updated from 3.0.17 to 3.0.19. This is a security update.**
+  - ModSecurity [3.0.18](https://github.com/owasp-modsecurity/ModSecurity/releases/tag/v3.0.18) and [3.0.19](https://github.com/owasp-modsecurity/ModSecurity/releases/tag/v3.0.19) are releases that fix 18 and 53 advisories.
+  - They include requests that are small and use much CPU time or memory, and requests that hide a value from the rules because ModSecurity read a body or a value in another way than the application does.
+  - Some of them are in parts that tukuyomi core does not use, such as the XML processing of ModSecurity, Lua, and the inspection of responses.
+- **The Core Rule Set is updated from 4.23.0 to 4.25.3. This is a security update.**
+  - What changes is the version that `scripts/fetch-crs.sh` fetches. The CRS in an existing generation stays as it is, so upgrade it as described in the upgrade notes.
+  - 4.25.3 is a long-term support release. It newly detects attacks in XML attributes, paths, file names, and more.
+  - In `crs-setup.conf`, the script turns on rule 900510, which also inspects the attribute values of XML. The CRS has it off by default, but with it off the inspection of one request takes about 1.9 times as long in a Coraza generation and about 2.9 times as long in a ModSecurity generation.
+- **A ModSecurity generation now also blocks a multipart body that applications can read in different ways (rule 4000005).**
+  - Coraza generations have had this rule since 0.5.1. "Multipart Bodies" in the operator reference has the list and the differences between the two engines.
+  - The rule blocks in a detect-only generation too. A body that is longer than `inspect_body` is not blocked by this rule.
+- **A ModSecurity generation now also blocks a multipart body with more than 1000 fields (rule 4000002).**
+- **A response from an upstream that refuses an upload before it has read all of it now reaches the client.**
+  - When an upstream returned a response such as 413 before it had read the whole body and closed the connection at once, the proxy could return 502 and count a server failure. It now returns that response and does not count a failure.
+- **A request whose path has an escape written twice no longer passes through a bypass route. This is a security fix.**
+  - With a bypass route such as `/static/`, a request for a path such as `/static/%2%65%2%65/admin` was forwarded without inspection. An application that decodes the path twice can read it as another path.
+  - As documented, such a path no longer matches a forwarding route that has `path` or `path_regex` either.
+- **The limits on login attempts to the admin screens are fixed. This is a security fix.**
+  - IPv6 clients are counted by /64, not by address.
+  - Attempts from many addresses no longer keep new clients from logging in.
+  - At most 2 passwords are checked at the same time. When too many are waiting, the response is 503 `too many password checks`.
+- **The released executables no longer hold the paths of the host that built them.** Nothing changes in how they work.
+- **Documentation.**
+  - The operator reference has a new section, "Updating from 0.5.1", and an example that takes the files of Next.js out of a CRS rule.
+
+### Upgrade notes
+
+- **Updates are supported from 0.5.1.**
+  - Until 1.0, only updates from the previous release are supported.
+  - Setting keys, commands, and the paths of the admin API are the same as in 0.5.1, so the 0.5.1 configuration file, rules store, and managed store are used as they are.
+- **Take a backup, and then replace the four executables together.**
+  - The new proxy does not accept the `tukuyomi-inspector-modsecurity` of 0.5.1, and the proxy of 0.5.1 does not accept the new one. If they do not match, a proxy that uses a ModSecurity generation does not start.
+  - Stop the proxy before you replace them. "Backup Before an Update" in the operator reference describes the backup.
+- **If a ModSecurity generation has rules of your own, check them before you update.**
+  - Of the `SecDefaultAction` directives for one phase, only the ones in the file loaded last have an effect.
+  - The value of `SERVER_NAME`, the case of the names in `ctl:ruleRemoveTargetById`, and the results of some transformations change. "Updating from 0.5.1" in the operator reference has the list.
+- **After the update, we recommend that you upgrade the CRS to 4.25.3.**
+  - The steps are in "Updating from 0.5.1" in the operator reference. The generation keeps its own `crs-setup.conf`, so add rule 900510 to it.
+  - It newly blocks a request whose path has `[` and `]`, such as one for a file of a dynamic route of Next.js, and a request with a JSON key that is the name of a command, such as `whoami`. Check with a detect-only generation before you change to block mode.
+- **To update from 0.5.0 or earlier, update to 0.5.1 first.**
+- **To go back to 0.5.1, restore the backup taken before the update.**
+  - The steps are in "Going Back to the Previous Version" in the operator reference. Put back all four executables together.
+
+### Validation
+
+- The release source tree was built with `--offline --locked`, and the full test suite passed:
+  - The inspection kernel
+  - 1361 unit tests and 189 real-process tests of the proxy
+  - 470 tests of the Go inspector process
+  - 159 tests of the ModSecurity inspector process
+  - The records shipper and the database tests
+  - clippy and fmt
+- The 253 tests of the admin screens passed as well.
+- The decisions of 0.5.1 and of this release were compared on 11,317 requests.
+  - In a ModSecurity generation that keeps Core Rule Set 4.23.0, the decision changed for 7 requests. 6 are newly blocked: 5 attacks, and 1 multipart body with only `filename*`. The other one, with a URI in absolute form such as `GET http://localhost`, is now allowed. The proxy does not hand a URI of this form to the inspector process.
+  - With Core Rule Set 4.25.3, a Coraza generation newly blocks 191 attacks and 184 legitimate requests, and no longer blocks 63 legitimate ones. Of the 184, 160 have a JSON key that is the name of a command. 4 attacks with an empty command substitution, such as `$()`, are no longer blocked.
+- With the release executables, the acceptance run for this update passed on a Coraza generation and on a ModSecurity generation with Core Rule Set 4.25.3.
+  - An ordinary request, an ordinary multipart upload, and an `application/vnd.api+json` body passed, and SQL injection was blocked.
+  - Rule 4000005 blocked a multipart body with `filename*` only, one with an apostrophe in its boundary, and one with a multipart body inside it, on both. Only the Coraza generation blocked one with 101 files. Rule 4000002 blocked one with 1001 fields. A detect-only generation blocked them too.
+  - The proxy of this release did not start with the `tukuyomi-inspector-modsecurity` of 0.5.1, and the proxy of 0.5.1 did not start with the new one. After the executables of 0.5.1 were put back together, the proxy started with the same rules store and its generations with Core Rule Set 4.25.3.
+  - A generation with Core Rule Set 4.23.0 that was upgraded to 4.25.3 with the steps in the operator reference was the same generation as a new import.
+- The acceptance runs for request capture and for the Possible false positives screen also passed on a Coraza generation and on a ModSecurity generation.
+- Each of the changes for rules of your own in the upgrade notes and in the operator reference was checked with the same rules on the ModSecurity inspector of 0.5.1 and of this release.
+- Not checked: a running proxy whose `tukuyomi-inspector-modsecurity` file alone was replaced.
+- The four executables and the tarball were built and their checksums checked. The tarball was built twice, and both builds were byte for byte the same.
+  - The release ModSecurity inspector, with a Core Rule Set generation, passed an ordinary request and blocked SQL injection.
+  - Requirements: Linux x86_64 with Landlock (5.13 or later) and seccomp filters, glibc 2.39 or later, and for the ModSecurity inspector, libstdc++ with `GLIBCXX_3.4.29` and `CXXABI_1.3.15`.
+- The EPUB and PDF books were built from the same commit as the tarball. Each EPUB was built twice, and both builds were byte for byte the same.
+  - Two builds of a PDF differ, because Chrome writes the build time and identifiers into it.
+  - The SHA-256 values of the PDFs are in `tukuyomi-core_v0.5.2_SHA256SUMS`.
+
+**Full changelog:** https://github.com/vril-dev/tukuyomi-core/compare/v0.5.1...v0.5.2
+
 ## 0.5.1
 
 ### Summary
