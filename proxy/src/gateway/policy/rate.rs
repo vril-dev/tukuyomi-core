@@ -52,15 +52,16 @@ const SWEEP: usize = 4;
 /// No slot: the end of the list of slots.
 const NIL: usize = usize::MAX;
 
-/// One client: an IPv4 address, or the first 64 bits of an IPv6 address.
+/// One client: an IPv4 address, or the first 64 bits of an IPv6 address. The login of the admin process counts its
+/// clients by it too (see `admin::users::auth`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Key {
+pub(crate) enum Key {
     V4(u32),
     V6(u64),
 }
 
 impl Key {
-    fn of(ip: IpAddr) -> Key {
+    pub(crate) fn of(ip: IpAddr) -> Key {
         match ip.to_canonical() {
             IpAddr::V4(v4) => Key::V4(u32::from(v4)),
             IpAddr::V6(v6) => {

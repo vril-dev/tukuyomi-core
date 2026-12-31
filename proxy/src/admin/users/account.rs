@@ -10,7 +10,8 @@
 //!   cookie. `mfa` is `off` when the session counts, `verify` when the second factor must be given (the session is
 //!   pending for 5 minutes), and `setup` when `admin.mfa` is `required` and the user must set one up first.
 //!   `must_change` says the password must be changed. 401 `invalid credentials` for every refusal alike, 429 when the
-//!   client has tried too often, 503 when the audit log or the store fails.
+//!   client has tried too often, 503 when the audit log or the store fails, and 503 `too many password checks` when too
+//!   many passwords are being checked (so do the routes below that ask for the password).
 //! - `POST /api/login/mfa` with `{"code"}` (6 digits) or `{"recovery"}` (a recovery code), by the pending session:
 //!   the same answer as a login that is complete, with a new cookie and CSRF token; a wrong code, and any code while
 //!   the user is locked, is the answer of a wrong password.
@@ -354,6 +355,7 @@ impl App {
         match self.auth.login(&body.name, &body.password, cx, now) {
             Login::Opened(opened) => entered(&body.name, &opened),
             Login::Refused => Answer::error(StatusCode::UNAUTHORIZED, "invalid credentials"),
+            Login::Busy => Answer::busy(),
             Login::Unavailable => Answer::unavailable(),
         }
     }
@@ -397,6 +399,7 @@ impl App {
             ),
             Changed::Conflict => Answer::error(StatusCode::CONFLICT, "conflict"),
             Changed::Gone => Answer::error(StatusCode::UNAUTHORIZED, "unauthorized"),
+            Changed::Busy => Answer::busy(),
             Changed::Unavailable => Answer::unavailable(),
         }
     }

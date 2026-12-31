@@ -19,6 +19,8 @@ struct Pipe {
     written: Vec<u8>,
     writable: bool,
     write_waker: Option<Waker>,
+    /// Every write fails.
+    broken: bool,
 }
 
 /// An inner stream that the test feeds. A read with nothing to give and a write that is not allowed are
@@ -49,6 +51,10 @@ impl Mock {
         if let Some(waker) = pipe.write_waker.take() {
             waker.wake();
         }
+    }
+
+    fn break_writes(&self) {
+        self.0.lock().unwrap().broken = true;
     }
 
     fn written(&self) -> Vec<u8> {
@@ -84,6 +90,9 @@ impl AsyncWrite for Mock {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let mut pipe = self.0.lock().unwrap();
+        if pipe.broken {
+            return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+        }
         if !pipe.writable {
             pipe.write_waker = Some(cx.waker().clone());
             return Poll::Pending;
@@ -359,5 +368,34 @@ fn a_write_without_progress_times_out_and_a_slow_one_that_moves_does_not() {
         });
         assert_eq!(write_some(&mut io, b"abc").await.unwrap(), 3);
         assert_eq!(mock.written(), b"abc");
+    });
+}
+
+#[test]
+fn a_failed_write_is_kept_back_only_when_asked_and_what_came_is_still_read_for_half_a_second() {
+    run(async {
+        let mock = Mock::default();
+        mock.break_writes();
+        let (mut io, gauge) = guarded(&mock, b"", LONG, LONG, 100);
+        let err = write_some(&mut io, b"abc").await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+
+        gauge.hear_out(true);
+        let write = timeout(Duration::from_millis(50), write_some(&mut io, b"abc")).await;
+        assert!(write.is_err(), "the write is pending");
+        // The stream does not go back to the pool, and no later write gets through.
+        assert!(gauge.write_blocked());
+        mock.feed(b"answer");
+        assert_eq!(read_some(&mut io, 16).await.unwrap(), b"answer");
+        // Nothing more comes: the read ends long before the limit that it had.
+        let start = StdInstant::now();
+        let err = read_some(&mut io, 16).await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(start.elapsed() >= Duration::from_millis(450));
+        assert!(start.elapsed() < Duration::from_secs(10));
+        // The end of the stream is told at once.
+        mock.finish();
+        assert!(read_some(&mut io, 16).await.unwrap().is_empty());
+        assert!(mock.written().is_empty());
     });
 }

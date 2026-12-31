@@ -645,7 +645,8 @@ SecRule REQUEST_HEADERS:Host "@rx ^admin\.example\.com(?::[0-9]{1,5})?$" \
 | 対象 | 決まり |
 |---|---|
 | ユーザーごと | 続けて 5 回失敗すると、15 分間ロックアウトします。ロックアウト中の試行も失敗に数え、15 分を数え直します。成功すると、失敗回数をリセットします |
-| クライアントごと | 1 分間に 30 回まで試行できます。超えた試行は、ハッシュを計算する前に 429 `too many tries` で拒否し、ユーザーの失敗には数えません |
+| クライアントごと | 1 分間に 30 回まで試行できます。超えた試行は、ハッシュを計算する前に 429 `too many tries` で拒否し、ユーザーの失敗には数えません。クライアントは、IPv4 ではアドレスごと、IPv6 では上位 64 ビット（/64）ごとに数えます |
+| パスワードの検証の同時実行 | 同時に検証するのは 2 件までです。次の 8 件までは最長 5 秒待たせ、それを超えた分と、5 秒待っても順番が来なかった分は 503 `too many password checks` で拒否します。ログインと、ログインした後にパスワードを検証する API は、別々に数えます |
 
 - ユーザーごとの失敗に数えるのは、次の場合です。
   - ログインで、パスワードが合わなかった
@@ -662,7 +663,11 @@ SecRule REQUEST_HEADERS:Host "@rx ^admin\.example\.com(?::[0-9]{1,5})?$" \
   正しい API トークンのリクエストと、二要素認証の設定の確定は数えません。
   回数を使い切ったクライアントの API トークンのリクエストは、トークンが正しくても、トークンを検証する前に 429 `too many tries` で拒否します。
 - 追跡するクライアントは最大 4096 です。
-  1 分以内に試行したクライアントで満杯のときは、ほかのクライアントを受け付けません。
+  1 分以内に試行したクライアントで満杯のときに、新しいクライアントが来ると、最後の試行が最も古いクライアントの記録を消して、その場所を使います。
+  消されたクライアントの回数は、次に来たときに 0 から数えます。
+- 503 `too many password checks` で拒否した試行は、クライアントの回数には数えますが、ユーザーの失敗には数えず、監査ログにも書きません。
+  ログインの試行が殺到している間は、正しいパスワードでもこの 503 になることがあります。
+  ログイン済みのセッションと API トークンは、その間も使えます。
 - ログインは、存在しない名前、無効なユーザー、ロックアウト中のユーザー、パスワードの不一致のどれでも、同じ応答（401 `invalid credentials`）にします。
   存在しない名前やロックアウト中のときもハッシュを 1 回計算するので、かかる時間でも見分けられません。
   ログインの認証コードが合わないときも、同じ 401 `invalid credentials` で応答します。
@@ -2581,7 +2586,7 @@ SecRule REQUEST_URI_RAW "@rx ^/search([?]|$)" "t:none,ctl:ruleRemoveTargetById=9
 | 429 | クライアントの回数の超過 | `too many tries` |
 | 500 | 管理プロセスの中の不整合、ルールストアか managed ストアを読めない、選択中の世代の記録が壊れている・食い違っている | `internal error`、ルールストアと managed ストアの文（`the current generation record is broken` と `the current generation records of the engine disagree` を含む） |
 | 502 | プロキシが切り替えなかった | `the proxy did not switch` |
-| 503 | 保存先や監査ログの行を読み書きできない、通知の状態を使えない（`GET /api/notifications`）、レピュテーションリストを使えない（`GET /api/reputation`）、応答が時間内に用意できない（30 秒。上の「時間のかかる応答」の API はもっと長い。処理が済んだ後のこともあります）、プロキシに接続できない、サーバーを変更した結果が分からない、managed 設定の検証が重なった | `unavailable`、`the proxy cannot be reached`、`the proxy is busy`、`the proxy did not say how the switch ended`、`the result is not known`、`a check of a managed version is under way` |
+| 503 | 保存先や監査ログの行を読み書きできない、通知の状態を使えない（`GET /api/notifications`）、レピュテーションリストを使えない（`GET /api/reputation`）、応答が時間内に用意できない（30 秒。上の「時間のかかる応答」の API はもっと長い。処理が済んだ後のこともあります）、プロキシに接続できない、サーバーを変更した結果が分からない、managed 設定の検証が重なった、パスワードの検証が混み合っている | `unavailable`、`too many password checks`、`the proxy cannot be reached`、`the proxy is busy`、`the proxy did not say how the switch ended`、`the result is not known`、`a check of a managed version is under way` |
 
 `the current generation record is broken` または `the current generation records of the engine disagree` の 500 は、管理 API では直せません。
 `GET /api/generations` と `GET /api/status` も 500 になるため、管理画面では世代の一覧の表示も切り替えもできません。

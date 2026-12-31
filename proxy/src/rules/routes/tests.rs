@@ -289,3 +289,26 @@ fn the_file_of_an_import_is_a_json_array_of_routes_and_the_order_is_kept() {
         "there are more than 256 routes"
     );
 }
+
+#[test]
+fn an_escape_that_is_written_twice_does_not_get_a_request_past_the_inspection() {
+    let routes = table(&[(None, "/static/"), (None, "/a%20b")]);
+    // An application that decodes the path twice reads each of these as a path above `/static/`.
+    for target in [
+        "/static/%2%65%2%65/admin",
+        "/static/%%32%65%%32%65/admin",
+        "/static/%2%65%2%65%2%66admin",
+        "/static/%5%63..",
+    ] {
+        assert!(!hit(&routes, "h", target), "{target}");
+    }
+    // An escape that is written once, and a `%` that starts none, can be read in one way only.
+    for target in [
+        "/static/a%20b",
+        "/static/%61",
+        "/static/100%",
+        "/a%20b?x=%2%65",
+    ] {
+        assert!(hit(&routes, "h", target), "{target}");
+    }
+}

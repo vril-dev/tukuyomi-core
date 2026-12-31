@@ -129,10 +129,12 @@ pub(super) fn canonical(path: &[u8]) -> Option<Cow<'_, [u8]>> {
     Some(once)
 }
 
-/// The target of a request as it is matched: the path (up to the first `?`), and whether the path is ambiguous.
+/// The target of a request as it is matched: the path (up to the first `?`), and its canonical form. A path that has
+/// none can be read in more than one way, by an application that decodes it once or by one that decodes it twice: no
+/// path and no path regex of a rule holds for it.
 pub(super) struct Target<'a> {
     path: &'a [u8],
-    ambiguous: bool,
+    canonical: Option<Cow<'a, [u8]>>,
 }
 
 impl<'a> Target<'a> {
@@ -143,13 +145,13 @@ impl<'a> Target<'a> {
             .map_or(target, |end| &target[..end]);
         Target {
             path,
-            ambiguous: ambiguous(path),
+            canonical: canonical(path),
         }
     }
 
     /// The canonical form of the path, if it has one.
-    pub(super) fn canonical(&self) -> Option<Cow<'a, [u8]>> {
-        canonical(self.path)
+    pub(super) fn canonical(&self) -> Option<&[u8]> {
+        self.canonical.as_deref()
     }
 
     /// Whether the path is `other`.
@@ -157,9 +159,9 @@ impl<'a> Target<'a> {
         self.path == other
     }
 
-    /// The path, unless it is ambiguous.
+    /// The path as it was received, if it can be read in one way only (it has a canonical form).
     pub(super) fn unambiguous(&self) -> Option<&'a [u8]> {
-        (!self.ambiguous).then_some(self.path)
+        self.canonical.is_some().then_some(self.path)
     }
 }
 
@@ -227,19 +229,16 @@ impl PathRule {
         canonical(self.0.as_bytes()).is_some_and(|spelt| spelt.as_ref() == self.0.as_bytes())
     }
 
-    /// How well the rule holds for the target; `None` if it does not, and for every ambiguous target.
+    /// How well the rule holds for the target; `None` if it does not, and for every target that can be read in more than
+    /// one way (see `Target`).
     pub(super) fn rank(&self, target: &Target) -> Option<PathRank> {
-        if target.ambiguous {
-            return None;
-        }
+        let path = target.unambiguous()?;
         let rule = self.0.as_bytes();
         if rule.ends_with(b"/") {
-            target
-                .path
-                .starts_with(rule)
+            path.starts_with(rule)
                 .then_some(PathRank::Prefix(rule.len()))
         } else {
-            (target.path == rule).then_some(PathRank::Exact)
+            (path == rule).then_some(PathRank::Exact)
         }
     }
 }

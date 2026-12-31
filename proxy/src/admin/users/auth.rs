@@ -16,16 +16,23 @@
 //!
 //! Two limits protect the login. For each user, 5 failures in a row lock it for 15 minutes; a try while it is locked
 //! is a failure too and is refused whatever its password, and it starts the 15 minutes again. A success clears the
-//! count. For each client address, at most 30 tries a minute are taken (`allow_client`); the others are refused
-//! before they cost a hash and before they count against any user. The check of the second factor counts against
+//! count. For each client, at most 30 tries a minute are taken (`allow_client`); the others are refused before they
+//! cost a hash and before they count against any user. A client is an IPv4 address, or the /64 network of an IPv6
+//! address, as for the rate limit of the proxy (`policy::rate::Key`): the addresses of one network are as many as a
+//! person who has it wants. The check of the second factor counts against
 //! the same limit of the user, and so does the check of the password in the routes that ask for it (the change of
 //! the password, the setup and the removal of the second factor, the making of a token: `confirm_password`), which
 //! also take a try of the client first. These routes refuse a user who is locked, with the answer of a wrong
 //! password, before they compute a hash, and look at the lock again after it: tries of a burst that were counted
 //! while the hash was computed may have locked the user, and then even the right password is refused. A token that
-//! is not right counts against the limit of the client (`tokens`). A table of clients is kept for at most
-//! `MAX_CLIENTS` addresses, and when it is full of addresses that have tried in the last minute, no other address
-//! is taken.
+//! is not right counts against the limit of the client (`tokens`). The table holds at most `MAX_CLIENTS` clients.
+//! When it is full of clients that have tried in the last minute, a new one takes the place of the client whose last try
+//! is the oldest, which starts again with all its tries when it comes back: a new client is never refused for the lack
+//! of room, so that nobody can keep the others from the login by filling the table.
+//!
+//! The hashes of the passwords that are checked at once are bounded too (`checks`), for the logins and for the routes
+//! that ask for the password apart: a check that finds no place in time ends as `Busy`, which counts against no user
+//! and is not written to the audit log, like a try over the limit of the client.
 //!
 //! The failures of a user are kept with the `changed` of the user when they were counted. A user whose stored
 //! `changed` is later was changed since, by a password set again with `admin reset` in another process, for one:
@@ -54,12 +61,15 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use self::checks::Checks;
 use self::session::{Opened, Sessions};
 use super::password::{Hash, PASSWORD_MAX, Secret, hex, random, valid_name, valid_password};
 use super::{Role, User, now_ms};
 use crate::admin::audit::{AuditLog, Event, Outcome};
 use crate::admin::store::{AdminError, AdminStore, CONFLICT};
+use crate::policy::rate::Key;
 
+mod checks;
 pub mod session;
 pub mod tokens;
 pub mod totp;
@@ -184,6 +194,8 @@ pub struct Entered {
 pub enum Login {
     Opened(Entered),
     Refused,
+    /// Too many passwords are being checked.
+    Busy,
     Unavailable,
 }
 
@@ -199,6 +211,8 @@ pub enum Changed {
     Conflict,
     /// The session is no longer one.
     Gone,
+    /// Too many passwords are being checked.
+    Busy,
     Unavailable,
 }
 
@@ -209,6 +223,8 @@ pub enum Refusal {
     Gone,
     /// The store or the audit log cannot be used.
     Unavailable,
+    /// Too many passwords are being checked.
+    Busy,
     /// The password given is wrong, or the user is locked.
     Password,
     /// The code given is wrong, or the user is locked.
@@ -233,7 +249,7 @@ struct Failures {
 /// The limits of the login.
 pub struct Guard {
     users: Mutex<HashMap<String, Failures>>,
-    clients: Mutex<HashMap<IpAddr, VecDeque<Instant>>>,
+    clients: Mutex<HashMap<Key, VecDeque<Instant>>>,
 }
 
 impl Guard {
@@ -246,19 +262,26 @@ impl Guard {
 
     /// Whether the client at `ip` may try at `now`; a try that is taken is counted.
     pub fn allow_client(&self, ip: IpAddr, now: Instant) -> bool {
+        let client = Key::of(ip);
         let mut clients = self.clients.lock().unwrap_or_else(PoisonError::into_inner);
         let recent = |tries: &VecDeque<Instant>| {
             tries
                 .back()
                 .is_some_and(|&last| now.saturating_duration_since(last) < WINDOW)
         };
-        if !clients.contains_key(&ip) && clients.len() >= MAX_CLIENTS {
+        if !clients.contains_key(&client) && clients.len() >= MAX_CLIENTS {
             clients.retain(|_, tries| recent(tries));
             if clients.len() >= MAX_CLIENTS {
-                return false;
+                let oldest = clients
+                    .iter()
+                    .min_by_key(|(_, tries)| tries.back().copied())
+                    .map(|(&client, _)| client);
+                if let Some(oldest) = oldest {
+                    clients.remove(&oldest);
+                }
             }
         }
-        let tries = clients.entry(ip).or_default();
+        let tries = clients.entry(client).or_default();
         while tries
             .front()
             .is_some_and(|&first| now.saturating_duration_since(first) >= WINDOW)
@@ -277,7 +300,7 @@ impl Guard {
         self.clients
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(&ip)
+            .get(&Key::of(ip))
             .is_some_and(|tries| {
                 tries
                     .iter()
@@ -351,6 +374,9 @@ pub struct Auth {
     pub(crate) audit: Arc<AuditLog>,
     pub(crate) sessions: Sessions,
     guard: Guard,
+    /// The checks of the password of a login, and those of a user who is logged in, that are computed at once.
+    logins: Checks,
+    confirmations: Checks,
     /// The hash that a name no user has is checked against.
     dummy: Hash,
     /// The iterations of a new hash.
@@ -380,6 +406,8 @@ impl Auth {
             audit,
             sessions: Sessions::new(idle, total),
             guard: Guard::new(),
+            logins: Checks::new(checks::WAIT),
+            confirmations: Checks::new(checks::WAIT),
             dummy: Hash::new(&hex(&seed), iterations)?,
             iterations,
             mfa_required,
@@ -435,7 +463,11 @@ impl Auth {
         };
         // One hash is computed in every case.
         let stored = user.as_ref().map_or(&self.dummy, |user| &user.password);
+        let Some(seat) = self.logins.take() else {
+            return Login::Busy;
+        };
         let verified = stored.verify(bounded(password));
+        drop(seat);
         let reason = match &user {
             None => Some("unknown user"),
             Some(user) if self.guard.locked(&user.name, user.changed, now) => Some("locked"),
@@ -659,8 +691,12 @@ impl Auth {
         cx: &Cx<'_>,
         now: Instant,
     ) -> Result<(), Refusal> {
-        let verified = !self.guard.locked(&who.name, user.changed, now)
-            && user.password.verify(bounded(password));
+        let verified = if self.guard.locked(&who.name, user.changed, now) {
+            false
+        } else {
+            let _seat = self.confirmations.take().ok_or(Refusal::Busy)?;
+            user.password.verify(bounded(password))
+        };
         self.password_checked(who, user, verified, action, cx, now)
     }
 
@@ -733,6 +769,7 @@ impl Auth {
         match self.confirm_password(who, &seen, current, "password", cx, now) {
             Ok(()) => {}
             Err(Refusal::Unavailable) => return Changed::Unavailable,
+            Err(Refusal::Busy) => return Changed::Busy,
             Err(_) => return Changed::Wrong,
         }
         let Some(hash) = Hash::new(new.as_str(), self.iterations) else {

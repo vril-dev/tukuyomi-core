@@ -28,8 +28,9 @@
 //! inspection: that rule does not hold for such a name, because the upstream gets the `Host` as it was written and may
 //! take `app.test.` for another host than `app.test`, so the request is inspected. A `Host` value that cannot be
 //! read as a name and an optional port, or whose name has an empty label (`app..test`, `.app.test`, `app.test..`),
-//! holds for no rule that has a host. A target that is ambiguous in the sense of the path holds for no rule that has
-//! a path or a path regex, so that it is inspected, and it is not routed by a path.
+//! holds for no rule that has a host. A target whose path has no canonical form (see below: it is ambiguous, or an escape
+//! in it is written twice) holds for no rule that has a path or a path regex, so that it is inspected, and it is not
+//! routed by a path.
 //!
 //! A rule is matched on the bytes received, so a request that is another way to write a request for a rule is not
 //! taken for it: an application behind the proxy may read `/priv%61te/x` or `/private/./x` as `/private/x`, which a

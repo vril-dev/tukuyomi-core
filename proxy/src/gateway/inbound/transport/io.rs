@@ -1,5 +1,6 @@
 //! The socket wrapper: bytes read ahead are returned first, a read or a write fails when it makes no progress for
-//! too long, and the bytes read from the socket are counted against a cap.
+//! too long, and the bytes read from the socket are counted against a cap. The failure of a write can be kept back for
+//! a while, so that an answer that is on its way or here already is still read (see `Gauge::hear_out`).
 
 use std::future::Future;
 use std::io;
@@ -12,6 +13,9 @@ use std::time::Duration;
 use bytes::{Buf, Bytes};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::{Instant, Sleep, sleep_until};
+
+/// How long the answer of the other side is waited for after a write to it has failed (see `Gauge::hear_out`).
+const ANSWER_AFTER_WRITE: Duration = Duration::from_millis(500);
 
 /// What a `Guarded` and its `Gauge` share.
 struct Shared {
@@ -30,6 +34,8 @@ struct Shared {
     reader: Mutex<Option<Waker>>,
     /// The last write could not go on: some bytes it was given are not written yet.
     blocked: AtomicBool,
+    /// The failure of a write is kept back (see `Gauge::hear_out`).
+    hears_out: AtomicBool,
 }
 
 impl Shared {
@@ -161,6 +167,8 @@ pub struct Guarded<T> {
     prefix: Bytes,
     read_idle: Idle,
     write_idle: Idle,
+    /// A write failed and its failure was kept back: nothing more is written.
+    write_failed: bool,
     shared: Arc<Shared>,
 }
 
@@ -190,6 +198,7 @@ impl<T> Guarded<T> {
             read_limit: AtomicU64::new(nanos(read_idle)),
             reader: Mutex::new(None),
             blocked: AtomicBool::new(false),
+            hears_out: AtomicBool::new(false),
         });
         let gauge = Gauge {
             shared: shared.clone(),
@@ -199,6 +208,7 @@ impl<T> Guarded<T> {
             prefix,
             read_idle: Idle::new(read_idle),
             write_idle: Idle::new(write_idle),
+            write_failed: false,
             shared,
         };
         (guarded, gauge)
@@ -209,6 +219,22 @@ impl<T> Guarded<T> {
     /// The inner stream, for what is done to it after the connection that used this wrapper has ended.
     pub fn get_mut(&mut self) -> &mut T {
         &mut self.inner
+    }
+
+    /// Whether `polled`, what a write to the inner stream came to, is a failure that is kept back (see
+    /// `Gauge::hear_out`): the write is then pending for good, and the reads have `ANSWER_AFTER_WRITE` without progress
+    /// from now on. The task is woken, so that it reads again and the time of that read runs.
+    fn keeps_back<R>(&mut self, cx: &mut Context<'_>, polled: &Poll<io::Result<R>>) -> bool {
+        let failed = matches!(polled, Poll::Ready(Err(_)));
+        if !failed || !self.shared.hears_out.load(Ordering::Acquire) {
+            return false;
+        }
+        self.write_failed = true;
+        self.shared.blocked.store(true, Ordering::Release);
+        self.shared.restart.store(false, Ordering::Release);
+        self.read_idle.restart(Some(ANSWER_AFTER_WRITE));
+        cx.waker().wake_by_ref();
+        true
     }
 }
 
@@ -289,7 +315,13 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Guarded<T> {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
+        if this.write_failed {
+            return Poll::Pending;
+        }
         let polled = Pin::new(&mut this.inner).poll_write(cx, buf);
+        if this.keeps_back(cx, &polled) {
+            return Poll::Pending;
+        }
         this.shared
             .blocked
             .store(polled.is_pending(), Ordering::Release);
@@ -298,7 +330,13 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Guarded<T> {
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
+        if this.write_failed {
+            return Poll::Pending;
+        }
         let polled = Pin::new(&mut this.inner).poll_flush(cx);
+        if this.keeps_back(cx, &polled) {
+            return Poll::Pending;
+        }
         this.write_idle.judge(cx, polled)
     }
 
@@ -323,6 +361,7 @@ impl Gauge {
                 read_limit: AtomicU64::new(OFF),
                 reader: Mutex::new(None),
                 blocked: AtomicBool::new(false),
+                hears_out: AtomicBool::new(false),
             }),
         }
     }
@@ -332,8 +371,19 @@ impl Gauge {
         self.shared.over.load(Ordering::Acquire)
     }
 
+    /// Whether the failure of a write is kept back from now on (`on`), for the writer of a request whose body the other
+    /// side may refuse: a server that answers before it has read the body and closes makes the next write fail, and the
+    /// answer that came before that is still to be read. The writes and the flushes are then pending for good, so nothing
+    /// more is written, and the reads go on: they give what came, and the end or the failure of the stream after it, and
+    /// fail with `TimedOut` when nothing moves for `ANSWER_AFTER_WRITE`. A write that is only slow is not a failure (the
+    /// write idle limit ends it as before). A failure that was kept back stays so.
+    pub fn hear_out(&self, on: bool) {
+        self.shared.hears_out.store(on, Ordering::Release);
+    }
+
     /// The last write could not go on, so bytes that the writer handed over are still waiting to be written: a
-    /// peer that does not read keeps them there. It is false again as soon as a write goes through.
+    /// peer that does not read keeps them there. It is false again as soon as a write goes through. It stays true after
+    /// a failure that was kept back (see `hear_out`).
     pub fn write_blocked(&self) -> bool {
         self.shared.blocked.load(Ordering::Acquire)
     }

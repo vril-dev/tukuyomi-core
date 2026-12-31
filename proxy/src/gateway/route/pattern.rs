@@ -149,8 +149,8 @@ impl PathPattern {
         &self.text
     }
 
-    /// How well the rule holds for the target; `None` if it does not, and for every ambiguous target. A search that
-    /// fails finds no match, and a DFA made by `new` cannot fail (see `runs_without_error`).
+    /// How well the rule holds for the target; `None` if it does not, and for every target that can be read in more than
+    /// one way. A search that fails finds no match, and a DFA made by `new` cannot fail (see `runs_without_error`).
     pub(super) fn rank(&self, target: &Target) -> Option<PathRank> {
         let path = target.unambiguous()?;
         let found = self.dfa.try_search_fwd(&Input::new(path).earliest(true));

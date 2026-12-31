@@ -850,6 +850,7 @@ A server is `{"address", "weight", "max_fails", "fail_timeout_ms", "backup"}`, a
   - The connection was refused or cut off, the server is unreachable, or the connection cannot be made within `upstream_connect_ms` (a failed TLS handshake is included)
   - The request cannot be sent, the response header section does not arrive within `upstream_header_ms`, or the connection was cut off in the middle of the header section
 - An unreadable response, a response that is too large, and a status code that the upstream returned are not counted as a server failure.
+- When a server responds and closes the connection before it has read the whole request body (for example, when it refuses an upload that is too large with 413), the proxy returns that response to the client and does not count a server failure. After the body can no longer be sent, the proxy waits up to 500 ms for the response. If none arrives, it is handled in the same way as a request that cannot be sent.
 - When a request cannot be sent on a connection that was waiting to be reused, it is not counted as a server failure, because the server may simply have closed the connection while it waited. A request with an idempotent method is sent again once, on a new connection to the same server. Other methods are not sent again, and the proxy responds with 502.
 - After a failure, the request is passed on to the next server only in these two cases.
   - The connection could not be made (nothing was sent)

@@ -193,6 +193,11 @@ impl Answer {
         Answer::error(StatusCode::SERVICE_UNAVAILABLE, "unavailable")
     }
 
+    /// Too many passwords are being checked (see `users::auth`).
+    pub(super) fn busy() -> Answer {
+        Answer::error(StatusCode::SERVICE_UNAVAILABLE, "too many password checks")
+    }
+
     pub(super) fn cookie(mut self, cookie: String) -> Answer {
         self.cookie = Some(cookie);
         self
@@ -204,6 +209,7 @@ pub(super) fn refusal(why: Refusal) -> Answer {
     match why {
         Refusal::Gone => Answer::error(StatusCode::UNAUTHORIZED, "unauthorized"),
         Refusal::Unavailable => Answer::unavailable(),
+        Refusal::Busy => Answer::busy(),
         Refusal::Password => Answer::error(StatusCode::FORBIDDEN, "the password is wrong"),
         Refusal::Code => Answer::error(StatusCode::FORBIDDEN, "the code is wrong"),
         Refusal::Denied(words) => Answer::error(StatusCode::FORBIDDEN, words),

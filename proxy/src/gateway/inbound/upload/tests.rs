@@ -1024,3 +1024,70 @@ fn a_broken_chunk_size_after_the_rest_of_the_body_is_400_and_the_request_to_the_
         assert!(!got.await.unwrap().complete);
     });
 }
+
+/// An upstream on a thread of its own that reads the start of one request, answers with `answer` (none: with nothing)
+/// and closes at once, with the rest of the body unread, so that the next write to it fails.
+fn refusing(answer: &'static [u8]) -> SocketAddr {
+    use std::io::{Read, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let (mut sock, _) = listener.accept().unwrap();
+        let mut buf = vec![0u8; 16 * 1024];
+        let mut read = 0;
+        while read < 32 * 1024 {
+            read += sock.read(&mut buf).unwrap();
+        }
+        sock.write_all(answer).unwrap();
+    });
+    addr
+}
+
+#[test]
+fn the_answer_of_a_server_that_refuses_an_upload_and_closes_gets_through_and_is_no_failure_of_it() {
+    const REFUSAL: &[u8] =
+        b"HTTP/1.1 413 Payload Too Large\r\nContent-Length: 9\r\nConnection: close\r\n\r\ntoo large";
+    run(async {
+        for (answer, status, class, reason, failures) in [
+            (REFUSAL, 413, "forwarded", "forwarded", 0),
+            // A server that closes with no answer fails the request as before.
+            (
+                b"",
+                502,
+                "failed",
+                "upstream failed while the body was sent on",
+                1,
+            ),
+        ] {
+            let cfg = ProxyConfig {
+                max_body: 16 << 20,
+                max_body_wire: 32 << 20,
+                ..streaming()
+            };
+            let rig = Rig::with(cfg, ALLOW, &ForwardConfig::of(&[refusing(answer)])).await;
+            let (client, task) = rig.connect().await;
+            let (mut from, mut to) = client.into_split();
+            // The proxy answers while the client still sends, and then closes: the rest of the body goes nowhere.
+            let sending = tokio::spawn(async move {
+                let _ = to
+                    .write_all(&post_with_length("/up", &pattern(8 << 20)))
+                    .await;
+            });
+            let mut raw = Vec::new();
+            let _ = from.read_to_end(&mut raw).await;
+            assert_eq!(parse_response(&raw).status, status);
+            assert_eq!(raw.ends_with(b"too large"), status == 413);
+            drop(from);
+            let _ = sending.await;
+            assert_eq!(rig.ctx.setup.upstreams.group(0).failures(), failures);
+            let lines = rig.lines.clone();
+            let _ = rig.finish(task).await;
+            let lines = lines.take();
+            assert!(
+                record_with(&lines, class, status, reason).is_some(),
+                "{lines:?}"
+            );
+        }
+    });
+}

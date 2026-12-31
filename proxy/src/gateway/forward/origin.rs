@@ -63,6 +63,11 @@
 //! the client, and this function has ended. At most as many servers are tried as the group has, within the time
 //! that bounds the exchange. A request that no server could take is `Unavailable`.
 //!
+//! A server that answers before it has read the body of the request, as one that refuses an upload with 413 does, and
+//! then closes the connection makes the sending fail. Its answer is what counts: the proxy goes on reading for half a
+//! second after the failure, and an answer that comes is passed on like any other and is no failure of the server. If
+//! none comes, the request could not be sent (`Send`, or `Head` when the server is silent).
+//!
 //! Two kinds of failure are not the fault of a server, so nothing is counted against one and the request is not
 //! tried on another. A stage that the end of the request time cut short, or that was not started because that end
 //! had been reached, is `Late`: a slow client may have used the time up, and it must not be able to take servers

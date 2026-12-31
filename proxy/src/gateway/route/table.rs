@@ -141,11 +141,11 @@ impl<T> Table<T> {
             .as_ref()
             .zip(target.canonical())
             .map(|(host, canonical)| {
-                let ranked = self.ways(host, &target, &canonical, Rule::rank);
+                let ranked = self.ways(host, &target, canonical, Rule::rank);
                 let plain = if self.plain {
                     ranked
                 } else {
-                    self.ways(host, &target, &canonical, Rule::plain_rank)
+                    self.ways(host, &target, canonical, Rule::plain_rank)
                 };
                 [ranked, plain]
             });

@@ -627,3 +627,18 @@ fn the_rules_a_request_could_be_taken_for_are_those_of_the_ranks_and_those_of_th
     ]);
     assert_eq!(could_hold(&t, Some("h"), "/admin"), [0]);
 }
+
+#[test]
+fn a_path_with_an_escape_that_is_written_twice_goes_to_no_rule_that_has_a_path() {
+    let t = Table::new(vec![
+        (
+            Rule::forward(Some("a.test"), Some("/api/")).unwrap(),
+            0usize,
+        ),
+        (Rule::forward(Some("a.test"), None).unwrap(), 1),
+    ])
+    .unwrap();
+    let find = |target: &str| t.find(Some(b"a.test"), target.as_bytes()).copied();
+    assert_eq!(find("/api/a%20b"), Some(0));
+    assert_eq!(find("/api/%2%65%2%65/x"), Some(1));
+}

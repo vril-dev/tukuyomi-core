@@ -135,7 +135,9 @@ async fn await_head(
 /// of it on HTTP/2), so the 101 that is checked and made a 200 is the only one that goes on, and any other 2xx is
 /// `Invalid`. If the rest of the body is read from the client as it is sent, the server answers only after it has read
 /// all of it, so the connection has no limit on its silence until the head is here, and is held to `response_idle` from
-/// then on.
+/// then on. A server may also answer before it has read the body, to refuse it, and close: the write of the body that
+/// fails then does not end the exchange, and the answer is read (see `Gauge::hear_out`). The connection is not used again
+/// after that, for the request was not written whole (see `Pool::put`).
 async fn exchange(
     mut lease: Lease,
     request: Request<Sent>,
@@ -153,6 +155,7 @@ async fn exchange(
     if streamed {
         lease.gauge.pause();
     }
+    lease.gauge.hear_out(!request.body().is_end_stream());
     let base = lease.gauge.read();
     lease.used = lease.used.saturating_add(1);
     let sent = await_head(

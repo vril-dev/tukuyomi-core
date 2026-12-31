@@ -1,4 +1,4 @@
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 use super::*;
 use crate::admin::server::tests::{PASSWORD, rig};
@@ -111,4 +111,72 @@ fn a_client_is_taken_thirty_times_in_a_minute_and_not_the_thirty_first() {
     // Another client has its own count.
     let other = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 8));
     assert!(guard.allow_client(other, later(t0, 60)));
+}
+
+#[test]
+fn the_addresses_of_one_ipv6_network_are_one_client() {
+    let guard = Guard::new();
+    let t0 = Instant::now();
+    let address =
+        |network, host| IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, network, host, 0, 0, host));
+    for n in 0..30 {
+        assert!(guard.allow_client(address(1, n), t0), "try {n}");
+    }
+    assert!(!guard.allow_client(address(1, 30), t0));
+    assert!(guard.exhausted(address(1, 31), t0));
+    assert!(guard.allow_client(address(2, 0), t0));
+}
+
+#[test]
+fn a_new_client_takes_the_place_of_the_one_that_tried_longest_ago_when_the_table_is_full() {
+    let guard = Guard::new();
+    let t0 = Instant::now();
+    let address = |n: usize| IpAddr::V4(Ipv4Addr::from(0x0a00_0000 + u32::try_from(n).unwrap()));
+    for _ in 0..30 {
+        assert!(guard.allow_client(address(0), t0));
+        assert!(guard.allow_client(address(1), later(t0, 2)));
+    }
+    for n in 2..MAX_CLIENTS {
+        assert!(guard.allow_client(address(n), later(t0, 1)));
+    }
+    // All of them tried within the minute, and the next one is taken all the same.
+    assert!(guard.allow_client(address(MAX_CLIENTS), later(t0, 3)));
+    assert_eq!(guard.clients.lock().unwrap().len(), MAX_CLIENTS);
+    // The first gave its place up and starts again; the second is still held to its count.
+    assert!(!guard.exhausted(address(0), later(t0, 3)));
+    assert!(!guard.allow_client(address(1), later(t0, 3)));
+}
+
+#[test]
+fn a_check_that_finds_no_place_is_busy_and_a_login_does_not_take_the_places_of_the_others() {
+    let rig = rig();
+    let auth = &rig.app.auth;
+    let cx = Cx {
+        id: "r",
+        client: CLIENT,
+    };
+    let now = Instant::now();
+    let user = rig.user("alice");
+    let who = auth.who(&user, user.role);
+    let wrong = Secret::new("not the password".to_owned());
+    // The places of the logins are taken, and so are those of the ones that wait.
+    let full = |checks: &Checks, then: &dyn Fn()| {
+        let _seats = [checks.take().unwrap(), checks.take().unwrap()];
+        checks.fill_the_wait(then);
+    };
+    full(&auth.logins, &|| {
+        assert!(matches!(auth.login("alice", &wrong, &cx, now), Login::Busy));
+        assert_eq!(
+            auth.confirm_password(&who, &user, &wrong, "password", &cx, now),
+            Err(Refusal::Password)
+        );
+    });
+    full(&auth.confirmations, &|| {
+        assert_eq!(
+            auth.confirm_password(&who, &user, &wrong, "password", &cx, now),
+            Err(Refusal::Busy)
+        );
+    });
+    // Only the check that was made is written and counts against the user.
+    assert_eq!(rig.audit().len(), 1);
 }

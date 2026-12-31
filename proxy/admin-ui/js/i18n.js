@@ -83,6 +83,7 @@ const ja = {
 
   'invalid credentials': 'ユーザー名かパスワードが違います。',
   'too many tries': '試行が多すぎます。しばらく待ってからやり直してください。',
+  'too many password checks': 'パスワードの確認が混み合っています。少し待ってからやり直してください。',
   'unavailable': '管理データを読み書きできないため、処理を受け付けませんでした。何も変更していません。',
   'unauthorized': 'ログインしていないか、有効期間が切れました。',
   'forbidden': 'この操作をする権限がありません。',
@@ -262,6 +263,7 @@ const en = {
 
   'invalid credentials': 'The user name or password is wrong.',
   'too many tries': 'Too many attempts. Wait a while and try again.',
+  'too many password checks': 'Too many passwords are being checked at the moment. Wait a little and try again.',
   'unavailable': 'The admin data cannot be read or written, so the request was refused. Nothing was changed.',
   'unauthorized': 'You are not logged in, or your session has ended.',
   'forbidden': 'You are not allowed to do this.',
