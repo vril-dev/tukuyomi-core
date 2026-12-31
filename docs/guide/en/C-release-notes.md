@@ -27,6 +27,11 @@ The release notes as they were published, newest first.
   - IPv6 clients are counted by /64, not by address.
   - Attempts from many addresses no longer keep new clients from logging in.
   - At most 2 passwords are checked at the same time. When too many are waiting, the response is 503 `too many password checks`.
+  - A lockout for wrong passwords now applies only to logins from the client that sent them. Someone who only knew a user name could keep that user out by failing on purpose.
+- **The `access` of an exact-match route now also applies to the path with a trailing `/`. This is a security fix.**
+  - With `access` on the route `/admin` and no route for `/admin/`, a request for `/admin/` was not held to that restriction.
+- **A request with more than 200 cookies in all is now refused with 431.**
+  - One request packed with short cookies could make the inspection use much CPU time.
 - **The released executables no longer hold the paths of the host that built them.** Nothing changes in how they work.
 - **Documentation.**
   - The operator reference has a new section, "Updating from 0.5.1", and an example that takes the files of Next.js out of a CRS rule.
@@ -39,6 +44,11 @@ The release notes as they were published, newest first.
 - **Take a backup, and then replace the four executables together.**
   - The new proxy does not accept the `tukuyomi-inspector-modsecurity` of 0.5.1, and the proxy of 0.5.1 does not accept the new one. If they do not match, a proxy that uses a ModSecurity generation does not start.
   - Stop the proxy before you replace them. "Backup Before an Update" in the operator reference describes the backup.
+- **If an exact-match route has `access`, check the path with a trailing `/`.**
+  - If you let other clients use `/admin/`, write a route for `/admin/`.
+- **The lockout for wrong passwords at the login to the admin screens is now per client.**
+  - Someone who guesses passwords from many addresses is no longer stopped by a lockout of the user. Use long passwords and two-factor authentication, and limit the addresses with the `access` of the admin route.
+  - Check that `admin.trusted_proxies` of the admin process has the address of the proxy. Without it, everyone is treated as one client.
 - **If a ModSecurity generation has rules of your own, check them before you update.**
   - Of the `SecDefaultAction` directives for one phase, only the ones in the file loaded last have an effect.
   - The value of `SERVER_NAME`, the case of the names in `ctl:ruleRemoveTargetById`, and the results of some transformations change. "Updating from 0.5.1" in the operator reference has the list.
@@ -53,7 +63,7 @@ The release notes as they were published, newest first.
 
 - The release source tree was built with `--offline --locked`, and the full test suite passed:
   - The inspection kernel
-  - 1361 unit tests and 189 real-process tests of the proxy
+  - 1367 unit tests and 189 real-process tests of the proxy
   - 470 tests of the Go inspector process
   - 159 tests of the ModSecurity inspector process
   - The records shipper and the database tests
@@ -67,6 +77,7 @@ The release notes as they were published, newest first.
   - Rule 4000005 blocked a multipart body with `filename*` only, one with an apostrophe in its boundary, and one with a multipart body inside it, on both. Only the Coraza generation blocked one with 101 files. Rule 4000002 blocked one with 1001 fields. A detect-only generation blocked them too.
   - The proxy of this release did not start with the `tukuyomi-inspector-modsecurity` of 0.5.1, and the proxy of 0.5.1 did not start with the new one. After the executables of 0.5.1 were put back together, the proxy started with the same rules store and its generations with Core Rule Set 4.25.3.
   - A generation with Core Rule Set 4.23.0 that was upgraded to 4.25.3 with the steps in the operator reference was the same generation as a new import.
+- The changes to the `access` of an exact-match route, the limit on cookies, and the lockout of the login were checked with the release executables, with the same requests on a build without them. The limit on cookies was checked with both engines.
 - The acceptance runs for request capture and for the Possible false positives screen also passed on a Coraza generation and on a ModSecurity generation.
 - Each of the changes for rules of your own in the upgrade notes and in the operator reference was checked with the same rules on the ModSecurity inspector of 0.5.1 and of this release.
 - Not checked: a running proxy whose `tukuyomi-inspector-modsecurity` file alone was replaced.
