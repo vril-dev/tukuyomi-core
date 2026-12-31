@@ -249,7 +249,7 @@ fn regex_end(rest: &[u8]) -> Option<usize> {
     }
     let run = rest
         .iter()
-        .position(|b| matches!(b, b'=' | b'|' | b' ' | b'\t' | b'"'))
+        .position(|b| matches!(b, b'|' | b' ' | b'\t' | b'"'))
         .unwrap_or(rest.len());
     let slash = rest[..run].iter().rposition(|b| *b == b'/')?;
     (slash >= 2).then_some(slash + 1)

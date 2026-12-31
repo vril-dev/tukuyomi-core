@@ -133,7 +133,7 @@ impl Drop for Dir {
 
 #[test]
 fn the_version_is_the_one_of_the_headers() {
-    assert_eq!(engine_version(), Ok("3.0.17"));
+    assert_eq!(engine_version(), Ok("3.0.19"));
 }
 
 #[test]
@@ -201,7 +201,7 @@ fn a_text_loads_and_a_broken_one_gives_the_fixed_error() {
 }
 
 #[test]
-fn the_settings_are_read_back_and_the_first_addition_that_sets_one_keeps_it() {
+fn the_settings_are_read_back_and_the_last_addition_that_sets_one_decides_it() {
     let mut rules = Rules::new().unwrap();
     assert_eq!(
         rules.settings(),
@@ -222,9 +222,9 @@ fn the_settings_are_read_back_and_the_first_addition_that_sets_one_keeps_it() {
     assert_eq!(
         rules.settings(),
         Ok(Settings {
-            engine: EngineState::On,
-            body_access: Some(true),
-            json_depth_limit: Some(64)
+            engine: EngineState::Off,
+            body_access: Some(false),
+            json_depth_limit: Some(1000)
         })
     );
     // Inside one text the later directive wins.

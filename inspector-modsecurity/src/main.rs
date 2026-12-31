@@ -54,7 +54,7 @@ const EXIT_PEER: i32 = 10;
 const EXIT_STARTUP: i32 = 14;
 
 /// The version of the engine library that this inspector is pinned to, and says in its HELLO.
-const ENGINE_VERSION: &str = "v3.0.17";
+const ENGINE_VERSION: &str = "v3.0.19";
 /// The toolchain that built this inspector, and the hash of the source of the engine: fixed by `build.rs`.
 const TOOLCHAIN: &str = env!("TKV_BUILD_TOOLCHAIN");
 const ENGINE_SOURCE: &str = env!("TKV_BUILD_ENGINE_SOURCE");

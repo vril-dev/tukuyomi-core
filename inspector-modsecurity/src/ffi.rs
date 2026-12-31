@@ -148,8 +148,10 @@ unsafe extern "C" {
         processor: *mut c_int,
         request_error: *mut c_int,
         processor_error: *mut c_int,
+        multipart_ambiguous: *mut c_int,
         pcre_limit: *mut c_int,
         pcre_error: *mut c_int,
+        post_arguments: *mut usize,
     ) -> c_int;
     fn tkv_tx_messages(
         tx: *const RawTransaction,
@@ -288,9 +290,8 @@ pub enum Finding {
 
 /// A set of rules, to which rules files and texts are added.
 ///
-/// A setting that two additions both set keeps the value of the first addition: the library merges
-/// the settings of each addition into the set and does not replace one that is already set. (Inside
-/// one file or one text, the later directive wins.)
+/// A setting that two additions both set has the value of the last addition, as the later of two directives
+/// inside one file or one text does.
 pub struct Rules {
     raw: NonNull<RawRules>,
 }
@@ -491,12 +492,16 @@ pub struct TransactionState {
     pub request_error: bool,
     /// The flag `REQBODY_PROCESSOR_ERROR` is set.
     pub processor_error: bool,
+    /// The library found a multipart body that applications read in more than one way.
+    pub multipart_ambiguous: bool,
     /// The flag `MSC_PCRE_LIMITS_EXCEEDED` is set: a regular expression gave up, and the library took its rule
     /// as not matched.
     pub pcre_limit: bool,
     /// The flag `MSC_PCRE_ERROR` is set: a regular expression failed for any reason, which includes giving up, and
     /// the library took its rule as not matched.
     pub pcre_error: bool,
+    /// How many arguments the body gave: the fields of a form, multipart or not. A JSON body gives none here.
+    pub post_arguments: usize,
 }
 
 /// A rule that matched and was logged. The library keeps no other, so a rule with `nolog` is not among them.
@@ -666,8 +671,9 @@ impl EngineTransaction {
     pub fn state(&self) -> Result<TransactionState, Error> {
         let (mut engine_on, mut body_access, mut processor) = (0, 0, 0);
         let (mut request_error, mut processor_error) = (0, 0);
-        let (mut pcre_limit, mut pcre_error) = (0, 0);
-        // SAFETY: `raw` is a live transaction and the seven pointers point to integers that live for the call.
+        let (mut multipart_ambiguous, mut pcre_limit, mut pcre_error) = (0, 0, 0);
+        let mut post_arguments = 0;
+        // SAFETY: `raw` is a live transaction and the nine pointers point to integers that live for the call.
         let code = unsafe {
             tkv_tx_state(
                 self.raw.as_ptr(),
@@ -676,8 +682,10 @@ impl EngineTransaction {
                 &mut processor,
                 &mut request_error,
                 &mut processor_error,
+                &mut multipart_ambiguous,
                 &mut pcre_limit,
                 &mut pcre_error,
+                &mut post_arguments,
             )
         };
         done(code)?;
@@ -692,8 +700,10 @@ impl EngineTransaction {
             processor: Processor::from_number(processor).ok_or(Error::Internal)?,
             request_error: flag(request_error)?,
             processor_error: flag(processor_error)?,
+            multipart_ambiguous: flag(multipart_ambiguous)?,
             pcre_limit: flag(pcre_limit)?,
             pcre_error: flag(pcre_error)?,
+            post_arguments,
         })
     }
 

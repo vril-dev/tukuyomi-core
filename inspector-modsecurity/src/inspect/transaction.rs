@@ -10,9 +10,10 @@
 //! end (`check_complete`). A generation that only detects takes the first stop as a detection and lets the request
 //! go on: the phase 2 answer says what would have stopped it.
 //!
-//! The inspector makes three blocks of its own, at the end of phase 2: a body that the processor could not parse,
-//! more arguments than the limit, and a target that cannot be parsed. They come after the stop of an operator's
-//! rule in a generation that blocks, and before a detection in one that only detects.
+//! The inspector makes four blocks of its own, at the end of phase 2: a body that the processor could not parse,
+//! more arguments than the limit, a multipart body that applications read in more than one way, and a target that
+//! cannot be parsed. They come after the stop of an operator's rule in a generation that blocks, and before a
+//! detection in one that only detects.
 #![forbid(unsafe_code)]
 
 use crate::codec::{FaultCode, RuleDetail, TxBegin};
@@ -29,6 +30,7 @@ use super::uri;
 const BODY_ERROR_ID: i64 = 4_000_001;
 const ARGUMENTS_LIMIT_ID: i64 = 4_000_002;
 const TARGET_ERROR_ID: i64 = 4_000_003;
+const MULTIPART_ID: i64 = 4_000_005;
 const BLOCK_STATUS: i32 = 403;
 
 const DENY: &[u8] = b"deny";
@@ -196,6 +198,9 @@ impl InspectedRequest {
             BODY_ERROR_ID
         } else if self.too_many_arguments {
             ARGUMENTS_LIMIT_ID
+        } else if !self.cut && state.multipart_ambiguous {
+            // Rules see fields and file names that the application may read as others.
+            MULTIPART_ID
         } else if !self.target_parses {
             TARGET_ERROR_ID
         } else {
@@ -218,8 +223,8 @@ impl InspectedRequest {
     ///
     /// For a request with a body the processor must be the one that the Content-Type asks for, and there must be
     /// one: a body that was not parsed as its Content-Type says, or not parsed at all, was not inspected. A request
-    /// with more than one Content-Type has none, and so has one whose multipart boundary is empty, which the
-    /// library skips without a flag (`processor::choose`).
+    /// with more than one Content-Type has none, and so has one whose multipart boundary is empty, with
+    /// which the library parses nothing (`processor::choose`).
     ///
     /// The body flags, the arguments and the target are also the blocks of the inspector, which `end` makes before
     /// it gets here. They are checked again so that no answer that lets a request go on depends on that order.
@@ -230,7 +235,8 @@ impl InspectedRequest {
         if !phase2 {
             return Ok(());
         }
-        let body_failed = !self.cut && (state.request_error || state.processor_error);
+        let body_failed = !self.cut
+            && (state.request_error || state.processor_error || state.multipart_ambiguous);
         if body_failed
             || state.pcre_limit
             || state.pcre_error
@@ -334,9 +340,11 @@ impl Transaction for InspectedRequest {
         {
             return Ok(blocked);
         }
-        self.too_many_arguments =
-            self.query.over() || self.form.over() || arguments::json_over(&self.json);
         let state = self.state()?;
+        self.too_many_arguments = self.query.over()
+            || self.form.over()
+            || arguments::json_over(&self.json)
+            || (self.want == Processor::Multipart && arguments::fields_over(state.post_arguments));
         if let Some(block) = self.own_block(&state) {
             return Ok(Outcome::Block(block));
         }

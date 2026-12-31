@@ -22,6 +22,17 @@ fn trim(mut bytes: &[u8]) -> &[u8] {
     bytes
 }
 
+/// The value of a header without the spaces and tabs at its ends, as the library stores it.
+fn trim_blanks(bytes: &[u8]) -> &[u8] {
+    let blank = |byte: &u8| matches!(byte, b' ' | b'\t');
+    let start = bytes.iter().position(|byte| !blank(byte));
+    let end = bytes.iter().rposition(|byte| !blank(byte));
+    match (start, end) {
+        (Some(start), Some(end)) => &bytes[start..=end],
+        _ => &[],
+    }
+}
+
 /// The type of a multipart body, and the name of the parameter that holds its boundary.
 const MULTIPART: &[u8] = b"multipart/form-data";
 const BOUNDARY: &[u8] = b"boundary";
@@ -36,7 +47,7 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 /// How many times `boundary` is written, in any case, with a `=` somewhere after it (`count_boundary_params`,
-/// `multipart.cc` line 1345).
+/// `multipart.cc` line 1900).
 fn boundary_parameters(header: &[u8]) -> usize {
     let lower = header.to_ascii_lowercase();
     let mut rest = lower.as_slice();
@@ -50,43 +61,41 @@ fn boundary_parameters(header: &[u8]) -> usize {
     count
 }
 
-/// Whether the library skips the body of a multipart request without a word.
+/// Whether the boundary of a multipart request is empty, so that the library parses nothing of the body.
 ///
-/// The library reads a multipart body with `Multipart::init` and the parser after it (libmodsecurity 3.0.17,
-/// `src/request_body_processor/multipart.cc`, line 1362 on), and `init` reads the boundary from the Content-Type.
-/// Every way it can refuse the header sets an error text, which becomes `REQBODY_ERROR`, except two: a boundary
-/// that is empty, whether it is quoted (line 1474) or not (line 1492). There it returns false and sets nothing,
-/// the body is never parsed, and the library goes on as if it had been parsed without a problem. The library
-/// has nothing that tells a body that was not parsed from one that was: it sets every `MULTIPART_*` variable to 0
-/// either way, and a multipart body with no parts is a legitimate one. So the two are told from the header, by the
-/// steps of `init` in their order, and this is true only where `init` returns at one of those two lines. At any
-/// other refusal it is false, because the library flags that and the inspection blocks it.
+/// The library reads a multipart body with `Multipart::init` and the parser after it (libmodsecurity 3.0.19,
+/// `src/request_body_processor/multipart.cc`, line 1917 on), and `init` reads the boundary from the Content-Type.
+/// It refuses an empty boundary (line 2100) with an error text, which becomes `REQBODY_ERROR`. The inspection does
+/// not block on that flag when the body was cut, because the cut can be the cause of an error; an empty boundary is
+/// not caused by the cut, so it is told from the header here, by the steps of `init` in their order. At any other
+/// refusal this is false.
 ///
-/// `value` is the header as the library gets it, not trimmed. The library measures it as a string of bytes in its
-/// first two checks and reads it as a C string after that, so a NUL byte ends it for every other step.
+/// `value` is the header without the spaces and tabs at its ends, which the library takes off. The library measures
+/// it as a string of bytes in its first two checks and reads it as a C string after that, so a NUL byte ends it for
+/// every other step.
 fn multipart_is_skipped(value: &[u8]) -> bool {
-    // Lines 1369-1382: no header, and one longer than the limit.
+    // Lines 1924-1938: no header, and one longer than the limit.
     if value.is_empty() || value.len() > MULTIPART_VALUE_LIMIT {
         return false;
     }
     let header = value.split(|&byte| byte == 0).next().unwrap_or_default();
-    // Lines 1385-1389: a type other than `multipart/form-data`, compared without case, over its length.
+    // Lines 1940-1945: a type other than `multipart/form-data`, compared without case, over its length.
     let Some((kind, after_kind)) = header.split_at_checked(MULTIPART.len()) else {
         return false;
     };
     if !kind.eq_ignore_ascii_case(MULTIPART) {
         return false;
     }
-    // Lines 1393-1398: more than one `boundary` parameter.
+    // Lines 1948-1953: more than one `boundary` parameter.
     if boundary_parameters(header) > 1 {
         return false;
     }
-    // Line 1401: the first `boundary` written in lower case (the type has no `b`, so the search starts after it).
+    // Line 1956: the first `boundary` written in lower case (the type has no `b`, so the search starts after it).
     let Some(at) = find(after_kind, BOUNDARY) else {
         return false;
     };
     let (before, from_name) = after_kind.split_at(at);
-    // Lines 1410-1425: before the name there are only white space and one `;`.
+    // Lines 1964-1981: before the name there are only white space and one `;`.
     let mut others = before.iter().filter(|&&byte| !is_space(byte));
     if !matches!(
         (others.next(), others.next()),
@@ -94,7 +103,7 @@ fn multipart_is_skipped(value: &[u8]) -> bool {
     ) {
         return false;
     }
-    // Lines 1432-1460: a `=` after the name, with only white space between them.
+    // Lines 1987-2013: a `=` after the name, with only white space between them.
     let after_name = &from_name[BOUNDARY.len()..];
     let Some(equals) = after_name.iter().position(|&byte| byte == b'=') else {
         return false;
@@ -102,9 +111,8 @@ fn multipart_is_skipped(value: &[u8]) -> bool {
     if !after_name[..equals].iter().all(|&byte| is_space(byte)) {
         return false;
     }
-    // Lines 1462-1493: what is left is the boundary. In quotes that hold nothing (line 1474), or with no quotes
-    // and nothing (line 1492), the library returns without a word. A quote on one side only, and any boundary that
-    // holds something, are refused or taken further on.
+    // Lines 2025-2045: what is left is the boundary: in quotes that hold nothing, or with no quotes and nothing. A
+    // quote on one side only, and any boundary that holds something, are refused or taken further on.
     let boundary = &after_name[equals + 1..];
     boundary.is_empty() || boundary == b"\"\""
 }
@@ -130,7 +138,7 @@ pub(super) fn choose(headers: &[(&[u8], &[u8])]) -> Processor {
     if value.starts_with(b"application/x-www-form-urlencoded") {
         Processor::UrlEncoded
     } else if value.starts_with(MULTIPART) {
-        if multipart_is_skipped(raw) {
+        if multipart_is_skipped(trim_blanks(raw)) {
             Processor::None
         } else {
             Processor::Multipart

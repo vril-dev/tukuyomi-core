@@ -254,6 +254,7 @@ fn a_variable_is_cut_where_the_scanner_cuts_it() {
         "TX:/^header_name_920451_/",
         "ARGS,ARGS_GET",
         "ARGS:/a/|ARGS:/b/",
+        "ARGS:/^a=b/|!ARGS:/c=/",
         "Time_Day|rule.id|TX.a",
     ] {
         builds(&format!(
@@ -392,12 +393,12 @@ pub(super) fn compared(text: &str) -> String {
         }
         let copy = Copy::one(text);
         let mut rules = Rules::new().unwrap();
-        rules.add_text(load::FIXED_DIRECTIVES).unwrap();
         for path in &copy.load {
             if rules.add_file(&copy.root.join(path)).is_err() {
                 return "refused by the library".to_owned();
             }
         }
+        rules.add_text(load::FIXED_DIRECTIVES).unwrap();
         match load::compare(&rules, &model_of(&copy)) {
             Ok(()) => "equal".to_owned(),
             Err(_) => "differ".to_owned(),

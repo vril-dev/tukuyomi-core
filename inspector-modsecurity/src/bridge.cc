@@ -94,8 +94,8 @@
 #include "src/variables/user.h"
 #include "src/variables/variable.h"
 
-static_assert(MODSECURITY_VERSION_NUM == 30170100,
-              "the bridge reads private members of libmodsecurity 3.0.17 and no other version");
+static_assert(MODSECURITY_VERSION_NUM == 30190100,
+              "the bridge reads private members of libmodsecurity 3.0.19 and no other version");
 
 namespace {
 
@@ -1071,9 +1071,12 @@ void describe_settings(Out &out, modsecurity::RulesSet &rules) {
 //   Transaction::m_requestBodyType        the processor that the Content-Type headers (or the inspector) chose:
 //                                         URL-encoded or multipart
 //   Transaction::m_variableReqbodyProcessor, m_variableReqbodyError, m_variableReqbodyProcessorError,
-//   m_variableMscPcreError, m_variableMscPcreLimitsExceeded
+//   m_variableMscPcreError, m_variableMscPcreLimitsExceeded, m_variableMultipartInvalidQuoting,
+//   m_variableMultipartInvalidPart, m_variableMultipartDuplicatePartHeader, m_variableMultipartHeaderFolding,
+//   m_variableMultipartInvalidHeaderFolding, m_variableMultipartCrlfLFLines, m_variableMultipartMissingSemicolon
 //                                         the variables of the same names, read as the transaction holds them
 //                                         (the TX collection holds a copy of the limit flag, which a rule can write)
+//   Transaction::m_variableArgsPost       the arguments of the body, only to count them
 //   Transaction::m_variableOffset         where the library puts the next value it sets
 //   Transaction::m_requestBody            the request body so far, only to see how much of a chunk was taken
 //   Transaction::m_rulesMessages          the rules that matched and were logged (a nolog rule leaves none)
@@ -1137,6 +1140,18 @@ bool flag_is_set(const modsecurity::AnchoredVariable &variable) {
   return !variable.m_value.empty() && variable.m_value != "0";
 }
 
+// Whether the multipart body is one that applications read in more than one way, by the flags of the library
+// that say so. MULTIPART_STRICT_ERROR is not used: it is also set for bodies that every application reads the
+// same way, such as one whose boundary is in quotes, one with text before the first boundary or after the last
+// one, and one whose lines all end in LF.
+bool multipart_is_ambiguous(const modsecurity::Transaction &tx) {
+  return flag_is_set(tx.m_variableMultipartInvalidQuoting) || flag_is_set(tx.m_variableMultipartInvalidPart) ||
+         flag_is_set(tx.m_variableMultipartDuplicatePartHeader) ||
+         flag_is_set(tx.m_variableMultipartHeaderFolding) ||
+         flag_is_set(tx.m_variableMultipartInvalidHeaderFolding) ||
+         flag_is_set(tx.m_variableMultipartCrlfLFLines) || flag_is_set(tx.m_variableMultipartMissingSemicolon);
+}
+
 }  // namespace
 
 extern "C" {
@@ -1176,12 +1191,11 @@ modsecurity::RulesSet *tkv_rules_new() noexcept {
 // file (it could not be read, or a rule is wrong), 2 for any other failure.
 int tkv_rules_add_file(modsecurity::RulesSet *rules, const char *path) noexcept {
   try {
+    // The text is also there when the file was added: it then holds warnings.
     const char *error = nullptr;
-    if (modsecurity::msc_rules_add_file(rules, path, &error) < 0) {
-      modsecurity::msc_rules_error_cleanup(error);
-      return kRulesRefused;
-    }
-    return kOk;
+    const int added = modsecurity::msc_rules_add_file(rules, path, &error);
+    modsecurity::msc_rules_error_cleanup(error);
+    return added < 0 ? kRulesRefused : kOk;
   } catch (...) {
     return kFailed;
   }
@@ -1192,11 +1206,9 @@ int tkv_rules_add_file(modsecurity::RulesSet *rules, const char *path) noexcept 
 int tkv_rules_add_text(modsecurity::RulesSet *rules, const char *text) noexcept {
   try {
     const char *error = nullptr;
-    if (modsecurity::msc_rules_add(rules, text, &error) < 0) {
-      modsecurity::msc_rules_error_cleanup(error);
-      return kRulesRefused;
-    }
-    return kOk;
+    const int added = modsecurity::msc_rules_add(rules, text, &error);
+    modsecurity::msc_rules_error_cleanup(error);
+    return added < 0 ? kRulesRefused : kOk;
   } catch (...) {
     return kFailed;
   }
@@ -1457,19 +1469,23 @@ int tkv_tx_intervention(modsecurity::Transaction *tx, int *taken, int *status, i
 }
 
 // What the inspection checks before it lets a request through: whether the rule engine of the transaction is
-// on, whether the body is read, the processor that would parse it, and the four flags: the two of the body, and
-// the two of a regular expression (one that gave up, and one that failed for any reason, which includes the
-// first). 0 when all were read, 2 otherwise.
+// on, whether the body is read, the processor that would parse it, and the five flags: the two of the body, the
+// one of a multipart body that applications read in more than one way, and the two of a regular expression (one
+// that gave up, and one that failed for any reason, which includes the first). `post_arguments` is the number of
+// arguments that the body gave. 0 when all were read, 2 otherwise.
 int tkv_tx_state(const modsecurity::Transaction *tx, int *engine_on, int *body_access, int *processor,
-                 int *request_error, int *processor_error, int *pcre_limit, int *pcre_error) noexcept {
+                 int *request_error, int *processor_error, int *multipart_ambiguous, int *pcre_limit,
+                 int *pcre_error, size_t *post_arguments) noexcept {
   try {
     *engine_on = tx->getRuleEngineState() == modsecurity::RulesSetProperties::EnabledRuleEngine ? 1 : 0;
     *body_access = body_is_read(*tx) ? 1 : 0;
     *processor = effective_processor(*tx);
     *request_error = flag_is_set(tx->m_variableReqbodyError) ? 1 : 0;
     *processor_error = flag_is_set(tx->m_variableReqbodyProcessorError) ? 1 : 0;
+    *multipart_ambiguous = multipart_is_ambiguous(*tx) ? 1 : 0;
     *pcre_limit = flag_is_set(tx->m_variableMscPcreLimitsExceeded) ? 1 : 0;
     *pcre_error = flag_is_set(tx->m_variableMscPcreError) ? 1 : 0;
+    *post_arguments = tx->m_variableArgsPost.size();
     return kOk;
   } catch (...) {
     return kFailed;

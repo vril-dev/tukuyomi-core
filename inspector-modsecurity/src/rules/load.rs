@@ -57,11 +57,10 @@ const RULES_DIFFER: Reason =
 /// the order cannot be got wrong. What the library then built is compared with what the checks read
 /// (`verify`), and a difference is a refusal.
 ///
-/// The fixed directives are added before the files. When rules are added one after the other, the library
-/// keeps the first value of a setting: a later `SecRuleEngine Off` in a file would not replace a
-/// `SecRuleEngine On` that was added before it (inside one file, the later directive wins, so adding them
-/// after would not do). The settings are read back, and a set of rules that does not hold the fixed ones is
-/// refused. Then the rules that were built are looked at once more, with no help from the text (`verify`).
+/// The fixed directives are added after the files. When rules are added one after the other, a setting that is
+/// added later replaces the one before it, so a `SecRuleEngine Off` in a file does not stay. The settings are
+/// read back, and a set of rules that does not hold the fixed ones is refused. Then the rules that were built are
+/// looked at once more, with no help from the text (`verify`).
 ///
 /// A process builds its rules once, and a failure ends it. The scanner of the library keeps state in
 /// static variables that a read which failed can leave behind, so the next read in the same process may be
@@ -162,13 +161,10 @@ pub(super) fn compare(rules: &Rules, model: &Model) -> Result<(), Refusal> {
     }
 }
 
-/// The library reads the fixed directives and then the files, with the working directory at the root of the
+/// The library reads the files and then the fixed directives, with the working directory at the root of the
 /// copy.
 fn read_rules(root: &Path, load: &[String]) -> Result<Rules, Refusal> {
     let mut rules = Rules::new().map_err(|_| Refusal::environment(CANNOT_MAKE))?;
-    rules
-        .add_text(FIXED_DIRECTIVES)
-        .map_err(|_| Refusal::environment(FIXED_FAILED))?;
     for path in load {
         // The path is a path of the generation (it was checked), so the file stays under the root. The
         // library is given an absolute path: it takes the directory of the rule file from it.
@@ -177,5 +173,8 @@ fn read_rules(root: &Path, load: &[String]) -> Result<Rules, Refusal> {
             _ => Refusal::environment(CANNOT_MAKE),
         })?;
     }
+    rules
+        .add_text(FIXED_DIRECTIVES)
+        .map_err(|_| Refusal::environment(FIXED_FAILED))?;
     Ok(rules)
 }

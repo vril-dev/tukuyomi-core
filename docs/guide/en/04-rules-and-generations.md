@@ -36,7 +36,7 @@ The first form makes a generation from files. The second makes one from a genera
 For the first import, we recommend creating a detect-only generation (section 4.5 explains why). Use the CRS that you downloaded in section 2.6. Run the command as the OS user of the service.
 
 ```bash
-sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy rules import /etc/tukuyomi-core/config.json --crs /var/lib/tukuyomi-core/crs-4.23.0 --detect-only
+sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy rules import /etc/tukuyomi-core/config.json --crs /var/lib/tukuyomi-core/crs-4.25.3 --detect-only
 ```
 
 The main options are as follows.
@@ -96,7 +96,7 @@ In a Coraza generation, the inspector process adds settings and rules after the 
   - The macro `%{JSON}` (and `%{JSON.name}`)
 - The first two items are judged by the first word of the directive. The rest are checked on the text with whitespace and quotation marks removed, so they are rejected even inside `msg`. Neither check is case-sensitive.
 - Intentionally removing blocking rules with `ctl:ruleRemoveById`, `SecRuleRemoveById`, and so on is left to the operator's judgment and is not refused. For the file in which to put exclusions, see section 4.5.
-- By default, the CRS blocks `application/<name>+json` bodies. To accept them, add their types to the accepted types in `crs-setup.conf` before the import.
+- By default, CRS 4.25.3 allows `application/<name>+json` bodies. It blocks the `+xml` types other than `application/soap+xml`. To accept them, add their types to the accepted types in `crs-setup.conf` before the import.
 
 For the other constraints, see "Settings and Rules Added by the Inspector" and "Operator Responsibilities" in Appendix A (Operator Reference).
 
@@ -224,7 +224,7 @@ SecRule REQUEST_URI "@beginsWith /legacy/" \
 Give the file with `--rules-before` and import a generation in block mode.
 
 ```bash
-sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy rules import /etc/tukuyomi-core/config.json --crs /var/lib/tukuyomi-core/crs-4.23.0 --rules-before before-crs.conf
+sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy rules import /etc/tukuyomi-core/config.json --crs /var/lib/tukuyomi-core/crs-4.25.3 --rules-before before-crs.conf
 ```
 
 - Give the rule an ID that no other rule uses. Do not use 4001001 to 4001999 in a rule that you write by hand: the exclusions that the Possible false positives screen makes use those IDs.
@@ -269,7 +269,7 @@ For how `host` and `path` match, the limit on the number of routes, and how the 
 
 ## 4.7 ModSecurity Generations
 
-A generation created with `rules import --engine modsecurity` inspects requests with libmodsecurity (ModSecurity v3.0.17). The inspector process of this generation is a separate executable (`tukuyomi-inspector-modsecurity`), set in `kernel.engines.modsecurity.inspector` in the configuration. Hosts that do not use ModSecurity generations can omit this setting key.
+A generation created with `rules import --engine modsecurity` inspects requests with libmodsecurity (ModSecurity v3.0.19). The inspector process of this generation is a separate executable (`tukuyomi-inspector-modsecurity`), set in `kernel.engines.modsecurity.inspector` in the configuration. Hosts that do not use ModSecurity generations can omit this setting key.
 
 To write it, add `engines` to `kernel` as follows (the other setting keys of `kernel` are left out):
 
@@ -285,7 +285,7 @@ The import procedure, `--detect-only`, bypass routes, and the CRS import are the
 - Rule IDs 4000001 to 4000011 are reserved for the inspector process. If an operator rule uses one of them, the rule set of that generation cannot be built, whatever the mode.
 - Operator rules are accepted only in the fixed form that can be checked. A file with CR at the end of a line, a file that contains NUL, and a file that does not end with a newline are rejected. So is anything not in the fixed form, anything that breaks the limits on directives and actions, and anything that contains an operator or variable that cannot be used. In each case the inspector process does not start (exit 11) and the import fails. The reason and the name of the rule file appear in the `rules import: the inspector said:` line on standard error. Even syntax that ModSecurity can read is rejected unless it is in the fixed form that can be checked, so a harmless rule may be rejected.
 - A ModSecurity generation cannot inspect XML bodies. On an inspected route it refuses a nonempty XML body with 415 (see section 4.10).
-- The same rules and requests can give different results. For example, only a Coraza generation has rule 4000005, which blocks a multipart body that applications can read in different ways. A multipart body with an empty boundary is treated as uninspectable in a ModSecurity generation and gets 503.
+- The same rules and requests can give different results. For example, only a Coraza generation blocks a multipart body with more than 100 files. A multipart body with an empty boundary is treated as uninspectable in a ModSecurity generation and gets 503.
 
 For the details of the accepted form and the differences from Coraza generations, see "ModSecurity Generations" in Appendix A (Operator Reference). To build the inspector process from source, see "ModSecurity Inspector" in Build and Deployment (`docs/build/binary-deployment.md`) in the repository documentation.
 
@@ -387,7 +387,9 @@ A Coraza generation also inspects XML bodies. A request with an XML body that pa
   Rule 4000001 blocks a body that was not cut, and rule 4000004 blocks a cut body, even in a detect-only generation. Rule 4000001 normally returns 403, or the `status` of the `SecDefaultAction` for phase 2 if one is set. Rule 4000004 returns 403. If another rule has already blocked the request, its decision stands.
 - **Long bodies**: for an uncompressed body longer than `proxy.inspect_body`, the proxy inspects the first `proxy.inspect_body` bytes. After it allows the request, it forwards the rest without inspection, subject to the body size limit. XML that ends in the middle of the inspected part is not an error by itself. A gzip body gets 413 unless both its compressed and its decompressed length fit within the limit (see "Request Body Limits and Inspected Length" in Appendix A (Operator Reference)).
 
-Of the values of an XML body, most CRS rules read only the text of elements (`XML:/*`). In CRS 4.23.0, the only rules that also read the values of attributes (`XML://@*`) are the rules for attacks on Java (`REQUEST-944-APPLICATION-ATTACK-JAVA.conf`). The rules for XSS, SQL injection, command execution, and so on do not inspect the attribute values of complete tags. To protect the values of attributes as well, add an operator rule. The following example blocks `<script` in the value of an attribute. To read the text of elements too, change `XML://@*` to `XML:/*|XML://@*`.
+Most CRS rules read the text of the elements of an XML body (`XML:/*`). In CRS 4.25.3, rule 900510 in `crs-setup.conf` has the rules for XSS, SQL injection, command execution, and so on read the values of attributes (`XML://@*`) as well. The rule is on in the `crs-setup.conf` that `scripts/fetch-crs.sh` makes. For an application that takes XML with HTML or scripts in its attributes, this can give false positives, so check with a detect-only generation. With the rule off, the inspection of every request takes longer, not only of those with XML.
+
+A generation made by an upgrade of the CRS uses the `crs-setup.conf` of its base, so add this rule after an upgrade from 4.23.0 (see section 9.4). To protect the values of attributes in a generation without the CRS, add an operator rule. The following example blocks `<script` in the value of an attribute. To read the text of elements too, change `XML://@*` to `XML:/*|XML://@*`.
 
 ```text
 SecRule XML://@* "@rx (?i)<script" "id:100001,phase:2,deny,status:403,msg:'script in an XML attribute'"

@@ -7,14 +7,15 @@
 //! be what the model holds, written as the same text (`describe`): the two readers of the one text cannot
 //! differ without the build refusing it.
 //!
-//! What the library does when a setting is absent, taken from its source (version 3.0.17), is why the
+//! What the library does when a setting is absent, taken from its source (version 3.0.19), is why the
 //! inspector counts the body and the arguments itself and why a directive that sets one is refused
-//! (`directive`). The request body limit (`SecRequestBodyLimit`) is 0, which the library reads as no limit.
-//! The limit of a body without files (`SecRequestBodyNoFilesLimit`) and the limit of the arguments
-//! (`SecArgumentsLimit`) are not set, which is no limit. The action at the body limit
-//! (`SecRequestBodyLimitAction`) is not set, and matters only when a limit is set. With none of the four
-//! present, the library never reads less of a request than the inspector passes to it, and the limits of
-//! the inspector are the only ones.
+//! (`directive`). The request body limit (`SecRequestBodyLimit`) is then 128 MiB, and the action at it
+//! (`SecRequestBodyLimitAction`) is to reject; a body that reaches the library is never that long. The limit of
+//! a body without files (`SecRequestBodyNoFilesLimit`) and the limit of the arguments (`SecArgumentsLimit`) are
+//! no limits. With none of the four present, the library never takes less of a request than the inspector passes
+//! to it. Two limits of the library cannot be set: the names and values that it makes from a JSON body may take
+//! 64 KiB, or 8 times the body if that is more, and the copies of the names of the parts of a multipart body that
+//! it keeps with their headers 1 MiB. A body past one of them is an error of the body (`REQBODY_ERROR`).
 
 mod describe;
 mod files;

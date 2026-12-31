@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use crate::support::{Fields, INC, Input, KIND_BYE, KIND_DRAIN, NONCE, Options, RUN, frame, start};
 
 /// The hash of the archive of the engine that the inspector is pinned to.
-const ENGINE_SOURCE: &str = "f283b33d5c21130fd3a15c84a93a1abe12bd1949edaf44288b12af571b671a50";
+const ENGINE_SOURCE: &str = "4e8f62b55980e8fc922750878105be7720a8f3286faafa57a2bf8c3f5a68dc81";
 
 // The HELLO holds every field, with the limits of the protocol, the numbers of the parent as they were passed,
 // and the fingerprint of the generation; the process works from "/". A DRAIN is answered with BYE and the
@@ -35,7 +35,7 @@ fn the_hello_says_what_the_process_is_and_a_drain_ends_it_with_bye() {
     let toolchain = f.string();
     assert_eq!(toolchain, env!("TKV_BUILD_TOOLCHAIN"));
     assert!(toolchain.starts_with("rustc "), "{toolchain}");
-    assert_eq!(f.string(), "v3.0.17");
+    assert_eq!(f.string(), "v3.0.19");
     assert_eq!(f.string(), ENGINE_SOURCE);
     let fingerprint: [u8; 32] = Sha256::digest(&p.manifest).into();
     assert_eq!(f.array::<32>(), fingerprint);

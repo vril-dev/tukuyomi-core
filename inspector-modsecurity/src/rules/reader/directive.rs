@@ -1,6 +1,6 @@
 //! The directives of the rule language that a rule file may use, and in what form.
 //!
-//! The list is the one that the scanner of libmodsecurity 3.0.17 knows. A directive is allowed when it is
+//! The list is the one that the scanner of libmodsecurity 3.0.19 knows. A directive is allowed when it is
 //! needed to write rules and cannot make the engine read or write a file, reach out to another machine, run
 //! a program, or change what the inspector decides about the request body. The others are refused by name,
 //! with the reason that is nearest. A name that the scanner does not know is refused too: the library would
@@ -72,7 +72,7 @@ pub(in crate::rules) fn shape(keyword: &str) -> Result<Shape, Reason> {
             Shape::Targets
         }
         // A rule engine and a body access that these set are not the ones that stay: the settings that
-        // the inspector adds are added first, and the library keeps the first value of a setting (see
+        // the inspector adds are added last, and the library keeps the last value of a setting (see
         // `load`).
         "secruleengine" => Shape::Argument(Engine),
         "secrequestbodyaccess" | "secresponsebodyaccess" => Shape::Argument(Switch),

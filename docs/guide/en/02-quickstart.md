@@ -77,7 +77,7 @@ Both the service and the commands run as the dedicated OS user `tukuyomi`. The c
 
 The proxy checks that each of these three is not a symbolic link, is owned by the OS user of the service, and has no permissions for the group and other users. Use a separate directory for each.
 
-The script creates the CRS directory (`/var/lib/tukuyomi-core/crs-4.23.0`) inside its parent directory, so make the parent directory `/var/lib/tukuyomi-core` writable by `tukuyomi`.
+The script creates the CRS directory (`/var/lib/tukuyomi-core/crs-4.25.3`) inside its parent directory, so make the parent directory `/var/lib/tukuyomi-core` writable by `tukuyomi`.
 
 ```bash
 sudo useradd --system --user-group --home-dir /var/lib/tukuyomi-core --no-create-home --shell /usr/sbin/nologin tukuyomi
@@ -204,14 +204,14 @@ The CRS (OWASP Core Rule Set) is not bundled, so fetch it with `scripts/fetch-cr
 **Always run it as the OS user of the service.** If you run it as root, `rules import`, which runs as `tukuyomi`, cannot read the files the script creates.
 
 ```bash
-sudo -u tukuyomi tukuyomi-core_v0.5.1_linux_amd64/scripts/fetch-crs.sh /var/lib/tukuyomi-core/crs-4.23.0
+sudo -u tukuyomi tukuyomi-core_v0.5.1_linux_amd64/scripts/fetch-crs.sh /var/lib/tukuyomi-core/crs-4.25.3
 ```
 
 Things to know about this script:
 
-- The CRS version to fetch (4.23.0) and the SHA-256 of the archive are pinned in the script and cannot be changed with arguments. The archive is fetched over https only, and its contents are read only after its SHA-256 matches.
+- The CRS version to fetch (4.25.3) and the SHA-256 of the archive are pinned in the script and cannot be changed with arguments. The archive is fetched over https only, and its contents are read only after its SHA-256 matches.
 - The argument is a directory that does not exist yet. The script does not touch an existing directory, and if it fails midway, it leaves nothing behind.
-- The new directory contains only four kinds of files: `crs-setup.conf`, `crs-setup.conf.example`, `rules/*.conf`, and `rules/*.data`. You can edit `crs-setup.conf` before the import (see Chapter 4), but in this chapter you use it as it is.
+- The new directory contains only four kinds of files: `crs-setup.conf`, `crs-setup.conf.example`, `rules/*.conf`, and `rules/*.data`. `crs-setup.conf` is the example with only rule 900510 turned on, which also inspects the attribute values of XML bodies (see section 4.10). You can edit `crs-setup.conf` before the import (see Chapter 4), but in this chapter you use it as it is.
 - On a host that cannot connect to GitHub, you can pass a copy of the pinned archive with the environment variable `FETCH_CRS_ARCHIVE_FILE`. The SHA-256 and other checks are the same in that case.
 - If you get `Permission denied`, make the extracted directory and its parent directories readable by `tukuyomi`.
 
@@ -220,7 +220,7 @@ Things to know about this script:
 Import the fetched CRS as a rule set generation.
 
 ```bash
-sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy rules import /etc/tukuyomi-core/config.json --crs /var/lib/tukuyomi-core/crs-4.23.0
+sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy rules import /etc/tukuyomi-core/config.json --crs /var/lib/tukuyomi-core/crs-4.25.3
 ```
 
 For the trial, the import starts one inspector process, which inspects four fixed requests (three in a ModSecurity generation). A generation is created only if the trial passes, and `<fingerprint> created` is written to standard output. `<fingerprint>` is the fingerprint of the generation (64 hexadecimal digits). If a generation with the same content already exists, `already exists` is written.

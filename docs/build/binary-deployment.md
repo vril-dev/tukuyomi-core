@@ -12,7 +12,7 @@ The paths in this document (`/opt/tukuyomi-core`, `/etc/tukuyomi-core`, `/var/li
 |---|---|
 | `tukuyomi-proxy` (Rust, `proxy/`) | Receives HTTP/HTTPS requests and forwards them. It embeds the inspection kernel (`kernel/`, a Rust library) and starts, stops, and restarts the inspector processes. The same executable also provides the rules store commands (`rules`), the managed configuration commands (`managed`), the commands for the list of IP reputation (`reputation import` and `reputation fetch`), the notification process and its test (`notify`), the certificate command (`acme renew`), the configuration check (`config check`), and the admin process (`admin`) |
 | `tukuyomi-inspector` (Go, `inspector/`) | Inspects requests with Coraza. The proxy starts it as a child process, and the two communicate over an inherited pair of Unix domain sockets. It has no listening port. Specify it with `kernel.inspector` in the configuration |
-| `tukuyomi-inspector-modsecurity` (Rust and C++, `inspector-modsecurity/`) | Inspects requests with ModSecurity v3 (libmodsecurity 3.0.17). It is needed only when you use a ModSecurity generation (`rules import --engine modsecurity`) or when you set `modsecurity` as the default engine or an upstream engine, and hosts that do not use it can omit it. The proxy starts it as a child process, and the two communicate over an inherited pair of Unix domain sockets. It has no listening port. Specify it with `kernel.engines.modsecurity.inspector` in the configuration |
+| `tukuyomi-inspector-modsecurity` (Rust and C++, `inspector-modsecurity/`) | Inspects requests with ModSecurity v3 (libmodsecurity 3.0.19). It is needed only when you use a ModSecurity generation (`rules import --engine modsecurity`) or when you set `modsecurity` as the default engine or an upstream engine, and hosts that do not use it can omit it. The proxy starts it as a child process, and the two communicate over an inherited pair of Unix domain sockets. It has no listening port. Specify it with `kernel.engines.modsecurity.inspector` in the configuration |
 | `tukuyomi-records-ship` (Rust, `records-ship/`) | The records shipper. It ships the lines of the proxy's log files to a PostgreSQL or MySQL table. It is needed only when you ship logs to a DB, and hosts that do not ship logs can omit it. It runs in a unit separate from the proxy and reads the same configuration file. It has no listening port |
 | Admin process | `tukuyomi-proxy admin <config>`, the same executable. Run it in a unit separate from the proxy. It listens on a loopback address and provides the admin API and the admin screens (already embedded in the executable). It operates on rule generations and asks the proxy to switch them through the control socket |
 | Notification process | `tukuyomi-proxy notify <config>`, the same executable. Run it in a unit separate from the proxy. It reads the monitoring listener (`status`) of the proxy and sends notifications to a webhook. It is needed only when you use notifications (see "Notifications" in the [operator reference](../operations/operator-reference.md)). Its notifications are not guaranteed to arrive |
@@ -112,7 +112,7 @@ Always specify `CGO_ENABLED=0`.
 
 ### ModSecurity Inspector
 
-Build it only when you use ModSecurity generations; hosts that use only Coraza generations do not need it. First build libmodsecurity (ModSecurity v3.0.17) as a static library in a new directory (the prefix), then build the inspector process against that prefix. Give the same absolute path as `<new-dir>` to both commands.
+Build it only when you use ModSecurity generations; hosts that use only Coraza generations do not need it. First build libmodsecurity (ModSecurity v3.0.19) as a static library in a new directory (the prefix), then build the inspector process against that prefix. Give the same absolute path as `<new-dir>` to both commands.
 
 ```bash
 scripts/build-modsecurity.sh <new-dir>
@@ -123,7 +123,7 @@ The executable is produced at `inspector-modsecurity/target/release/tukuyomi-ins
 
 `scripts/build-modsecurity.sh` behaves as follows:
 
-- The version to fetch (3.0.17) and the sha256 of the distribution archive (`modsecurity-v3.0.17.tar.gz`) (`f283b33d5c21130fd3a15c84a93a1abe12bd1949edaf44288b12af571b671a50`) are pinned in the script. You cannot change them with arguments.
+- The version to fetch (3.0.19) and the sha256 of the distribution archive (`modsecurity-v3.0.19.tar.gz`) (`4e8f62b55980e8fc922750878105be7720a8f3286faafa57a2bf8c3f5a68dc81`) are pinned in the script. You cannot change them with arguments.
 - The archive is fetched over https only, and its contents are read only after it matches the pinned sha256. On a host that cannot connect to GitHub, you can pass a copy of the pinned archive with `BUILD_MODSECURITY_ARCHIVE_FILE`. The same sha256 and other checks apply in that case.
 - Give a path that does not exist yet. A relative path is resolved from the current directory, and the resulting absolute path may contain only letters, digits, `.`, `_`, `+`, and `-`; no name in it can start with `.`.
 - The parent directory of the new directory must already exist and be writable by the OS user that runs the script. The script creates a temporary directory next to it and, at the end, puts the new directory in place with a single rename.
@@ -144,8 +144,8 @@ In its first message at start (HELLO), the inspector process reports to the insp
 | Field | Accepted value |
 |---|---|
 | The compiler used for the build | `rustc 1.94.1` |
-| The libmodsecurity version | `v3.0.17` |
-| The archive sha256 | `f283b33d…b671a50` above |
+| The libmodsecurity version | `v3.0.19` |
+| The archive sha256 | `4e8f62b5…a68dc81` above |
 
 If they do not match, the inspection kernel writes one of `hello toolchain differs`, `hello engine version differs`, and `hello engine source differs`, rejects the inspector process, and does not restart it. At proxy start, the line `stop: the kernel failed, engine <engine>: Hello("<message>")` appears; with `rules import`, the line `rules import: the trial failed: the inspector could not be started (Hello("<message>"))` appears.
 
@@ -164,13 +164,13 @@ The executable is produced at `records-ship/target/release/tukuyomi-records-ship
 The CRS (OWASP Core Rule Set) is not bundled, so fetch it with `scripts/fetch-crs.sh`. Run the script as the OS user of the service. The CRS is distributed under the Apache License 2.0. The script extracts only the rule files and does not extract the `LICENSE` in the archive.
 
 ```bash
-sudo -u tukuyomi scripts/fetch-crs.sh /var/lib/tukuyomi-core/crs-4.23.0
+sudo -u tukuyomi scripts/fetch-crs.sh /var/lib/tukuyomi-core/crs-4.25.3
 ```
 
-- The version to fetch (4.23.0) and the sha256 of the distribution archive are pinned in the script. You cannot change them with arguments.
+- The version to fetch (4.25.3) and the sha256 of the distribution archive are pinned in the script. You cannot change them with arguments.
 - The archive is fetched over https only, and its contents are read only after it matches the pinned sha256. On a host that cannot connect to GitHub, you can pass a copy of the pinned archive with `FETCH_CRS_ARCHIVE_FILE`. The same sha256 and other checks apply in that case.
 - The new directory contains only the following four entries:
-  - `crs-setup.conf` (a copy of `crs-setup.conf.example`)
+  - `crs-setup.conf` (a copy of `crs-setup.conf.example` in which only rule 900510 is turned on)
   - `crs-setup.conf.example`
   - `rules/*.conf`
   - `rules/*.data`
@@ -178,6 +178,7 @@ sudo -u tukuyomi scripts/fetch-crs.sh /var/lib/tukuyomi-core/crs-4.23.0
 - The parent directory of the new directory must already exist and be writable by the OS user that runs the script. The script creates a temporary directory next to it.
 - It does not touch an existing directory. If it fails midway, nothing is left behind.
 - The operator can edit `crs-setup.conf` before the import, for example to add body types to accept (see "Rule Sets and Generations" in the [operator reference](../operations/operator-reference.md)).
+- Rule 900510 has the rules of the CRS read the attribute values of an XML body as well. When it is off, the CRS takes these values away from its rules on every request, so the inspection of every request takes longer, not only of those with XML (see "Inspection of XML Bodies" in the operator reference).
 
 ## OS User and Directories
 
@@ -212,7 +213,7 @@ Examples of directories and files:
 | `/etc/tukuyomi-notifications/` | The files of `notifications.webhook`: `url_file` (`webhook.url`), `secret_file` (`webhook.key`, only for `signed_json`), and `ca_file` (`roots.pem`) (when you use notifications) | root owns the directory, and the OS user of the service cannot change it. The other units cannot read it (see "Notifications Unit" below). `webhook.url` and `webhook.key` belong to the OS user of the service with permissions 0600. `roots.pem` cannot be changed by the OS user of the service |
 | `/var/lib/tukuyomi-notifications` | `notifications.dir` (when you use notifications) | The OS user of the service. Permissions 0700 exactly. Use it only for the notification process: it creates `lock` and `notify.state` inside |
 | `/var/lib/tukuyomi-core/control` | The directory in which `admin.control` is placed (the example socket is `/var/lib/tukuyomi-core/control/proxy.sock`) | The OS user of the service. Permissions 0700. The proxy creates the socket with 0600. The socket path is up to 107 bytes |
-| `/var/lib/tukuyomi-core/crs-4.23.0` | `admin.crs_dir` (when you import the CRS through the admin API) | The directory created in "Fetching the CRS". The OS user of the service must be able to read it |
+| `/var/lib/tukuyomi-core/crs-4.25.3` | `admin.crs_dir` (when you import the CRS through the admin API) | The directory created in "Fetching the CRS". The OS user of the service must be able to read it |
 | `/etc/tukuyomi-core/country.mmdb` | `geo.country_db` | root. Make it readable by the OS user of the service and not modifiable by it (0644). The proxy does not check the owner and permissions |
 
 - Write `kernel.inspector` in the configuration even on a host that uses ModSecurity generations only (it is not an optional setting key). Write `kernel.engines` only when you use ModSecurity generations. Without it, a ModSecurity generation can be neither imported nor chosen, and the proxy rejects it at start as well (see "`kernel`" in the [operator reference](../operations/operator-reference.md)). When you set `kernel.default_engine` to `modsecurity`, you still write `kernel.inspector` (and `kernel.engines` is also needed).
@@ -261,7 +262,7 @@ If you write `managed` in the configuration file (that is, you use the managed c
 3. Import the rule set.
 
    ```bash
-   sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy rules import /etc/tukuyomi-core/config.json --crs /var/lib/tukuyomi-core/crs-4.23.0 --detect-only
+   sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy rules import /etc/tukuyomi-core/config.json --crs /var/lib/tukuyomi-core/crs-4.25.3 --detect-only
    ```
 
    - The import starts one inspector process for the trial. It inspects three fixed requests for a ModSecurity generation and four for a Coraza generation. Only if the trial passes is a generation created, and `<fingerprint> created` is written to standard output. If a generation with the same content already exists, `already exists` is written.

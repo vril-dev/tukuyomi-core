@@ -61,7 +61,7 @@ managed 設定のバージョンは、managed ストア（設定の `managed.dir
   "mfa": "required",
   "session_idle_ms": 1800000,
   "session_total_ms": 43200000,
-  "crs_dir": "/var/lib/tukuyomi-core/crs-4.23.0"
+  "crs_dir": "/var/lib/tukuyomi-core/crs-4.25.3"
 },
 "records": {"dir": "/var/lib/tukuyomi-core/records", "file_bytes": 16777216, "files": 8}
 ```

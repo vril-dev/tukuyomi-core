@@ -34,8 +34,8 @@ fn each_engine_has_the_pinned_build_of_its_inspector() {
         Engine::ModSecurity.pinned(),
         &Build {
             toolchain: b"rustc 1.94.1",
-            version: b"v3.0.17",
-            source: b"f283b33d5c21130fd3a15c84a93a1abe12bd1949edaf44288b12af571b671a50",
+            version: b"v3.0.19",
+            source: b"4e8f62b55980e8fc922750878105be7720a8f3286faafa57a2bf8c3f5a68dc81",
         }
     );
 }

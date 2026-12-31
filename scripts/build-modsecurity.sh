@@ -35,13 +35,13 @@
 set -euo pipefail
 umask 077
 
-readonly VERSION="3.0.17"
+readonly VERSION="3.0.19"
 readonly TOP="modsecurity-v${VERSION}"
 readonly ARCHIVE="${TOP}.tar.gz"
 readonly URL="https://github.com/owasp-modsecurity/ModSecurity/releases/download/v${VERSION}/${ARCHIVE}"
-readonly SHA256="f283b33d5c21130fd3a15c84a93a1abe12bd1949edaf44288b12af571b671a50"
+readonly SHA256="4e8f62b55980e8fc922750878105be7720a8f3286faafa57a2bf8c3f5a68dc81"
 readonly MAX_BYTES=67108864      # the archive is about 12 MB
-readonly MAX_ENTRIES=20000       # the archive holds about 6300
+readonly MAX_ENTRIES=20000       # the archive holds about 6400
 readonly MAX_UNPACKED=268435456  # about 80 MB
 # The directory of the only symbolic links of the archive: examples of a bundled
 # library, 147 relative links, none of which the build reads.

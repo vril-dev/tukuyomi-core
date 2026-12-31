@@ -71,7 +71,7 @@ TLS のリスナーでは、HTTP/2 と HTTP/3 も扱えます。
 
 検査エンジンは 2 つあります。
 Coraza の検査プロセスは Go で作られています。
-ModSecurity v3 の検査プロセスは Rust と C++ で作られていて、libmodsecurity 3.0.17 を実行ファイルに静的にリンクしています。
+ModSecurity v3 の検査プロセスは Rust と C++ で作られていて、libmodsecurity 3.0.19 を実行ファイルに静的にリンクしています。
 
 ModSecurity の検査プロセスが必要なのは、ModSecurity の世代を使うときと、デフォルトのエンジンやアップストリームのエンジンに `modsecurity` を指定するときだけです。使わないホストでは省略できます。
 

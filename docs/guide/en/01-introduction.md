@@ -57,7 +57,7 @@ Besides the proxy, the same executable provides the following commands, which ar
 
 An inspector process only inspects requests. The proxy starts it as a child process, and the two communicate over a pair of Unix domain sockets that the inspector process inherits from the proxy. It has no listening port.
 
-There are two inspection engines. The Coraza inspector process is written in Go. The ModSecurity v3 inspector process is written in Rust and C++, and statically links libmodsecurity 3.0.17 into the executable.
+There are two inspection engines. The Coraza inspector process is written in Go. The ModSecurity v3 inspector process is written in Rust and C++, and statically links libmodsecurity 3.0.19 into the executable.
 
 The ModSecurity inspector process is needed only when you use a ModSecurity generation or set `modsecurity` as the default engine or an upstream engine. On hosts that do not use it, you can leave it out.
 

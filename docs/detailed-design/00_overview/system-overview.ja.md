@@ -62,7 +62,7 @@ tukuyomi-core は tukuyomi（tukuyomi WAF）から派生した製品で、WAF �
 - **Go の検査プロセス [`inspector/`](../../../inspector/)**: Coraza の Go API を直接使います。
   検査カーネルの初期実装は Coraza v3.9.0 に固定しています。
   これは現在のコードが使うバージョンで、バージョンを推奨するものでも、DP-09 の手順を決めたものでもありません。
-- **ModSecurity の検査プロセス [`inspector-modsecurity/`](../../../inspector-modsecurity/)**: Rust と C++ の橋渡しで、libmodsecurity v3.0.17 を静的にリンクします。
+- **ModSecurity の検査プロセス [`inspector-modsecurity/`](../../../inspector-modsecurity/)**: Rust と C++ の橋渡しで、libmodsecurity v3.0.19 を静的にリンクします。
   ルールの世代ごとに、どちらのエンジンで検査するかが決まっていて、ライブラリはその世代のエンジンの検査プロセスを起動します。
   プロキシは起動したエンジンごとに検査カーネルを動かし、リクエストは行き先のアップストリームが使うエンジンの検査カーネルだけで検査します。
   どちらの検査プロセスも同じプロトコルで通信し、下の保護の仕組みを同じように持ちます（[運用リファレンス](../../operations/operator-reference.ja.md) の「ModSecurity の世代」）。

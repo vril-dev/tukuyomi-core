@@ -16,7 +16,7 @@
 |---|---|
 | `tukuyomi-proxy`（Rust、`proxy/`） | HTTP/HTTPS のリクエストを受信して転送します。検査カーネル（`kernel/`、Rust のライブラリ）を組み込み、検査プロセスの起動・停止・再起動を受け持ちます。同じ実行ファイルに、ルールストアのコマンド（`rules`）、managed 設定のコマンド（`managed`）、IP レピュテーションのリストのコマンド（`reputation import` と `reputation fetch`）、通知プロセスとその試験（`notify`）、証明書のコマンド（`acme renew`）、設定の検証（`config check`）、管理プロセス（`admin`）も入っています |
 | `tukuyomi-inspector`（Go、`inspector/`） | Coraza でリクエストを検査します。プロキシが子プロセスとして起動し、引き継いだ Unix ドメインソケットのペアで通信します。待ち受けるポートは持ちません。設定の `kernel.inspector` に指定します |
-| `tukuyomi-inspector-modsecurity`（Rust と C++、`inspector-modsecurity/`） | ModSecurity v3（libmodsecurity 3.0.17）でリクエストを検査します。必要になるのは、ModSecurity の世代（`rules import --engine modsecurity`）を使う場合と、デフォルトのエンジンかアップストリームのエンジンに `modsecurity` を指定する場合だけです。使わないホストでは省略できます。プロキシが子プロセスとして起動し、引き継いだ Unix ドメインソケットのペアで通信します。待ち受けるポートは持ちません。設定の `kernel.engines.modsecurity.inspector` に指定します |
+| `tukuyomi-inspector-modsecurity`（Rust と C++、`inspector-modsecurity/`） | ModSecurity v3（libmodsecurity 3.0.19）でリクエストを検査します。必要になるのは、ModSecurity の世代（`rules import --engine modsecurity`）を使う場合と、デフォルトのエンジンかアップストリームのエンジンに `modsecurity` を指定する場合だけです。使わないホストでは省略できます。プロキシが子プロセスとして起動し、引き継いだ Unix ドメインソケットのペアで通信します。待ち受けるポートは持ちません。設定の `kernel.engines.modsecurity.inspector` に指定します |
 | `tukuyomi-records-ship`（Rust、`records-ship/`） | ログ送信プロセスで、プロキシのログファイルの行を PostgreSQL か MySQL のテーブルへ送ります。ログを DB へ送る場合だけ必要で、送らないホストでは省略できます。プロキシとは別のユニットで動き、同じ設定ファイルを読みます。待ち受けるポートは持ちません |
 | 管理プロセス | 同じ実行ファイルの `tukuyomi-proxy admin <config>` です。プロキシとは別のユニットで動かします。ループバックアドレスで待ち受け、管理 API と管理画面（実行ファイルに組み込み済み）を提供します。ルールの世代を操作し、制御ソケットを通じてプロキシに切り替えを依頼します |
 | 通知プロセス | 同じ実行ファイルの `tukuyomi-proxy notify <config>` です。プロキシとは別のユニットで動かします。プロキシの監視用のリスナー（`status`）を読んで、通知を webhook へ送ります。通知を使うときだけ必要です（[運用リファレンス](../operations/operator-reference.ja.md) の「通知」）。通知が届くことは、保証しません |
@@ -146,7 +146,7 @@
 ### ModSecurity の検査プロセス
 
 ModSecurity の世代を使う場合だけビルドするもので、Coraza の世代だけを使うホストには不要です。
-まず、libmodsecurity（ModSecurity v3.0.17）を静的ライブラリとして新しいディレクトリ（prefix）にビルドします。
+まず、libmodsecurity（ModSecurity v3.0.19）を静的ライブラリとして新しいディレクトリ（prefix）にビルドします。
 次に、その prefix を指定して検査プロセスをビルドします。
 2 つのコマンドの `<new-dir>` には、同じ絶対パスを指定します。
 
@@ -159,7 +159,7 @@ scripts/build-modsecurity.sh <new-dir>
 
 `scripts/build-modsecurity.sh` の動作は次のとおりです。
 
-- ダウンロードするバージョン（3.0.17）と配布アーカイブ（`modsecurity-v3.0.17.tar.gz`）の sha256（`f283b33d5c21130fd3a15c84a93a1abe12bd1949edaf44288b12af571b671a50`）は、スクリプトの中に固定してあります。引数では変えられません。
+- ダウンロードするバージョン（3.0.19）と配布アーカイブ（`modsecurity-v3.0.19.tar.gz`）の sha256（`4e8f62b55980e8fc922750878105be7720a8f3286faafa57a2bf8c3f5a68dc81`）は、スクリプトの中に固定してあります。引数では変えられません。
 - アーカイブは https でだけダウンロードし、固定した sha256 と一致してから中身を読みます。
   GitHub に接続できないホストでは、固定したアーカイブのコピーを `BUILD_MODSECURITY_ARCHIVE_FILE` で渡せます。その場合も、sha256 などの検証は同じように行います。
 - 新しいディレクトリには、まだ存在しないパスを指定します。
@@ -188,8 +188,8 @@ scripts/build-modsecurity.sh <new-dir>
 | 項目 | 受け付ける値 |
 |---|---|
 | ビルドに使ったコンパイラ | `rustc 1.94.1` |
-| libmodsecurity のバージョン | `v3.0.17` |
-| アーカイブの sha256 | 上の `f283b33d…b671a50` |
+| libmodsecurity のバージョン | `v3.0.19` |
+| アーカイブの sha256 | 上の `4e8f62b5…a68dc81` |
 
 一致しない場合、検査カーネルは `hello toolchain differs`、`hello engine version differs`、`hello engine source differs` のどれかを出して、その検査プロセスを受け付けません。検査プロセスの再起動もしません。
 プロキシの起動では、`stop: the kernel failed, engine <engine>: Hello("<message>")` の行が出ます。
@@ -215,14 +215,14 @@ CRS は Apache License 2.0 で配布されています。
 スクリプトが取り出すのはルールのファイルだけで、アーカイブの `LICENSE` は取り出しません。
 
 ```bash
-sudo -u tukuyomi scripts/fetch-crs.sh /var/lib/tukuyomi-core/crs-4.23.0
+sudo -u tukuyomi scripts/fetch-crs.sh /var/lib/tukuyomi-core/crs-4.25.3
 ```
 
-- ダウンロードするバージョン（4.23.0）と配布アーカイブの sha256 は、スクリプトの中に固定してあります。引数では変えられません。
+- ダウンロードするバージョン（4.25.3）と配布アーカイブの sha256 は、スクリプトの中に固定してあります。引数では変えられません。
 - アーカイブは https でだけダウンロードし、固定した sha256 と一致してから中身を読みます。
   GitHub に接続できないホストでは、固定したアーカイブのコピーを `FETCH_CRS_ARCHIVE_FILE` で渡せます。その場合も、sha256 などの検証は同じように行います。
 - 新しいディレクトリには、次の 4 つだけが入ります。
-  - `crs-setup.conf`（`crs-setup.conf.example` のコピー）
+  - `crs-setup.conf`（`crs-setup.conf.example` のコピーで、ルール 900510 だけを有効にしたもの）
   - `crs-setup.conf.example`
   - `rules/*.conf`
   - `rules/*.data`
@@ -233,6 +233,8 @@ sudo -u tukuyomi scripts/fetch-crs.sh /var/lib/tukuyomi-core/crs-4.23.0
 - すでにあるディレクトリには手を付けず、途中で失敗した場合は何も残りません。
 - 運用者はインポートの前に `crs-setup.conf` を編集できます。
   たとえば、受け付けるボディの型を追加できます（[運用リファレンス](../operations/operator-reference.ja.md) の「ルールセットと世代」）。
+- ルール 900510 は、XML のボディの属性の値も CRS のルールに読ませる設定です。
+  無効にすると、CRS はリクエストごとにこの値をルールの対象から外すので、XML でないリクエストも含めて、検査に時間がかかります（運用リファレンスの「XML のボディの検査」）。
 
 ## OS ユーザーとディレクトリ
 
@@ -272,7 +274,7 @@ sudo -u tukuyomi scripts/fetch-crs.sh /var/lib/tukuyomi-core/crs-4.23.0
 | `/etc/tukuyomi-notifications/` | `notifications.webhook` のファイル。`url_file`（`webhook.url`）、`secret_file`（`webhook.key`。`signed_json` のときだけ）、`ca_file`（`roots.pem`）です（通知を使う場合） | ディレクトリの所有者は root で、サービスの OS ユーザーは変更できません。ほかのユニットからは読めないようにします（下の「通知のユニット」）。`webhook.url` と `webhook.key` はサービスの OS ユーザーが所有し、権限は 0600。`roots.pem` は、サービスの OS ユーザーが変更できないものにします |
 | `/var/lib/tukuyomi-notifications` | `notifications.dir`（通知を使う場合） | サービスの OS ユーザー。権限はちょうど 0700。通知プロセスだけに使います。通知プロセスが、中に `lock` と `notify.state` を作ります |
 | `/var/lib/tukuyomi-core/control` | `admin.control` を置くディレクトリ（例のソケットは `/var/lib/tukuyomi-core/control/proxy.sock`） | サービスの OS ユーザー。権限は 0700。ソケットはプロキシが 0600 で作ります。ソケットのパスは 107 バイトまで |
-| `/var/lib/tukuyomi-core/crs-4.23.0` | `admin.crs_dir`（管理 API で CRS をインポートする場合） | 「CRS の取得」で作ったディレクトリ。サービスの OS ユーザーが読める必要があります |
+| `/var/lib/tukuyomi-core/crs-4.25.3` | `admin.crs_dir`（管理 API で CRS をインポートする場合） | 「CRS の取得」で作ったディレクトリ。サービスの OS ユーザーが読める必要があります |
 | `/etc/tukuyomi-core/country.mmdb` | `geo.country_db` | root。サービスの OS ユーザーが読めて、書き換えられない形にします（0644）。プロキシは所有者と権限を検証しません |
 
 - 設定の `kernel.inspector` は省略できない設定キーなので、ModSecurity の世代だけを使うホストでも書きます。
@@ -374,7 +376,7 @@ managed 設定を使うかどうかは、同じ文書の「managed 設定を使�
 3. ルールセットをインポートします。
 
    ```bash
-   sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy rules import /etc/tukuyomi-core/config.json --crs /var/lib/tukuyomi-core/crs-4.23.0 --detect-only
+   sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy rules import /etc/tukuyomi-core/config.json --crs /var/lib/tukuyomi-core/crs-4.25.3 --detect-only
    ```
 
    - インポートでは、事前検証として検査プロセスを 1 つ起動します。

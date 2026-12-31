@@ -17,8 +17,11 @@
 # the new directory, and checked against the pinned sha256 before anything is
 # read from it. An archive that holds a link or any entry that is not a regular
 # file or a directory is refused. Only crs-setup.conf.example, rules/*.conf and
-# rules/*.data are extracted, and crs-setup.conf is a copy of the example. The
-# new directory appears with one rename at the end, so a failure leaves nothing
+# rules/*.data are extracted. crs-setup.conf is a copy of the example in which one
+# rule is turned on: 900510, which has the rules read the values of the attributes
+# of an XML body as well. When it is off, the rule set takes those values away from
+# its rules again on every request, which slows down the inspection of all of them.
+# The new directory appears with one rename at the end, so a failure leaves nothing
 # behind. An existing directory is never touched.
 #
 # FETCH_CRS_ARCHIVE_FILE (optional): a local copy of the pinned archive, used in
@@ -27,11 +30,11 @@
 set -euo pipefail
 umask 077
 
-readonly VERSION="4.23.0"
+readonly VERSION="4.25.3"
 readonly ARCHIVE="coreruleset-${VERSION}-minimal.tar.gz"
 readonly URL="https://github.com/coreruleset/coreruleset/releases/download/v${VERSION}/${ARCHIVE}"
-readonly SHA256="e5b11ae86a5a36bbf5d52a3e8f453c217e11cbcd8a3ae150be790c9c35fd7058"
-readonly MAX_BYTES=4194304 # the archive is about 260 KB
+readonly SHA256="1cadbaa1fd9b916d0f55a7645a64912695bbfaa9468700c41e4dae01c96dc3c7"
+readonly MAX_BYTES=4194304 # the archive is about 280 KB
 readonly TOP="coreruleset-${VERSION}"
 
 die() {
@@ -94,7 +97,23 @@ tar -xzf "$archive" -C "$out" --strip-components=1 --no-same-owner --no-same-per
   --no-wildcards --verbatim-files-from -T "${work}/members" || die "cannot extract the archive"
 stray=$(cd "$out" && find . -mindepth 1 -not -type f -not -path ./rules)
 [[ -z $stray ]] || die "the extracted files are not as expected"
-cp -- "${out}/crs-setup.conf.example" "${out}/crs-setup.conf"
+
+echo "[CRS] Turning on rule 900510 in crs-setup.conf"
+# A rule that is off is a SecAction with a "#" before each of its lines, and all
+# of its lines but the last end in a backslash. Exactly one is to have this id.
+awk '
+  /^#SecAction \\$/ { rule = ""; inside = 1 }
+  inside {
+    rule = rule $0 "\n"
+    if ($0 ~ /\\$/) next
+    inside = 0
+    if (index(rule, "\n#    \"id:900510,")) { gsub(/\n#/, "\n", rule); rule = substr(rule, 2); found++ }
+    printf "%s", rule
+    next
+  }
+  { print }
+  END { exit (inside || found != 1) }
+' "${out}/crs-setup.conf.example" >"${out}/crs-setup.conf" || die "crs-setup.conf.example does not hold rule 900510 in the expected form"
 
 mv -T -- "$out" "$dest" || die "cannot create ${dest}"
 echo "[CRS] Installed ${VERSION} into ${dest}"

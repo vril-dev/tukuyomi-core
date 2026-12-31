@@ -203,6 +203,16 @@ SecRule REQUEST_URI "@beginsWith /legacy/" \
     "id:1000201,phase:1,pass,nolog,ctl:ruleRemoveById=911100"
 ```
 
+次の例は、Next.js の動的ルートのファイルを、CRS のルール 932130 の対象から外します。
+CRS 4.25.3 は、パスに `[` と `]`（`%5B` と `%5D` も同じ）があるリクエストを、コマンドの実行の疑いとしてブロックします。
+Next.js は、動的ルートのファイルに `/_next/static/chunks/app/blog/[slug]/page-1a2b.js` のような名前を付けます。
+このルールが外すのは、`/_next/static/` か `/_next/data/` の下で、`$`・`<`・`>` を含まないパスだけです。クエリやボディは、これまでどおり検査します。
+
+```text
+SecRule REQUEST_FILENAME "@rx ^(?:/[A-Za-z0-9._~-]+)*/_next/(?:static|data)/[^$<>]*$" \
+    "id:1000202,phase:1,pass,nolog,t:none,ctl:ruleRemoveTargetById=932130;REQUEST_FILENAME"
+```
+
 ルール ID は、ほかのルールが使っていない番号にします（検査プロセスが使う ID は、下の「検査プロセスが追加する設定とルール」にあります）。
 4001001〜4001999 は、管理画面の「誤検知の候補」が作る除外が使うので、手で書くルールでは避けてください（[管理リファレンス](admin-reference.ja.md) の「誤検知の候補の画面」）。
 検査プロセスが受け付けないものは、これらのファイルでも受け付けません。
@@ -2361,36 +2371,47 @@ Coraza の世代で、運用者のルールの後に検査プロセスが追加�
 
 ### multipart のボディ
 
-Coraza の世代では、アプリケーションによって読み方が変わる `multipart/form-data` のボディを、ルール 4000005 がブロックします。
+アプリケーションによって読み方が変わる `multipart/form-data` のボディを、ルール 4000005 がブロックします。
 このようなボディでは、ルールが見るフィールドやファイル名が、アプリケーションの読むものと違うことがあります。
-検知のみの世代でもブロックし、応答は 403 です（`phase:2` の `SecDefaultAction` に `status` があればそれに従います）。
-次のどれかに当たるボディをブロックします。
+検知のみの世代でもブロックします。
+応答は 403 です。Coraza の世代では、`phase:2` の `SecDefaultAction` に `status` があればそれに従います。
+どちらのエンジンでも、次のどれかに当たるボディをブロックします。
 
-- 終わりの境界が無い
 - 引用符で囲んでいない `boundary` に、英数字と `+_-.` 以外の文字がある
 - `filename` が無く、`filename*` だけのパートがある
 - 引用符で囲んだ `name` の中にバックスラッシュがある。または、引用符で囲んでいない `name` や `filename` の中に `{`・`}`・`*` がある
-- ファイルが 100 個を超える
+- パートのヘッダーが、次の行に折り返されている
+- 境界の行とパートのヘッダーの行で、CRLF と LF の改行が混ざっている
+- パートの中に、さらに multipart のボディがある
 
-上に挙げたのは主な場合で、Coraza が `MULTIPART_STRICT_ERROR` を立てれば、ほかの場合もブロックします。
-検査する長さ（`inspect_body`）で切ったボディは、切ったために終わりの境界が無くなるので、このルールではブロックしません。
+Coraza の世代では、次の場合もこのルールがブロックします。
+
+- 終わりの境界が無い（ModSecurity の世代では、ボディの解析の失敗として、ルール 4000001 がブロックします）
+- ファイルが 100 個を超える（ModSecurity の世代は、ファイルの数を制限しません）
+
+上に挙げたのは主な場合で、エンジンが次の変数を立てれば、ほかの場合もブロックします。
+
+- Coraza: `MULTIPART_STRICT_ERROR`
+- ModSecurity: `MULTIPART_INVALID_QUOTING`・`MULTIPART_INVALID_PART`・`MULTIPART_DUPLICATE_PART_HEADER`・`MULTIPART_HEADER_FOLDING`・`MULTIPART_INVALID_HEADER_FOLDING`・`MULTIPART_CRLF_LF_LINES`・`MULTIPART_MISSING_SEMICOLON` のどれか。
+  ModSecurity の `MULTIPART_STRICT_ERROR` は使いません。`boundary` を引用符で囲んだだけのボディのように、どのアプリケーションも同じように読むボディでも立つためです。
+
+検査する長さ（`inspect_body`）で切ったボディは、切ったことで解析が失敗することがあるので、このルールではブロックしません。
 
 ### 運用者の責任範囲
 
 - ブロックするルールを `ctl:ruleRemoveById`、`SecRuleRemoveById` などで意図的に外すことは運用者の判断に任せ、拒否はしません。
 - ルールを意図せず飛ばす書き方のうち、インポートと検査プロセスが検出するのは、マーカーの事故（存在しないマーカーや、前にあるマーカーへの `skipAfter`、名前の打ち間違い）だけです。
-- Coraza の推奨設定には、`REQBODY_ERROR`・`MULTIPART_STRICT_ERROR` を見るルール（200002、200003）があります。
+- Coraza と ModSecurity の推奨設定には、`REQBODY_ERROR`・`MULTIPART_STRICT_ERROR` を見るルール（200002、200003）があります。
   ボディを途中で切ると解析が失敗することがあるため、運用者がこれを追加すると、先頭で切ったボディもブロックします。
   - 検査プロセスのルール 4000001 と 4000005 は、切ったボディの解析の失敗ではブロックしません。切った XML のボディの解析の失敗は、ルール 4000004 がブロックします。
-  - CRS 4.23.0 には、これに当たるルールはありません。
-- CRS はデフォルトでは `application/<name>+json` のボディをブロックします。
-  CRS 4.23.0 の既定の設定では、`application/soap+xml` は許可されますが、`application/atom+xml` など、ほかの `application/<name>+xml` はルール 920420 に一致します。
+  - CRS 4.25.3 には、これに当たるルールはありません。
+- CRS 4.25.3 の既定の設定では、`application/<name>+json` と `application/soap+xml` は許可されますが、`application/atom+xml` など、ほかの `application/<name>+xml` はルール 920420 に一致します。
   プロキシが受け付ける型を CRS でも許可するには、インポートの前に、`crs-setup.conf` の `tx.allowed_request_content_type`（ルール 900220）に追加します。
   プロキシが 415 で拒否する型は、この設定では変更できません。
 
 ### ModSecurity の世代
 
-`rules import --engine modsecurity` で作る世代は、libmodsecurity（ModSecurity v3.0.17）でリクエストを検査します。
+`rules import --engine modsecurity` で作る世代は、libmodsecurity（ModSecurity v3.0.19）でリクエストを検査します。
 検査プロセスは別の実行ファイル（`tukuyomi-inspector-modsecurity`）で、設定の `kernel.engines.modsecurity.inspector` に書きます（[ビルドと配置](../build/binary-deployment.ja.md)）。
 インポートの手順、`--detect-only`、検査除外のルート、CRS のインポートは、Coraza の世代と同じです。
 事前検証では、XML の `POST /` を除く 3 つのリクエストを検査します。
@@ -2402,18 +2423,23 @@ Coraza の世代では、アプリケーションによって読み方が変わ�
 検査プロセスが追加する次の設定とルールは、運用者のルールでは変更できません。
 
 - 検査エンジンは On、ボディの読み込みは有効、JSON の入れ子は 64 段までです。
-  この 3 つは、検査プロセスが運用者のルールより先に設定します。
-  ModSecurity は最初に設定された値を使うので、ルールに `SecRuleEngine`・`SecRequestBodyAccess`・`SecRequestBodyJsonDepthLimit` を書いても効きません。
+  この 3 つは、検査プロセスが運用者のルールの後に設定します。
+  ModSecurity は最後に設定された値を使うので、ルールに `SecRuleEngine`・`SecRequestBodyAccess`・`SecRequestBodyJsonDepthLimit` を書いても効きません。
 - ボディと引数の上限は、ModSecurity には設定せず、検査プロセスが自分で数えます。
-  引数の数は、クエリ、フォームのボディ、JSON のボディのそれぞれで 1000 までです。
+  引数の数は、クエリ、フォームのボディ、JSON のボディ、multipart のボディのそれぞれで 1000 までです。
   1000 を超えると、ルール 4000002 でブロックします。
   JSON のボディでは、値の数と、空でない配列の数を別々に数えます。
-  multipart のボディは数えません。
+  multipart のボディでは、フィールドだけを数え、ファイルは数えません。
+- ModSecurity が決めている上限もあり、設定では変えられません。
+  JSON のボディから作る引数の名前と値の合計は、64 KiB か、ボディの長さの 8 倍の、大きいほうまでです。
+  超えると、ボディの解析の失敗として、ルール 4000001 でブロックします。
+- `SecDefaultAction` は、フェーズごとに、最後に読み込んだファイルのものだけが効きます。
+  CRS の後に読み込むファイルに書くと、そのフェーズの CRS のルールにも、そのファイルの指定が効きます。
 - ルール ID 4000001〜4000011 は、検査プロセスのために空けてあります。
   運用者のルールが使うと、モードを問わず、その世代のルールセットを組み立てられません。
   ModSecurity の世代は、検知のみの世代でも、目印のルール（4000010、4000011）を追加しません。
-- 検知のみの世代でも、検査プロセスはルール ID 4000001（ボディの解析の失敗）、4000002（引数の数の上限）、4000003（URI の解析の失敗）でブロックします。
-  4000001 は、検査する長さで切ったボディではブロックしません。
+- 検知のみの世代でも、検査プロセスはルール ID 4000001（ボディの解析の失敗）、4000002（引数の数の上限）、4000003（URI の解析の失敗）、4000005（アプリケーションによって読み方が変わる multipart のボディ。上の「multipart のボディ」）でブロックします。応答は 403 です。
+  4000001 と 4000005 は、検査する長さで切ったボディではブロックしません。
 
 インポートの事前検証では、検査プロセスがルールのファイルを読んで検証します。
 受け付けないものがあると、検査プロセスは起動せず（exit 11）、インポートは失敗します。
@@ -2464,19 +2490,16 @@ Coraza の世代と同じく、ブロックするルールを `ctl:ruleRemoveByI
    リクエストをブロックする `SecAction` のうち、`msg` の無いものがブロックしたリクエストも同じです。
    これらのリクエストは 503 になり、プロキシは通しません。
 4. `ARGS:/re/` のように変数の選択に書いた正規表現が失敗しても、ModSecurity は失敗の目印を残さないため、リクエストは検査不能として扱われません。
-5. `@verifyCC`・`@verifyCPF`・`@verifySSN` の失敗も、4 と同じく、失敗の目印を残しません（CRS はこれらを使いません）。
-   `@rx` の失敗は検査不能として扱います。
-6. JSON のボディの値は、`ARGS` にだけ入り、`ARGS_POST` には入りません（CRS は `ARGS` を読みます）。
-7. ModSecurity の世代には、ルール 4000005（上の「multipart のボディ」）がありません。
-   終わりの境界が無い multipart のボディは、ボディの解析の失敗として、4000001 でブロックします。切ったボディは除きます。
-8. 空でない XML の型のボディは、Coraza の世代では検査しますが、ModSecurity の世代へ向かうルートは 415 で拒否します（下の「XML のボディの検査」）。
-9. `ctl:ruleRemoveTargetById` で引数の値だけを外す除外（`ARGS:path` など）では、Coraza の世代は引数名の大文字と小文字を区別せず（`path` を外すと `Path` の値も外れます）、ModSecurity の世代は区別します（`Path` の値は外れません）。
+   `@rx`・`@verifyCC`・`@verifyCPF`・`@verifySSN`・`@verifySVNR` の失敗は、検査不能として扱います。
+5. JSON のボディの値は、`ARGS` にだけ入り、`ARGS_POST` には入りません（CRS は `ARGS` を読みます）。
+6. ルール 4000005 がブロックする multipart のボディの範囲が、少し違います（上の「multipart のボディ」）。
+7. 空でない XML の型のボディは、Coraza の世代では検査しますが、ModSecurity の世代へ向かうルートは 415 で拒否します（下の「XML のボディの検査」）。
 
 Coraza の世代と違い、ModSecurity の世代では次のリクエストが検査不能として扱われ、503 になります。
 
-- ルールの正規表現が失敗したか、マッチ回数の上限に達したリクエスト（4 と 5 のものを除く）
+- ルールの正規表現が失敗したか、マッチ回数の上限に達したリクエスト（4 のものを除く）
 - 境界が空の multipart のボディ（`boundary=` や `boundary=""`）。
-  ModSecurity はこのボディを何も解析せず、そのことも通知しないためです。
+  ModSecurity は、このボディを何も解析しないためです。
 - `Content-Type` を 2 つ以上持つ、空でないボディ。
   なお、このボディはプロキシが先に 415 で拒否するので（「ボディの型」）、検査プロセスまでは届きません。
 
@@ -3272,10 +3295,15 @@ ACME のチャレンジのディレクトリ、managed ストア、証明書の�
     CDATA の中では展開しません。
     属性の値は、1 つずつ別の値で、空白を取り除きません。名前空間の宣言（`xmlns`）も属性の値です。
   - 読み終わったタグの要素名と属性名、コメントと処理命令の中身、XML 宣言は、ルールからは見えません。
-  - CRS 4.23.0 で属性の値も読むのは、Java の攻撃のルール（`REQUEST-944-APPLICATION-ATTACK-JAVA.conf`）だけです。
-    XSS、SQL インジェクション、コマンドの実行などのほかのルールは文字の値だけを読むので、属性の値だけにある攻撃（`<a b="&lt;script&gt;"/>`）は、それらのルールに一致しません。
-    属性の値を検査するには、自分でルールを書きます（両方の値を読むときは `XML:/*|XML://@*` と書きます）。
-    ブロックする世代では、次のルールで、この例を 403 でブロックできます。検知のみの世代では、検知するだけです。
+  - CRS 4.25.3 の、XSS、SQL インジェクション、コマンドの実行などのルールが属性の値も読むかどうかは、`crs-setup.conf` のルール 900510 で決まります。
+    `scripts/fetch-crs.sh` が作る `crs-setup.conf` では有効で、文字の値と属性の値の両方を読みます。
+    属性に HTML やスクリプトを入れる XML を受けるアプリケーションでは、誤検知になることがあります。検知のみの世代で確かめてください。
+  - ルール 900510 を無効にすると、属性の値を読むのは Java の攻撃のルール（`REQUEST-944-APPLICATION-ATTACK-JAVA.conf`）だけになります。
+    CRS がリクエストごとに属性の値をルールの対象から外すので、XML でないリクエストも含めて、検査に時間がかかります。測った例では、1 件の検査の平均が、有効なときに比べて、Coraza の世代で約 1.9 倍、ModSecurity の世代で約 2.9 倍でした。
+    ModSecurity の世代は XML のボディを検査しないので、有効にしても判定は変わりません。
+  - CRS のバージョンを上げて作った世代は、元の世代の `crs-setup.conf` を使います。4.23.0 から上げたときは、ルール 900510 が無いので、足してください（下の「0.5.1 からの更新」）。
+  - CRS を使わない世代で属性の値を検査するには、自分でルールを書きます（両方の値を読むときは `XML:/*|XML://@*` と書きます）。
+    ブロックする世代では、次のルールで、`<a b="&lt;script&gt;"/>` を 403 でブロックできます。検知のみの世代では、検知するだけです。
 
 ```text
 SecRule XML://@* "@rx (?i)<script" "id:100001,phase:2,deny,status:403,msg:'script in an XML attribute'"
@@ -5594,6 +5622,57 @@ ModSecurity の世代の動作は変わりません。
   そろっていないと、Coraza の世代の `rules import` が失敗し、Coraza の世代を使うプロキシは起動しません。
   動作中のプロキシも、検査プロセスのファイルだけを入れ替えると、検査プロセスが次に再起動したときに停止します。
   プロキシを止めてから、4 つの実行ファイルをまとめて入れ替えてください。
+
+### 0.5.1 からの更新
+
+0.5.2 では、ModSecurity の検査プロセスが使う libmodsecurity を 3.0.19 に、`scripts/fetch-crs.sh` がダウンロードする CRS を 4.25.3 に上げました。
+どちらもセキュリティの更新です。
+Coraza の世代の動作は、CRS を上げるまで変わりません。
+
+実行ファイルの更新:
+
+- 設定ファイル、ルールストア、managed ストアは、そのまま読めます。新しい設定キーはありません。
+  上の「更新前のバックアップ」を取ってから、実行ファイルを入れ替えます。
+- **プロキシと ModSecurity の検査プロセス（`tukuyomi-inspector-modsecurity`）は、同じリリースにそろえてください。**
+  新しいプロキシは 0.5.1 の `tukuyomi-inspector-modsecurity` を受け付けず、0.5.1 のプロキシも新しいものを受け付けません。
+  そろっていないと、ModSecurity の世代の `rules import` が失敗し、ModSecurity の世代を使うプロキシは起動しません。
+  プロキシを止めてから、4 つの実行ファイルをまとめて入れ替えてください。
+- 更新すると、ModSecurity の世代は、次のリクエストを新しくブロックします。検知のみの世代でもブロックします。
+  - アプリケーションによって読み方が変わる multipart のボディ（ルール 4000005）。当たるものは、上の「multipart のボディ」に挙げています。
+  - フィールドが 1000 個を超える multipart のボディ（ルール 4000002）。
+  - 入れ子の深いキーを繰り返すなどして、引数の名前と値が大きくなりすぎる JSON のボディ（ルール 4000001。上の「ModSecurity の世代」）。
+- ModSecurity の世代に自分で書いたルールがあるときは、次の変化を確かめてください。
+  - `SecDefaultAction` は、フェーズごとに、最後に読み込んだファイルのものだけが効きます。これまでは、すべてのファイルの指定が順に効きました。
+  - `SERVER_NAME` は、小文字にし、末尾のドットを除いた値になります。
+  - `ctl:ruleRemoveTargetById` などで外す対象の名前は、大文字と小文字を区別しません。`ARGS:path` を外すと、`Path` の値も外れます。
+  - `t:base64Decode`・`t:cssDecode`・`t:htmlEntityDecode`・`t:removeComments`・`t:sqlHexDecode`・`t:utf8toUnicode` は、これまで読み飛ばしていた形や、途中で切っていた形の値も変換します。
+  - `SecRuleUpdateTargetById` などに書いた正規表現の除外は、書いた変数だけに効きます。`!ARGS:/re/` は、`ARGS_NAMES` の値を外さなくなりました。
+
+CRS の更新:
+
+- 実行ファイルを更新しても、世代に入っている CRS は変わりません。4.23.0 の世代は、そのまま使えます。
+  4.23.0 には、CRS がその後に公開したセキュリティの修正が入っていないので、上げることをおすすめします。
+- 次の順に進めます。
+  1. `scripts/fetch-crs.sh` で、新しい CRS を新しいディレクトリにダウンロードします（[ビルドと配置](../build/binary-deployment.ja.md) の「CRS の取得」）。
+  2. 選択中の世代を元にして、CRS を上げた世代を作ります（上の「元の世代から世代を作る」）。
+  3. その世代を元にして、`crs/crs-setup.conf` にルール 900510 を足した、検知のみの世代を作ります。
+     世代の `crs-setup.conf` は元の世代のものが残るので、足さないと検査に時間がかかります（上の「XML のボディの検査」）。
+     `crs-setup.conf` を直していなければ、新しい CRS のディレクトリの `crs-setup.conf` に置き換えるだけで済みます。直しているときは、そのファイルの終わりに、下のルールを足します。
+  4. 検知のみの世代を選択して、誤検知を確かめます。必要な除外を足してから、ブロックする世代を作ります。
+
+```bash
+sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy rules import /etc/tukuyomi-core/config.json --base <fingerprint> --crs /var/lib/tukuyomi-core/crs-4.25.3
+sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy rules import /etc/tukuyomi-core/config.json --base <new fingerprint> --put crs/crs-setup.conf=/var/lib/tukuyomi-core/crs-4.25.3/crs-setup.conf --detect-only
+```
+
+```text
+SecAction "id:900510,phase:1,pass,t:none,nolog,setvar:'tx.crs_xml_attr_inspect=1'"
+```
+
+- CRS 4.25.3 は、次のリクエストを新しくブロックします。必要なものは、除外を足してください。
+  - パスに `[` と `]` があるもの（ルール 932130）。Next.js のファイルを外す例は、上の「CRS の前に読むルール」にあります。
+  - JSON のキーが、`whoami`・`mysqldump`・`python3` のようなコマンドの名前と同じもの（ルール 932260）。クエリの引数の名前も、`rustup` など一部が当たります。`date`・`set`・`env` のような、普段の言葉と同じ名前はブロックしません。
+  - XML の属性の値に、攻撃と見分けのつかない文字があるもの（Coraza の世代で、ルール 900510 が有効なとき）。
 
 ### 前のバージョンへの切り戻し
 

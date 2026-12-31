@@ -12,7 +12,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// What the rules of every generation start with.
+/// What the rules of every generation end with.
 const FIXED: &str = "SecRuleEngine On\nSecRequestBodyAccess On\nSecRequestBodyJsonDepthLimit 64\n";
 
 /// A rule that stops a request with `attack` in an argument, in phase 2.
@@ -21,10 +21,10 @@ const DENY_ATTACK: &str =
 
 fn inspector(rules_text: &str, detect: bool) -> Inspector {
     let mut rules = Rules::new().unwrap();
-    rules.add_text(FIXED).unwrap();
     if !rules_text.is_empty() {
         rules.add_text(rules_text).unwrap();
     }
+    rules.add_text(FIXED).unwrap();
     Inspector::new(rules, detect).unwrap()
 }
 
@@ -517,8 +517,9 @@ fn a_body_with_more_than_one_content_type_is_not_let_through() {
 
 #[test]
 fn a_multipart_body_that_the_library_skips_is_not_let_through() {
-    // With an empty boundary the library parses nothing and raises no flag, so the part below, which the rule
-    // stops when it is read, is never shown to any rule. Quoted or not, in either mode, that is no inspection.
+    // With an empty boundary the library parses nothing, so the part below, which the rule stops when it is read, is
+    // never shown to any rule. Quoted or not, in either mode, and also when the body was cut (which lets an error of
+    // the body pass), that is no inspection.
     let body = "--A\r\nContent-Disposition: form-data; name=\"x\"\r\n\r\nattack\r\n--A--\r\n";
     let post = |content_type: &str| Request::post("/", content_type, body.as_bytes());
     for content_type in [
@@ -528,12 +529,15 @@ fn a_multipart_body_that_the_library_skips_is_not_let_through() {
         "multipart/form-data; boundary=\0A",
     ] {
         for detect in [false, true] {
-            let answers = run(&mut inspector(DENY_ATTACK, detect), &post(content_type));
-            assert_eq!(
-                words(&answers),
-                "fault 25",
-                "{content_type:?} detect: {detect}"
-            );
+            for request in [post(content_type), post(content_type).cut()] {
+                let answers = run(&mut inspector(DENY_ATTACK, detect), &request);
+                assert_eq!(
+                    words(&answers),
+                    "fault 25",
+                    "{content_type:?} detect: {detect} cut: {}",
+                    request.cut
+                );
+            }
         }
     }
     // With a boundary the same body is parsed and the rule stops it.
@@ -558,6 +562,146 @@ fn a_multipart_body_that_the_library_skips_is_not_let_through() {
                 words(&answers),
                 "continue / block 4000001 403",
                 "{content_type:?} detect: {detect}"
+            );
+        }
+    }
+}
+
+/// A field of a multipart body whose boundary is `B`.
+const FIELD: &str = "--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx\r\n";
+
+#[test]
+fn a_multipart_body_that_is_read_in_more_than_one_way_blocks_unless_it_was_cut() {
+    let part = |headers: &str| format!("--B\r\n{headers}\r\n\r\nx\r\n--B--\r\n");
+    for (name, content_type, body) in [
+        (
+            "a boundary that needs quotes",
+            "multipart/form-data; boundary=x'y",
+            FIELD.replace("--B", "--x'y") + "--x'y--\r\n",
+        ),
+        (
+            "no semicolon before the boundary",
+            "multipart/form-data boundary=B",
+            format!("{FIELD}--B--\r\n"),
+        ),
+        (
+            "a file name in filename* only",
+            "multipart/form-data; boundary=B",
+            part("Content-Disposition: form-data; name=\"f\"; filename*=UTF-8''a.txt"),
+        ),
+        (
+            "a multipart body in a part",
+            "multipart/form-data; boundary=B",
+            part(
+                "Content-Disposition: form-data; name=\"f\"\r\nContent-Type: multipart/mixed; boundary=C",
+            ),
+        ),
+        (
+            "a backslash in the name of a field",
+            "multipart/form-data; boundary=B",
+            part("Content-Disposition: form-data; name=\"a\\b\""),
+        ),
+        (
+            "a folded header",
+            "multipart/form-data; boundary=B",
+            part("Content-Disposition: form-data;\r\n name=\"a\""),
+        ),
+        (
+            "a line that ends in LF among lines that end in CRLF",
+            "multipart/form-data; boundary=B",
+            format!("{}--B--\r\n", FIELD.replace("--B\r\n", "--B\n")),
+        ),
+    ] {
+        let request = || Request::post("/", content_type, body.as_bytes());
+        for detect in [false, true] {
+            let mut inspector = inspector("", detect);
+            assert_eq!(
+                words(&run(&mut inspector, &request())),
+                "continue / block 4000005 403",
+                "{name}, detect: {detect}"
+            );
+            assert_eq!(
+                words(&run(&mut inspector, &request().cut())),
+                "continue / continue",
+                "{name}, cut, detect: {detect}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_multipart_body_that_every_application_reads_the_same_way_goes_on() {
+    let plain = "multipart/form-data; boundary=B";
+    let end = "--B--\r\n";
+    for (name, content_type, body) in [
+        (
+            "a boundary in quotes",
+            "multipart/form-data; boundary=\"B\"",
+            format!("{FIELD}{end}"),
+        ),
+        (
+            "a boundary in quotes that needs them",
+            "multipart/form-data; boundary=\"=_B/1\"",
+            FIELD.replace("--B", "--=_B/1") + "--=_B/1--\r\n",
+        ),
+        (
+            "text before and after",
+            plain,
+            format!("before\r\n{FIELD}{end}after\r\n"),
+        ),
+        (
+            "every line ends in LF",
+            plain,
+            format!("{FIELD}{end}").replace("\r\n", "\n"),
+        ),
+        (
+            "a file whose lines end in LF",
+            plain,
+            format!(
+                "--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.txt\"\r\n\r\none\n-- two\n\r\n{end}"
+            ),
+        ),
+        (
+            "both names of a file",
+            plain,
+            format!(
+                "--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.txt\"; filename*=UTF-8''%E8%B3%87.txt\r\n\r\nx\r\n{end}"
+            ),
+        ),
+        (
+            "a file name that is not in ASCII",
+            plain,
+            format!(
+                "--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"資料 (1).pdf\"\r\n\r\nx\r\n{end}"
+            ),
+        ),
+    ] {
+        let request = Request::post("/", content_type, body.as_bytes());
+        assert_eq!(
+            words(&run(&mut inspector("", false), &request)),
+            "continue / continue",
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn the_fields_of_a_multipart_body_are_counted_and_its_files_are_not() {
+    let file = "--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.txt\"\r\n\r\nx\r\n";
+    let fields = |count: usize| {
+        let body = FIELD.repeat(count) + file + "--B--\r\n";
+        Request::post("/", "multipart/form-data; boundary=B", body.as_bytes())
+    };
+    for detect in [false, true] {
+        let mut inspector = inspector("", detect);
+        assert_eq!(
+            words(&run(&mut inspector, &fields(LIMIT))),
+            "continue / continue"
+        );
+        for request in [fields(LIMIT + 1), fields(LIMIT + 1).cut()] {
+            assert_eq!(
+                words(&run(&mut inspector, &request)),
+                "continue / block 4000002 403"
             );
         }
     }

@@ -93,7 +93,7 @@ The following table shows example directories and files. The paths and the OS us
 | `/etc/tukuyomi-core/records-db.dsn` | `records.ship.db_dsn_file` (when you use the records shipper) | The OS user of the service. Permissions 0600. Not owned by root |
 | `/var/lib/tukuyomi-core/admin` | `admin.store.dir` | The OS user of the service. Permissions 0700 |
 | `/var/lib/tukuyomi-core/control` | The directory in which `admin.control` is placed | The OS user of the service. Permissions 0700. The socket path is up to 107 bytes |
-| `/var/lib/tukuyomi-core/crs-4.23.0` | `admin.crs_dir` (when you import the CRS through the admin API) | The directory created in section 2.6. The OS user of the service must be able to read it |
+| `/var/lib/tukuyomi-core/crs-4.25.3` | `admin.crs_dir` (when you import the CRS through the admin API) | The directory created in section 2.6. The OS user of the service must be able to read it |
 | `/etc/tukuyomi-core/country.mmdb` | `geo.country_db` | root. Permissions 0644 |
 
 - Neither the proxy nor the commands create the directories in the table, so create them beforehand. The contents of each directory are created as follows:

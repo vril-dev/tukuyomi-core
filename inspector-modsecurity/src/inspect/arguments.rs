@@ -8,7 +8,7 @@
 //! - the arguments of a URL-encoded body: counted the same way;
 //! - the values of a JSON body: every value that is not an object or an array, and separately the arrays that
 //!   are not empty, each of which adds one entry for its length;
-//! - a multipart body is not counted: its fields are not subject to the limit.
+//! - the fields of a multipart body: the ones that the library read; a file is not one.
 //!
 //! A JSON body that does not parse is counted as far as it parses; the library reports the failure on its own.
 #![forbid(unsafe_code)]
@@ -131,6 +131,11 @@ impl<'de> Visitor<'de> for Walk<'_> {
         }
         Ok(())
     }
+}
+
+/// Whether `count` fields of a multipart body are more than the limit.
+pub(super) fn fields_over(count: usize) -> bool {
+    count > LIMIT
 }
 
 /// Whether a JSON body has more values, or more arrays, than the limit.

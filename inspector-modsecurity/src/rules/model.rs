@@ -307,6 +307,8 @@ enum Entry {
 pub(super) struct Model {
     phases: [Vec<Entry>; PHASES],
     defaults: [Vec<Item>; PHASES],
+    /// The default actions of the file that is being read.
+    file_defaults: [Vec<Item>; PHASES],
     settings: Settings,
     /// Where the chain is that holds the last rule that a `SecRule` made: a `SecRule` after a rule with `chain`
     /// is its child, and goes at the end of that chain.
@@ -349,9 +351,15 @@ impl Model {
     }
 
     /// The end of a rule file: the library reads each file on its own, and does not carry a chain over, and
-    /// merges the settings of the file into those it has.
+    /// merges the settings of the file into those it has. The default actions that the file has for a phase take
+    /// the place of the ones that the files before it had for that phase.
     pub(super) fn end_of_file(&mut self) {
         self.last = None;
+        for (all, file) in self.defaults.iter_mut().zip(&mut self.file_defaults) {
+            if !file.is_empty() {
+                *all = std::mem::take(file);
+            }
+        }
         self.settings.end_of_file();
     }
 
@@ -362,7 +370,7 @@ impl Model {
             phase = phase_of(&action.value)?;
         }
         for action in actions.iter().filter(|action| action.name != "phase") {
-            self.defaults[phase].push(Item::new(action));
+            self.file_defaults[phase].push(Item::new(action));
         }
         Ok(())
     }

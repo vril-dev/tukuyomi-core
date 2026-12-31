@@ -104,7 +104,7 @@ sudo install -m 0755 tukuyomi-core_v0.5.1_linux_amd64/tukuyomi-proxy \
 
 表の 3 つのディレクトリはそれぞれ別にしてください。
 
-CRS のダウンロード先（`/var/lib/tukuyomi-core/crs-4.23.0`）は、スクリプトが親ディレクトリの中に作ります。
+CRS のダウンロード先（`/var/lib/tukuyomi-core/crs-4.25.3`）は、スクリプトが親ディレクトリの中に作ります。
 親ディレクトリ `/var/lib/tukuyomi-core` は、`tukuyomi` が書き込めるようにしておきます。
 
 ```bash
@@ -244,16 +244,17 @@ root で実行すると、できたファイルを `tukuyomi` で実行する `r
 2.3 で移動した作業用のディレクトリで、次のコマンドを実行します。
 
 ```bash
-sudo -u tukuyomi tukuyomi-core_v0.5.1_linux_amd64/scripts/fetch-crs.sh /var/lib/tukuyomi-core/crs-4.23.0
+sudo -u tukuyomi tukuyomi-core_v0.5.1_linux_amd64/scripts/fetch-crs.sh /var/lib/tukuyomi-core/crs-4.25.3
 ```
 
 このスクリプトについて、知っておくとよい点は次のとおりです。
 
-- ダウンロードする CRS のバージョン（4.23.0）とアーカイブの SHA-256 は、スクリプトの中に固定してあり、引数では変えられません。
+- ダウンロードする CRS のバージョン（4.25.3）とアーカイブの SHA-256 は、スクリプトの中に固定してあり、引数では変えられません。
   アーカイブは https でだけダウンロードし、SHA-256 が一致してから中身を読みます。
 - 引数には、まだ存在しないディレクトリを指定します。すでにあるディレクトリには手を付けません。
   途中で失敗した場合は、何も残りません。
 - できたディレクトリには、`crs-setup.conf`、`crs-setup.conf.example`、`rules/*.conf`、`rules/*.data` の 4 種類だけが入ります。
+  `crs-setup.conf` は、見本の `crs-setup.conf.example` のうち、XML の属性の値も検査するルール 900510 だけを有効にしたものです（4.10）。
   `crs-setup.conf` はインポートの前に編集できますが（第4章）、この章ではそのまま使います。
 - GitHub に接続できないホストでは、固定したアーカイブのコピーを環境変数 `FETCH_CRS_ARCHIVE_FILE` で渡せます。その場合も、SHA-256 などの検証は同じように行います。
 - `Permission denied` になる場合は、展開したディレクトリと、そこまでの親のディレクトリを `tukuyomi` が読めるようにしてください。
@@ -263,7 +264,7 @@ sudo -u tukuyomi tukuyomi-core_v0.5.1_linux_amd64/scripts/fetch-crs.sh /var/lib/
 ダウンロードした CRS をルールの世代としてインポートします。
 
 ```bash
-sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy rules import /etc/tukuyomi-core/config.json --crs /var/lib/tukuyomi-core/crs-4.23.0
+sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy rules import /etc/tukuyomi-core/config.json --crs /var/lib/tukuyomi-core/crs-4.25.3
 ```
 
 インポートでは、事前検証として検査プロセスを 1 つ起動し、決まったリクエストを 4 つ検査します（ModSecurity の世代では 3 つです）。

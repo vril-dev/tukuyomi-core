@@ -2,15 +2,15 @@
 //! what the reader read (see `model`).
 //!
 //! Every member of the properties of the rules set is described. The three directives that the inspector adds
-//! before the files (`FIXED_DIRECTIVES` in `load`) set the rule engine, the body access and the depth of a JSON body, and the
-//! library keeps the value that a setting had first, so what the files say about those three changes nothing.
+//! after the files (`FIXED_DIRECTIVES` in `load`) set the rule engine, the body access and the depth of a JSON body, and the
+//! library keeps the value that a setting is given last, so what the files say about those three changes nothing.
 //! The directives that a file may use to set something else are the ones below, and each member that none
 //! of them sets is at the default that the library gives it. A directive that the checks refuse (a limit, an
 //! upload directory, an audit log, a debug log, the data directory, ...) sets a member that is not at its
 //! default in the library, and shows as a difference.
 //!
 //! A file is read by one parser that keeps the last directive of each kind, and the settings of the files are
-//! merged in the order they are loaded: the first file that sets a value keeps it; the lists (the removals
+//! merged in the order they are loaded: the last file that sets a value decides it; the lists (the removals
 //! of rules, the components) grow; the audit state is the last one that is set.
 
 use std::collections::BTreeSet;
@@ -124,7 +124,7 @@ impl Settings {
     pub(super) fn directive(&mut self, keyword: &str, body: &Body) -> Result<(), Reason> {
         let file = &mut self.file;
         match (keyword, body) {
-            // The inspector sets these three first, and the first value stays.
+            // The inspector sets these three last, and the last value stays.
             ("secruleengine" | "secrequestbodyaccess" | "secrequestbodyjsondepthlimit", _) => {}
             ("secresponsebodyaccess", Body::Argument(on)) => {
                 file.response_body_access = Some(on.eq_ignore_ascii_case(b"on"));
@@ -148,7 +148,7 @@ impl Settings {
                     words
                         .split(|b| *b == b' ')
                         .filter(|word| !word.is_empty())
-                        .map(<[u8]>::to_vec),
+                        .map(<[u8]>::to_ascii_lowercase),
                 );
             }
             ("secresponsebodymimetypesclear", _) => {
@@ -214,11 +214,11 @@ impl Settings {
     pub(super) fn end_of_file(&mut self) {
         let file = std::mem::take(&mut self.file);
         let all = &mut self.all;
-        all.response_body_access = all.response_body_access.or(file.response_body_access);
-        all.response_body_limit = all.response_body_limit.or(file.response_body_limit);
-        all.response_body_limit_action = all
+        all.response_body_access = file.response_body_access.or(all.response_body_access);
+        all.response_body_limit = file.response_body_limit.or(all.response_body_limit);
+        all.response_body_limit_action = file
             .response_body_limit_action
-            .or(file.response_body_limit_action);
+            .or(all.response_body_limit_action);
         if file.types_set {
             // A file that cleared the types takes all the types away, those of its own after the clear too.
             if file.types_clear {

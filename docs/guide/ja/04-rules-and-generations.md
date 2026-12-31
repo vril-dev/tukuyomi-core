@@ -54,7 +54,7 @@ CRS は第2章の 2.6 でダウンロードしたものを使います。
 コマンドはサービスの OS ユーザーで実行してください。
 
 ```bash
-sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy rules import /etc/tukuyomi-core/config.json --crs /var/lib/tukuyomi-core/crs-4.23.0 --detect-only
+sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy rules import /etc/tukuyomi-core/config.json --crs /var/lib/tukuyomi-core/crs-4.25.3 --detect-only
 ```
 
 主なオプションは次のとおりです。
@@ -139,8 +139,8 @@ ModSecurity の世代の決まりは、4.7 を参照してください。
   どちらも、大文字と小文字は区別しません。
 - ブロックするルールを `ctl:ruleRemoveById` や `SecRuleRemoveById` などで意図的に外すことは、運用者の判断に任せており、拒否しません。
   除外を置くファイルについては、4.5 を参照してください。
-- CRS はデフォルトでは `application/<name>+json` のボディをブロックします。
-  このボディを受け付けるには、インポートの前に、`crs-setup.conf` の受け付ける型にこのボディの型を追加します。
+- CRS 4.25.3 は、デフォルトで `application/<name>+json` のボディを許可します。
+  `application/soap+xml` のほかの `+xml` の型はブロックするので、受け付けるには、インポートの前に、`crs-setup.conf` の受け付ける型に追加します。
 
 そのほかの決まりは、付録A 運用リファレンスの「検査プロセスが追加する設定とルール」と「運用者の責任範囲」を参照してください。
 
@@ -351,7 +351,7 @@ SecRule REQUEST_URI "@beginsWith /legacy/" \
 このファイルを `--rules-before` で渡して、ブロックする世代をインポートします。
 
 ```bash
-sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy rules import /etc/tukuyomi-core/config.json --crs /var/lib/tukuyomi-core/crs-4.23.0 --rules-before before-crs.conf
+sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy rules import /etc/tukuyomi-core/config.json --crs /var/lib/tukuyomi-core/crs-4.25.3 --rules-before before-crs.conf
 ```
 
 - ルールの ID は、ほかのルールが使っていない番号にします。
@@ -415,7 +415,7 @@ sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy rules import /etc/tukuyom
 
 ## 4.7　ModSecurity の世代
 
-`rules import --engine modsecurity` で作った世代は、libmodsecurity（ModSecurity v3.0.17）でリクエストを検査します。
+`rules import --engine modsecurity` で作った世代は、libmodsecurity（ModSecurity v3.0.19）でリクエストを検査します。
 この世代の検査プロセスは別の実行ファイル（`tukuyomi-inspector-modsecurity`）で、設定の `kernel.engines.modsecurity.inspector` に指定します。
 ModSecurity の世代を使わないホストでは、この設定キーは省略できます。
 
@@ -444,7 +444,7 @@ ModSecurity の事前検証では、4.2 の共通の 3 つのリクエストを�
   ModSecurity が読める書き方でも、検証できる決まった書き方でなければ受け付けないため、害の無いルールも受け付けないことがあります。
 - XML のボディは、ModSecurity の世代では検査できません。検査するルートでは、空でない XML のボディを 415 で拒否します（4.10）。
 - 同じルールとリクエストでも、結果が違うことがあります。
-  たとえば、アプリケーションによって読み方が変わる multipart のボディをブロックするルール 4000005 は、Coraza の世代にだけあります。
+  たとえば、ファイルが 100 個を超える multipart のボディは、Coraza の世代だけがブロックします。
   境界が空の multipart のボディは、ModSecurity の世代では検査できないものとして扱われ、503 になります。
 
 受け付ける書き方の詳細と、Coraza の世代との違いは、付録A 運用リファレンスの「ModSecurity の世代」を参照してください。
@@ -582,7 +582,7 @@ Coraza の世代は、XML のボディも検査します。
   `<name>` は、ASCII の英数字で始まる 1〜122 バイトで、`json` や `x-www-form-urlencoded` で始まる名前は XML として扱いません。
   ほかの型（`image/svg+xml` など）は、検査するルートでは 415 です。
   ブロックする世代では、CRS のデフォルトの設定が、`application/soap+xml` 以外の `+xml` の型をブロックします。
-  使う型は、`+json` の型と同じように、インポートの前に、`crs-setup.conf` の `tx.allowed_request_content_type` に追加します（4.2）。
+  使う型は、インポートの前に、`crs-setup.conf` の `tx.allowed_request_content_type` に追加します（4.2）。
 - **ルールから見える値**: 要素の文字の値は `XML:/*`、属性の値は `XML://@*` で読みます。
   読み終えたタグの要素名と属性名、コメントと処理命令の中身は、ルールに渡しません。ただし、検査する長さの上限で読みかけになったタグは、そのまま `XML:/*` の値に 1 つ加わり、その属性は `XML://@*` に入りません。
   同じ要素の文字、CDATA、文字参照は 1 つの値につなぐので、値の区切りが Coraza の標準の XML の処理器と違い、完全一致のルールの結果が変わることがあります（`<a>ad<!-- x -->min</a>` は `@streq admin` に一致します）。
@@ -599,10 +599,14 @@ Coraza の世代は、XML のボディも検査します。
   リクエストを許可した後は、ボディの上限の範囲で、残りを検査せずに転送します。検査した範囲が XML の途中で終わっていても、それだけでは誤りにしません。
   gzip のボディは、圧縮したままの長さも伸長した長さも、上限に収まらないと 413 です（付録A 運用リファレンスの「リクエストボディの上限と検査する長さ」）。
 
-XML のボディの値のうち、CRS のルールの大半が読むのは、文字の値（`XML:/*`）だけです。
-属性の値（`XML://@*`）も読むのは、CRS 4.23.0 では、Java の攻撃を見るルール（`REQUEST-944-APPLICATION-ATTACK-JAVA.conf`）だけです。
-XSS、SQL インジェクション、コマンドの実行などのルールは、読み終えたタグの属性の値を検査しません。
-属性の値まで守るときは、運用者のルールを足します。
+CRS のルールの大半は、XML のボディの文字の値（`XML:/*`）を読みます。
+CRS 4.25.3 では、`crs-setup.conf` のルール 900510 を有効にすると、XSS、SQL インジェクション、コマンドの実行などのルールが、属性の値（`XML://@*`）も読みます。
+`scripts/fetch-crs.sh` が作る `crs-setup.conf` では、このルールは有効です。
+属性に HTML やスクリプトを入れる XML を受けるアプリケーションでは、誤検知になることがあるので、検知のみの世代で確かめてください。
+無効にすると、XML でないリクエストも含めて、検査に時間がかかるようになります。
+
+CRS のバージョンを上げて作った世代は、元の世代の `crs-setup.conf` を使うので、4.23.0 から上げたときは、このルールを足します（9.4）。
+CRS を使わない世代で属性の値まで守るときは、運用者のルールを足します。
 次は、属性の値の `<script` をブロックする例です。文字の値も読むときは、`XML://@*` を `XML:/*|XML://@*` に替えます。
 
 ```text

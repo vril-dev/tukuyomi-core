@@ -481,17 +481,18 @@ fn a_chained_rule_is_in_the_phase_of_the_rule_that_starts_the_chain() {
 }
 
 // The files are read each by itself: a rule that follows a rule with `chain` is its child only in its own file,
-// and the settings that the files hold are merged in the order of the files, the first value staying.
+// and the settings that the files hold are merged in the order of the files, the last value staying. The default
+// actions of a phase are the ones of the last file that has any for it.
 #[test]
 fn what_the_files_set_is_merged_as_the_library_merges_it() {
     let copy = Copy::of(&[
         (
             "rules/a.conf",
-            "SecRule ARGS \"@contains a\" \"id:1,phase:2,pass,log,chain\"\nSecResponseBodyAccess On\nSecResponseBodyLimit 5\nSecResponseBodyLimitAction Reject\nSecResponseBodyMimeType text/plain\nSecComponentSignature \"A\"\nSecRuleRemoveById 1 5-9\n",
+            "SecDefaultAction \"phase:1,log,pass\"\nSecDefaultAction \"phase:2,log,auditlog,deny,status:418\"\nSecRule ARGS \"@contains a\" \"id:1,phase:2,pass,log,chain\"\nSecResponseBodyAccess On\nSecResponseBodyLimit 5\nSecResponseBodyLimitAction Reject\nSecResponseBodyMimeType text/plain\nSecComponentSignature \"A\"\nSecRuleRemoveById 1 5-9\n",
         ),
         (
             "rules/b.conf",
-            "SecRule ARGS \"@contains b\" \"id:2,phase:2,pass,log\"\nSecResponseBodyAccess Off\nSecResponseBodyLimit 9\nSecResponseBodyLimitAction ProcessPartial\nSecResponseBodyMimeType text/html\nSecComponentSignature \"B\"\nSecRuleRemoveById 2\nSecAuditEngine Off\n",
+            "SecDefaultAction \"phase:2,log,pass\"\nSecRule ARGS \"@contains b\" \"id:2,phase:2,pass,log\"\nSecResponseBodyAccess Off\nSecResponseBodyLimit 9\nSecResponseBodyLimitAction ProcessPartial\nSecResponseBodyMimeType Text/HTML\nSecComponentSignature \"B\"\nSecRuleRemoveById 2\nSecAuditEngine Off\n",
         ),
         (
             "rules/c.conf",
@@ -503,14 +504,14 @@ fn what_the_files_set_is_merged_as_the_library_merges_it() {
     }
 }
 
-/// A set of rules that the library holds after the fixed directives and `text`, as `build` makes it, with
+/// A set of rules that the library holds after `text` and the fixed directives, as `build` makes it, with
 /// the library reading the text itself (`text` may hold a directive that the reader refuses).
 fn library_reads(text: &str) -> Rules {
     let mut rules = Rules::new().unwrap();
-    rules.add_text(load::FIXED_DIRECTIVES).unwrap();
     rules
         .add_text(text)
         .unwrap_or_else(|e| panic!("the library refuses {text:?}: {e}"));
+    rules.add_text(load::FIXED_DIRECTIVES).unwrap();
     rules
 }
 
@@ -658,7 +659,7 @@ fn every_setting_that_the_library_holds_is_compared() {
                     "{member}: {text}"
                 );
             }
-            // The three that the inspector sets first: a set that was not given them is not the one that is
+            // The three that the inspector sets last: a set that was not given them is not the one that is
             // wanted, whatever the files say.
             for text in [
                 "SecRuleEngine Off\n",

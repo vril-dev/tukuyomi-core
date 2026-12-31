@@ -126,7 +126,7 @@ CRS（OWASP Core Rule Set）は同梱していないので、第2章の 2.6 の�
 | `/etc/tukuyomi-core/records-db.dsn` | `records.ship.db_dsn_file`（ログ送信プロセスを使う場合） | サービスの OS ユーザー。0600。root を所有者にしません |
 | `/var/lib/tukuyomi-core/admin` | `admin.store.dir` | サービスの OS ユーザー。0700 |
 | `/var/lib/tukuyomi-core/control` | `admin.control` を置くディレクトリ | サービスの OS ユーザー。0700。ソケットのパスは 107 バイトまで |
-| `/var/lib/tukuyomi-core/crs-4.23.0` | `admin.crs_dir`（管理 API で CRS をインポートする場合） | 第2章の 2.6 で作ったディレクトリ。サービスの OS ユーザーが読めること |
+| `/var/lib/tukuyomi-core/crs-4.25.3` | `admin.crs_dir`（管理 API で CRS をインポートする場合） | 第2章の 2.6 で作ったディレクトリ。サービスの OS ユーザーが読めること |
 | `/etc/tukuyomi-core/country.mmdb` | `geo.country_db` | root。0644 |
 
 パスと OS ユーザーの名前は例です。
