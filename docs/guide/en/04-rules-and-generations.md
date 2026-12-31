@@ -85,7 +85,7 @@ In the admin API, set `accept_block` to `true` in `POST /api/generations`. The a
 
 In a Coraza generation, the inspector process adds settings and rules after the operator rules given with `--rules` and `--rules-before`. Operator rules cannot change these settings and rules. For the constraints on ModSecurity generations, see section 4.7.
 
-- Rule IDs 4000001 to 4000004 are used by the inspector process in all Coraza generations. 4000010 and 4000011 are used in detect-only generations. If an operator rule uses the same ID, the rule set of that generation cannot be built.
+- Rule IDs 4000001 to 4000005 are used by the inspector process in all Coraza generations. 4000010 and 4000011 are used in detect-only generations. If an operator rule uses the same ID, the rule set of that generation cannot be built.
 - A rule that contains any of the following is rejected:
   - `Include` and `SecIgnoreRuleCompilationErrors`
   - A directive whose name starts with `SecAuditLog`, `SecDebugLog`, or `SecUpload`
@@ -179,9 +179,9 @@ We recommend running in detect-only mode first. Check for false positives and ad
 
 A detect-only generation and a generation in block mode use the same rule files and differ only in whether they block. Note the following:
 
-- Rules 4000001 to 4000003 block even in detect-only mode with either engine. In a Coraza generation, rule 4000004 also blocks errors in the inspected part of a cut XML body.
+- Rules 4000001 to 4000003 block even in detect-only mode with either engine. In a Coraza generation, rule 4000004 also blocks errors in the inspected part of a cut XML body, and rule 4000005 blocks a multipart body that applications can read in different ways (see "Multipart Bodies" in Appendix A).
 - A Coraza detect-only generation adds marker rules (IDs 4000010 and 4000011) before and after the rules. If an operator rule removes or skips them, the request is treated as one that could not be inspected and gets 503. It is never silently blocked or passed through. A ModSecurity generation does not add marker rules.
-- An upstream whose engine has a detect-only chosen generation does not block a request that matches a rule of the operator. The rules that the inspector process adds (4000001 to 4000003, and 4000004 in a Coraza generation) block even in a detect-only generation. At start, reload, and `config check`, the proxy writes an `upstream <name>: engine <engine>, mode detect` line for each such upstream (the line starts with `start:`, `reload:`, or `config check:`). This line shows which upstreams do not block.
+- An upstream whose engine has a detect-only chosen generation does not block a request that matches a rule of the operator. The rules that the inspector process adds (4000001 to 4000003, and 4000004 and 4000005 in a Coraza generation) block even in a detect-only generation. At start, reload, and `config check`, the proxy writes an `upstream <name>: engine <engine>, mode detect` line for each such upstream (the line starts with `start:`, `reload:`, or `config check:`). This line shows which upstreams do not block.
 
 ### Making an Exclusion from a Possible False Positive
 
@@ -285,7 +285,7 @@ The import procedure, `--detect-only`, bypass routes, and the CRS import are the
 - Rule IDs 4000001 to 4000011 are reserved for the inspector process. If an operator rule uses one of them, the rule set of that generation cannot be built, whatever the mode.
 - Operator rules are accepted only in the fixed form that can be checked. A file with CR at the end of a line, a file that contains NUL, and a file that does not end with a newline are rejected. So is anything not in the fixed form, anything that breaks the limits on directives and actions, and anything that contains an operator or variable that cannot be used. In each case the inspector process does not start (exit 11) and the import fails. The reason and the name of the rule file appear in the `rules import: the inspector said:` line on standard error. Even syntax that ModSecurity can read is rejected unless it is in the fixed form that can be checked, so a harmless rule may be rejected.
 - A ModSecurity generation cannot inspect XML bodies. On an inspected route it refuses a nonempty XML body with 415 (see section 4.10).
-- The same rules and requests can give different results. For example, a JSON body nested 62 to 64 levels deep is blocked by Coraza but not by ModSecurity. A multipart body with an empty boundary is treated as uninspectable in a ModSecurity generation and gets 503.
+- The same rules and requests can give different results. For example, only a Coraza generation has rule 4000005, which blocks a multipart body that applications can read in different ways. A multipart body with an empty boundary is treated as uninspectable in a ModSecurity generation and gets 503.
 
 For the details of the accepted form and the differences from Coraza generations, see "ModSecurity Generations" in Appendix A (Operator Reference). To build the inspector process from source, see "ModSecurity Inspector" in Build and Deployment (`docs/build/binary-deployment.md`) in the repository documentation.
 
@@ -412,7 +412,7 @@ For the detailed rules on the types and on the values that rules can see, see "I
 To close the chapter, here are the points to watch when you manage rule sets and generations.
 
 - **A generation needs three operations before it is in use**: import, choice, and switch (SIGUSR1). The commands alone do not change the running proxy.
-- **Start with `--detect-only`**: check for false positives, then import a generation in block mode again. Rules 4000001 to 4000003 block even in a detect-only generation (and rule 4000004 in a Coraza generation).
+- **Start with `--detect-only`**: check for false positives, then import a generation in block mode again. Rules 4000001 to 4000003 block even in a detect-only generation (and rules 4000004 and 4000005 in a Coraza generation).
 - **The file for an exclusion depends on how the rule is removed**: put `ctl:ruleRemoveById`, which removes a rule while a request is inspected, in the rules read before the CRS, and `SecRuleRemoveById`, which removes a rule when the rules are loaded, in the rules read after the CRS (see section 4.5).
 - **Only Coraza generations inspect XML bodies**: most CRS rules do not read the values of attributes. Add an operator rule if you need it (see section 4.10).
 - **Passing the trial does not mean that the rules are correct**: the trial shows only that the inspector process starts with the rule set and can inspect the fixed requests. With `--accept-block`, it passes even if a trial request is blocked (see section 4.2).

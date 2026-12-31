@@ -247,7 +247,7 @@ func (o *owner) begin(b txBegin, msg uint32) {
 		if !hasHost && strings.EqualFold(h.name, "host") {
 			host, hasHost = h.value, true
 		}
-		// transaction.go:404-416 of the pinned Coraza version: only the first
+		// transaction.go:464-488 of the pinned Coraza version: only the first
 		// Content-Type selects the processor, from its lower-cased, trimmed
 		// value by prefix. Coraza picks urlencoded and multipart that way and
 		// never picks JSON or XML; the same prefix rule gives JSON here for
@@ -290,8 +290,8 @@ func (o *owner) begin(b txBegin, msg uint32) {
 	}
 	// The JSON or XML processor is set here, after the rules of phase 1 (a ctl
 	// of the operator can no longer take it back: Coraza refuses
-	// ctl:requestBodyProcessor after the headers phase, ctl.go:253-255) and
-	// before the body is read (transaction.go:1142). The assertions are those
+	// ctl:requestBodyProcessor after the headers phase, ctl.go:263-265) and
+	// before the body is read (transaction.go:1403). The assertions are those
 	// of requestComplete, and the processor of the pinned Coraza has Set.
 	if it == nil && o.declared > 0 && (o.wantProc == "JSON" || o.wantProc == "XML") {
 		ts, ok := o.tx.(plugintypes.TransactionState)
@@ -306,7 +306,7 @@ func (o *owner) begin(b txBegin, msg uint32) {
 		}
 		p.Set(o.wantProc)
 	}
-	// The variable that rule 4000001 reads is put here as well, after the rules
+	// The variable that rules 4000001 and 4000005 read is put here as well, after the rules
 	// of phase 1 and before the body is read. For a body of XML it is also taken
 	// away when the body was not cut: the processor reads it.
 	if it == nil && (o.cut || o.declared > 0 && o.wantProc == "XML") && !markCut(o.tx, o.cut) {

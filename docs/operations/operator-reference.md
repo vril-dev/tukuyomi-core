@@ -1479,23 +1479,34 @@ Besides the range of each value, start and `config check` check the following re
 In a Coraza generation, the inspector process adds the following after the operator's rules. Operator rules cannot change them (for a ModSecurity generation, see "ModSecurity Generations" below).
 
 - The inspection engine is On, it reads the body, and it refuses a body that exceeds the body limit. JSON nesting is limited to 64 levels.
-- The inspector process uses rule IDs 4000001 to 4000004 (in order, they block on a body parse failure, on reaching the limit on the number of arguments, on a URI parse failure, and on a parse failure of an XML body that was cut: see "Inspection of XML Bodies" below). It also uses 4000010 and 4000011 in a detect-only generation. If an operator's rule uses one of these IDs, the rule set of that generation cannot be built. In a generation in block mode, a rule set that uses 4000010 or 4000011 can be built, but it can no longer be imported again as a detect-only generation, so do not use them there either.
+- The inspector process uses rule IDs 4000001 to 4000005 (in order, they block on a body parse failure, on reaching the limit on the number of arguments, on a URI parse failure, on a parse failure of an XML body that was cut (see "Inspection of XML Bodies" below), and on a multipart body that applications can read in different ways (see "Multipart Bodies" below)). It also uses 4000010 and 4000011 in a detect-only generation. If an operator's rule uses one of these IDs, the rule set of that generation cannot be built. In a generation in block mode, a rule set that uses 4000010 or 4000011 can be built, but it can no longer be imported again as a detect-only generation, so do not use them there either.
 - A rule that contains any of the following is rejected. The first two items are checked by the name of the directive. The others are checked on the text with white space and quotation marks removed, ignoring case, so they also match words inside `msg`.
   - `Include`, `SecIgnoreRuleCompilationErrors` (even if the argument is `Off`)
   - Directives whose names start with `SecAuditLog`, `SecDebugLog`, or `SecUpload`
   - `ctl:ruleEngine`, `ctl:requestBodyAccess`, `ctl:requestBodyLimit`
   - `@inspectFile`, `@rbl`, `setenv:`
   - The variable names `reserved_body_cut` and `reserved_xml_error`
-  - A `setvar` without a value (`setvar:tx.name` or `setvar:!tx.name`) and the macro `%{JSON}` (also `%{JSON.name}`). Coraza terminates abnormally when it runs either of them. Specify a value even when removing a variable, as in `setvar:!tx.name=1`. A comma inside quotation marks also counts as a separator, so a `setvar` whose name has a comma, such as `setvar:'tx.a,b=1'`, is rejected too
+  - A `setvar` without a value (`setvar:tx.name` or `setvar:!tx.name`) and the macro `%{JSON}` (also `%{JSON.name}`). Specify a value even when removing a variable, as in `setvar:!tx.name=1`. A comma inside quotation marks also counts as a separator, so a `setvar` whose name has a comma, such as `setvar:'tx.a,b=1'`, is rejected too
 - If an operator's rule changes body processing (for example with `ctl:requestBodyProcessor`) or removes one of the rules above at run time, so that the proxy cannot verify that inspection has finished, the request gets 503. For other requests that a ModSecurity generation treats as uninspectable, see "ModSecurity Generations".
+
+### Multipart Bodies
+
+In a Coraza generation, rule 4000005 blocks a `multipart/form-data` body that applications can read in different ways. In such a body, the rules may see another field or file name than the application does. The rule blocks in a detect-only generation too, and gives 403 (or the `status` of a phase 2 `SecDefaultAction` if there is one). It blocks a body with any of the following:
+
+- No closing boundary
+- A `boundary` that is not in quotation marks and has a character other than letters, digits, and `+_-.`
+- A part with `filename*` but no `filename`
+- A backslash in a `name` that is in quotation marks, or `{`, `}`, or `*` in a `name` or `filename` that is not
+- More than 100 files
+
+This list names the common cases. The rule blocks whenever Coraza sets `MULTIPART_STRICT_ERROR`. It does not block a body that was cut at the inspected length (`inspect_body`), because the cut itself removes the closing boundary.
 
 ### Operator Responsibilities
 
 - Intentionally removing blocking rules with `ctl:ruleRemoveById`, `SecRuleRemoveById`, and so on is left to the operator's judgment and is not refused.
-- However, in a Coraza generation, if a `SecMarker` comes before `SecRuleRemoveByMsg`, Coraza terminates abnormally and the rule set cannot be built (exit 11). CRS uses many `SecMarker`s, so `SecRuleRemoveByMsg` cannot be used together with CRS.
 - Of the ways to skip rules by mistake, the import and the inspector process detect only `SecMarker` mistakes (a `skipAfter` to a `SecMarker` that does not exist or comes earlier, a mistyped name).
 - Parsing can fail when a body is cut in the middle. So if an operator adds the rules that look at `REQBODY_ERROR` and `MULTIPART_STRICT_ERROR` (200002, 200003) from Coraza's recommended configuration, those rules also block a body that was cut to its first part.
-  - Rule 4000001 of the inspector process does not block on a parse failure of a cut body. A parse failure in a cut XML body is blocked by rule 4000004.
+  - Rules 4000001 and 4000005 of the inspector process do not block on a parse failure of a cut body. A parse failure in a cut XML body is blocked by rule 4000004.
   - CRS 4.23.0 has no rule of this kind.
 - By default, the CRS blocks `application/<name>+json` bodies. In CRS 4.23.0, it also allows `application/soap+xml` but blocks other `application/<name>+xml` types, such as `application/atom+xml` (rule 920420). To accept a type that the proxy supports, add it to `tx.allowed_request_content_type` (rule 900220) in `crs-setup.conf` before the import. This setting cannot change which types the proxy refuses with 415.
 
@@ -1534,19 +1545,17 @@ The differences from Coraza generations are as follows. The same rules and reque
 
 1. In a detect-only generation, after an operator's rule has decided that a request is to be blocked, ModSecurity skips only the rules that remain in that phase. As a result, `rules` (the matched rules) and `score` in the log can be shorter and smaller than in a Coraza generation. `X-WAF-RuleIDs` can list fewer IDs than it does with a Coraza generation for the same reason.
 2. When parsing of a body cut at the inspected length fails, ModSecurity does not pass the part of the body after the point where parsing stopped to the rules. When parsing does not start because of a `Content-Type` parameter (for example, when `Boundary=` is written in capitals), ModSecurity passes no body at all. For a body that was not cut, a parse failure is blocked by 4000001.
-3. A JSON body nested 62 to 64 levels deep is not blocked by ModSecurity, but is blocked by Coraza. From 65 levels, both block (the specified limit is 64 levels).
-4. For a request-blocking rule with `multiMatch`, and for a request-blocking `SecAction` without `msg`, ModSecurity treats every request that they blocked as uninspectable. It gets 503, and the proxy does not let it through.
-5. If a regular expression written in a variable selection such as `ARGS:/re/` fails, ModSecurity leaves no failure marker, so the request is not treated as uninspectable.
-6. Failures of `@verifyCC`, `@verifyCPF`, and `@verifySSN` are the same as in 5: no failure marker is left (CRS does not use them). A failure of `@rx` is treated as uninspectable.
-7. The values of a JSON body go only into `ARGS`, not into `ARGS_POST` (CRS reads `ARGS`).
-8. `REQUEST_URI` is the URL with `%XX` decoded (the form before decoding is `REQUEST_URI_RAW`). So a rule that looks at `REQUEST_URI` can match an attack encoded with `%XX` in the path in a ModSecurity generation, even if it does not match in a Coraza generation.
-9. A multipart body without a closing boundary is blocked by 4000001 in ModSecurity as a body parse failure (except a cut body). Coraza lets it through.
-10. A non-empty body of an XML type is inspected in a Coraza generation. A route to a ModSecurity generation refuses it with 415 (see "Inspection of XML Bodies" below).
-11. When an exclusion removes only the values of an argument with `ctl:ruleRemoveTargetById` (for example `ARGS:path`), a Coraza generation treats argument names as case-insensitive (excluding `path` also excludes the values of `Path`), and a ModSecurity generation treats them as case-sensitive (the values of `Path` are not excluded).
+3. For a request-blocking rule with `multiMatch`, and for a request-blocking `SecAction` without `msg`, ModSecurity treats every request that they blocked as uninspectable. It gets 503, and the proxy does not let it through.
+4. If a regular expression written in a variable selection such as `ARGS:/re/` fails, ModSecurity leaves no failure marker, so the request is not treated as uninspectable.
+5. Failures of `@verifyCC`, `@verifyCPF`, and `@verifySSN` are the same as in 4: no failure marker is left (CRS does not use them). A failure of `@rx` is treated as uninspectable.
+6. The values of a JSON body go only into `ARGS`, not into `ARGS_POST` (CRS reads `ARGS`).
+7. A ModSecurity generation does not have rule 4000005 (see "Multipart Bodies" above). It blocks a multipart body without a closing boundary with 4000001, as a body parse failure (except a cut body).
+8. A non-empty body of an XML type is inspected in a Coraza generation. A route to a ModSecurity generation refuses it with 415 (see "Inspection of XML Bodies" below).
+9. When an exclusion removes only the values of an argument with `ctl:ruleRemoveTargetById` (for example `ARGS:path`), a Coraza generation treats argument names as case-insensitive (excluding `path` also excludes the values of `Path`), and a ModSecurity generation treats them as case-sensitive (the values of `Path` are not excluded).
 
 The following requests are treated as uninspectable in a ModSecurity generation and get 503. In a Coraza generation, they are not.
 
-- A request for which the regular expression of a rule failed or reached the match limit (except those in 5 and 6)
+- A request for which the regular expression of a rule failed or reached the match limit (except those in 4 and 5)
 - A multipart body with an empty boundary (`boundary=` or `boundary=""`). This is because ModSecurity parses nothing of this body and does not report it.
 - A non-empty body with two or more `Content-Type` headers. However, the proxy refuses it first with 415 (see "Body Types"), so it does not reach the inspector process.
 
@@ -3628,6 +3637,25 @@ The log directory (`records.dir`), the capture directory (`capture.dir`), and th
   - If you fetch the list, run `sudo systemctl disable --now tukuyomi-core-reputation.timer` and wait for a running `tukuyomi-core-reputation.service` to end, and then remove the setting keys that the version you go back to does not accept.
   - Setting `reputation` to `false` does not stop the fetches. Stop the timer.
 - Notifications (`notifications`, and the notification process) are new and optional. If you do not use them, you need not change anything. Do not write `notifications` until the proxy, the admin process, and the records shipper are all replaced: an earlier build rejects it (`configuration has an unknown key`). The notification process is the same executable as the proxy. To use notifications, see "Notifications" under "Monitoring" above, and to go back after you have written `notifications`, see "Going Back to the Previous Version" below.
+
+### Updating from 0.5.0
+
+0.5.1 moves the Coraza inspector process to Coraza 3.9.0. ModSecurity generations behave as before.
+
+- Before you update, check the chosen Coraza generation for rules of your own that use the ID 4000005. The new inspector process cannot build such a generation (exit 11), so the proxy does not start with it, and a switch to it fails. If you find one, change the ID of the rule, import the generation again, and choose it with `rules activate` before you update.
+- Check your own rule files also for an empty line right after a line that ends with `\`. The new inspector process reads the empty line as the end of the directive. The remaining lines become another directive, so either the rule set cannot be built (exit 11), or the rule changes its meaning. If you find one, remove the empty line.
+- Check also whether your own rules rely on any of the following. The files of CRS 4.23.0 need no change.
+  - `REQUEST_URI` is the value with `%XX` decoded once. The value as received is `REQUEST_URI_RAW`. Change a condition that looks for encoded text, such as `%2e`, to look at `REQUEST_URI_RAW`. A rule with `t:urlDecode` on `REQUEST_URI` now decodes twice, so remove the `t:urlDecode`.
+  - `SERVER_NAME` is in lower case, without the port and without a trailing dot.
+  - In `@rx`, `^` and `$` match only at the start and the end of the value. For a match at every line, add `(?m)` to the pattern.
+  - In `@rx`, `(?i)` ignores the case of ASCII letters only.
+  - In the pattern of `@rx`, `%{tx.name}` is expanded as a macro.
+  - The name that selects a value of `FILES`, `FILES_NAMES`, `FILES_SIZES`, or `FILES_TMPNAMES`, as in `FILES:upload`, is the name of the form field.
+- The configuration file, the rules store, and the managed store are read as they are. There is no new setting key. Take the backup described in "Backup Before an Update" above, and then replace the executables.
+- After the update, a Coraza generation also blocks the following requests. A detect-only generation blocks them too.
+  - A multipart body that applications can read in different ways (rule 4000005). "Multipart Bodies" above lists what it blocks.
+  - A multipart body with more than 1000 fields (rule 4000002).
+- Use the same release for the proxy and the inspector process (`tukuyomi-inspector`). The new proxy does not accept the `tukuyomi-inspector` of 0.5.0, and the proxy of 0.5.0 does not accept the new one. If they do not match, `rules import` of a Coraza generation fails, and a proxy that uses a Coraza generation does not start. A running proxy also stops when its inspector process restarts after only the file of the inspector process was replaced. Stop the proxy, and then replace the four executables together.
 
 ### Going Back to the Previous Version
 

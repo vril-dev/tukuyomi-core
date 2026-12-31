@@ -2,13 +2,18 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/corazawaf/coraza/v3"
+	"github.com/corazawaf/coraza/v3/debuglog"
+	"github.com/corazawaf/coraza/v3/experimental/plugins"
+	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
 	"github.com/corazawaf/coraza/v3/types"
 )
 
@@ -24,6 +29,9 @@ func TestCheckRules(t *testing.T) {
 		{"ctl requestBodyAccess", act + "ctl:requestBodyAccess=Off\"\n"},
 		{"Include", "Include /x/extra.conf\n"},
 		{"Include with a dotted capital I", "İnclude /x/extra.conf\n"},
+		{"Include after a continuation that an empty line ends", "SecRuleRemoveById 5 \\\n\nInclude /x/extra.conf\n"},
+		{"Include that an indented line continues", "Include\\\n /x/extra.conf\n"},
+		{"ctl in a line that starts with # inside an operator", "SecRule ARGS \"@rx a\\\n#b\" \"id:1,phase:1,pass,ctl:ruleEngine=Off\"\\\n\nSecMarker X\n"},
 		{"SecIgnoreRuleCompilationErrors On", "SecIgnoreRuleCompilationErrors On\n"},
 		{"SecIgnoreRuleCompilationErrors Off", "SecIgnoreRuleCompilationErrors Off\n"},
 		{"SecAuditLog", "SecAuditLog /x\n"},
@@ -74,6 +82,45 @@ func TestCheckRules(t *testing.T) {
 		t.Run("accept/"+c.name, func(t *testing.T) {
 			if err := checkRules(c.rules); err != nil {
 				t.Fatalf("rejected: %v", err)
+			}
+		})
+	}
+}
+
+// The guards read a rule file as Coraza does: the directives of logicalDirectives are the ones that Coraza
+// evaluates, which its debug log tells. The rows are the ways to break a directive over lines.
+func TestLogicalDirectivesAreThoseOfCoraza(t *testing.T) {
+	const act = `SecAction "id:1,phase:1,`
+	for name, rules := range map[string]string{
+		"continuation":                         act + "\\\npass\"\nSecMarker X\n",
+		"indented continuation":                act + "\\\n  pass\"\nSecMarker\\\n\tX\n",
+		"empty line ends a continuation":       act + "pass\" \\\n \nSecMarker X\n",
+		"comment in a continuation":            act + "\\\n# note\npass\"\n",
+		"# in an open operator":                "SecRule ARGS \"@rx a\\\n#b\" \"id:1,phase:1,pass\"\n",
+		"indented line in an open pattern":     "SecRule ARGS \"@rx a\\\n  b\" \"id:1,phase:1,pass\"\n",
+		"indented line in an open list of @pm": "SecRule ARGS \"@pm a\\\n  b\" \"id:1,phase:1,pass\"\n",
+		"backtick block":                       "SecDataset d `\na\n# c\n\n\u00a0b\n`\nSecMarker X\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			var got []string
+			log := debuglog.DefaultWithPrinterFactory(func(io.Writer) debuglog.Printer {
+				return func(_ debuglog.Level, message, fields string) {
+					if message == "Parsing directive" {
+						got = append(got, fields)
+					}
+				}
+			}).WithLevel(debuglog.LevelDebug)
+			if _, err := coraza.NewWAF(coraza.NewWAFConfig().WithDebugLogger(log).WithDirectives(rules)); err != nil {
+				t.Fatal(err)
+			}
+			want, err := logicalDirectives(rules)
+			if err != nil || len(got) != len(want) {
+				t.Fatalf("Coraza %q, here %q (%v)", got, want, err)
+			}
+			for i := range want {
+				if !strings.HasSuffix(got[i], "line="+strconv.Quote(want[i])) {
+					t.Errorf("Coraza %s, here %q", got[i], want[i])
+				}
 			}
 		})
 	}
@@ -154,11 +201,12 @@ func TestNewWAFReadsBundleData(t *testing.T) {
 	}
 }
 
-// Coraza panics on SecRuleRemoveByMsg after a SecMarker (the msg of a marker is
-// empty). newWAF returns a fixed error, so the start fails with exit 11.
+// A panic while the WAF is built is a fixed error of newWAF, so the start fails
+// with exit 11.
 func TestNewWAFPanicIsError(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
-	waf, err := newWAF(ruleBundle("SecMarker X\nSecRuleRemoveByMsg x\n"))
+	plugins.RegisterOperator("panics", func(plugintypes.OperatorOptions) (plugintypes.Operator, error) { panic("operator") })
+	waf, err := newWAF(ruleBundle(`SecRule ARGS "@panics" "id:1,phase:1,pass"` + "\n"))
 	if waf != nil || err == nil || err.Error() != ruleFile+": the rules made the WAF build panic" {
 		t.Fatalf("%v %v", waf, err)
 	}
@@ -241,7 +289,8 @@ func TestCheckMarkers(t *testing.T) {
 		{name: "no marker", files: []string{skipper("NOWHERE")}, want: noMarker, in: 1},
 		{name: "marker before", files: []string{"SecMarker X\n" + skipper("X")}, want: noMarker, in: 1},
 		{name: "skipAfter in SecDefaultAction", files: []string{`SecDefaultAction "phase:1,log,pass,skipAfter:X"` + "\nSecMarker X\n"}, want: "skipAfter in SecDefaultAction is not allowed", in: 1},
-		{name: "SecMarker with two spaces", files: []string{skipper("X") + "SecMarker  X\n"}, want: unreadable, in: 1},
+		{name: "SecMarker with two spaces and single quotes", files: []string{skipper("X") + "SecMarker  'X'\n"}},
+		{name: "SecMarker with a space in its name", files: []string{skipper("X") + "SecMarker \" X\"\n"}, want: unreadable, in: 1},
 		{name: "skipAfter key with U+212A", files: []string{strings.Replace(skipper("X"), "skipAfter", "s\u212aipAfter", 1) + "SecMarker X\n"}, want: unreadable, in: 1},
 	}
 	for _, c := range rows {

@@ -50,17 +50,12 @@ func (*xmlBodyProcessor) ProcessRequest(
 	if err == nil && len(body) <= maxDeclared && xmlCharsetOK(o.Mime) {
 		var attrs, content []string
 		if attrs, content, err = xmlread.Read(body, cut, xmlLimits); err == nil {
-			// Each value is added with a string of its own for the key. Coraza (v3.8.1) keeps what a
-			// transformation made of a value by the address of the string of its key, the place of the
-			// value in the list and the variable. Set gives all the values of a key the same string, and
-			// the list of a rule on the whole of XML (a map: its order changes) is not the list of a rule
-			// on XML:/*, so a value could get what was made of another one. A clone is a new address.
 			col := v.RequestXML()
 			for _, a := range attrs {
-				col.Add(strings.Clone("//@*"), a)
+				col.Add("//@*", a)
 			}
 			for _, c := range content {
-				col.Add(strings.Clone("/*"), c)
+				col.Add("/*", c)
 			}
 			return nil
 		}

@@ -437,11 +437,16 @@ func flagCases() []flagCase {
 	uri.uri = "/%zz"
 	multipart := defaultBegin(7)
 	multipart.headers = [][2]string{{"Host", "example.test"}, {"Content-Type", "multipart/form-data; boundary=xx"}}
+	// Some applications read only what is between the apostrophes as the boundary.
+	const twoWaysBody = "--x'y'z\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nv\r\n--x'y'z--\r\n"
+	twoWays := defaultBegin(uint64(len(twoWaysBody)))
+	twoWays.headers = [][2]string{{"Host", "example.test"}, {"Content-Type", "multipart/form-data; boundary=x'y'z"}}
 	return []flagCase{
 		{"uri", "", uri, "", 4000003, false},
 		{"arguments", "SecArgumentsLimit 2\n", defaultBegin(11), "a=1&b=2&c=3", 4000002, false},
 		{"body", "", multipart, "garbage", 4000001, false},
 		{"json body", "", jsonBegin(1), "{", 4000001, false},
+		{"multipart read in two ways", "SecRequestBodyLimit 1024\n", twoWays, twoWaysBody, 4000005, false},
 	}
 }
 
@@ -515,13 +520,13 @@ func TestReservedRulesNameClash(t *testing.T) {
 func TestReservedRulesBypassedIsNoContinue(t *testing.T) {
 	const post = `SecRule REQUEST_METHOD "@streq POST" "id:1,phase:1,`
 	dup := "SecIgnoreRuleCompilationErrors On\n"
-	for _, id := range []string{"4000001", "4000002", "4000003"} {
+	for _, id := range []string{"4000001", "4000002", "4000003", "4000005"} {
 		dup += `SecRule REQUEST_METHOD "@streq NOPE" "id:` + id + `,phase:1,pass"` + "\n"
 	}
 	bypass := map[string]string{
-		"skipAfter a missing marker": post + "pass,skipAfter:NOWHERE\"\n",
+		"skipAfter a missing marker": `SecRule REQUEST_METHOD "@streq POST" "id:1,phase:2,pass,skipAfter:NOWHERE"` + "\n",
 		"allow":                      post + "allow\"\n",
-		"ruleRemoveById":             post + "pass,ctl:ruleRemoveById=4000001-4000003\"\n",
+		"ruleRemoveById":             post + "pass,ctl:ruleRemoveById=4000001-4000005\"\n",
 		"ignored duplicate id":       dup,
 	}
 	for bname, b := range bypass {
@@ -567,8 +572,8 @@ func TestRequestComplete(t *testing.T) {
 	tx := productWAFFor(t, baseRules).NewTransaction()
 	defer tx.Close()
 	ts := tx.(plugintypes.TransactionState)
-	for _, v := range []variables.RuleVariable{variables.ReqbodyError, variables.ArgumentsLimitReached, variables.URIParseError} {
-		if g := ts.Collection(v).(collection.Single).Get(); g != "0" {
+	for _, v := range []variables.RuleVariable{variables.ReqbodyError, variables.MultipartStrictError, variables.ArgumentsLimitReached, variables.URIParseError} {
+		if g := ts.Collection(v).(collection.Single).Get(); g != "" && g != "0" {
 			t.Fatalf("%s is %q on a fresh transaction", v.Name(), g)
 		}
 	}
@@ -587,7 +592,7 @@ func TestRequestComplete(t *testing.T) {
 			t.Errorf("flag %q: complete %v, want %v", val, got, want)
 		}
 	}
-	// The parse failure of a body that was cut is no flag; the other two stay.
+	// The parse failure of a body that was cut is no flag; the last two stay.
 	for _, c := range []struct {
 		v    variables.RuleVariable
 		cut  bool
@@ -595,6 +600,8 @@ func TestRequestComplete(t *testing.T) {
 	}{
 		{variables.ReqbodyError, true, true},
 		{variables.ReqbodyError, false, false},
+		{variables.MultipartStrictError, true, true},
+		{variables.MultipartStrictError, false, false},
 		{variables.ArgumentsLimitReached, true, false},
 		{variables.URIParseError, true, false},
 	} {
@@ -875,7 +882,7 @@ func TestCutBody(t *testing.T) {
 		})
 	}
 	for _, c := range flagCases() {
-		if c.rule == 4000001 {
+		if c.rule == 4000001 || c.rule == 4000005 {
 			continue
 		}
 		c.cut = true
