@@ -3638,6 +3638,25 @@ The log directory (`records.dir`), the capture directory (`capture.dir`), and th
   - Setting `reputation` to `false` does not stop the fetches. Stop the timer.
 - Notifications (`notifications`, and the notification process) are new and optional. If you do not use them, you need not change anything. Do not write `notifications` until the proxy, the admin process, and the records shipper are all replaced: an earlier build rejects it (`configuration has an unknown key`). The notification process is the same executable as the proxy. To use notifications, see "Notifications" under "Monitoring" above, and to go back after you have written `notifications`, see "Going Back to the Previous Version" below.
 
+### Updating from 0.5.0
+
+0.5.1 moves the Coraza inspector process to Coraza 3.9.0. ModSecurity generations behave as before.
+
+- Before you update, check the chosen Coraza generation for rules of your own that use the ID 4000005. The new inspector process cannot build such a generation (exit 11), so the proxy does not start with it, and a switch to it fails. If you find one, change the ID of the rule, import the generation again, and choose it with `rules activate` before you update.
+- Check your own rule files also for an empty line right after a line that ends with `\`. The new inspector process reads the empty line as the end of the directive. The remaining lines become another directive, so either the rule set cannot be built (exit 11), or the rule changes its meaning. If you find one, remove the empty line.
+- Check also whether your own rules rely on any of the following. The files of CRS 4.23.0 need no change.
+  - `REQUEST_URI` is the value with `%XX` decoded once. The value as received is `REQUEST_URI_RAW`. Change a condition that looks for encoded text, such as `%2e`, to look at `REQUEST_URI_RAW`. A rule with `t:urlDecode` on `REQUEST_URI` now decodes twice, so remove the `t:urlDecode`.
+  - `SERVER_NAME` is in lower case, without the port and without a trailing dot.
+  - In `@rx`, `^` and `$` match only at the start and the end of the value. For a match at every line, add `(?m)` to the pattern.
+  - In `@rx`, `(?i)` ignores the case of ASCII letters only.
+  - In the pattern of `@rx`, `%{tx.name}` is expanded as a macro.
+  - The name that selects a value of `FILES`, `FILES_NAMES`, `FILES_SIZES`, or `FILES_TMPNAMES`, as in `FILES:upload`, is the name of the form field.
+- The configuration file, the rules store, and the managed store are read as they are. There is no new setting key. Take the backup described in "Backup Before an Update" above, and then replace the executables.
+- After the update, a Coraza generation also blocks the following requests. A detect-only generation blocks them too.
+  - A multipart body that applications can read in different ways (rule 4000005). "Multipart Bodies" above lists what it blocks.
+  - A multipart body with more than 1000 fields (rule 4000002).
+- Use the same release for the proxy and the inspector process (`tukuyomi-inspector`). The new proxy does not accept the `tukuyomi-inspector` of 0.5.0, and the proxy of 0.5.0 does not accept the new one. If they do not match, `rules import` of a Coraza generation fails, and a proxy that uses a Coraza generation does not start. A running proxy also stops when its inspector process restarts after only the file of the inspector process was replaced. Stop the proxy, and then replace the four executables together.
+
 ### Going Back to the Previous Version
 
 Restore the backup taken before the update, and start the executables of the previous version. The steps are the same for every version.

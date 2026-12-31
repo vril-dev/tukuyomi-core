@@ -2,6 +2,83 @@
 
 The release notes as they were published, newest first.
 
+## 0.5.1
+
+### Summary
+
+- **Coraza, the engine of the Coraza generations, is updated from 3.8.1 to 3.9.0. This is a security update.**
+  - Coraza [3.8.2](https://github.com/corazawaf/coraza/releases/tag/v3.8.2) and [3.9.0](https://github.com/corazawaf/coraza/releases/tag/v3.9.0) are security releases that fix 99 and 18 advisories.
+  - Many of them let a request hide a value from the rules, because Coraza read a body or a value in another way than the application does.
+  - Some of them are in parts that tukuyomi core does not use: the HTTP middleware of Coraza, and its XML body processor, which tukuyomi core replaces with its own.
+  - ModSecurity generations behave as before.
+- **A Coraza generation now blocks a multipart body that applications can read in different ways (rule 4000005).**
+  - Examples are a body without a closing boundary, a part with `filename*` but no `filename`, a boundary with an apostrophe that is not in quotation marks, and a body with more than 100 files. "Multipart Bodies" in the operator reference has the list.
+  - The inspector process adds the rule to every Coraza generation. The rule blocks in a detect-only generation too, and the rules of the operator cannot change it.
+  - A body that is longer than `inspect_body` is not blocked by this rule, because only its beginning is inspected.
+- **A Coraza generation now blocks a multipart body with more than 1000 fields (rule 4000002).**
+  - The limit on the number of arguments applied to the query, to forms, and to JSON bodies. It now applies to the fields of a multipart body too.
+- **A Coraza generation no longer blocks a JSON body nested 62 to 64 levels deep.**
+  - The limit is 64 levels, as documented. From 65 levels, both engines block.
+- **The inspector process reads the rule files of a Coraza generation as Coraza 3.9.0 does.**
+  - The check that refuses `Include`, `SecAuditLog`, `ctl:ruleEngine`, and other directives and actions follows the new reading.
+  - An empty line right after a line that ends with `\` now ends the directive.
+  - `SecRuleRemoveByMsg` now works after a `SecMarker`, so it can be used together with the Core Rule Set.
+- **Dependencies and documentation.**
+  - In the Coraza inspector process, libinjection-go is updated to 0.3.7, `golang.org/x/net` to 0.64.0, `golang.org/x/sync` to 0.25.0, and `golang.org/x/text` to 0.44.0. The dependencies of the other three executables are the same as in 0.5.0.
+  - The operator reference has two new sections, "Multipart Bodies" and "Updating from 0.5.0". Its list of the differences between the two engines is updated.
+  - Chapters 4 and 9 of the operations guide describe rule 4000005 and what to check before the update.
+
+### Upgrade notes
+
+- **Updates are supported from 0.5.0.**
+  - Until 1.0, only updates from the previous release are supported.
+  - Setting keys, commands, and the admin API are the same as in 0.5.0, so the 0.5.0 configuration file, rules store, and managed store are used as they are. There is no new setting key.
+- **Before you update, check the rules of your own in the chosen Coraza generation.** The files of Core Rule Set 4.23.0 need no change.
+  - No rule may use the ID 4000005. The new inspector process cannot build such a generation, so the proxy does not start with it. Change the ID, import the generation again, and choose it before you update.
+  - No rule file may have an empty line right after a line that ends with `\`. The remaining lines become another directive, so the generation cannot be built, or the rule changes its meaning.
+  - `REQUEST_URI` is now the value with `%XX` decoded once, as in a ModSecurity generation. The value as received is `REQUEST_URI_RAW`. Remove `t:urlDecode` from a rule on `REQUEST_URI`, because it now decodes twice.
+  - `SERVER_NAME` is now in lower case, without the port and without a trailing dot.
+  - In `@rx`, `^` and `$` now match only at the start and the end of the value, `(?i)` ignores the case of ASCII letters only, and `%{tx.name}` in the pattern is expanded as a macro.
+  - The name that selects a value of `FILES`, `FILES_NAMES`, `FILES_SIZES`, or `FILES_TMPNAMES`, as in `FILES:upload`, is now the name of the form field.
+- **Take a backup, and then replace the four executables together.**
+  - The steps are in "Backup Before an Update" in the operator reference.
+  - The new proxy does not accept the `tukuyomi-inspector` of 0.5.0, and the proxy of 0.5.0 does not accept the new one. If they do not match, a proxy that uses a Coraza generation does not start.
+  - A running proxy also stops when its inspector process restarts after only the file of the inspector process was replaced. Stop the proxy before you replace the files.
+  - Start the admin process, the proxy, and the records shipper in this order, and then start the certificate renewal timer.
+- **If you run 0.4.1 or earlier, update to 0.5.0 first.**
+  - Follow the upgrade notes of the 0.5.0 release.
+- **To go back to 0.5.0, restore the backup taken before the update.**
+  - The steps are in "Going Back to the Previous Version" in the operator reference. Changes made after the update, such as generations imported or chosen and users created, are lost.
+  - Put back the four executables together. The configuration file needs no change, because no setting key was added.
+
+### Validation
+
+- The whole test suite passed on the release tree, built with `--offline --locked`:
+  - the inspection kernel;
+  - the proxy: 1352 unit tests and 189 process tests;
+  - the Go inspector: 470 tests;
+  - the ModSecurity inspector;
+  - the records shipper with its database tests;
+  - clippy and fmt.
+- The 253 admin UI tests also passed.
+- The inspector processes of 0.5.0 and of this release were compared on 11,287 requests with Core Rule Set 4.23.0. The verdict changed for 9 requests, all from allowed to blocked.
+  - 6 of them are attacks. The other 3 are multipart bodies: a broken one, one with `filename*` only, and one with 101 files.
+- With the release executables, the acceptance run for this update passed on Coraza generations with Core Rule Set 4.23.0.
+  - An ordinary request and an ordinary multipart upload passed, and SQL injection was blocked.
+  - Rule 4000005 blocked a multipart body without a closing boundary, one with `filename*` only, one with an apostrophe in its boundary, and one with 101 files. Rule 4000002 blocked one with 1001 fields. A detect-only generation blocked them too.
+  - The proxy of this release did not start with the `tukuyomi-inspector` of 0.5.0, and the proxy of 0.5.0 did not start with the new one. After the executables of 0.5.0 were put back together, the proxy started with the same rules store.
+- The acceptance runs for request capture and for the Possible false positives screen also passed on a Coraza generation and on a ModSecurity generation.
+- Each of the changes for rules of your own in the upgrade notes was checked with small rules on the Coraza inspector.
+- Not checked: a running proxy whose `tukuyomi-inspector` file alone was replaced. The upgrade notes describe what the code does.
+- Built the four executables and the tarball, and verified the checksums. Two builds of the tarball are byte-identical.
+  - The release ModSecurity inspector, with a Core Rule Set generation, passed an ordinary request and blocked SQL injection.
+  - Requirements: Linux x86_64 with Landlock (5.13 or later) and seccomp filters, glibc 2.39 or later, and for the ModSecurity inspector, libstdc++ with `GLIBCXX_3.4.29` and `CXXABI_1.3.15`.
+- Built the EPUB and PDF books from the same commit as the tarball. Two builds of each EPUB are byte-identical.
+  - Two builds of a PDF differ, because Chrome writes the build time and identifiers into it.
+  - The SHA-256 values of the PDFs are in `tukuyomi-core_v0.5.1_SHA256SUMS`.
+
+**Full changelog:** https://github.com/vril-dev/tukuyomi-core/compare/v0.5.0...v0.5.1
+
 ## 0.5.0
 
 ### Summary
