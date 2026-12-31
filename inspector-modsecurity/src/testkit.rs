@@ -14,7 +14,7 @@ pub const INC: u32 = 7;
 
 const GOLDEN: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../inspector/testdata/v1-golden.txt"
+    "/../inspector/testdata/v2-golden.txt"
 ));
 
 /// The names of the golden file, in its order.

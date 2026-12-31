@@ -33,14 +33,14 @@ const NOLOG_DENY: Reason =
 const NOLOG_DEFAULT: Reason = "SecDefaultAction has nolog or noauditlog: a rule that stops a request \
                                would take it, and nothing would say which rule stopped it";
 const RESERVED_ID: Reason =
-    "a rule uses an id that is reserved for the inspector (4000001 to 4000011)";
+    "a rule uses an id that is reserved for the inspector (4000001 to 4000013)";
 const ID_UNREADABLE: Reason = "a rule id cannot be read";
 const SKIP_AFTER_UNREADABLE: Reason = "a skipAfter cannot be read";
 const SKIP_AFTER_IN_DEFAULT: Reason = "skipAfter in SecDefaultAction is not allowed";
 const WORD: Reason = "a rule holds a word that is not allowed";
 
 /// The ids that the inspector keeps for its own rules.
-const RESERVED_IDS: std::ops::RangeInclusive<u64> = 4_000_001..=4_000_011;
+const RESERVED_IDS: std::ops::RangeInclusive<u64> = 4_000_001..=4_000_013;
 
 /// Words that must not be in a rule, looked for in the text of a statement with blanks and quotes taken out and
 /// capitals folded. Each is the start of something that the checks by name refuse; the text is a second look

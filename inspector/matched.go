@@ -16,10 +16,17 @@ import (
 // It is set by the end of phase 2. A bundle without such rules does not have it.
 const scoreVar = "blocking_inbound_anomaly_score"
 
+// outScoreVar is the same for a response: the rules of the response phases
+// add up the score there, and their blocking rule compares it with its
+// threshold.
+const outScoreVar = "blocking_outbound_anomaly_score"
+
 // detailOf reads the transaction once, in the order of evaluation, when a
-// VERDICT of phase 1 or 2 is made. deciding is the rule id of that VERDICT (0
-// for a Continue that no rule decided): the rule is not listed, but its
-// severity counts.
+// VERDICT that carries the rules is made. deciding is the rule id of that
+// VERDICT (0 for a Continue that no rule decided): the rule is not listed, but
+// its severity counts. Only the rules of the phases from first on count, and
+// the score is the one in the TX variable score: a response is judged by its
+// own rules and score, not by the ones of the request that was made for it.
 //
 // A match counts when it is logged (a nolog rule does not: the common rule
 // sets have many of them, for set-up and for adding up the score) and its id is
@@ -33,7 +40,7 @@ const scoreVar = "blocking_inbound_anomaly_score"
 // it is asked through an interface of its own, as detectionOf asks for
 // DetectionOnlyInterruption. When a match does not have it (a Coraza that
 // changed), the VERDICT carries nothing and the request goes on.
-func detailOf(tx types.Transaction, deciding int) ruleDetail {
+func detailOf(tx types.Transaction, deciding int, first types.RulePhase, score string) ruleDetail {
 	d := ruleDetail{severity: severityNone}
 	for _, m := range tx.MatchedRules() {
 		l, ok := m.(interface{ Log() bool })
@@ -42,7 +49,7 @@ func detailOf(tx types.Transaction, deciding int) ruleDetail {
 		}
 		r := m.Rule()
 		id := r.ID()
-		if !l.Log() || reservedID(id) {
+		if !l.Log() || reservedID(id) || r.Phase() < first {
 			continue
 		}
 		if s := r.Severity().Int(); s >= 0 && s <= maxSeverity && uint8(s) < d.severity {
@@ -57,16 +64,16 @@ func detailOf(tx types.Transaction, deciding int) ruleDetail {
 			d.more = true
 		}
 	}
-	d.score = anomalyScore(tx)
+	d.score = anomalyScore(tx, score)
 	return d
 }
 
-// anomalyScore reads scoreVar the way markCut and requestComplete read the TX
-// collection. It is scoreNone when the transaction or the collection is not of
+// anomalyScore reads the TX variable name (scoreVar or outScoreVar) the way
+// markCut and requestComplete read the TX collection. It is scoreNone when the transaction or the collection is not of
 // the expected type, the variable is missing or not one value, or the value is
 // not a score (parseScore). The variable anomaly_score is not read: it stays 0
 // until phase 5.
-func anomalyScore(tx types.Transaction) int32 {
+func anomalyScore(tx types.Transaction, name string) int32 {
 	ts, ok := tx.(plugintypes.TransactionState)
 	if !ok {
 		return scoreNone
@@ -75,7 +82,7 @@ func anomalyScore(tx types.Transaction) int32 {
 	if !ok {
 		return scoreNone
 	}
-	v := m.Get(scoreVar)
+	v := m.Get(name)
 	if len(v) != 1 {
 		return scoreNone
 	}

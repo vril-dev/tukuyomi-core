@@ -25,7 +25,7 @@ impl Signals {
     }
 
     /// Waits for a signal and gives its name.
-    async fn wait(&mut self) -> &'static str {
+    pub(super) async fn wait(&mut self) -> &'static str {
         poll_fn(|cx| {
             for (name, stream) in [
                 ("SIGTERM", &mut self.term),

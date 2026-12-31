@@ -14,6 +14,7 @@ Main features:
 
 - Receiving HTTP/1.1 requests, and HTTP/2 and HTTP/3 requests over TLS, and forwarding them to upstreams
 - Request inspection with Coraza or ModSecurity v3 (rule set generations and a detect-only mode)
+- Rules made from an OpenAPI document (`rules openapi`): requests that do not follow its paths, methods, parameters and media types (and, with Coraza, the schema of a JSON body) are detected, or refused when you ask for blocking
 - Optional response headers that report the IDs of the matched rules (`X-WAF-Hit` and `X-WAF-RuleIDs`; disabled by default)
 - Optional bodies for rule-blocked responses and for the 502 on upstream failures (disabled by default)
 - Access control by IP address and country, and rate limiting (global and per host)
@@ -21,6 +22,7 @@ Main features:
 - Optional request capture: the proxy writes the requests that a rule blocked, or would have blocked in detect-only mode, with their query, headers, and the beginning of the body, to files of their own (disabled by default)
 - Optional notifications: a separate process sends a webhook message when the refused requests in a time window reach a threshold, when the inspection becomes unavailable, when the proxy is starting or stopping, or when its status cannot be read (delivery is not guaranteed; disabled by default)
 - Certificate issuance and renewal with ACME (HTTP-01)
+- Optional socket activation of systemd: with a socket unit, a restart of the proxy does not refuse new connections (some connections and the state in memory are still lost)
 - Admin API and admin UI (editing the managed configuration and applying it without stopping the proxy, rule set generations, log search, summarizing possible false positives and making exclusions from them, audit log)
 - Log files, and log shipping to PostgreSQL / MySQL
 

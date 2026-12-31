@@ -528,6 +528,15 @@ fn bind_new(given: &BTreeSet<u16>, what: &str) -> TcpListener {
     }
 }
 
+/// A loopback listener that the test holds, at a port that is in `GIVEN` and so is not given again: the socket that a
+/// socket unit would hold.
+fn held_listener() -> TcpListener {
+    let mut given = lock(&GIVEN);
+    let listener = bind_new(&given, "bind a listener to pass");
+    given.insert(listener.local_addr().expect("the local address").port());
+    listener
+}
+
 pub(crate) fn free_port() -> u16 {
     let mut given = lock(&GIVEN);
     let port = bind_new(&given, "bind a free port")
@@ -583,6 +592,11 @@ pub(crate) struct Seen {
     alt_svc: AtomicBool,
     /// The ordinary answer has the lines of `UPSTREAM_WAF_FIELDS`.
     waf_fields: AtomicBool,
+    /// The body of the `text/plain` answer that every request gets; empty: the ordinary answer.
+    body: Mutex<Vec<u8>>,
+    /// The answer with that body is written in two parts: the first of this many bytes (the head counts), and after the
+    /// pause in milliseconds the rest.
+    paced: Mutex<(usize, u64)>,
 }
 
 /// A loopback listener on a port of its own that answers every request with `upstream_reply`. It counts every
@@ -643,6 +657,18 @@ impl Upstream {
     /// Answers every request from now on with a 200 whose body is `length` bytes of `x`; 0: the ordinary answer again.
     pub(crate) fn answer_big(&self, length: usize) {
         self.seen.big.store(length, Ordering::SeqCst);
+    }
+
+    /// Answers every request from now on with a 200 of the type `text/plain` and this body, whole, and then the
+    /// connection ends; an empty body: the ordinary answer again.
+    pub(crate) fn answer_body(&self, body: &[u8]) {
+        *lock(&self.seen.body) = body.to_vec();
+    }
+
+    /// The answer of `answer_body` is written in two parts, the first of `first` bytes, counted from the start of the
+    /// head, and the rest `pause_ms` after it; `first` 0 is a pause before the first byte.
+    pub(crate) fn pace(&self, first: usize, pause_ms: u64) {
+        *lock(&self.seen.paced) = (first, pause_ms);
     }
 
     /// Answers the handshake of a WebSocket from now on with an accept that is not that of its key.
@@ -817,6 +843,24 @@ fn serve_upstream(mut sock: TcpStream, seen: &Seen, keeps: bool) {
             }
             return;
         }
+        let body = lock(&seen.body).clone();
+        if !body.is_empty() {
+            let mut reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .into_bytes();
+            reply.extend_from_slice(&body);
+            let (first, pause) = *lock(&seen.paced);
+            let first = first.min(reply.len());
+            let _ = sock.write_all(&reply[..first]);
+            let _ = sock.flush();
+            if pause > 0 {
+                thread::sleep(Duration::from_millis(pause));
+            }
+            let _ = sock.write_all(&reply[first..]);
+            return;
+        }
         let status = seen.status.load(Ordering::SeqCst);
         if status != 0 {
             let text = if seen.error_text.load(Ordering::SeqCst) {
@@ -906,7 +950,28 @@ pub(crate) struct Knobs {
     pub(crate) inspect_body: usize,
     /// The value of `NOTIFY_SOCKET` of the proxy's environment; none: the variable is not set.
     pub(crate) notify_socket: Option<String>,
+    /// Whether the proxy is given a socket the way a socket unit gives it.
+    pub(crate) passing: Passing,
 }
+
+/// How a test gives the proxy the sockets of a socket unit. The shell that starts the proxy sets `LISTEN_PID` to its own
+/// process ID, which the proxy keeps (`exec`), and `LISTEN_FDS` to 1; the listener of the test is the standard input
+/// of the shell, and the shell makes it the descriptor 3 of the proxy, which is not close-on-exec, as a socket unit
+/// passes it. The test keeps its own descriptor of the socket (`Proxy::passed`), so the socket outlives the proxy.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Passing {
+    /// The environment has neither variable, and the proxy listens at a port of its own.
+    No,
+    /// The variables and the descriptor 3: the socket at the port of the configuration.
+    Listener,
+    /// The variables, and no descriptor 3.
+    NoDescriptor,
+}
+
+/// The shell command that starts the proxy for `Passing::Listener`, and for `Passing::NoDescriptor`. `$0` is the proxy
+/// and `$@` its arguments.
+const PASS_LISTENER: &str = r#"LISTEN_PID=$$ LISTEN_FDS=1 exec "$0" "$@" 3<&0"#;
+const PASS_NOTHING: &str = r#"LISTEN_PID=$$ LISTEN_FDS=1 exec "$0" "$@""#;
 
 impl Knobs {
     /// Short steps: small requests are inspected in a few milliseconds.
@@ -931,6 +996,7 @@ impl Knobs {
             max_body: MAX_BODY,
             inspect_body: MAX_BODY,
             notify_socket: None,
+            passing: Passing::No,
         }
     }
 
@@ -1055,6 +1121,20 @@ pub(crate) fn add_object(root: &Path, key: &str, value: Value) {
     let text = fs::read_to_string(&path).expect("read the configuration");
     let mut config: Value = serde_json::from_str(&text).expect("parse the configuration");
     config[key] = value;
+    fs::write(&path, config.to_string()).expect("write the configuration");
+}
+
+/// What the response rules of the test bundle stop: a `text/plain` body that has this in its first bytes.
+pub(crate) const LEAK: &str = "kernel-leak";
+
+/// Makes the one route of the test root inspect the responses of the upstream (`block`), and gives the kernel the queue
+/// that they need.
+pub(crate) fn inspect_responses(root: &Path) {
+    let path = root.join("config.json");
+    let text = fs::read_to_string(&path).expect("read the configuration");
+    let mut config: Value = serde_json::from_str(&text).expect("parse the configuration");
+    config["forward"]["routes"] = json!([{"upstream": "main", "inspect_response": "block"}]);
+    config["kernel"]["response_queue"] = json!(8);
     fs::write(&path, config.to_string()).expect("write the configuration");
 }
 
@@ -1281,6 +1361,8 @@ pub(crate) struct Proxy {
     /// Every inspector process that was seen, to check at the end that none is left.
     pub(crate) inspectors: Vec<u32>,
     knobs: Knobs,
+    /// The socket that the test passed to the proxy, with `Passing::Listener`: the test's own descriptor of it.
+    pub(crate) passed: Option<TcpListener>,
     /// When the process was started.
     pub(crate) started: Instant,
     done: bool,
@@ -1329,7 +1411,11 @@ impl Proxy {
             .chain(&others)
             .map(|up| up.addr)
             .collect();
-        let port = free_port();
+        let passed = (knobs.passing == Passing::Listener).then(held_listener);
+        let port = match &passed {
+            Some(listener) => listener.local_addr().expect("the local address").port(),
+            None => free_port(),
+        };
         let listen = SocketAddr::from(([127, 0, 0, 1], port));
         let config = root.path().join("config.json");
         fs::write(
@@ -1340,12 +1426,34 @@ impl Proxy {
         make_store(root.path());
         edit(root.path());
         let started = Instant::now();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_tukuyomi-proxy"));
+        let proxy = env!("CARGO_BIN_EXE_tukuyomi-proxy");
+        let mut command = match knobs.passing {
+            Passing::No => Command::new(proxy),
+            _ => {
+                let mut shell = Command::new("/bin/sh");
+                let script = if passed.is_some() {
+                    PASS_LISTENER
+                } else {
+                    PASS_NOTHING
+                };
+                shell.arg("-c").arg(script).arg(proxy);
+                shell
+            }
+        };
+        let stdin = match &passed {
+            Some(listener) => Stdio::from(std::os::fd::OwnedFd::from(
+                listener.try_clone().expect("copy the descriptor"),
+            )),
+            None => Stdio::null(),
+        };
         command
             .arg(&config)
-            .stdin(Stdio::null())
+            .stdin(stdin)
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
+        if knobs.passing == Passing::No {
+            command.env_remove("LISTEN_PID").env_remove("LISTEN_FDS");
+        }
         // The environment of the test run does not leak into the proxy: the variable is what the test says.
         match &knobs.notify_socket {
             Some(socket) => command.env("NOTIFY_SOCKET", socket),
@@ -1388,6 +1496,7 @@ impl Proxy {
             others,
             inspectors: Vec::new(),
             knobs,
+            passed,
             started,
             done: false,
             root,

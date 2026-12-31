@@ -75,13 +75,13 @@ tar -xzf tukuyomi-core_v0.5.2_linux_amd64.tar.gz
 
 展開すると、`tukuyomi-core_v0.5.2_linux_amd64/` に 4 つの実行ファイルや `scripts/fetch-crs.sh` などができます。
 
-実行ファイルは所有者を root にして、サービスの OS ユーザーが書き換えられない場所に置きます。
+実行ファイルは、サービスの OS ユーザーが書き換えられない場所に、所有者を root、権限を 0711 にして置きます（サービスの OS ユーザーは実行できますが、読めません。理由は 3.3 にあります）。
 この章で使うのは、プロキシと Coraza の検査プロセスの 2 つだけです。
 ModSecurity の検査プロセス（`tukuyomi-inspector-modsecurity`）とログ送信プロセス（`tukuyomi-records-ship`）は、使うときに同じ場所へ置きます（第3章）。
 
 ```bash
-sudo install -d -m 0755 /opt/tukuyomi-core/bin
-sudo install -m 0755 tukuyomi-core_v0.5.2_linux_amd64/tukuyomi-proxy \
+sudo install -d -m 0755 -o root -g root /opt/tukuyomi-core/bin
+sudo install -m 0711 -o root -g root tukuyomi-core_v0.5.2_linux_amd64/tukuyomi-proxy \
   tukuyomi-core_v0.5.2_linux_amd64/tukuyomi-inspector /opt/tukuyomi-core/bin/
 ```
 

@@ -126,7 +126,7 @@ constexpr int kFoundOther = 8;
 
 // The ids that the inspector keeps for its own rules.
 constexpr int64_t kFirstReservedId = 4000001;
-constexpr int64_t kLastReservedId = 4000011;
+constexpr int64_t kLastReservedId = 4000013;
 
 // A member pointer to a private member can be made in an explicit instantiation, which the language
 // allows to name one. The members that are read this way are listed at the top of this file.

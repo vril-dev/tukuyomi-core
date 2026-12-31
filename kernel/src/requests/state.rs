@@ -20,10 +20,12 @@ use std::time::{Duration, Instant};
 
 use crate::protocol::codec::Matched;
 
-/// Upper bounds checked before anything is sent: a TX_BEGIN payload 32 KiB, a body fragment 64 KiB, 16 fragments.
+/// Upper bounds checked before anything is sent: a TX_BEGIN or RESP_BEGIN payload 32 KiB, a body fragment 64 KiB, 16
+/// fragments of a request body and 4 of a response body (256 KiB).
 const MAX_BEGIN: usize = 32 * 1024;
 const MAX_FRAG: usize = 64 * 1024;
 const MAX_FRAGS: usize = 16;
+const MAX_RESP_FRAGS: usize = 4;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
@@ -58,6 +60,18 @@ pub struct Request {
     pub body: Vec<Vec<u8>>,
     /// The fragments are only the first bytes of the request body: the TX_BEGIN frame carries the cut flag.
     pub cut: bool,
+    /// The work is the inspection of a response: `begin` is then the request that is made for it, which has no
+    /// body, and its TX_BEGIN frame carries the response flag.
+    pub resp: Option<Resp>,
+}
+
+/// The response of a work for a response: sent behind the TX_BEGIN once its phase 1 has continued.
+#[derive(Clone, Debug)]
+pub struct Resp {
+    /// Encoded RESP_BEGIN payload (1..=32 KiB).
+    pub begin: Vec<u8>,
+    /// Body fragments, each 1..=65536 bytes, at most 4. The first bytes of the response body, or all of it.
+    pub body: Vec<Vec<u8>>,
 }
 
 /// Why `submit` made no record and sent nothing.
@@ -74,13 +88,17 @@ pub enum OutKind {
     TxBegin,
     Body,
     BodyEnd,
+    RespBegin,
+    RespBody,
+    RespEnd,
     /// The reason is 1 done, 2 blocked, 3 uninspectable, 4 client disconnect, 5 deadline.
     TxEnd(u8),
 }
 
 /// One frame for the writer. `payload` is the frame's payload bytes as they go on the wire: the encoded
-/// TX_BEGIN, a body fragment, empty for BODY_END, and `[reason]` for TX_END. `cut` is true for the TX_BEGIN of a
-/// request whose body is cut, and for no other frame.
+/// TX_BEGIN or RESP_BEGIN, a body fragment, empty for BODY_END and RESP_END, and `[reason]` for TX_END. `cut` is true
+/// for the TX_BEGIN of a request whose body is cut, and `response` for the TX_BEGIN of a work for a response; no other
+/// frame has either.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Outgoing {
     pub tx: u64,
@@ -88,6 +106,7 @@ pub struct Outgoing {
     pub kind: OutKind,
     pub payload: Vec<u8>,
     pub cut: bool,
+    pub response: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -268,11 +287,18 @@ enum Seen {
 struct Live {
     tx: u64,
     req: ReqId,
+    /// The work is the inspection of a response. Its stages are the ones of a request: P1 until the phase 1 continue,
+    /// Body while the response frames go out, P2 from the take of RESP_END.
+    resp: bool,
     stage: Stage,
     /// The message number the next taken frame gets; `None` after u32::MAX was used.
     next_msg: Option<u32>,
     begin_msg: Option<u32>,
+    /// The message number of RESP_BEGIN (a work for a response).
+    resp_begin_msg: Option<u32>,
+    /// The message numbers of BODY (a request) or RESP_BODY (a response).
     body_msgs: Vec<u32>,
+    /// The message number of BODY_END (a request) or RESP_END (a response).
     body_end_msg: Option<u32>,
     /// The message number of TX_END, recorded by the first take and never overwritten.
     end_msg: Option<u32>,
@@ -289,13 +315,15 @@ struct Live {
 }
 
 impl Live {
-    fn new(tx: u64, req: ReqId) -> Live {
+    fn new(tx: u64, req: ReqId, resp: bool) -> Live {
         Live {
             tx,
             req,
+            resp,
             stage: Stage::BeginQueued,
             next_msg: Some(1),
             begin_msg: None,
+            resp_begin_msg: None,
             body_msgs: Vec::new(),
             body_end_msg: None,
             end_msg: None,
@@ -313,12 +341,14 @@ impl Live {
         msg >= 1 && self.next_msg.is_none_or(|n| msg < n)
     }
 
-    /// The VERDICT's phase answers a frame that was taken: 1 TX_BEGIN, 2 BODY / BODY_END. Phases 3 and 4 answer
-    /// nothing this side sends.
+    /// The VERDICT's phase answers a frame that was taken. A request: 1 TX_BEGIN, 2 BODY / BODY_END. A response: 1
+    /// TX_BEGIN, 3 RESP_BEGIN, 4 RESP_BODY / RESP_END; the other phases answer nothing this side sends.
     fn correlated(&self, phase: u8, msg: u32) -> bool {
-        match phase {
-            1 => self.begin_msg == Some(msg),
-            2 => self.body_msgs.contains(&msg) || self.body_end_msg == Some(msg),
+        let last = self.body_msgs.contains(&msg) || self.body_end_msg == Some(msg);
+        match (self.resp, phase) {
+            (_, 1) => self.begin_msg == Some(msg),
+            (false, 2) | (true, 4) => last,
+            (true, 3) => self.resp_begin_msg == Some(msg),
             _ => false,
         }
     }
@@ -328,6 +358,9 @@ enum QKind {
     Begin,
     Body(usize),
     BodyEnd,
+    RespBegin,
+    RespBody(usize),
+    RespEnd,
     End(u8),
 }
 
@@ -398,7 +431,15 @@ fn frags_ok(f: &[Vec<u8>]) -> bool {
 }
 
 fn valid(r: &Request) -> bool {
-    (1..=MAX_BEGIN).contains(&r.begin.len()) && frags_ok(&r.body)
+    (1..=MAX_BEGIN).contains(&r.begin.len())
+        && frags_ok(&r.body)
+        && r.resp.as_ref().is_none_or(|p| {
+            r.body.is_empty()
+                && !r.cut
+                && (1..=MAX_BEGIN).contains(&p.begin.len())
+                && p.body.len() <= MAX_RESP_FRAGS
+                && frags_ok(&p.body)
+        })
 }
 
 /// The payloads are no longer needed once the request is decided.
@@ -407,6 +448,7 @@ fn free(r: &mut Req) {
         begin: Vec::new(),
         body: Vec::new(),
         cut: false,
+        resp: None,
     };
 }
 

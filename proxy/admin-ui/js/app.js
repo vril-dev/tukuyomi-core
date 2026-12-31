@@ -21,6 +21,7 @@ import { forgetSaved } from './waf/edit/save.js';
 import { forgetDraft } from './managed/edit/draft.js';
 import { screens as managedScreens } from './managed/managed.js';
 import { Field, checkFields, clock, emptyField, forgetWorking, hashOf, keepFocus, textInput } from './parts.js';
+import { screens as searchScreens } from './search/search.js';
 import { refilter } from './table.js';
 import { screens as userScreens } from './account/users.js';
 import { screens as upstreamScreens } from './upstreams/state.js';
@@ -40,13 +41,13 @@ const CODE_WAIT_MS = 5 * 60 * 1000;
 const GROUPS = [
   { label: null, screens: ['overview'] },
   { label: w('nav.group.waf'), screens: ['generations', 'import', 'edit', 'history'] },
-  { label: w('nav.group.records'), screens: ['records', 'candidates', 'audit'] },
+  { label: w('nav.group.records'), screens: ['records', 'search', 'candidates', 'audit'] },
   { label: w('nav.group.forward'), screens: ['upstream-state', 'sites', 'upstreams', 'routes'] },
   { label: w('nav.group.policy'), screens: ['policy'] },
   { label: w('nav.group.managed'), screens: ['managed', 'managed-history', 'config'] },
   { label: w('nav.group.admin'), screens: ['account', 'users'] },
 ];
-const ALL = [...wafScreens, ...managedScreens, ...accountScreens, ...userScreens, ...upstreamScreens];
+const ALL = [...wafScreens, ...managedScreens, ...accountScreens, ...userScreens, ...upstreamScreens, ...searchScreens];
 /** The screens in the order of the menu. */
 const screens = GROUPS.flatMap((group) => group.screens.map((id) => ALL.find((screen) => screen.id === id)));
 

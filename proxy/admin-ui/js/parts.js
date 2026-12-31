@@ -469,6 +469,10 @@ const WORKING = {
   'managed-rollback': () => w('working.managed_rollback'),
   'managed-apply': () => w('working.managed_apply'),
   'managed-remove': () => w('working.managed_remove'),
+  'managed-save': () => w('working.managed_save'),
+  'managed-issue': () => w('working.managed_issue'),
+  'reputation-fetch': () => w('working.reputation_fetch'),
+  'reputation-import': () => w('working.reputation_import'),
 };
 
 /**

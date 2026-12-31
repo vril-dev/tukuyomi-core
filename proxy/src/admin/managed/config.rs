@@ -71,6 +71,8 @@ static TOP: Shown = Object(&[
             ("max_head_bytes", Plain),
             ("max_body", Plain),
             ("inspect_body", Plain),
+            ("inspect_response_body", Plain),
+            ("inspect_response_wait_ms", Plain),
             ("max_body_wire", Plain),
             ("max_buffered_bytes", Plain),
             ("upstream_max_headers", Plain),
@@ -98,6 +100,7 @@ static TOP: Shown = Object(&[
             ("upstream_keepalive", Plain),
             ("upstream_keepalive_timeout_ms", Plain),
             ("upstream_keepalive_requests", Plain),
+            ("socket_activation", Plain),
         ]),
     ),
     (
@@ -135,6 +138,7 @@ static TOP: Shown = Object(&[
             ("gomemlimit", Plain),
             ("slots", Plain),
             ("wait_queue", Plain),
+            ("response_queue", Plain),
             ("records", Plain),
             ("discard_limit", Plain),
             ("tick_ms", Plain),
@@ -185,6 +189,14 @@ static TOP: Shown = Object(&[
                     ("retention_days", Plain),
                 ]),
             ),
+            (
+                "search",
+                Object(&[
+                    ("db_driver", Plain),
+                    ("db_dsn_file", Path),
+                    ("socket", Path),
+                ]),
+            ),
         ]),
     ),
     (
@@ -230,6 +242,8 @@ static TOP: Shown = Object(&[
             ("session_idle_ms", Plain),
             ("session_total_ms", Plain),
             ("crs_dir", Path),
+            ("acme_socket", Path),
+            ("reputation_socket", Path),
             (
                 "route",
                 Object(&[

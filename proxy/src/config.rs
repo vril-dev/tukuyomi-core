@@ -80,16 +80,23 @@
 //! upstream, which is sized by `upstream_max_head_bytes` and holds bytes of a body that goes on as well: that is up
 //! to `upstream_max_head_bytes` more for each request under way whose body goes on, whatever the length of the body.
 //!
+//! `inspect_response_body` (1 KiB to 256 KiB, 16 KiB when left out) is how many of the first bytes of a response body
+//! are inspected on a route with `inspect_response` (see `build::response`), and `inspect_response_wait_ms` (1 ms to
+//! 60 s, 3 s when left out) how long a response is held for them. Neither is used when no route has
+//! `inspect_response`. `kernel.response_queue` (see `kernel`) is the number of responses that wait for an inspection.
+//!
 //! Times are whole milliseconds under keys that end in `_ms`; the `proxy` times run from 1 ms to 3600 s, except
 //! `keepalive_timeout_ms`, which also takes 0 (a connection is not kept after its response), and `conn_total_ms`,
 //! which runs up to 24 h.
 //! `trusted_proxies` is a list of networks, `address/prefix` in the form `Cidr::parse` takes, and may be empty.
-//! `listeners` is a list of 1 to 8 listeners (see `listeners`). `rules.store.kind` is `file`, the
-//! only kind there is, and `dir` is an absolute clean path of at most 3840 bytes. The `kernel` object has no
-//! rules path and no rules fingerprint: the directory and the fingerprint of the chosen generation come from the
-//! rules store when the proxy starts (`KernelSettings::for_generation`). Its `inspector` is the one of the engine
-//! Coraza; the inspectors of the other engines are in its `engines` object, which may be left out, and its
-//! `default_engine`, which may be left out too, is the engine of an upstream group that names none (see `kernel`).
+//! `listeners` is a list of 1 to 8 listeners (see `listeners`). `socket_activation` may be left out (false). When it is
+//! true, the proxy takes the listening sockets that the service manager passes, one for each listener (see `run`).
+//! `rules.store.kind` is `file`, the only kind there is, and `dir` is an absolute clean path of at most 3840 bytes. The
+//! `kernel` object has no rules path and no rules fingerprint: the directory and the fingerprint of the chosen
+//! generation come from the rules store when the proxy starts (`KernelSettings::for_generation`). Its `inspector` is
+//! the one of the engine Coraza; the inspectors of the other engines are in its `engines` object, which may be left
+//! out, and its `default_engine`, which may be left out too, is the engine of an upstream group that names none (see
+//! `kernel`).
 
 use std::fmt;
 use std::fs::{self, File};
@@ -126,6 +133,8 @@ pub use admin::{AdminConfig, AdminRoute, AdminStoreConfig, Mfa};
 pub(crate) use build::capture::consistent as capture_consistent;
 pub use build::capture::{Capture, CaptureMode, FIXED_MAX, REDACTED, longest_line};
 pub use build::notifications::{Format, Notifications, Webhook};
+pub(crate) use build::response::consistent as response_consistent;
+pub use build::response::{BODY_MAX as RESPONSE_BODY_MAX, ResponseMode};
 pub use forward::{
     Address, AdminWay, Balance, ForwardConfig, ForwardSettings, GroupConfig, HashKey, Health,
     RouteConfig, SameSite, ServerConfig, Sticky, Stream,
@@ -149,7 +158,7 @@ pub(crate) use policy::{
     RawHostPolicy, RawRateLimit, RawResponse, countries_at, read_countries, reputation_at, routed,
     uses_countries,
 };
-pub use records::{Driver, Keep, Records, RouteKeep, Ship};
+pub use records::{Driver, Keep, Records, RouteKeep, Search, Ship};
 pub(crate) use records::{MAX_RECORD_FILES, consistent};
 pub(crate) use rewrite::RawAccess;
 
@@ -183,6 +192,12 @@ pub struct ProxyConfig {
     /// The first bytes of a request body that are inspected. The bytes behind them are passed on without being
     /// inspected.
     pub inspect_body: usize,
+    /// The first bytes of a response body that are inspected, on a route with `inspect_response`. The bytes behind
+    /// them are passed on without being inspected. Left out of the file: 16 KiB.
+    pub inspect_response_body: usize,
+    /// How long, from the head of the response, a response of such a route is held for those bytes. Left out of the
+    /// file: 3 s.
+    pub inspect_response_wait: Duration,
     pub max_body_wire: usize,
     pub max_buffered_bytes: usize,
     pub upstream_max_headers: usize,
@@ -227,6 +242,9 @@ pub struct ProxyConfig {
     pub upstream_keepalive_timeout: Duration,
     /// The most requests one connection to a server carries.
     pub upstream_keepalive_requests: usize,
+    /// The listening sockets are passed by the service manager (a socket unit) and are not bound here. False when the
+    /// key is left out.
+    pub socket_activation: bool,
 }
 
 /// A whole configuration that passed every check: the main file, and for a file with `managed` the version of the
@@ -361,6 +379,10 @@ struct RawProxy {
     max_head_bytes: usize,
     max_body: usize,
     inspect_body: usize,
+    #[serde(default, deserialize_with = "present")]
+    inspect_response_body: Option<usize>,
+    #[serde(default, deserialize_with = "present")]
+    inspect_response_wait_ms: Option<u64>,
     max_body_wire: usize,
     max_buffered_bytes: usize,
     upstream_max_headers: usize,
@@ -388,6 +410,8 @@ struct RawProxy {
     upstream_keepalive: usize,
     upstream_keepalive_timeout_ms: u64,
     upstream_keepalive_requests: usize,
+    #[serde(default, deserialize_with = "present")]
+    socket_activation: Option<bool>,
 }
 
 #[derive(Deserialize)]

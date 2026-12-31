@@ -26,6 +26,7 @@ use crate::inbound::challenge::Challenge;
 use crate::inbound::conn::{Ctx, Setup, Shared, SharedSetup};
 use crate::inbound::http3::{self, Endpoints, Fault};
 use crate::inbound::session::{self, RequestIds};
+use crate::inbound::transport::accept::inherited::Sockets;
 use crate::inbound::transport::accept::{Acceptor, Arrival};
 use crate::inbound::transport::tls::Tls;
 use crate::inspect::driver::{self, Driver, Ingress, Limits, Msg, Start};
@@ -43,6 +44,7 @@ use crate::rules::switch::Switcher;
 // only repeat their names.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run(
+    inherited: Option<Sockets>,
     proxy: ProxyConfig,
     forward: ForwardConfig,
     tls: Tls,
@@ -97,8 +99,12 @@ pub(super) async fn run(
         None => None,
     };
     // The kernel values that every engine has alike (the configuration gives one set of them); `starts` is not empty.
-    let (wait_queue, kill_grace) = match starts.first() {
-        Some(start) => (start.kernel.wait_queue, start.kernel.kill_grace),
+    let (wait_queue, slots, kill_grace) = match starts.first() {
+        Some(start) => (
+            start.kernel.wait_queue,
+            start.kernel.slots,
+            start.kernel.kill_grace,
+        ),
         None => {
             log.line("start: cannot start the driver: no engine to start");
             return EXIT_FAILED;
@@ -111,7 +117,9 @@ pub(super) async fn run(
     };
     // The connections read the routes of the generation that serves each engine and take the inspection permits of
     // the engine of their upstream group; the driver replaces the routes when another generation takes over.
-    let gates = Gates::new(wait_queue);
+    let response_queue = fixed.response_queue();
+    let wait_queue = wait_queue.saturating_sub(response_queue);
+    let gates = Gates::new(wait_queue, response_queue, slots);
     let default_engine = switcher.default_engine();
     // The thread that follows the choice of the reputation store starts before the driver, so a start that cannot have
     // it ends before the inspector runs.
@@ -183,6 +191,7 @@ pub(super) async fn run(
         let view = View::new(
             shared.clone(),
             wait_queue,
+            response_queue,
             proxy.max_buffered_bytes,
             state,
             readiness.clone(),
@@ -190,6 +199,7 @@ pub(super) async fn run(
         waits.status = Some(status::serve(listener, Arc::new(view)));
     }
     let cause = until_stop(
+        inherited,
         &mut waits,
         &shared,
         &proxy,
@@ -223,6 +233,7 @@ pub(super) async fn run(
 // names.
 #[allow(clippy::too_many_arguments)]
 async fn until_stop(
+    inherited: Option<Sockets>,
     waits: &mut Waits,
     shared: &Arc<Shared>,
     proxy: &ProxyConfig,
@@ -254,9 +265,19 @@ async fn until_stop(
 
     let permits = Arc::new(Semaphore::new(proxy.max_conns));
     let listeners = addresses(&shared.setup.current().cfg.listeners);
-    let acceptor = match Acceptor::bind(&listeners, permits.clone(), shared.ingress.clone()).await {
-        Ok(acceptor) => acceptor,
-        Err(_) => return Cause::Bind,
+    // Sockets that were passed are bound and listening already: the clients that came while the kernel started are in
+    // their backlog, and are accepted from here on.
+    let acceptor = match inherited {
+        Some(sockets) => {
+            match Acceptor::inherited(sockets, permits.clone(), shared.ingress.clone()) {
+                Ok(acceptor) => acceptor,
+                Err(_) => return Cause::Passed,
+            }
+        }
+        None => match Acceptor::bind(&listeners, permits.clone(), shared.ingress.clone()).await {
+            Ok(acceptor) => acceptor,
+            Err(_) => return Cause::Bind,
+        },
     };
     // The UDP sockets of the listeners that have `http3` are bound after those of TCP. A failure ends the start, and
     // the sockets of TCP that are bound are closed with the acceptor.

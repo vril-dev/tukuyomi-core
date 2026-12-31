@@ -11,7 +11,8 @@
 //! slice, as it does with one lane.
 //!
 //! A connection takes the gate of the engine of the upstream group its request goes to: the routes of that engine's
-//! generation and the inspection permits of that engine, as many as the kernel's waiting queue. So an engine whose
+//! generation and the inspection permits of that engine (those of the requests, as many as `wait_queue`, and those of the
+//! responses, as many as `response_queue`; the kernel's waiting queue holds both). So an engine whose
 //! inspections wait does not use up the permits of the other, and a request is never inspected by another engine than
 //! the one of its group, nor skips the inspection by a route of another engine's generation. An engine that was not
 //! started has a gate whose table is empty, and a lane without a slot: its tickets are answered
@@ -40,8 +41,16 @@ pub struct Gate {
     /// reads them once for each request, and the driver replaces them when it makes another generation of the engine
     /// the one that serves, so the routes and the generation that inspects change together.
     pub routes: SharedRoutes,
-    /// The inspection permits, as many as the waiting queue of the kernel.
+    /// The inspection permits of the requests, as many as `wait_queue`.
     pub inspect: Arc<tokio::sync::Semaphore>,
+    /// The inspection permits of the responses, as many as `response_queue`. A response takes one before its request
+    /// is sent to the upstream and holds it until its inspection is over, so a response that waits for a slow
+    /// upstream never takes the permit of a request. The waiting queue of the kernel holds both.
+    pub response: Arc<tokio::sync::Semaphore>,
+    /// The responses that the kernel holds at once, the slots less one (one at the least): a response that is being
+    /// inspected takes one before its ticket is sent and gives it back with the verdict, so the requests of the other
+    /// routes always find a slot that no response holds.
+    pub response_run: Arc<tokio::sync::Semaphore>,
 }
 
 /// The gate of each engine.
@@ -49,11 +58,14 @@ pub struct Gate {
 pub struct Gates([Gate; ENGINES.len()]);
 
 impl Gates {
-    /// A gate for each engine, with no route and `wait_queue` permits.
-    pub fn new(wait_queue: usize) -> Gates {
+    /// A gate for each engine, with no route, `wait_queue` permits for the requests and `response_queue` for the
+    /// responses, of which the kernel, which has `slots` slots, holds at most `slots - 1` at once.
+    pub fn new(wait_queue: usize, response_queue: usize, slots: usize) -> Gates {
         Gates(ENGINES.map(|_| Gate {
             routes: SharedRoutes::new(Routes::default()),
             inspect: Arc::new(tokio::sync::Semaphore::new(wait_queue)),
+            response: Arc::new(tokio::sync::Semaphore::new(response_queue)),
+            response_run: Arc::new(tokio::sync::Semaphore::new(slots.saturating_sub(1).max(1))),
         }))
     }
 
@@ -61,12 +73,27 @@ impl Gates {
         &self.0[index(engine)]
     }
 
-    /// The inspections that hold a permit of the waiting queue, of every engine.
+    /// The inspections of requests that hold a permit of the waiting queue, of every engine.
     pub fn waiting(&self, wait_queue: usize) -> usize {
         self.0.iter().fold(0usize, |sum, gate| {
             sum.saturating_add(wait_queue.saturating_sub(gate.inspect.available_permits()))
         })
     }
+
+    /// The same for the responses: those that hold a permit of the queue of the responses, of every engine. A
+    /// response holds it from before its request goes to the upstream, so it counts the ones that wait for the
+    /// upstream and for the client too.
+    pub fn responding(&self, response_queue: usize) -> usize {
+        self.0.iter().fold(0usize, |sum, gate| {
+            sum.saturating_add(response_queue.saturating_sub(gate.response.available_permits()))
+        })
+    }
+}
+
+/// The lane that serves a ticket: the one of its engine, whatever the ticket asks for. This is the one place that
+/// chooses a lane, so a kind of work can be given a lane of its own here.
+pub(super) fn lane_of(ticket: &Ticket) -> usize {
+    index(ticket.engine)
 }
 
 /// What the driver tells the main side of each engine that serves: `None` for an engine that was not started.

@@ -41,6 +41,68 @@ fn fixed_after(dir: &TestDir, name: &str, edit: impl FnOnce(&mut Value)) -> Fixe
 }
 
 #[test]
+fn with_socket_activation_the_listeners_are_the_sockets_of_the_service_manager_so_their_addresses_cannot_change()
+ {
+    fn two(c: &mut Value) {
+        c["proxy"]["socket_activation"] = json!(true);
+        c["proxy"]["listeners"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"address": "127.0.0.1:8082"}));
+    }
+    let dir = scratch();
+    let running = fixed_after(&dir, "running.json", two);
+    // Another order of the same addresses, and the same file, pass.
+    let reordered = fixed_after(&dir, "reordered.json", |c| {
+        two(c);
+        c["proxy"]["listeners"].as_array_mut().unwrap().reverse();
+    });
+    assert_eq!(running.first_difference(&reordered), None);
+    // An address more, an address less and an address that is another are refused, by the listeners.
+    for (name, edit) in [
+        (
+            "added.json",
+            (|c: &mut Value| {
+                two(c);
+                c["proxy"]["listeners"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"address": "127.0.0.1:8083"}));
+            }) as Edit,
+        ),
+        ("removed.json", |c| {
+            two(c);
+            c["proxy"]["listeners"].as_array_mut().unwrap().pop();
+        }),
+        ("moved.json", |c| {
+            two(c);
+            c["proxy"]["listeners"][1]["address"] = json!("127.0.0.1:8084");
+        }),
+    ] {
+        let other = fixed_after(&dir, name, edit);
+        assert_eq!(
+            running.first_difference(&other),
+            Some("proxy.listeners"),
+            "{name}"
+        );
+    }
+    // The key itself cannot change, either way, and a file without it is the same as one with it false.
+    let off = fixed_after(&dir, "off.json", |_| {});
+    assert_eq!(
+        running.first_difference(&off),
+        Some("proxy.socket_activation")
+    );
+    assert_eq!(
+        off.first_difference(&running),
+        Some("proxy.socket_activation")
+    );
+    let false_key = fixed_after(&dir, "false.json", |c| {
+        c["proxy"]["socket_activation"] = json!(false);
+    });
+    assert_eq!(off.first_difference(&false_key), None);
+}
+
+#[test]
 fn a_file_with_another_value_that_cannot_change_is_refused_by_the_first_such_key_and_one_without_passes()
  {
     let dir = scratch();
@@ -90,6 +152,26 @@ fn a_file_with_another_value_that_cannot_change_is_refused_by_the_first_such_key
         c["proxy"]["max_conns"] = json!(2048);
     });
     assert_eq!(running.first_difference(&both), Some("proxy.max_conns"));
+}
+
+#[test]
+fn the_search_of_the_records_cannot_change_while_running_and_a_refusal_names_records() {
+    let dir = scratch();
+    let search = |socket: &str| json!({"db_driver": "pgsql", "db_dsn_file": "/etc/tukuyomi/search.dsn", "socket": socket});
+    let running = fixed_after(&dir, "none.json", |_| {});
+    let added = fixed_after(&dir, "added.json", |c| {
+        c["records"]["search"] = search("/var/lib/tukuyomi-search/search.sock");
+    });
+    assert_eq!(running.first_difference(&added), Some("records"));
+    assert_eq!(added.first_difference(&running), Some("records"));
+    let moved = fixed_after(&dir, "moved.json", |c| {
+        c["records"]["search"] = search("/var/lib/tukuyomi-search/other.sock");
+    });
+    assert_eq!(added.first_difference(&moved), Some("records"));
+    let same = fixed_after(&dir, "same.json", |c| {
+        c["records"]["search"] = search("/var/lib/tukuyomi-search/search.sock");
+    });
+    assert_eq!(added.first_difference(&same), None);
 }
 
 /// A `capture` object, which each case of the test changes in one place.

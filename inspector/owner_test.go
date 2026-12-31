@@ -141,17 +141,23 @@ func TestMessageNumberGap(t *testing.T) {
 
 // TestStateFrameMatrix sends, in a state that does not take it, a frame that
 // is refused with ERROR code 16 (the frame's msg) or dropped without a reply
-// (after a block or an ERROR), then TX_END. Coraza is not called for it.
+// (after a block or an ERROR), then TX_END. Coraza is not called for it. The
+// response frames belong to the transaction that is made for a response (the
+// flag of its TX_BEGIN), and its request frames to no other.
 func TestStateFrameMatrix(t *testing.T) {
 	type fr struct {
-		kind uint8
-		p    []byte
+		kind  uint8
+		p     []byte
+		flags uint8
 	}
-	tb := func(decl uint64) fr { return fr{kindTxBegin, defaultBegin(decl).payload()} }
-	rb := func(decl uint64) fr { return fr{kindRespBegin, respPayload(200, "HTTP/1.1", decl, nil)} }
-	end, body, rbody, rend := fr{kindBodyEnd, nil}, fr{kindBody, []byte("ab")}, fr{kindRespBody, []byte("ab")}, fr{kindRespEnd, nil}
+	tb := func(decl uint64) fr { return fr{kindTxBegin, defaultBegin(decl).payload(), 0} }
+	resp := fr{kindTxBegin, responseBegin().payload(), flagResponse}
+	rb := func(decl uint64) fr { return fr{kindRespBegin, respPayload(200, "HTTP/1.1", decl, nil), 0} }
+	end, body := fr{kindBodyEnd, nil, 0}, fr{kindBody, []byte("ab"), 0}
+	rbody, rend := fr{kindRespBody, []byte("ab"), 0}, fr{kindRespEnd, nil, 0}
 	blockReq := func(string) *fakeTx { return &fakeTx{phase1: blockIt(1, 403), reqAccess: true} }
-	blockResp := func(string) *fakeTx { return &fakeTx{reqAccess: true, phase3: blockIt(2, 403)} }
+	okResp := func(string) *fakeTx { return responseFake(&fakeTx{reqAccess: true, respAccess: true, respProc: true}) }
+	blockResp := func(string) *fakeTx { return responseFake(&fakeTx{reqAccess: true, phase3: blockIt(2, 403)}) }
 	for _, c := range []struct {
 		name    string
 		mk      func(string) *fakeTx
@@ -160,18 +166,24 @@ func TestStateFrameMatrix(t *testing.T) {
 		send    fr
 		drop    bool // else ERROR code 16
 	}{
-		{"headers/RESP_BEGIN", nil, []fr{tb(4)}, 1, rb(4), false},
+		{"request/RESP_BEGIN", nil, []fr{tb(4)}, 1, rb(4), false},
+		{"request done/RESP_BEGIN", nil, []fr{tb(0), end}, 2, rb(0), false},
 		{"request done/RESP_BODY", nil, []fr{tb(0), end}, 2, rbody, false},
-		{"response/BODY_END", nil, []fr{tb(0), end, rb(4)}, 3, end, false},
-		{"response done/RESP_END", nil, []fr{tb(0), end, rb(0), rend}, 4, rend, false},
+		{"request done/RESP_END", nil, []fr{tb(0), end}, 2, rend, false},
+		{"response request/BODY", okResp, []fr{resp}, 1, body, false},
+		{"response request/BODY_END", okResp, []fr{resp}, 1, end, false},
+		{"response request/RESP_BODY", okResp, []fr{resp}, 1, rbody, false},
+		{"response/BODY_END", okResp, []fr{resp, rb(4)}, 2, end, false},
+		{"response/RESP_BEGIN", okResp, []fr{resp, rb(4)}, 2, rb(4), false},
+		{"response done/RESP_END", okResp, []fr{resp, rb(0), rend}, 3, rend, false},
 		{"blocked request/BODY", blockReq, []fr{tb(4)}, 1, body, true},
-		{"blocked response/RESP_BODY", blockResp, []fr{tb(0), end, rb(0)}, 3, rbody, true},
-		{"failed/BODY_END", nil, []fr{tb(4), {kindBody, nil}}, 2, end, true},
+		{"blocked response/RESP_BODY", blockResp, []fr{resp, rb(0)}, 2, rbody, true},
+		{"failed/BODY_END", nil, []fr{tb(4), {kindBody, nil, 0}}, 2, end, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t, c.mk)
 			for i, f := range c.setup {
-				h.in(f.kind, 1, uint32(i+1), f.p)
+				h.inFlags(f.flags, f.kind, 1, uint32(i+1), f.p)
 			}
 			for range c.replies {
 				h.cap.next(t)
@@ -196,29 +208,30 @@ func TestStateFrameMatrix(t *testing.T) {
 }
 
 func TestResponseFlow(t *testing.T) {
-	// start plays the request and RESP_BEGIN (msg 3) and consumes the three
-	// Continue verdicts.
+	// start plays the request that is made for a response and RESP_BEGIN (msg 2) and consumes the two Continue
+	// verdicts (phases 1 and 3).
 	start := func(t *testing.T, mk func(string) *fakeTx, decl uint64) *harness {
 		h := newHarness(t, mk)
-		h.in(kindTxBegin, 1, 1, defaultBegin(0).payload())
-		h.in(kindBodyEnd, 1, 2, nil)
-		h.in(kindRespBegin, 1, 3, respPayload(200, "HTTP/1.1", decl, [][2]string{{"Content-Type", "text/plain"}}))
-		for range 3 {
+		h.inFlags(flagResponse, kindTxBegin, 1, 1, responseBegin().payload())
+		h.in(kindRespBegin, 1, 2, respPayload(200, "HTTP/1.1", decl, [][2]string{{"Content-Type", "text/plain"}}))
+		for range 2 {
 			h.cap.next(t)
 		}
 		return h
 	}
-	h := start(t, nil, 5)
-	h.in(kindRespBody, 1, 4, []byte("abc"))
-	h.in(kindRespBody, 1, 5, []byte("de")) // 3 + 2: exactly the declared 5
-	h.in(kindRespEnd, 1, 6, nil)
-	expectVerdict(t, h.cap.next(t), 1, 6, 4, false)
-	h.in(kindTxEnd, 1, 7, []byte{endComplete})
-	expect(t, h.cap.next(t), kindClosed, 1, 7)
-
-	resp := func(access, proc bool) func(string) *fakeTx {
-		return func(string) *fakeTx { return &fakeTx{reqAccess: true, respAccess: access, respProc: proc} }
+	ok := func(access, proc bool) func(string) *fakeTx {
+		return func(string) *fakeTx {
+			return responseFake(&fakeTx{reqAccess: true, respAccess: access, respProc: proc})
+		}
 	}
+	h := start(t, ok(true, true), 5)
+	h.in(kindRespBody, 1, 3, []byte("abc"))
+	h.in(kindRespBody, 1, 4, []byte("de")) // 3 + 2: exactly the declared 5
+	h.in(kindRespEnd, 1, 5, nil)
+	expectVerdict(t, h.cap.next(t), 1, 5, 4, false)
+	h.in(kindTxEnd, 1, 6, []byte{endComplete})
+	expect(t, h.cap.next(t), kindClosed, 1, 6)
+
 	for _, c := range []struct {
 		name string
 		mk   func(string) *fakeTx
@@ -226,15 +239,41 @@ func TestResponseFlow(t *testing.T) {
 		body string
 		code uint16
 	}{
-		{"not accessible", resp(false, true), 2, "ab", codeRespNotInspect},
-		{"over declared", resp(true, true), 2, "abc", codeRespOver},
+		{"not accessible", ok(false, true), 2, "ab", codeRespNotInspect},
+		{"type not read", ok(true, false), 2, "ab", codeRespNotInspect},
+		{"over declared", ok(true, true), 2, "abc", codeRespOver},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := start(t, c.mk, c.decl)
-			h.in(kindRespBody, 1, 4, []byte(c.body))
-			expectError(t, h.cap.next(t), 1, 4, classTxFailed, c.code)
+			h.in(kindRespBody, 1, 3, []byte(c.body))
+			expectError(t, h.cap.next(t), 1, 3, classTxFailed, c.code)
 		})
 	}
+	// RESP_END before the declared bytes are all there.
+	t.Run("shorter than declared", func(t *testing.T) {
+		h := start(t, ok(true, true), 5)
+		h.in(kindRespBody, 1, 3, []byte("abc"))
+		h.in(kindRespEnd, 1, 4, nil)
+		expectError(t, h.cap.next(t), 1, 4, classTxFailed, codeRespTruncated)
+	})
+}
+
+// The request that is made for a response has no body, and a response of more bytes than the inspector reads is not
+// declared: the TX_BEGIN is not created, and RESP_BEGIN is an invalid frame.
+func TestResponseOnlyLimits(t *testing.T) {
+	h := newHarness(t, func(string) *fakeTx { return responseFake(&fakeTx{reqAccess: true, respAccess: true, respProc: true}) })
+	body := responseBegin()
+	body.declared = 5
+	h.inFlags(flagResponse, kindTxBegin, 1, 1, body.payload())
+	expectError(t, h.cap.next(t), 1, 1, classNotCreated, codeBadBegin)
+	h.inFlags(flagResponse, kindTxBegin, 2, 1, responseBegin().payload())
+	expectVerdict(t, h.cap.next(t), 2, 1, 1, false)
+	h.in(kindRespBegin, 2, 2, respPayload(200, "HTTP/1.1", maxRespBody+1, nil))
+	expectError(t, h.cap.next(t), 2, 2, classTxFailed, codeBadContent)
+	h.inFlags(flagResponse, kindTxBegin, 3, 1, responseBegin().payload())
+	expectVerdict(t, h.cap.next(t), 3, 1, 1, false)
+	h.in(kindRespBegin, 3, 2, respPayload(200, "HTTP/1.1", maxRespBody, nil))
+	expectVerdict(t, h.cap.next(t), 3, 2, 3, false)
 }
 
 // The 18th frame behind a held write overflows the queue (17): the ERROR

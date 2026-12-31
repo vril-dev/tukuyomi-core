@@ -57,11 +57,11 @@ tar -xzf tukuyomi-core_v0.5.2_linux_amd64.tar.gz
 
 Extracting creates `tukuyomi-core_v0.5.2_linux_amd64/`, which holds the four executables, `scripts/fetch-crs.sh`, and other files.
 
-Place the executables where the OS user of the service cannot modify them (owned by root). This chapter uses only two of them: the proxy and the Coraza inspector process. When you use the ModSecurity inspector process (`tukuyomi-inspector-modsecurity`) and the records shipper (`tukuyomi-records-ship`), place them in the same place (see Chapter 3).
+Place the executables where the OS user of the service cannot modify them: owned by root, with permissions 0711 (the OS user of the service can run them but cannot read them; the reason is in section 3.3). This chapter uses only two of them: the proxy and the Coraza inspector process. When you use the ModSecurity inspector process (`tukuyomi-inspector-modsecurity`) and the records shipper (`tukuyomi-records-ship`), place them in the same place (see Chapter 3).
 
 ```bash
-sudo install -d -m 0755 /opt/tukuyomi-core/bin
-sudo install -m 0755 tukuyomi-core_v0.5.2_linux_amd64/tukuyomi-proxy \
+sudo install -d -m 0755 -o root -g root /opt/tukuyomi-core/bin
+sudo install -m 0711 -o root -g root tukuyomi-core_v0.5.2_linux_amd64/tukuyomi-proxy \
   tukuyomi-core_v0.5.2_linux_amd64/tukuyomi-inspector /opt/tukuyomi-core/bin/
 ```
 

@@ -1,6 +1,6 @@
 //! The HELLO of the wire protocol: its encoding. A child of `codec`, which has the framing.
 //!
-//! The version of the HELLO is 1 for every engine. Its three strings say the same thing whatever the engine is: the
+//! The version of the HELLO is 2 for every engine. Its three strings say the same thing whatever the engine is: the
 //! toolchain that built the inspector, the version of the engine, and the hash of the source of the engine.
 #![forbid(unsafe_code)]
 
@@ -48,7 +48,7 @@ pub fn encode_hello(run: u64, inc: u32, h: &Hello<'_>) -> Result<Vec<u8>, Conten
     let tx_limit =
         u16::try_from(MAX_CONCUR_TX).map_err(|_| ContentError("transaction limit out of range"))?;
     let mut f = FrameBuilder::new(KIND_HELLO, run, inc, 0, 0);
-    f.u16(1); // protocol version 1
+    f.u16(2); // protocol version 2
     f.raw(&h.pid.to_be_bytes());
     f.raw(&h.nonce);
     f.raw(&run.to_be_bytes());

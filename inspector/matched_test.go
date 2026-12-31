@@ -113,29 +113,21 @@ func TestMatchedRulesLimit(t *testing.T) {
 	}
 }
 
-// The response phases carry nothing, whatever matched before.
-func TestResponseVerdictsCarryNothing(t *testing.T) {
-	h := productHarness(t, matchedBase+logRule+scoreRule)
-	o, msg := postReply(t, h)
-	expectDetail(t, o, []int64{9301}, 4, 7)
-	h.in(kindRespBegin, 1, msg+1, respPayload(200, "HTTP/1.1", 0, nil))
-	o = h.cap.next(t)
-	expectVerdict(t, o, 1, msg+1, 3, false)
-	expectDetail(t, o, nil, severityNone, scoreNone)
-	h.in(kindRespEnd, 1, msg+2, nil)
-	o = h.cap.next(t)
-	expectVerdict(t, o, 1, msg+2, 4, false)
-	expectDetail(t, o, nil, severityNone, scoreNone)
-}
-
 // fakeMeta is the rule of a fake match, fakeMatch a match that has Log as the
 // matches of Coraza have, bareMatch one that does not.
 type fakeMeta struct {
 	types.RuleMetadata
-	id  int
-	sev types.RuleSeverity
+	id    int
+	sev   types.RuleSeverity
+	phase types.RulePhase // 0: the phase of the request body
 }
 
+func (m fakeMeta) Phase() types.RulePhase {
+	if m.phase == 0 {
+		return types.PhaseRequestBody
+	}
+	return m.phase
+}
 func (m fakeMeta) ID() int                      { return m.id }
 func (m fakeMeta) Severity() types.RuleSeverity { return m.sev }
 
@@ -164,7 +156,7 @@ type matchedTx struct {
 func (m matchedTx) MatchedRules() []types.MatchedRule { return m.rules }
 
 // detailOf lists the logged matches except the inspector's own rules (the ids
-// 4000001 to 4000011, but not the ones next to them), leaves the deciding rule
+// 4000001 to 4000013, but not the ones next to them), leaves the deciding rule
 // out of the list but not out of the severity, skips a severity that is not set,
 // and carries nothing when a match has no Log.
 func TestDetailOf(t *testing.T) {
@@ -176,19 +168,19 @@ func TestDetailOf(t *testing.T) {
 	got := detailOf(matchedTx{tx.(realTx), []types.MatchedRule{
 		m(4000000, -1, true), // the id before the inspector's own: listed
 		m(4000001, 0, true),  // the first of them: not listed, and its severity is not used
-		m(4000011, 0, true),  // the last of them
-		m(4000012, -1, true), // the id after them: listed
+		m(4000013, 0, true),  // the last of them
+		m(4000014, -1, true), // the id after them: listed
 		m(5, 1, false),       // not logged: neither listed nor used
 		m(6, 3, true),        // the deciding rule: its severity is used
 		m(7, types.RuleSeverityUnset, true),
-	}}, 6)
-	if want := (ruleDetail{ids: []int64{4000000, 4000012, 7}, severity: 3, score: scoreNone}); !slices.Equal(got.ids, want.ids) ||
+	}}, 6, types.PhaseRequestHeaders, scoreVar)
+	if want := (ruleDetail{ids: []int64{4000000, 4000014, 7}, severity: 3, score: scoreNone}); !slices.Equal(got.ids, want.ids) ||
 		got.more || got.severity != want.severity || got.score != want.score {
 		t.Errorf("%+v, want %+v", got, want)
 	}
 	got = detailOf(matchedTx{tx.(realTx), []types.MatchedRule{
 		m(5, 2, true), bareMatch{meta: fakeMeta{id: 6, sev: 1}}, m(7, 0, true),
-	}}, 0)
+	}}, 0, types.PhaseRequestHeaders, scoreVar)
 	if got.severity != noDetail.severity || got.score != noDetail.score || len(got.ids) != 0 || got.more {
 		t.Errorf("a match without Log: %+v", got)
 	}

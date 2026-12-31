@@ -1,4 +1,5 @@
-//! The accept side: every listener is bound once, and a connection permit is taken before each accept.
+//! The accept side: every listener is bound once (or taken from the sockets that the service manager passed), and a
+//! connection permit is taken before each accept.
 //!
 //! One `Acceptor` serves all the listeners and holds the one `Semaphore` of `max_conns`, so the connections of all
 //! the listeners together are counted against it. It takes a permit first, then looks for a connection at the
@@ -21,6 +22,15 @@
 //! the connection that waits at each for a permit (the connections still in the backlog of the system are cut as well).
 //! An address is the same only when it is equal as written, so one written another way for the same socket, such as
 //! `[::ffff:127.0.0.1]:8080` for `127.0.0.1:8080`, is a new one and cannot be bound while the first is in use.
+//!
+//! With `proxy.socket_activation` nothing is bound: the listeners are the sockets that the service manager passed
+//! (`Acceptor::inherited`, matched with the listeners by `inherited::match_listeners`), in the order of the
+//! configuration. They are bound and listening already, and the connections that came while the kernel started are
+//! in their backlog. The set of the addresses cannot change then (see `run::reload::fixed`), so `bind_new` has
+//! nothing to bind and `arrange` only puts the listeners in the order of the new file. Closing a listener, at a stop
+//! too, closes the descriptor of this process only: the socket stays with the service manager, so the connections
+//! in its backlog are not cut, and the next process accepts them. The connection that waits for a permit is still
+//! closed.
 
 use std::future::Future;
 use std::io;
@@ -36,6 +46,8 @@ use tokio::sync::{AcquireError, OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Sleep, sleep};
 
 use crate::inspect::driver::Ingress;
+
+pub mod inherited;
 
 /// The pause of the accept loop after the system ran out of a resource.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
@@ -112,6 +124,20 @@ impl Acceptor {
         let mut listeners = Vec::with_capacity(addresses.len());
         for address in addresses {
             listeners.push((*address, TcpListener::bind(address).await?));
+        }
+        Ok(Acceptor::new(listeners, permits, ingress))
+    }
+
+    /// Takes the sockets that were passed in, which are in the order of the configuration (see `inherited`), as the
+    /// listeners. They are bound and listening already, and in non-blocking mode.
+    pub fn inherited(
+        sockets: inherited::Sockets,
+        permits: Arc<Semaphore>,
+        ingress: Arc<Ingress>,
+    ) -> io::Result<Acceptor> {
+        let mut listeners = Vec::with_capacity(sockets.len());
+        for (address, socket) in sockets {
+            listeners.push((address, TcpListener::from_std(socket)?));
         }
         Ok(Acceptor::new(listeners, permits, ingress))
     }

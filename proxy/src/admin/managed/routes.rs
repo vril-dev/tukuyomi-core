@@ -35,6 +35,10 @@
 //! - `POST /api/managed/apply`: the saving of a version and its putting in force (see `import`); `POST
 //!   /api/managed/activate` and `POST /api/managed/rollback`: the putting in force of a version of the store (see
 //!   `job`). Each is answered 202 with its job.
+//! - `POST /api/managed/save`: the saving of a version that is not put in force (see `save`); 200.
+//! - `POST /api/managed/issue` and `GET /api/managed/issue`: the issue of the certificates of the sites with `acme` of a
+//!   version of the store before it is in force, by the unit that `admin.acme_socket` names, and the last run of it
+//!   (see `issue`). The first is answered 202 with its run.
 //! - `POST /api/managed/check`: the check of a version as the saving checks it, which saves nothing (see `check`).
 //! - `GET /api/config`: the values of the main file as it is now, without its paths (see `config`).
 //! - `GET /api/managed/job`: `{"job"}`, the last job or `null`.
@@ -52,6 +56,7 @@ use serde_json::{Value, json};
 use super::history::rollback_target;
 use super::job::Slot;
 use crate::admin::audit::AuditLog;
+use crate::admin::remote::Remote;
 use crate::admin::server::{Answer, Gate, Handler, Req, Route};
 use crate::admin::store::AdminStore;
 use crate::admin::users::Role;
@@ -62,10 +67,15 @@ use crate::log::Log;
 use crate::managed::{ManagedError, Store};
 use crate::rules::bundle::{Fingerprint, hex};
 
+/// What the unit that issues certificates may take besides the time of the command (`acme.timeout_ms`): the start of
+/// the unit, and the time to read its answer.
+const ISSUE_MARGIN: Duration = Duration::from_secs(60);
 /// The most bytes of the body of the saving and of the check: the JSON of a version and its files.
 const APPLY_BODY_MAX: usize = 12 << 20;
 const APPLY: &str = "/api/managed/apply";
+const SAVE: &str = "/api/managed/save";
 const CHECK: &str = "/api/managed/check";
+const ISSUE: &str = "/api/managed/issue";
 /// The path of one version in a request; in the table it is `/api/managed/versions/*`.
 pub(super) const VERSION: &str = "/api/managed/versions/";
 /// The path of the certificates of one version in a request; in the table it is `/api/managed/certificates/*`.
@@ -86,6 +96,9 @@ pub enum Op {
     Config,
     Remove,
     Certificates,
+    Save,
+    Issue,
+    IssueState,
 }
 
 impl Op {
@@ -104,6 +117,9 @@ impl Op {
             Op::Config => "config",
             Op::Remove => "managed-remove",
             Op::Certificates => "managed-certificates",
+            Op::Save => "managed-save",
+            Op::Issue => "managed-issue",
+            Op::IssueState => "managed-issue-state",
         }
     }
 }
@@ -121,7 +137,7 @@ const fn route(method: Method, path: &'static str, least: Role, op: Op) -> Route
 }
 
 /// The routes of the managed configuration. A `*` at the end of a path stands for the name of a version.
-pub(in crate::admin) static ROUTES: [Route; 12] = [
+pub(in crate::admin) static ROUTES: [Route; 15] = [
     route(Method::GET, "/api/managed", Role::Viewer, Op::State),
     route(
         Method::GET,
@@ -169,11 +185,15 @@ pub(in crate::admin) static ROUTES: [Route; 12] = [
         Role::Operator,
         Op::Certificates,
     ),
+    route(Method::POST, SAVE, Role::Operator, Op::Save),
+    route(Method::POST, ISSUE, Role::Operator, Op::Issue),
+    route(Method::GET, ISSUE, Role::Operator, Op::IssueState),
 ];
 
 /// The most bytes of a body, for a request whose body may be longer than the usual limit.
 pub(in crate::admin) fn body_limit(method: &Method, path: &str) -> Option<usize> {
-    (*method == Method::POST && (path == APPLY || path == CHECK)).then_some(APPLY_BODY_MAX)
+    (*method == Method::POST && (path == APPLY || path == SAVE || path == CHECK))
+        .then_some(APPLY_BODY_MAX)
 }
 
 /// The version that `path`, a path below `prefix` (`VERSION` or `CERTIFICATES`), names.
@@ -234,6 +254,8 @@ pub struct Managed {
     pub(super) job: Slot,
     /// The process is stopping: no change starts.
     stopping: AtomicBool,
+    /// The way to the unit that issues the certificates of a version (see `issue`).
+    pub(super) issue: Remote,
 }
 
 impl Managed {
@@ -255,12 +277,20 @@ impl Managed {
             control: Arc::new(Control::new(control, ready_wait)),
             admin,
             audit,
-            log,
+            log: log.clone(),
             seat: Arc::new(AtomicBool::new(false)),
             checking: Arc::new(AtomicBool::new(false)),
             job: Arc::new(Mutex::new(None)),
             stopping: AtomicBool::new(false),
+            issue: Remote::new(None, Duration::ZERO, log),
         }
+    }
+
+    /// These routes with the issue of certificates asked of the unit at `socket` (none: no unit is named), whose run may
+    /// take `wait`.
+    pub fn with_issue(mut self, socket: Option<&Path>, wait: Duration) -> Managed {
+        self.issue = Remote::new(socket, wait, self.log.clone());
+        self
     }
 
     /// The routes of the main file at `path`, read as `loaded` when the process started, whose `admin` object is
@@ -282,11 +312,19 @@ impl Managed {
             audit,
             log,
         )
+        .with_issue(
+            admin.acme_socket.as_deref(),
+            loaded
+                .acme
+                .as_ref()
+                .map_or(ISSUE_MARGIN, |acme| acme.timeout + ISSUE_MARGIN),
+        )
     }
 
     /// Tells that the process is stopping, so that no change starts.
     pub fn interrupt(&self) {
         self.stopping.store(true, Ordering::SeqCst);
+        self.issue.interrupt();
     }
 
     /// Whether the process is stopping.
@@ -311,6 +349,9 @@ impl Managed {
             Op::Config => self.values(),
             Op::Remove => self.remove(&req.path, who, cx),
             Op::Certificates => self.certificates(&req.path),
+            Op::Save => self.save(req, who, cx),
+            Op::Issue => self.issue(req, who, cx),
+            Op::IssueState => self.issue_state(),
         }
     }
 

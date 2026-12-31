@@ -2,7 +2,7 @@
 //! inspector build that the kernel accepts for the engine of the generation (`Engine::pinned`). A child of `codec`,
 //! which has the reading and the writing of the frames.
 //!
-//! The version of the HELLO is 1 for every engine. Its three strings say the same thing whatever the engine is: the
+//! The version of the HELLO is 2 for every engine. Its three strings say the same thing whatever the engine is: the
 //! toolchain that built the inspector, the version of the engine, and the hash of the source of the engine.
 #![forbid(unsafe_code)]
 
@@ -35,14 +35,14 @@ pub(crate) struct Hello {
     pub queue: u16,
 }
 
-/// Decodes HELLO. A version other than v1 is its own reason ("hello contract version is not v1"): the caller treats it
+/// Decodes HELLO. A version other than v2 is its own reason ("hello contract version is not v2"): the caller treats it
 /// as a deterministic mismatch (no restart). The values (pid, nonce, run, inc, versions, sha256, limits) are
 /// checked by the caller, not here.
 pub(crate) fn decode_hello(p: &[u8]) -> Result<Hello, ContentError> {
     let mut c = Cursor { p };
     let version = c.u16()?;
-    if version != 1 {
-        return Err(ContentError("hello contract version is not v1"));
+    if version != 2 {
+        return Err(ContentError("hello contract version is not v2"));
     }
     let pid = c.u32()?;
     let nonce = c.array::<16>()?;
@@ -102,8 +102,8 @@ pub(crate) fn check_hello(
     pid: u32,
     nonce: &[u8; 16],
 ) -> Result<(), &'static str> {
-    if h.version != 1 {
-        return Err("hello contract version is not v1");
+    if h.version != 2 {
+        return Err("hello contract version is not v2");
     }
     if h.pid != pid {
         return Err("hello pid is not the child's pid");

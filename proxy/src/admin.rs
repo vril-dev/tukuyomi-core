@@ -65,6 +65,9 @@
 pub mod audit;
 pub mod file_store;
 pub mod managed;
+mod remote;
+pub mod reputation;
+pub mod search;
 pub mod server;
 pub mod store;
 pub mod upstreams;

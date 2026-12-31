@@ -83,6 +83,7 @@ pub mod history;
 pub mod import;
 pub mod records;
 pub mod status;
+pub mod tryout;
 
 mod activate;
 mod generations;
@@ -107,6 +108,7 @@ use super::store::AdminStore;
 use super::users::Role;
 use super::users::auth::{Cx, Who};
 use crate::config::{AdminConfig, MainFile, ProxyConfig, Records, StoreConfig};
+use crate::inbound::conn::probe::Terms;
 use crate::log::escaped;
 use crate::rules::collect::CollectError;
 use crate::rules::store::{self, RuleStore, StoreError};
@@ -114,6 +116,7 @@ use crate::rules::store::{self, RuleStore, StoreError};
 /// The most bytes of the body of an import: JSON with the files in base64.
 const IMPORT_BODY_MAX: usize = 12 << 20;
 const IMPORT: &str = "/api/generations";
+const TRY: &str = "/api/try";
 /// The least role that may import a generation, and so the least role whose body over the usual limit is read.
 const IMPORT_LEAST: Role = Role::Operator;
 /// The path of one generation in a request; in the table it is `/api/generations/*`.
@@ -131,6 +134,7 @@ pub enum Op {
     Generation,
     File,
     Import,
+    Try,
     Activate,
     Rollback,
     Remove,
@@ -149,6 +153,7 @@ impl Op {
             Op::Generation => "generation",
             Op::File => "generation_file",
             Op::Import => "import",
+            Op::Try => "try",
             Op::Activate => "activate",
             Op::Rollback => "rollback",
             Op::Remove => "remove",
@@ -173,7 +178,7 @@ const fn route(method: Method, path: &'static str, least: Role, op: Op) -> Route
 }
 
 /// The routes of the rules. A `*` at the end of a path stands for the rest of the path of a request.
-pub(super) static ROUTES: [Route; 12] = [
+pub(super) static ROUTES: [Route; 13] = [
     route(Method::GET, "/api/status", Role::Viewer, Op::Status),
     route(
         Method::GET,
@@ -200,6 +205,7 @@ pub(super) static ROUTES: [Route; 12] = [
         Role::Operator,
         Op::Remove,
     ),
+    route(Method::POST, TRY, Role::Operator, Op::Try),
     route(Method::POST, "/api/activate", Role::Operator, Op::Activate),
     route(Method::POST, "/api/rollback", Role::Operator, Op::Rollback),
     route(Method::GET, "/api/history", Role::Viewer, Op::History),
@@ -228,13 +234,13 @@ pub(super) fn pattern(path: &str) -> &str {
 
 /// The most bytes of a body, for a request whose body may be longer than the usual limit.
 pub(super) fn body_limit(method: &Method, path: &str) -> Option<usize> {
-    (*method == Method::POST && path == IMPORT).then_some(IMPORT_BODY_MAX)
+    (*method == Method::POST && (path == IMPORT || path == TRY)).then_some(IMPORT_BODY_MAX)
 }
 
 /// Whether a request is for a route that may take long: the import with its trial, and the switch and the way back,
 /// which wait for the proxy. The server gives these the time of `Waf::longest`, the others its usual time.
 pub(super) fn slow(method: &Method, path: &str) -> bool {
-    *method == Method::POST && matches!(path, IMPORT | "/api/activate" | "/api/rollback")
+    *method == Method::POST && matches!(path, IMPORT | TRY | "/api/activate" | "/api/rollback")
 }
 
 /// How long the routes wait, from the `proxy` object of the configuration.
@@ -270,6 +276,8 @@ pub struct Config<'a> {
     pub crs_dir: Option<&'a Path>,
     pub records: Option<&'a Records>,
     pub waits: Waits,
+    /// The limits of the proxy that a request of a try is held to.
+    pub terms: Terms,
     /// The engine that inspects what names none (`kernel.default_engine`): the one whose chosen generation `status`
     /// shows.
     pub default_engine: Engine,
@@ -331,6 +339,7 @@ pub struct Waf {
     crs_dir: Option<PathBuf>,
     records: Option<Records>,
     waits: Waits,
+    terms: Terms,
     default_engine: Engine,
     notifications: Option<PathBuf>,
     reputation: Option<(PathBuf, Duration)>,
@@ -339,6 +348,9 @@ pub struct Waf {
     trial: Box<dyn Trial>,
     /// The changes of the rules store by this process come one at a time.
     changing: Mutex<()>,
+    /// The tries come one at a time. A try takes no lock of the rules store, so it does not wait for `changing` and
+    /// does not make a change wait.
+    trying: Mutex<()>,
     /// The process is stopping: a trial that runs ends, as a failure.
     stopping: AtomicBool,
     /// The reading of the reputation list, which is a file of up to 8 MiB made into a table, is done by one request at
@@ -360,6 +372,7 @@ impl Waf {
             crs_dir: config.crs_dir.map(Path::to_path_buf),
             records: config.records.cloned(),
             waits: config.waits,
+            terms: config.terms,
             default_engine: config.default_engine,
             notifications: config.notifications.map(Path::to_path_buf),
             reputation: config
@@ -369,6 +382,7 @@ impl Waf {
             audit,
             trial,
             changing: Mutex::new(()),
+            trying: Mutex::new(()),
             stopping: AtomicBool::new(false),
             reading: Mutex::new(()),
         }
@@ -393,6 +407,11 @@ impl Waf {
             crs_dir: admin.crs_dir.as_deref(),
             records: loaded.records.as_ref(),
             waits,
+            terms: Terms {
+                max_head_bytes: loaded.proxy.max_head_bytes,
+                max_body: loaded.proxy.max_body,
+                inspect_body: loaded.proxy.inspect_body,
+            },
             default_engine: loaded.kernel.default_engine(),
             notifications: loaded
                 .notifications
@@ -420,7 +439,14 @@ impl Waf {
             .ready
             .saturating_add(w.stop)
             .saturating_add(SLACK.saturating_mul(2));
-        import.max(switch).saturating_add(SLACK)
+        // A try runs two inspectors one after the other, and the requests of one run share the time of one verdict (see
+        // `rules::tryout`).
+        let tryout = w
+            .ready
+            .saturating_add(w.inspect)
+            .saturating_add(w.stop)
+            .saturating_mul(2);
+        import.max(switch).max(tryout).saturating_add(SLACK)
     }
 
     /// Answers a request of the route `op`, for the user `who`. It reads and writes files and waits for the proxy.
@@ -432,6 +458,7 @@ impl Waf {
             Op::Generation => self.generation(&req.path),
             Op::File => self.file(&req.path, &req.query),
             Op::Import => self.import(req, &caller),
+            Op::Try => self.tryout(req, &caller),
             Op::Activate => self.activate(req, &caller),
             Op::Rollback => self.rollback(req, &caller),
             Op::Remove => self.remove(&req.path, &caller),
@@ -452,6 +479,16 @@ impl Waf {
             Ok(guard) => Ok(guard),
             Err(TryLockError::Poisoned(poisoned)) => Ok(poisoned.into_inner()),
             Err(TryLockError::WouldBlock) => Err(conflict("a change of the rules is under way")),
+        }
+    }
+
+    /// The right to try an edit in this process, which one request has at a time; a request that finds it taken is told
+    /// so, and does not wait.
+    fn trying(&self) -> Result<MutexGuard<'_, ()>, Answer> {
+        match self.trying.try_lock() {
+            Ok(guard) => Ok(guard),
+            Err(TryLockError::Poisoned(poisoned)) => Ok(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => Err(conflict("a try is under way")),
         }
     }
 

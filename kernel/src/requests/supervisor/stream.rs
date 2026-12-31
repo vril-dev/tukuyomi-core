@@ -150,7 +150,11 @@ impl Supervisor {
         let Some((start, run)) = self.conn() else {
             return Continue(());
         };
-        let flags = if out.cut { codec::FLAG_BODY_CUT } else { 0 };
+        let flags = match (out.cut, out.response) {
+            (true, _) => codec::FLAG_BODY_CUT,
+            (_, true) => codec::FLAG_RESPONSE,
+            _ => 0,
+        };
         let frame = match codec::encode_frame(
             wire_kind(out.kind),
             flags,

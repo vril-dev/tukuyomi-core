@@ -1653,6 +1653,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 
 [[package]]
+name = "tukuyomi-inherit"
+version = "0.5.2"
+dependencies = [
+ "socket2",
+]
+
+[[package]]
 name = "tukuyomi-kernel"
 version = "0.5.2"
 
@@ -1679,6 +1686,7 @@ dependencies = [
  "sha2 0.11.1",
  "tokio",
  "tokio-rustls",
+ "tukuyomi-inherit",
  "tukuyomi-kernel",
  "zeroize",
 ]

@@ -1,5 +1,5 @@
 // Wire protocol 1. Every multi-byte integer is big-endian. The byte layout is
-// fixed by testdata/v1-golden.txt.
+// fixed by testdata/v2-golden.txt.
 package main
 
 import (
@@ -41,7 +41,8 @@ const (
 	maxTxEnd     = 8
 	maxClosed    = 8
 	maxBye       = 64
-	maxDeclared  = 1 << 20 // declared body limit (1 MiB)
+	maxDeclared  = 1 << 20    // declared body limit (1 MiB)
+	maxRespBody  = 256 * 1024 // declared response body limit: the first bytes of a response that are inspected
 	maxAddr      = 64
 	maxMethod    = 32
 	maxURI       = 4096
@@ -118,8 +119,11 @@ const (
 	codeRespTruncated  uint16 = 31 // RESP_END with total != declared
 )
 
-// Header flags. Only a TX_BEGIN header may carry one, and only this one.
-const flagBodyCut uint8 = 1 << 0 // the request body goes on past the declared bytes
+// Header flags. Only a TX_BEGIN header may carry one, and only one of these two.
+const (
+	flagBodyCut  uint8 = 1 << 0 // the request body goes on past the declared bytes
+	flagResponse uint8 = 1 << 1 // the transaction is made for a response: the request is only what the response rules may look at
+)
 
 const (
 	decisionContinue uint8 = 0
@@ -137,7 +141,7 @@ const (
 	scoreNone    int32 = -1
 )
 
-// ruleDetail is what a VERDICT of phase 1 or 2 says about the rules that
+// ruleDetail is what a VERDICT says about the rules that
 // matched: their ids in the order of evaluation (at most maxRuleIDs), whether
 // more matched than that, the lowest severity number among them (0 is the
 // heaviest) and the anomaly score. Severity 0 is a severity, so the zero value
@@ -152,14 +156,12 @@ type ruleDetail struct {
 // noDetail carries nothing.
 var noDetail = ruleDetail{severity: severityNone, score: scoreNone}
 
-// wire checks the detail against the limits of the protocol for a VERDICT of
-// this phase and returns the score to write. A detail with no id, no severity
-// and a score of none or 0 carries nothing and is written as none; the
-// response phases carry nothing else. ok is false for a count over maxRuleIDs,
-// an id below 1, the more mark without maxRuleIDs ids, a severity outside 0 to
-// maxSeverity and severityNone, a score below none, and anything to carry in
-// phase 3 or 4.
-func (d ruleDetail) wire(phase uint8) (score int32, ok bool) {
+// wire checks the detail against the limits of the protocol and returns the
+// score to write. A detail with no id, no severity and a score of none or 0
+// carries nothing and is written as none. ok is false for a count over
+// maxRuleIDs, an id below 1, the more mark without maxRuleIDs ids, a severity
+// outside 0 to maxSeverity and severityNone, and a score below none.
+func (d ruleDetail) wire() (score int32, ok bool) {
 	if len(d.ids) > maxRuleIDs || (d.more && len(d.ids) != maxRuleIDs) ||
 		(d.severity > maxSeverity && d.severity != severityNone) || d.score < scoreNone {
 		return 0, false
@@ -172,18 +174,19 @@ func (d ruleDetail) wire(phase uint8) (score int32, ok bool) {
 	if len(d.ids) == 0 && d.severity == severityNone && d.score <= 0 {
 		return scoreNone, true
 	}
-	return d.score, phase <= 2
+	return d.score, true
 }
 
 // header is the fixed 36-byte frame header.
 type header struct {
-	kind   uint8
-	cut    bool // flagBodyCut is set
-	length uint32
-	run    uint64
-	inc    uint32
-	tx     uint64
-	msg    uint32
+	kind     uint8
+	cut      bool // flagBodyCut is set
+	response bool // flagResponse is set
+	length   uint32
+	run      uint64
+	inc      uint32
+	tx       uint64
+	msg      uint32
 }
 
 // errConn marks a connection-wide violation: the frame boundary can no longer
@@ -201,7 +204,7 @@ var errContent = errors.New("invalid payload content")
 func isControl(kind uint8) bool { return kind == kindDrain || kind == kindHello || kind == kindBye }
 
 // checkHeader validates an inbound header before the payload is allocated.
-// The flags are zero, except flagBodyCut on a TX_BEGIN.
+// The flags are zero, except one of flagBodyCut and flagResponse on a TX_BEGIN.
 func checkHeader(b *[headerLen]byte, run uint64, inc uint32) (header, error) {
 	var h header
 	if b[0] != magic[0] || b[1] != magic[1] || b[2] != magic[2] || b[3] != magic[3] {
@@ -209,10 +212,10 @@ func checkHeader(b *[headerLen]byte, run uint64, inc uint32) (header, error) {
 	}
 	h.kind = b[4]
 	if b[5] != 0 {
-		if b[5] != flagBodyCut || h.kind != kindTxBegin {
+		if (b[5] != flagBodyCut && b[5] != flagResponse) || h.kind != kindTxBegin {
 			return h, connErr("flags 0x%02x not allowed for kind 0x%02x", b[5], h.kind)
 		}
-		h.cut = true
+		h.cut, h.response = b[5] == flagBodyCut, b[5] == flagResponse
 	}
 	if binary.BigEndian.Uint16(b[6:8]) != 0 {
 		return h, connErr("reserved not zero")
@@ -451,6 +454,7 @@ type txBegin struct {
 	declared   uint64
 	headers    []httpHeader
 	cut        bool // the body goes on past the declared bytes; the header flag, set by the caller of decodeTxBegin
+	response   bool // the transaction is made for a response; the header flag, set by the caller of decodeTxBegin
 }
 
 func decodeTxBegin(p []byte) (txBegin, error) {
@@ -490,7 +494,7 @@ func decodeRespBegin(p []byte) (respBegin, error) {
 	}
 	r.proto = c.str16(1, maxProto)
 	r.declared = c.u64()
-	if !c.bad && r.declared > maxDeclared {
+	if !c.bad && r.declared > maxRespBody {
 		c.bad = true
 	}
 	r.headers = c.readHeaders()
@@ -525,7 +529,7 @@ func encodeHello(run uint64, inc uint32, v hello) ([]byte, error) {
 		return nil, errors.New("hello field out of range")
 	}
 	f := newFrame(header{kind: kindHello, run: run, inc: inc})
-	f.u16(1) // protocol version 1
+	f.u16(2) // protocol version 2
 	f.u32(v.pid)
 	f.raw(v.nonce[:])
 	f.u64(run)
@@ -554,18 +558,26 @@ func encodeVerdict(run uint64, inc uint32, tx uint64, msg uint32, phase uint8, r
 	return verdictFrame(run, inc, tx, msg, phase, d, 0, ruleID, status, action, data, rules)
 }
 
-// encodeDetected encodes the VERDICT of a request that a rule matched while the
-// engine only detected: a Continue of phase 2 with flagDetected, which holds
-// the rule, the status and the action it would have blocked with, and the data,
-// cut like those of a block. Only this form can carry the flag.
-func encodeDetected(run uint64, inc uint32, tx uint64, msg uint32, ruleID int, status int, action, data string, rules ruleDetail) ([]byte, bool) {
-	return verdictFrame(run, inc, tx, msg, 2, decisionContinue, flagDetected, ruleID, status, action, data, rules)
+// encodeDetected encodes the VERDICT of a request or a response that a rule
+// matched while the rules only detect: a Continue of phase 2 or 4 with
+// flagDetected, which holds the rule, the status and the action it would have
+// blocked with, and the data, cut like those of a block. Only this form can
+// carry the flag.
+func encodeDetected(run uint64, inc uint32, tx uint64, msg uint32, phase uint8, ruleID int, status int, action, data string, rules ruleDetail) ([]byte, bool) {
+	return verdictFrame(run, inc, tx, msg, phase, decisionContinue, flagDetected, ruleID, status, action, data, rules)
 }
 
 // verdictFrame is the frame of encodeVerdict and encodeDetected; flags holds
 // the flags that the caller sets, and the cuts and the more mark add theirs.
+//
+// The data of a response phase is always empty: a rule can build it from what
+// it matched in the body (a macro in redirect), and no text of a response may
+// leave the inspector.
 func verdictFrame(run uint64, inc uint32, tx uint64, msg uint32, phase, decision, flags uint8, ruleID int, status int, action, data string, rules ruleDetail) ([]byte, bool) {
-	score, ok := rules.wire(phase)
+	score, ok := rules.wire()
+	if phase > 2 {
+		data = ""
+	}
 	if status < 0 || status > 0xffff || !ok {
 		return nil, false
 	}

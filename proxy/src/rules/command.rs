@@ -13,6 +13,9 @@
 //! tukuyomi-proxy rules list <config>
 //! ```
 //!
+//! `rules openapi` is the exception that takes no `<config>`: it reads a document and writes rule files, and touches
+//! no store (see `openapi`).
+//!
 //! A command is a short process of its own, apart from a running proxy, which does not notice what it does. The
 //! configuration is the one of the proxy, as an absolute clean path; the paths of the options are as the operator
 //! writes them, from the working directory. `import` builds a bundle from the inputs (`collect`), stages it in the
@@ -73,8 +76,9 @@ use crate::rules::trial::{Accepted, Failed, Finish};
 use crate::run::host;
 
 mod import;
+mod openapi;
 
-const USAGE: &str = "usage: tukuyomi-proxy rules import <config> [--crs <dir>] [--crs-off <name>]... [--rules <file>]... [--data <file>]... [--rules-before <file>]... [--routes <file>] [--engine <name>] [--accept-block] [--detect-only | --block]\n       tukuyomi-proxy rules import <config> --base <fingerprint> [--crs <dir> [--crs-off <name>]...] [--put <path>=<file>]... [--remove <path>]... [--load <path>]... [--routes <file>] [--engine <name>] [--accept-block] [--detect-only | --block]\n       tukuyomi-proxy rules activate <config> <fingerprint>\n       tukuyomi-proxy rules deactivate <config> <engine>\n       tukuyomi-proxy rules remove <config> <fingerprint>\n       tukuyomi-proxy rules list <config>";
+const USAGE: &str = "usage: tukuyomi-proxy rules import <config> [--crs <dir>] [--crs-off <name>]... [--rules <file>]... [--data <file>]... [--rules-before <file>]... [--routes <file>] [--engine <name>] [--accept-block] [--detect-only | --block]\n       tukuyomi-proxy rules import <config> --base <fingerprint> [--crs <dir> [--crs-off <name>]...] [--put <path>=<file>]... [--remove <path>]... [--load <path>]... [--routes <file>] [--engine <name>] [--accept-block] [--detect-only | --block]\n       tukuyomi-proxy rules activate <config> <fingerprint>\n       tukuyomi-proxy rules deactivate <config> <engine>\n       tukuyomi-proxy rules remove <config> <fingerprint>\n       tukuyomi-proxy rules list <config>\n       tukuyomi-proxy rules openapi <document> --host <host>... --prefix <path> --out <dir> [--name <name>] [--engine <name>] [--block] [--id-base <number>] [--allow-unenforced]";
 
 /// How a command ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,6 +140,11 @@ impl Terminal<'_> {
 /// Runs the command that `args` (what follows `rules`) name.
 pub fn run(args: &[OsString], out: &mut dyn Write, err: &mut dyn Write) -> Exit {
     let mut term = Terminal { out, err };
+    if let Some((first, rest)) = args.split_first()
+        && first == "openapi"
+    {
+        return openapi::run(rest, USAGE, &mut term);
+    }
     match parse(args) {
         Err(why) => {
             term.note(&format!("rules: {why}"));

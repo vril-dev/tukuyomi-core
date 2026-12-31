@@ -59,6 +59,7 @@ mod reload;
 mod reputation;
 mod rewrite;
 mod rules;
+mod socket_activation;
 mod status;
 mod stopping;
 mod support;

@@ -160,6 +160,76 @@ fn a_file_that_is_missing_too_large_a_link_or_not_a_regular_file_is_not_found_an
 }
 
 #[test]
+fn a_host_that_the_configuration_does_not_have_is_answered_for_only_by_a_reservation_that_names_exactly_that_host()
+ {
+    let dir = Dir::new();
+    let challenge = challenge(&dir.0);
+    let path = "/.well-known/acme-challenge/";
+    let answered = |token: &str, host: &str| {
+        content(challenge.proof(&request("GET", &format!("{path}{token}"), host)))
+    };
+    fs::write(dir.0.join("Tok_-1"), b"abc.def").unwrap();
+    // No reservation: a host that the configuration lacks is not answered, as before.
+    assert_eq!(answered("Tok_-1", "new.test"), None);
+    fs::write(dir.0.join("Tok_-1.host"), b"new.test").unwrap();
+    // The reserved host is answered, in any case, with a port and with a dot after it; no other host is, nor a host of
+    // the configuration with this token's reservation (it is answered for as it always was).
+    for host in ["new.test", "NEW.Test", "new.test:80", "new.test."] {
+        assert_eq!(
+            answered("Tok_-1", host).as_deref(),
+            Some(&b"abc.def"[..]),
+            "{host}"
+        );
+    }
+    for host in ["other.test", "sub.new.test", "new.test.evil", "127.0.0.1"] {
+        assert_eq!(answered("Tok_-1", host), None, "{host}");
+    }
+    assert_eq!(
+        answered("Tok_-1", "a.test").as_deref(),
+        Some(&b"abc.def"[..])
+    );
+    // The reservation is of its token: another token's file is not answered for this host.
+    fs::write(dir.0.join("Tok2"), b"x").unwrap();
+    assert_eq!(answered("Tok2", "new.test"), None);
+    // The file must hold exactly the name: a name with a line feed, a prefix, two names, an empty file, an upper-case
+    // name (the command writes lower case), and one over 253 bytes are not reservations.
+    for text in [
+        "new.test\n".as_bytes(),
+        b"new.tes",
+        b"new.test new.test",
+        b"",
+        b"NEW.TEST",
+        "x".repeat(254).as_bytes(),
+    ] {
+        fs::write(dir.0.join("Tok_-1.host"), text).unwrap();
+        assert_eq!(answered("Tok_-1", "new.test"), None, "{text:?}");
+    }
+    // A link, a directory and a FIFO in its place are not read as one.
+    fs::remove_file(dir.0.join("Tok_-1.host")).unwrap();
+    let outside = Dir::new();
+    fs::write(outside.0.join("name"), b"new.test").unwrap();
+    std::os::unix::fs::symlink(outside.0.join("name"), dir.0.join("Tok_-1.host")).unwrap();
+    assert_eq!(answered("Tok_-1", "new.test"), None);
+    fs::remove_file(dir.0.join("Tok_-1.host")).unwrap();
+    fs::create_dir(dir.0.join("Tok_-1.host")).unwrap();
+    assert_eq!(answered("Tok_-1", "new.test"), None);
+    // A reservation with no file of the token is a host that is answered for with `404`, as a host of the
+    // configuration is.
+    fs::remove_dir(dir.0.join("Tok_-1.host")).unwrap();
+    fs::write(dir.0.join("Gone.host"), b"new.test").unwrap();
+    assert!(matches!(
+        challenge.proof(&request("GET", &format!("{path}Gone"), "new.test")),
+        Some(Proof::Missing)
+    ));
+    // A token is never asked for by the name of its reservation.
+    assert!(
+        challenge
+            .proof(&request("GET", &format!("{path}Gone.host"), "new.test"))
+            .is_none()
+    );
+}
+
+#[test]
 fn the_hosts_are_those_of_the_certificates_with_acme_and_there_is_nothing_without_the_acme_object()
 {
     let certificate = |hosts: &[&str], acme: Option<CertificateAcme>| CertificateConfig {

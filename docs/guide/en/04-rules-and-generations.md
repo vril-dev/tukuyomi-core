@@ -2,7 +2,7 @@
 
 tukuyomi core handles the rules that inspect requests in units called generations. This chapter explains the three separate operations: creating a generation (import), choosing it (choice), and having the running proxy use it (SIGUSR1).
 
-It then covers making a new generation from a generation in the rules store, the flow from detect-only mode to block mode (including how to add rule exclusions), bypass routes, ModSecurity generations, choosing the inspection engine for each upstream, and protecting an application that receives XML. The list of command arguments and exit codes is in "`rules`" in Appendix A (Operator Reference).
+It then covers making a new generation from a generation in the rules store, the flow from detect-only mode to block mode (including how to add rule exclusions), bypass routes, ModSecurity generations, choosing the inspection engine for each upstream, protecting an application that receives XML, and making rules from the OpenAPI document of an API. The list of command arguments and exit codes is in "`rules`" in Appendix A (Operator Reference).
 
 ## 4.1 How Generations Work
 
@@ -85,13 +85,13 @@ In the admin API, set `accept_block` to `true` in `POST /api/generations`. The a
 
 In a Coraza generation, the inspector process adds settings and rules after the operator rules given with `--rules` and `--rules-before`. Operator rules cannot change these settings and rules. For the constraints on ModSecurity generations, see section 4.7.
 
-- Rule IDs 4000001 to 4000005 are used by the inspector process in all Coraza generations. 4000010 and 4000011 are used in detect-only generations. If an operator rule uses the same ID, the rule set of that generation cannot be built.
+- Rule IDs 4000001 to 4000005 are used by the inspector process in all Coraza generations. 4000010 and 4000011 are used in detect-only generations. 4000012 and 4000013 are used in all Coraza generations, for the inspection of responses (see "Response Inspection" in Appendix A). If an operator rule uses the same ID, the rule set of that generation cannot be built.
 - A rule that contains any of the following is rejected:
   - `Include` and `SecIgnoreRuleCompilationErrors`
   - A directive whose name starts with `SecAuditLog`, `SecDebugLog`, or `SecUpload`
   - `ctl:ruleEngine`, `ctl:requestBodyAccess`, and `ctl:requestBodyLimit`
   - `@inspectFile`, `@rbl`, and `setenv:`
-  - The variable name `reserved_body_cut` or `reserved_xml_error`
+  - The variable name `reserved_body_cut`, `reserved_xml_error`, or `reserved_response`
   - A `setvar` without a value (`setvar:tx.name` or `setvar:!tx.name`). Specify a value even when removing a variable, as in `setvar:!tx.name=1`
   - The macro `%{JSON}` (and `%{JSON.name}`)
 - The first two items are judged by the first word of the directive. The rest are checked on the text with whitespace and quotation marks removed, so they are rejected even inside `msg`. Neither check is case-sensitive.
@@ -189,9 +189,16 @@ When the configuration has `records` (see Chapter 7), the Possible false positiv
 
 1. Open Possible false positives in the Logs menu. You can filter by engine, generation, and time. "Requests", "Client IPs", and "First and last" show how often it happens; they are not evidence of a false positive. Open "View latest log entry" in the row that interests you, ask the user what they did, and decide whether the request is a legitimate one.
 2. Press "Create an exclusion" in the row that you want to exclude. When, for example, the generation of the log is not the chosen generation, the button is not shown, and the row says why. Under "What to exclude", choose "Entire rule" or "Argument values by name". "Entire rule" removes the inspection of that rule for that host, path, and method. To narrow it, choose "Argument values by name", which removes only the inspection of the values of one argument (in the query, the form data, or a JSON body), and enter the argument's name under "Argument name". The log does not record the name, so reproduce the request to find it. Check the content of the file that the screen shows, and press "Add to draft".
-3. The Edit rules screen opens. Check that the added file is under "Rules read before the CRS" (in a generation that loads no CRS rule file, at the end of "Rules (load order)"). Check "Changes". A draft made from a detect-only generation stays detect-only. To make a generation in block mode, clear "Detect only (do not block)" under "Mode". Then press "Run the trial and save". A new generation is made, but it is not chosen. The trial does not replay the original request, so you check whether the exclusion works in step 5.
+3. The Edit rules screen opens. Check that the added file is under "Rules read before the CRS" (in a generation that loads no CRS rule file, at the end of "Rules (load order)"). Check "Changes". A draft made from a detect-only generation stays detect-only. To make a generation in block mode, clear "Detect only (do not block)" under "Mode". Then press "Run the trial and save". A new generation is made, but it is not chosen. The trial does not replay the original request, so you check whether the exclusion works in step 5 (you can also look before you save: see "Trying before you save" below).
 4. When the save finishes, press "Open on the Rule generations screen" in the result to open the new generation, press "Switch to this generation", and continue in the confirmation that appears. If the generation is chosen but the proxy has not switched to it, press "Apply to the proxy" too.
 5. Repeat the operation that was a false positive. In the log of the new request ID, check that the ID of the excluded rule is no longer in `rule` or `rules`, and that the upstream responded normally. On a `security` route (see section 7.4), the log of a request that was let through as usual is not written (see section 7.2). On such a route, check that the operation finished normally, and that no new log shows a rule judging the same operation (such as a blocked request).
+
+**Trying before you save.** You can look at what an exclusion does before you save it. Press "Try this edit" in the panel of step 2, or on the Edit rules screen. The admin process inspects the same requests with the chosen generation and with the generation that the edit would make, and shows how they differ. It saves nothing and makes no generation. The log keeps only the host, the path, and the method of the request, so under "Content of the blocked request (optional)" you can paste the query, the headers, and the body of the blocked request (the values of `Cookie`, `Authorization`, `Proxy-Authorization`, and `X-API-Key` have fields that do not show what you type, and they are emptied after every try). The result tells whether the request passes after the edit and which rules still stop it. It also tries nine sample attacks (SQL injection, XSS, path traversal, a shell command, PHP code, a JNDI lookup, and a request to the address of a cloud metadata service) in the query, in a cookie, and in a form body, and lists the ones that the rules no longer stop after the edit, so that you notice an exclusion that is wider than you meant.
+
+- "Passes" means that no rule stops the request with the content that you pasted. It does not promise that the real request passes: what the log does not keep, such as cookies and the body, and the access control that the proxy applies before the inspection, may differ. Check the real result in step 5 as before.
+- The rules that add up the score (such as 949110) and the rules that the inspector keeps for itself are shown apart, with the reason. No exclusion can take them away, so look at the other rules that stop the request.
+- If you open the admin screens through the proxy, add `/api/try` to the bypass routes, as you did `/api/generations` (see "Bypassing Inspection for the Import Route" in Appendix B (Admin Reference)), before you paste a request that has a cookie or a token. Without it, the proxy refuses a try whose pasted request holds text that looks like an attack, and the screen says so. If the route of the admin screens also copies the requests that the rules judged (the request capture), the copy of a refused try holds what you pasted.
+- What you paste is held only in the fields of the screen. It is not stored in the browser or logged. The fields for the values of `Cookie` and the like are emptied when a try ends, and the other fields stay until you leave the screen, so that you can try again ("Clear what was pasted" empties them at once). If the mode changes with the edit (for example, you clear "Detect only"), the result says that the generation now blocks or now only detects, and it does not say that the samples are stopped as before.
 
 To undo an exclusion, what you do depends on how far you got.
 
@@ -282,7 +289,7 @@ To write it, add `engines` to `kernel` as follows (the other setting keys of `ke
 
 The import procedure, `--detect-only`, bypass routes, and the CRS import are the same as for Coraza generations. The trial for a ModSecurity generation uses only the three requests common to both engines (see section 4.2). The differences are as follows.
 
-- Rule IDs 4000001 to 4000011 are reserved for the inspector process. If an operator rule uses one of them, the rule set of that generation cannot be built, whatever the mode.
+- Rule IDs 4000001 to 4000013 are reserved for the inspector process. If an operator rule uses one of them, the rule set of that generation cannot be built, whatever the mode. A ModSecurity generation does not inspect responses.
 - Operator rules are accepted only in the fixed form that can be checked. A file with CR at the end of a line, a file that contains NUL, and a file that does not end with a newline are rejected. So is anything not in the fixed form, anything that breaks the limits on directives and actions, and anything that contains an operator or variable that cannot be used. In each case the inspector process does not start (exit 11) and the import fails. The reason and the name of the rule file appear in the `rules import: the inspector said:` line on standard error. Even syntax that ModSecurity can read is rejected unless it is in the fixed form that can be checked, so a harmless rule may be rejected.
 - A ModSecurity generation cannot inspect XML bodies. On an inspected route it refuses a nonempty XML body with 415 (see section 4.10).
 - The same rules and requests can give different results. For example, only a Coraza generation blocks a multipart body with more than 100 files. A multipart body with an empty boundary is treated as uninspectable in a ModSecurity generation and gets 503.
@@ -409,7 +416,59 @@ When importing from files, write either rule in a file that you give with `--rul
 
 For the detailed rules on the types and on the values that rules can see, see "Inspection of XML Bodies" in Appendix A (Operator Reference).
 
-## 4.11 Operational Notes
+## 4.11 Protecting an API with Its OpenAPI Document
+
+If an application has an OpenAPI document (3.0 or 3.1, in JSON), `tukuyomi-proxy rules openapi` can make rules from it. They ask that a request is for a path of the document, uses a method that the path has, has parameters of their types, has a body only where the document has one, and, with Coraza, that a JSON body follows its schema. The command writes rule files and nothing else: it does not read the configuration file and it does not touch the rules store. You import the files as you import any rules, so the steps of sections 4.2 to 4.5 apply, and you can go back to an earlier generation. The proxy reads nothing of the document. The details, the limits, and every message are in "Protecting an API with an OpenAPI Document" in Appendix A (Operator Reference).
+
+The rules only detect until you ask them to block, and they check only the requests for the hosts and the path prefix that you name. A request to another host or another path is not touched.
+
+The example is an API that is served at `https://api.example.com/api/v1/`. The document `pets.json` has `GET` and `POST` on `/pets`, and `GET` and `DELETE` on `/pets/{id}`, where `id` is an integer from 1 and `limit` of `GET /pets` is an integer from 1 to 100.
+
+1. **Make the files.**
+
+   ```text
+   $ tukuyomi-proxy rules openapi pets.json --host api.example.com --prefix /api/v1 --out oas
+   rules openapi: 4 operations, 36 rules, 1 schema file, 0 not checked
+   oas/openapi-api-coraza.conf
+   oas/openapi-api-1.json
+   # The first time (fill in <config> and <crs>, and add the --rules, --data and other options that you use):
+   tukuyomi-proxy rules import <config> --crs <crs> --rules-before oas/openapi-api-coraza.conf --data oas/openapi-api-1.json
+   # The next time, ...
+   ```
+
+   Use `--engine modsecurity` for a ModSecurity generation. It has no schema file, and the content of the bodies is not checked. If the document declares something that no rule checks, the command writes what it is and stops (see "What the Command Refuses" in the reference). Change the document, or give `--allow-unenforced`.
+2. **Import, choose, and switch.** Run the line that the command wrote with your `<config>` and `<crs>`, then `rules activate` and SIGUSR1 (sections 4.2 to 4.4). Add your other rules and `--detect-only` as you do for any rule set.
+3. **Watch the log.** The rules detect, so a request that fails a check is let through, and the number of the check is in `rules` of the log line:
+
+   ```text
+   {"type":"request","method":"GET","host":"api.example.com","path":"/api/v1/pets","class":"forwarded","status":200,"reason":"forwarded","rules":[60106],"mode":"block","engine":"coraza", ...}
+   ```
+
+   Look 60106 up in `oas/openapi-api.table.json`: `GET /pets`, `query limit: the value is not of its type` (the request had `limit=abc`). The same file says that 60005 is a path that is not in the document, and 60118 a value of `id` below the minimum. The table is also in the report, `oas/openapi-api-coraza.report.txt`.
+4. **Fix what the log shows.** A line that you did not expect is a mistake in the document, a request that the application accepts and the document does not allow, or a client that is wrong. Change the document or the application, run the command again with the same `--out`, and import the new files from the generation that you have, as in the second line of step 1:
+
+   ```text
+   tukuyomi-proxy rules import <config> --base <fingerprint> --put rules/openapi-api-coraza.conf=oas/openapi-api-coraza.conf --put rules/openapi-api-1.json=oas/openapi-api-1.json
+   ```
+
+   The table keeps the numbers: the same check has the same number in the next run. Keep `openapi-api.table.json` with the document.
+5. **Go to blocking.** When the log is quiet, run the command with `--block` and import as in step 4. A request that fails a check now gets 404 (a path that is not in the document), 405 (a method), 400 (a parameter or a body), or 415 (a media type), and the log line has `class` `blocked` and the number in `rule`.
+6. **Go back.** Choose the earlier generation with `rules activate` and send SIGUSR1.
+
+Points to watch:
+
+- **List every `Host` of the API** with `--host`. A request with another `Host` is not checked, also when the default upstream sends it to the same application. `*.example.com` stands for one label or more, so `a.b.example.com` is named too, and `example.com` is not.
+- **A path that can be read in more than one way is 404 inside the prefix**, such as `//`, `/../`, `;` and an escaped `/`. The prefix is matched in any case, and also after `//`, `/./` and `/../` are resolved, so that a request cannot enter the API by such a spelling. Pages outside the prefix are not touched.
+- **The rules add the methods of the document to the methods that the CRS allows** (rule 911100), for the declared operation only. `PUT`, `PATCH`, and `DELETE` then pass the CRS where the document has them.
+- **A length is counted in bytes.** For a value that has no character outside ASCII the count is exact. For other text, `maxLength` allows four bytes for a character, so a limit of 10 lets through 5 Japanese letters, and the report has a note for it.
+- **An integer** is taken as far as its `format` (`int32`, `int64`) allows, or up to 40 digits without one. With `minimum` or `maximum`, a number of 19 digits or more is decided by its sign.
+- **A `pattern` in which two repeats next to each other can take the same characters** (`[a-z]*[a-z]*`) is declared and not checked, because a long value would take the inspector a long time. Write one repeat, or put a character between them. A `pattern` that does not begin with `^` and has a repeat without an end is declared and not checked in the same way: write `^...$`.
+- **A document that needs more than 9999 numbers** (500 operations with 8 parameters each) is split into parts that have their own host or prefix, and each part is run with its own `--name` and `--id-base`.
+- **The check of a JSON body is for Coraza and for bodies that were not cut.** A body longer than `proxy.inspect_body` is let through without the check of its schema.
+- **The cost**: with 500 operations, every request that the engine inspects takes 1 to 2 ms of CPU more with Coraza, also a request outside the prefix. Fewer operations cost less.
+- **A document in YAML** must be made JSON with another tool first.
+
+## 4.12 Operational Notes
 
 To close the chapter, here are the points to watch when you manage rule sets and generations.
 

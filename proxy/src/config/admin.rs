@@ -10,8 +10,17 @@
 //! of at most 3840 bytes), `origin` (`https://` and a host and an optional port as the host of a route is written,
 //! without a wildcard, a path, a query or a trailing `/`), `trusted_proxies` (as the key of the `proxy` object, with
 //! its own limit of 256 entries), `mfa` (`optional` or `required`), `session_idle_ms` (1 minute to 24 hours),
-//! `session_total_ms` (from `session_idle_ms` to 7 days) and `crs_dir` (may be left out; an absolute clean path of at
-//! most 3840 bytes).
+//! `session_total_ms` (from `session_idle_ms` to 7 days), `crs_dir` (may be left out; an absolute clean path of at
+//! most 3840 bytes), and `acme_socket` and `reputation_socket` (each may be left out; an absolute clean path of at most
+//! 107 bytes, as `control` is).
+//!
+//! `acme_socket` and `reputation_socket` are the sockets of the socket units of systemd through which the admin process
+//! asks for the issue of the certificates of a version of the managed store (`acme serve`) and for the fetch and the
+//! import of a reputation list (`reputation serve`): the admin process reaches no CA, holds no key and no URL, and the
+//! commands that do run in units of their own (see `run::remote`). Only the admin process reads them (the proxy checks
+//! them and ignores them), and a configuration that leaves one out has no screen that asks for what it stands for, and
+//! is as it was before the key was there. They are checked like `control` but for their place: neither is `control`
+//! or the other, and neither is inside a working directory of the file (see `places`).
 //!
 //! `listen` may not clash with the address of a listener or of the status listener (the rule for two listeners: the
 //! second bind would fail). A server of an upstream may be at `listen`, unlike at the address of a listener or of
@@ -78,6 +87,10 @@ pub struct AdminConfig {
     pub session_idle: Duration,
     pub session_total: Duration,
     pub crs_dir: Option<PathBuf>,
+    /// The socket of the unit that runs `acme serve`; none: the admin process does not ask for the issue of a version.
+    pub acme_socket: Option<PathBuf>,
+    /// The socket of the unit that runs `reputation serve`; none: it does not ask for a fetch or an import.
+    pub reputation_socket: Option<PathBuf>,
 }
 
 /// The `route` of the `admin` object, checked: the way to the admin process of a file with `managed`.
@@ -103,6 +116,10 @@ pub(super) struct RawAdmin {
     session_total_ms: u64,
     #[serde(default, deserialize_with = "super::present")]
     crs_dir: Option<String>,
+    #[serde(default, deserialize_with = "super::present")]
+    acme_socket: Option<String>,
+    #[serde(default, deserialize_with = "super::present")]
+    reputation_socket: Option<String>,
     #[serde(default, deserialize_with = "super::present")]
     route: Option<Object<RawRoute>>,
 }
@@ -212,6 +229,17 @@ pub(super) fn check(
             )
         })
         .transpose()?;
+    let socket = |text: Option<String>, bad: &'static str| {
+        text.map(|text| path(text, MAX_CONTROL, bad)).transpose()
+    };
+    let acme_socket = socket(
+        raw.acme_socket,
+        "admin acme_socket is not an absolute clean path of at most 107 bytes",
+    )?;
+    let reputation_socket = socket(
+        raw.reputation_socket,
+        "admin reputation_socket is not an absolute clean path of at most 107 bytes",
+    )?;
     let route = match (raw.route, managed) {
         (Some(Object(raw)), true) => Some(route(raw)?),
         (None, false) => None,
@@ -236,6 +264,8 @@ pub(super) fn check(
         session_idle: Duration::from_millis(raw.session_idle_ms),
         session_total: Duration::from_millis(raw.session_total_ms),
         crs_dir,
+        acme_socket,
+        reputation_socket,
     };
     Ok((Some(admin), route))
 }

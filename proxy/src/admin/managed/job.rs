@@ -91,7 +91,7 @@ const SPARE: Duration = Duration::from_secs(5);
 
 /// Who asked for a change: the copies of what the audit log and the history need of the request.
 #[derive(Clone)]
-pub(super) struct Caller {
+pub(in crate::admin) struct Caller {
     name: String,
     /// How a request with a token got in, as the audit log shows it; none for a session.
     auth: Option<String>,
@@ -101,7 +101,7 @@ pub(super) struct Caller {
 }
 
 impl Caller {
-    pub(super) fn of(who: &Who, cx: &Cx<'_>) -> Caller {
+    pub(in crate::admin) fn of(who: &Who, cx: &Cx<'_>) -> Caller {
         Caller {
             name: who.name.clone(),
             auth: who.auth.clone(),
@@ -111,12 +111,12 @@ impl Caller {
         }
     }
 
-    pub(super) fn name(&self) -> &str {
+    pub(in crate::admin) fn name(&self) -> &str {
         &self.name
     }
 
     /// An event of the request, as `Who::event` makes it.
-    pub(super) fn event(&self, action: &'static str, outcome: Outcome) -> Event<'_> {
+    pub(in crate::admin) fn event(&self, action: &'static str, outcome: Outcome) -> Event<'_> {
         let event = Event::new(&self.id, self.client, action, outcome).actor(&self.name);
         match &self.auth {
             Some(auth) => event.auth(auth),

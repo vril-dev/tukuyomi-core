@@ -1,7 +1,7 @@
 //! How a request is let through: at once, by a route of the generation that serves, or by the verdict of the
 //! inspection driver, to which the request is handed over on a ticket.
 
-use std::sync::mpsc::TrySendError;
+use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::{Arc, PoisonError};
 
 use bytes::Bytes;
@@ -12,7 +12,9 @@ use tukuyomi_kernel::{Engine, Verdict};
 use super::{Conn, Scheme, stage};
 use crate::config::CaptureMode;
 use crate::inbound::answer::{Decision, Passed, Reply, Stop, decide};
-use crate::inspect::driver::{Answer, BodyHold, Hold, InspectReq, Judge, Msg, Outcome, Ticket};
+use crate::inspect::driver::{
+    Answer, BodyHold, Hold, InspectReq, InspectResp, Judge, Msg, Outcome, Ticket, Work,
+};
 use crate::log::capture::{Captures, Judged};
 
 impl Conn {
@@ -69,7 +71,7 @@ impl Conn {
         let (reply, verdict) = oneshot::channel();
         let ticket = Ticket {
             engine,
-            req: InspectReq {
+            work: Work::Request(InspectReq {
                 client: self.client,
                 server: self.local,
                 method: Bytes::copy_from_slice(self.head.method()),
@@ -78,7 +80,7 @@ impl Conn {
                 body: body.clone(),
                 cut,
                 proto: self.head.proto(),
-            },
+            }),
             reply,
             hold: Hold::new(permit, copy),
         };
@@ -86,18 +88,8 @@ impl Conn {
             .ingress
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take()
-            .ok_or_else(|| Reply::failed(503, "inspection queue closed"))?;
-        match sender.try_send(Msg::Ticket(ticket)) {
-            Ok(()) => {}
-            Err(TrySendError::Full(_)) => {
-                return Err(Reply::internal(503, "inspection queue full").into());
-            }
-            Err(TrySendError::Disconnected(_)) => {
-                return Err(Reply::failed(503, "inspection queue closed").into());
-            }
-        }
-        drop(sender);
+            .take();
+        hand_over(sender, ticket)?;
         let by = stage(
             Instant::now(),
             self.ctx.setup.cfg.inspect_wait,
@@ -116,6 +108,60 @@ impl Conn {
             Decision::Pass(passed) => Ok(passed),
             Decision::Answer(reply) => Err(reply.into()),
         }
+    }
+
+    /// Hands the response of the upstream to the driver, for the engine of the group of its route, and waits for the
+    /// verdict. `hold` is the permit of the queue of the responses and the byte budget of the kernel's copy, which
+    /// were taken before the request was sent, and `way` the way to the driver. The answer is the one of the driver,
+    /// whatever it came to; `Err` is that the ticket could not be sent or got no answer in time.
+    pub(super) async fn ask_response(
+        &self,
+        engine: Engine,
+        resp: InspectResp,
+        hold: Hold,
+        way: SyncSender<Msg>,
+    ) -> Result<Answer, Stop> {
+        let by = stage(
+            Instant::now(),
+            self.ctx.setup.cfg.inspect_wait,
+            self.request_by,
+        );
+        // The kernel never holds a response in every slot, so a request of another route finds one that is free. The
+        // wait is part of the time that the inspection may take.
+        let run = match timeout_at(
+            by,
+            self.ctx
+                .shared
+                .gates
+                .of(engine)
+                .response_run
+                .clone()
+                .acquire_owned(),
+        )
+        .await
+        {
+            Ok(Ok(run)) => run,
+            Ok(Err(_)) => return Err(Reply::failed(503, "inspection driver gone").into()),
+            Err(_) => return Err(Reply::failed(503, "inspection wait expired").into()),
+        };
+        let (reply, verdict) = oneshot::channel();
+        let ticket = Ticket {
+            engine,
+            work: Work::Response(resp),
+            reply,
+            hold,
+        };
+        // The way to the driver of the request was dropped when its ticket was sent; this response has one of its own,
+        // that was taken before (see `reserve`), because a stop that has begun gives none to the requests that come
+        // after it. It is dropped as soon as the ticket is sent.
+        hand_over(Some(way), ticket)?;
+        let answer = match timeout_at(by, verdict).await {
+            Err(_) => Err(Reply::failed(503, "inspection wait expired").into()),
+            Ok(Err(_)) => Err(Reply::failed(503, "inspection driver gone").into()),
+            Ok(Ok(answer)) => Ok(answer),
+        };
+        drop(run);
+        answer
     }
 
     /// Copies the request into the queue if the verdict is that a rule blocked it (whatever its status), or matched it
@@ -158,5 +204,17 @@ impl Conn {
             cut,
             gunzipped: self.head.gzip(),
         });
+    }
+}
+
+/// Sends the ticket on the way to the driver, which `sender` is the end of, and lets go of it.
+fn hand_over(sender: Option<SyncSender<Msg>>, ticket: Ticket) -> Result<(), Stop> {
+    let sender = sender.ok_or_else(|| Reply::failed(503, "inspection queue closed"))?;
+    match sender.try_send(Msg::Ticket(ticket)) {
+        Ok(()) => Ok(()),
+        Err(TrySendError::Full(_)) => Err(Reply::internal(503, "inspection queue full").into()),
+        Err(TrySendError::Disconnected(_)) => {
+            Err(Reply::failed(503, "inspection queue closed").into())
+        }
     }
 }

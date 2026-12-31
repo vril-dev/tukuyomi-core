@@ -30,7 +30,7 @@ impl Engine {
             // A frame that starts a verdict wait is handed out only if the end of the wait fits; if it does
             // not, the wait is over already. This is decided before the frame gets a number and before the
             // stage changes: the frame is never handed out.
-            let starts_wait = matches!(q.kind, QKind::Begin | QKind::BodyEnd);
+            let starts_wait = matches!(q.kind, QKind::Begin | QKind::BodyEnd | QKind::RespEnd);
             let due = after(now, verdict_wait);
             if starts_wait && due.is_none() {
                 let ri = self.held[ti].req;
@@ -61,30 +61,51 @@ impl Engine {
             };
             l.next_msg = msg.checked_add(1);
             let r = rec(&mut self.reqs, l.req);
-            let (kind, payload, cut) = match q.kind {
+            let (mut cut, mut response) = (false, false);
+            let (kind, payload) = match q.kind {
                 QKind::Begin => {
                     l.stage = Stage::P1;
                     l.begin_msg = Some(msg);
                     l.verdict_due = due;
-                    (OutKind::TxBegin, mem::take(&mut r.req.begin), r.req.cut)
+                    (cut, response) = (r.req.cut, r.req.resp.is_some());
+                    (OutKind::TxBegin, mem::take(&mut r.req.begin))
                 }
                 QKind::Body(i) => {
                     l.body_msgs.push(msg);
                     (
                         OutKind::Body,
                         r.req.body.get_mut(i).map(mem::take).unwrap_or_default(),
-                        false,
                     )
                 }
                 QKind::BodyEnd => {
                     l.stage = Stage::P2;
                     l.body_end_msg = Some(msg);
                     l.verdict_due = due;
-                    (OutKind::BodyEnd, Vec::new(), false)
+                    (OutKind::BodyEnd, Vec::new())
+                }
+                QKind::RespBegin => {
+                    l.resp_begin_msg = Some(msg);
+                    let p = r.req.resp.as_mut().map(|p| mem::take(&mut p.begin));
+                    (OutKind::RespBegin, p.unwrap_or_default())
+                }
+                QKind::RespBody(i) => {
+                    l.body_msgs.push(msg);
+                    let p = r
+                        .req
+                        .resp
+                        .as_mut()
+                        .and_then(|p| p.body.get_mut(i).map(mem::take));
+                    (OutKind::RespBody, p.unwrap_or_default())
+                }
+                QKind::RespEnd => {
+                    l.stage = Stage::P2;
+                    l.body_end_msg = Some(msg);
+                    l.verdict_due = due;
+                    (OutKind::RespEnd, Vec::new())
                 }
                 QKind::End(reason) => {
                     l.end_msg.get_or_insert(msg);
-                    (OutKind::TxEnd(reason), vec![reason], false)
+                    (OutKind::TxEnd(reason), vec![reason])
                 }
             };
             return Some(Outgoing {
@@ -93,6 +114,7 @@ impl Engine {
                 kind,
                 payload,
                 cut,
+                response,
             });
         }
     }

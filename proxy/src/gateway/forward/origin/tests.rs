@@ -73,6 +73,9 @@ pub(in crate::gateway::forward) fn config() -> ProxyConfig {
         upstream_keepalive: 0,
         upstream_keepalive_timeout: secs(5),
         upstream_keepalive_requests: 1000,
+        socket_activation: false,
+        inspect_response_body: 1024,
+        inspect_response_wait: Duration::from_secs(2),
     }
 }
 
@@ -86,7 +89,7 @@ pub(in crate::gateway::forward) fn ctx_of(forward: &ForwardConfig, cfg: ProxyCon
     let (to_driver, _) = std::sync::mpsc::sync_channel(1);
     let shared = Arc::new(Shared {
         budget: Arc::new(Semaphore::new(cfg.max_buffered_bytes)),
-        gates: Gates::new(1),
+        gates: Gates::new(1, 0, 1),
         log: start_logger(Format::Json).unwrap(),
         captures: None,
         ingress: Arc::new(Ingress::new(to_driver)),
@@ -181,6 +184,7 @@ pub(in crate::gateway::forward) fn request(
         client: PEER.parse::<SocketAddr>().unwrap().ip(),
         https: false,
         websocket: None,
+        identity: false,
         id: ID.to_string(),
     }
 }

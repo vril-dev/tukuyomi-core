@@ -49,6 +49,8 @@ use crate::admin::Exit;
 use crate::admin::audit::AuditLog;
 use crate::admin::file_store::AUDIT_DIR;
 use crate::admin::managed::Managed;
+use crate::admin::reputation::Reputation;
+use crate::admin::search::Search;
 use crate::admin::store;
 use crate::admin::upstreams::Upstreams;
 use crate::admin::users::password::ITERATIONS;
@@ -230,6 +232,7 @@ async fn serve(address: SocketAddr, app: Arc<App>, log: &Log) -> Exit {
     notify.stopping(log);
     app.waf.iter().for_each(Waf::interrupt);
     app.managed.iter().for_each(Managed::interrupt);
+    app.reputation.iter().for_each(Reputation::interrupt);
     drop(listener);
     let by = tokio::time::Instant::now() + STOP_WAIT;
     while timeout_at(by, conns.join_next())
@@ -287,6 +290,8 @@ pub fn run(path: &Path, log: &Log) -> Exit {
         log.clone(),
     );
     let upstreams = Upstreams::from_config(&loaded, &admin, audit.clone());
+    let reputation = Reputation::from_config(&loaded, &admin, audit.clone(), log.clone());
+    let search = Search::from_config(&loaded, audit.clone());
     let Some(app) = App::new(
         &admin,
         store,
@@ -296,7 +301,9 @@ pub fn run(path: &Path, log: &Log) -> Exit {
         Some(waf),
         Some(managed),
         Some(upstreams),
-    ) else {
+        search,
+    )
+    .map(|app| app.with_reputation(reputation)) else {
         log.line("admin: no random number is available");
         return Exit::Failed;
     };

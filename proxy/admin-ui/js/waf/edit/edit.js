@@ -16,6 +16,7 @@ import { RouteRows } from '../route-rows.js';
 import { diffFiles, diffView } from './diff.js';
 import { CRS_SETUP, EDIT_MAX, forgetRuleDraft, heldRuleDraft } from './draft.js';
 import { Teller, askSave, bodySize, changeList, countLines, sendSaving } from './save.js';
+import { TryPanel } from './try.js';
 
 /** What a fault that the check of the draft finds says (the faults are those of `build`, see `draft.js`). */
 const FAULTS = {
@@ -76,6 +77,7 @@ class EditScreen {
     this.unwatch();
     this.unstatus();
     this.teller.stop();
+    this.try?.stop();
     this.reader?.forget();
   }
 
@@ -119,6 +121,8 @@ class EditScreen {
 
   /** Lets go of the draft that was drawn and what was read for it. */
   leaveDraft() {
+    this.try?.stop();
+    this.try = null;
     this.draft = null;
     this.open = null;
     this.reader?.forget();
@@ -155,14 +159,17 @@ class EditScreen {
     this.bandState = el('span');
     this.bandNotes = el('div', { class: 'tc-stack' });
     this.saveButton = button('primary', w('redit.save'), () => this.save());
+    this.tryButton = button('', w('try.open'), () => this.openTry());
     this.discardButton = button('', w('redit.discard'), () => this.discard());
+    this.try = new TryPanel(this.ctx, { fixed: null, hint: draft.hint, edit: () => this.tryEdit() });
+    this.tryDetails = el('details', { class: 'tc-panel tc-details' }, el('summary', {}, w('try.title')), this.try.node);
     this.band = panelWith(
       w('edit.bar.title'),
       [this.bandState],
       kv(row(w('redit.base'), el('a', { class: 'tc-link tc-mono', href: hashOf('generations', { id: draft.base }), title: draft.base }, `${shortOf(draft.base)}…`)), row(w('col.engine'), engineBadge(draft.engine))),
       el('p', { class: 'tc-muted tc-small' }, w('edit.bar.memory')),
       this.bandNotes,
-      el('div', { class: 'tc-actions' }, this.saveButton, this.discardButton),
+      el('div', { class: 'tc-actions' }, this.saveButton, this.tryButton, this.discardButton),
     ).node;
     this.fileBox = el('div', { class: 'tc-stack' });
     this.lists = { before: el('div'), after: el('div'), on: el('div'), off: el('div') };
@@ -175,7 +182,7 @@ class EditScreen {
     if (draft.split) panels.splice(1, 0, this.listPanel(w('redit.before'), w('redit.before_hint'), this.lists.before));
     if (draft.split) panels.push(this.listPanel(w('redit.after'), null, this.lists.after));
     else panels.splice(1, 0, this.listPanel(w('redit.rules'), w('redit.rules_hint'), this.lists.on));
-    panels.push(this.listPanel(w('redit.unloaded'), w('redit.unloaded_hint'), this.lists.off), this.addPanel(), this.fileBox, this.routesPanel(), this.modePanel(), this.changesPanel());
+    panels.push(this.listPanel(w('redit.unloaded'), w('redit.unloaded_hint'), this.lists.off), this.addPanel(), this.fileBox, this.routesPanel(), this.modePanel(), this.changesPanel(), this.tryDetails);
     mount(this.body, panels.filter((panel) => panel !== null));
     this.drawBand();
     this.drawFiles();
@@ -219,6 +226,7 @@ class EditScreen {
     }
     this.drawBand();
     this.markChangesStale();
+    this.try?.invalidate();
   }
 
   drawFaultsAgain() {
@@ -597,6 +605,25 @@ class EditScreen {
   markChangesStale() {
     if (this.changesDetails === undefined || !this.changesDetails.open || this.changesFor === this.draft.revision) return;
     mount(this.changesBox, notice('info', w('redit.changes.stale'), ' ', button('small', w('screen.reload'), () => this.drawChanges())));
+  }
+
+  // ---- trying ----
+
+  /** Opens the panel of the try and takes the focus to its first field (the button of the band has no other place to go). */
+  openTry() {
+    this.tryDetails.open = true;
+    this.tryDetails.scrollIntoView?.();
+    (this.try.fields.host ?? this.try.fields.query).control.focus();
+  }
+
+  /** The edit that the panel tries: the body that a saving would send, or why there is none (the faults of the draft are shown where they are). */
+  tryEdit() {
+    const built = this.draft.build();
+    if (built.faults !== undefined) {
+      this.showFaults(built.faults);
+      return { words: w('try.draft_faults') };
+    }
+    return { body: built.body };
   }
 
   // ---- saving ----

@@ -165,7 +165,7 @@ fn what_rule_files_are_written_in_is_accepted() {
         "SecDefaultAction \"phase:1,log,auditlog,pass\"\nSecComponentSignature \"X/1\"\nSecAuditEngine Off\n",
         "SecRule ARGS \"@rx x\" \"id:4,phase:1,pass,ctl:forceRequestBodyVariable=On,ctl:auditEngine=Off\"\n",
         // The ids next to the reserved ones.
-        "SecAction \"id:4000000,phase:1,pass\"\nSecAction \"id:4000012,phase:1,pass\"\n",
+        "SecAction \"id:4000000,phase:1,pass\"\nSecAction \"id:4000014,phase:1,pass\"\n",
         "SecRule ARGS \"@rx x\" \"id:5,phase:1,pass,skipAfter:END-X\"\nSecMarker END-X\n",
         // What the Core Rule Set writes: an escaped quote and a continuation in a text in quotes, and the
         // processor of the body.
@@ -302,7 +302,14 @@ fn a_default_action_with_nolog_is_refused_whatever_else_it_has() {
 
 #[test]
 fn the_ids_of_the_inspector_are_reserved() {
-    for id in ["4000001", "4000011", "'4000001'", "04000005"] {
+    for id in [
+        "4000001",
+        "4000011",
+        "4000012",
+        "4000013",
+        "'4000001'",
+        "04000005",
+    ] {
         let text = format!("SecAction \"id:{id},phase:1,pass\"\n");
         assert!(refused(&text).reason().contains("reserved"), "{text:?}");
     }
@@ -823,7 +830,7 @@ fn the_built_rules_are_looked_at_whatever_the_checks_of_the_text_read() {
     // no message, and the ids next to the reserved ones.
     for text in [
         "SecAction \"id:1,phase:1,pass,nolog,ctl:requestBodyProcessor=JSON\"\n",
-        "SecAction \"id:4000000,phase:1,pass,nolog\"\nSecAction \"id:4000012,phase:1,pass\"\n",
+        "SecAction \"id:4000000,phase:1,pass,nolog\"\nSecAction \"id:4000014,phase:1,pass\"\n",
         "SecRule ARGS \"@rx x\" \"id:1,phase:2,deny,log,chain\"\n    SecRule ARGS \"@rx y\" \"nolog\"\n",
         "SecDefaultAction \"phase:2,log,auditlog,pass\"\n",
     ] {

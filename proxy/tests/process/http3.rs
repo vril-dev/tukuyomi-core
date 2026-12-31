@@ -1128,6 +1128,65 @@ fn a_large_upload_reaches_the_upstream_whole_and_a_large_answer_comes_whole_and_
 
 #[test]
 #[ignore = "needs a built inspector"]
+fn a_route_with_response_inspection_stops_a_leak_over_h3_and_passes_a_clean_answer_longer_than_the_first_part_whole()
+ {
+    let mut pki = Pki::new("h3_response");
+    let files = pki.issue("a", &["a.example", "*.a.example"]);
+    let (port, status) = (free_port(), free_port());
+    let proxy = Proxy::start_with("h3_response", lasting(Knobs::quick()), |root| {
+        add_listener(root, port, &files, 8, status);
+        inspect_responses(root);
+    });
+    let client = Client::connect(&pki, port);
+
+    // The rules see the first bytes of the answer: the leak is stopped with the status of the rule, and no byte of
+    // it reaches the client.
+    let mut leaking = format!("{LEAK} ").into_bytes();
+    leaking.resize(1_000, b'x');
+    proxy.upstream.answer_body(&leaking);
+    let reply = client.get("/leak");
+    assert_eq!((reply.status, reply.body.len()), (403, 0));
+    assert!(reply.values("content-length").iter().all(|n| *n == "0"));
+
+    // An answer of 100 KB, longer than the 16 KiB that are held, comes whole, with its length and its bytes.
+    let clean: Vec<u8> = (0..100_000u32)
+        .map(|i| b'a' + u8::try_from(i % 26).unwrap())
+        .collect();
+    proxy.upstream.answer_body(&clean);
+    let reply = client.get("/clean");
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.values("content-length"), [clean.len().to_string()]);
+    assert!(reply.body == clean);
+
+    client.close();
+    proxy.records.conn("the stopped answer", |l| {
+        is_answer(l, "blocked", 403, "response blocked by a rule") && l["rule"] == 9401
+    });
+    proxy
+        .records
+        .conn("the answer that was inspected and passed", |l| {
+            is_answer(l, "forwarded", 200, "forwarded") && l["proto"] == "h3"
+        });
+    assert_eq!(
+        metric(
+            status,
+            "tukuyomi_response_inspections_total{result=\"blocked\"}"
+        ),
+        1
+    );
+    assert_eq!(
+        metric(
+            status,
+            "tukuyomi_response_inspections_total{result=\"allowed\"}"
+        ),
+        1
+    );
+    assert_eq!(metric(status, "tukuyomi_response_cut_total"), 1);
+    proxy.finish(2);
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
 fn a_connection_that_has_taken_keepalive_requests_streams_gets_one_goaway_and_turns_the_next_stream_away()
  {
     let mut pki = Pki::new("h3_goaway");

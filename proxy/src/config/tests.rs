@@ -2020,6 +2020,7 @@ fn the_records_object_is_left_out_or_has_a_clean_dir_a_size_and_a_count() {
             keep: Keep::BestEffort,
             sync_ms: None,
             ship: None,
+            search: None,
         })
     );
 
@@ -2176,6 +2177,118 @@ fn the_keep_sync_and_ship_keys_of_records_are_left_out_or_checked_at_their_limit
         refuse(&[records(key, Value::Null)], wrong);
     }
     refuse(&[records("sync_ms", -1)], wrong);
+}
+
+/// A `search` object with every key.
+fn search_object() -> Value {
+    serde_json::json!({
+        "db_driver": "mysql",
+        "db_dsn_file": "/etc/tukuyomi/search-db.dsn",
+        "socket": "/var/lib/tukuyomi-search/search.sock",
+    })
+}
+
+/// The `records` object with the key of its `search` object changed.
+fn search(key: &'static str, value: impl Into<Value>) -> Edit {
+    let mut object = search_object();
+    object[key] = value.into();
+    records("search", object)
+}
+
+#[test]
+fn the_search_of_the_records_is_left_out_or_has_every_key_checked() {
+    let kept = |edits: &[Edit]| parse(&doc(edits)).unwrap().records.unwrap().search;
+    assert_eq!(kept(&[records("files", 2)]), None);
+    assert_eq!(
+        kept(&[search("db_driver", "mysql")]),
+        Some(Search {
+            driver: Driver::Mysql,
+            dsn_file: PathBuf::from("/etc/tukuyomi/search-db.dsn"),
+            socket: PathBuf::from("/var/lib/tukuyomi-search/search.sock"),
+        })
+    );
+    // It stands without `ship`, and with one that has another file.
+    assert_eq!(
+        kept(&[search("db_driver", "pgsql")]).map(|search| search.driver),
+        Some(Driver::Pgsql)
+    );
+    let both = |dsn: &str| {
+        let mut object = serde_json::json!({ "dir": "/var/lib/tukuyomi/records", "file_bytes": 1 << 20, "files": 2 });
+        object["ship"] = ship_object();
+        object["search"] = search_object();
+        object["search"]["db_dsn_file"] = dsn.into();
+        ("", "records", object)
+    };
+    pass(&[both("/etc/tukuyomi/search-db.dsn")]);
+    refuse(
+        &[both("/etc/tukuyomi/records-db.dsn")],
+        "records search db_dsn_file is the db_dsn_file of ship",
+    );
+
+    refuse(
+        &[search("db_driver", "sqlite")],
+        "records search db_driver is not pgsql or mysql",
+    );
+    let dsn = "records search db_dsn_file is not an absolute clean path of at most 3840 bytes";
+    pass(&[search("db_dsn_file", format!("/{}", "d".repeat(3839)))]);
+    refuse(
+        &[search("db_dsn_file", format!("/{}", "d".repeat(3840)))],
+        dsn,
+    );
+    for bad in ["db.dsn", "/etc/../db.dsn", "/etc/db.dsn/", "/"] {
+        refuse(&[search("db_dsn_file", bad)], dsn);
+    }
+    // The socket path is at most 107 bytes: what the address of a Unix socket holds, less its end byte.
+    let socket = "records search socket is not an absolute clean path of at most 107 bytes";
+    let path = |length: usize| format!("/var/lib/tukuyomi-search/{}", "s".repeat(length - 25));
+    assert_eq!(path(107).len(), 107);
+    pass(&[search("socket", path(107))]);
+    refuse(&[search("socket", path(108))], socket);
+    for bad in [
+        "search.sock",
+        "/var/../search.sock",
+        "/var/lib/search.sock/",
+        "/",
+    ] {
+        refuse(&[search("socket", bad)], socket);
+    }
+
+    // Every key, an object, and never null.
+    refuse(
+        &[records(
+            "search",
+            serde_json::json!({"db_driver": "pgsql", "db_dsn_file": "/etc/db.dsn"}),
+        )],
+        "configuration has a missing key",
+    );
+    refuse(&[search("pool", 3)], "configuration has an unknown key");
+    refuse(
+        &[search("socket", Value::Null)],
+        "configuration has a value of the wrong type",
+    );
+    refuse(
+        &[records("search", Value::Null)],
+        "configuration has a value of the wrong type",
+    );
+}
+
+#[test]
+fn the_directory_of_the_search_socket_is_a_place_of_its_own() {
+    let overlap = "the directory of records search socket overlaps another working directory";
+    let with = |socket: &str| search("socket", socket);
+    pass(&[with("/var/lib/tukuyomi-search/search.sock")]);
+    // Inside the records directory, the same as it, or around it.
+    refuse(&[with("/var/lib/tukuyomi/records/search.sock")], overlap);
+    refuse(&[with("/var/lib/tukuyomi/search.sock")], overlap);
+    // The work directory of the inspector processes.
+    refuse(&[with("/var/lib/tukuyomi/tmp/search.sock")], overlap);
+    // A name that only starts with the other one is no place inside it.
+    pass(&[with("/var/lib/tukuyomi/records2/search.sock")]);
+    // The directory of the control socket of the admin process, and the admin store.
+    let both = |socket: &str| [admin("mfa", "optional"), with(socket)];
+    refuse(&both("/run/tukuyomi/search.sock"), overlap);
+    refuse(&both("/var/lib/tukuyomi/admin/search.sock"), overlap);
+    pass(&both("/run/tukuyomi-search/search.sock"));
 }
 
 #[test]
@@ -2480,6 +2593,24 @@ fn expose_waf_debug_headers_is_a_boolean_of_the_file_and_of_a_host_policy_and_ne
                 serde_json::json!({"name": "a", "hosts": ["a.test"], "expose_waf_debug_headers": value}),
             )],
             wrong,
+        );
+    }
+}
+
+#[test]
+fn socket_activation_is_a_boolean_that_may_be_left_out_and_is_never_null() {
+    let activation = |value: Value| ("/proxy", "socket_activation", value);
+    // Left out, it is false, and written, `false` is a value as `true` is.
+    assert!(!parse(&doc(&[])).unwrap().proxy.socket_activation);
+    for value in [true, false] {
+        let loaded = parse(&doc(&[activation(Value::Bool(value))])).unwrap();
+        assert_eq!(loaded.proxy.socket_activation, value);
+    }
+    // Not `null`, which would read as a key that is left out, and no other type.
+    for value in [Value::Null, "true".into(), 1.into(), serde_json::json!({})] {
+        refuse(
+            &[activation(value)],
+            "configuration has a value of the wrong type",
         );
     }
 }
@@ -2895,6 +3026,8 @@ fn the_admin_object_is_left_out_or_has_every_key_checked() {
             session_idle: Duration::from_millis(1_800_000),
             session_total: Duration::from_millis(43_200_000),
             crs_dir: Some(PathBuf::from("/var/lib/tukuyomi/crs")),
+            acme_socket: None,
+            reputation_socket: None,
         })
     );
     // `crs_dir` may be left out, and the proxy does not look at the other values as the admin process does.
@@ -2925,6 +3058,84 @@ fn the_admin_object_is_left_out_or_has_every_key_checked() {
     refuse(
         &[("", "admin", Value::Null)],
         "configuration has a value of the wrong type",
+    );
+}
+
+/// The admin object with each of `keys` set.
+fn admin_with(keys: &[(&str, &str)]) -> Edit {
+    let mut object = admin_object();
+    for (key, value) in keys {
+        object[*key] = (*value).into();
+    }
+    ("", "admin", object)
+}
+
+#[test]
+fn the_sockets_of_the_units_that_the_admin_process_asks_are_clean_paths_of_their_own_outside_the_working_directories()
+ {
+    let both = parse(&doc(&[admin_with(&[
+        ("acme_socket", "/run/tukuyomi-remote/acme.sock"),
+        ("reputation_socket", "/run/tukuyomi-remote/reputation.sock"),
+    ])]))
+    .unwrap()
+    .admin
+    .unwrap();
+    assert_eq!(
+        both.acme_socket,
+        Some(PathBuf::from("/run/tukuyomi-remote/acme.sock"))
+    );
+    assert_eq!(
+        both.reputation_socket,
+        Some(PathBuf::from("/run/tukuyomi-remote/reputation.sock"))
+    );
+    // Left out, there is none.
+    let none = parse(&doc(&[("", "admin", admin_object())]))
+        .unwrap()
+        .admin
+        .unwrap();
+    assert_eq!((none.acme_socket, none.reputation_socket), (None, None));
+
+    for key in ["acme_socket", "reputation_socket"] {
+        let bad = format!("admin {key} is not an absolute clean path of at most 107 bytes");
+        pass(&[admin_with(&[(key, &format!("/run/{}", "s".repeat(102)))])]);
+        refuse(
+            &[admin_with(&[(key, &format!("/run/{}", "s".repeat(103)))])],
+            &bad,
+        );
+        for text in ["a.sock", "/run/../a.sock", "/run//a.sock", "/run/a.sock/"] {
+            refuse(&[admin_with(&[(key, text)])], &bad);
+        }
+        refuse(
+            &[admin(key, Value::Null)],
+            "configuration has a value of the wrong type",
+        );
+    }
+    // Neither is the control socket or the other, and neither is inside a working directory of the file.
+    let same = "an admin socket is the control socket or is used twice";
+    refuse(
+        &[admin_with(&[("acme_socket", "/run/tukuyomi/control.sock")])],
+        same,
+    );
+    refuse(
+        &[admin_with(&[
+            ("acme_socket", "/run/remote/a.sock"),
+            ("reputation_socket", "/run/remote/a.sock"),
+        ])],
+        same,
+    );
+    let inside =
+        "an admin socket is inside a working directory or is a file that another part keeps";
+    refuse(
+        &[admin_with(&[(
+            "reputation_socket",
+            "/var/lib/tukuyomi/admin/a.sock",
+        )])],
+        inside,
+    );
+    // The directory of the control socket is a working directory too.
+    refuse(
+        &[admin_with(&[("acme_socket", "/run/tukuyomi/other.sock")])],
+        inside,
     );
 }
 
@@ -4463,4 +4674,138 @@ fn the_directory_of_the_capture_is_none_of_the_other_working_directories_nor_ins
     );
     notes[1].2["dir"] = "/var/lib/tukuyomi-notifications".into();
     pass(&[notes[0].clone(), notes[1].clone(), capture("files", 2)]);
+}
+
+// ---- inspect_response ----
+
+/// The `inspect_response` of the first route of the file.
+fn route_inspects(value: impl Into<Value>) -> Edit {
+    ("/forward/routes/0", "inspect_response", value.into())
+}
+
+/// A kernel with room for 4 responses besides its 16 requests.
+fn with_responses() -> [Edit; 2] {
+    [k("response_queue", 4), k("records", 40)]
+}
+
+#[test]
+fn a_file_that_leaves_inspect_response_out_is_read_as_it_was() {
+    let loaded = parse(BASE.as_bytes()).unwrap();
+    assert_eq!(loaded.proxy.inspect_response_body, 16 * 1024);
+    assert_eq!(loaded.proxy.inspect_response_wait, Duration::from_secs(3));
+    assert_eq!(loaded.kernel.response_queue(), 0);
+    // The kernel's waiting queue is the one of the file, and the requests have all of it.
+    assert_eq!(loaded.kernel.request_queue(), 16);
+    let forward = loaded.forward;
+    assert!(
+        forward
+            .routes
+            .targets()
+            .all(|route| route.inspect_response == ResponseMode::Off)
+    );
+    // `off` needs nothing.
+    pass(&[route_inspects("off")]);
+}
+
+#[test]
+fn a_route_says_off_block_or_detect_and_needs_the_queue_of_the_responses() {
+    for (word, mode) in [
+        ("off", ResponseMode::Off),
+        ("block", ResponseMode::Block),
+        ("detect", ResponseMode::Detect),
+    ] {
+        let mut edits = with_responses().to_vec();
+        edits.push(route_inspects(word));
+        let loaded = parse(&doc(&edits)).unwrap();
+        let forward = loaded.forward;
+        assert_eq!(
+            forward.routes.targets().next().unwrap().inspect_response,
+            mode
+        );
+        // The kernel's queue holds both, and the requests keep their own.
+        assert_eq!(loaded.kernel.request_queue(), 16);
+        assert_eq!(loaded.kernel.response_queue(), 4);
+    }
+    refuse(
+        &[route_inspects("yes")],
+        "a route inspect_response is not off, block or detect",
+    );
+    refuse(
+        &[route_inspects("Block")],
+        "a route inspect_response is not off, block or detect",
+    );
+    refuse(
+        &[route_inspects("block")],
+        "a route has inspect_response while kernel.response_queue is 0",
+    );
+    // The records have room for the responses too.
+    refuse(
+        &[k("response_queue", 4), route_inspects("block")],
+        "records is below slots plus wait_queue",
+    );
+    // At most as many as the connections.
+    refuse(
+        &[k("response_queue", 4097), k("records", 5000)],
+        "kernel.response_queue is out of range",
+    );
+}
+
+#[test]
+fn only_the_engine_coraza_reads_a_response_and_a_route_with_a_stream_is_not_held() {
+    let mut edits = with_responses().to_vec();
+    edits.push(route_inspects("block"));
+    pass(&edits);
+    let mut modsec = edits.clone();
+    modsec.push(modsecurity("/opt/tukuyomi/inspector-modsecurity"));
+    modsec.push(("/forward/upstreams/api", "engine", "modsecurity".into()));
+    refuse(
+        &modsec,
+        "a route has inspect_response while its upstream has the engine modsecurity",
+    );
+    let mut streamed = edits;
+    streamed.push((
+        "/forward/routes/0",
+        "stream",
+        serde_json::json!({"idle_ms": 1000, "total_ms": 2000, "websocket": false}),
+    ));
+    refuse(&streamed, "a route has inspect_response and a stream");
+}
+
+#[test]
+fn the_held_bytes_and_the_time_have_limits_and_fit_the_budget_and_the_verdict_time() {
+    let bad = "inspect_response_body is out of range";
+    pass(&[p("inspect_response_body", 1024)]);
+    pass(&[p("inspect_response_body", 256 * 1024)]);
+    refuse(&[p("inspect_response_body", 1023)], bad);
+    refuse(&[p("inspect_response_body", 256 * 1024 + 1)], bad);
+    let wait = "inspect_response_wait_ms is out of range";
+    pass(&[p("inspect_response_wait_ms", 1)]);
+    pass(&[p("inspect_response_wait_ms", 60_000)]);
+    refuse(&[p("inspect_response_wait_ms", 0)], wait);
+    refuse(&[p("inspect_response_wait_ms", 60_001)], wait);
+
+    let mut edits = with_responses().to_vec();
+    edits.push(route_inspects("block"));
+    // 128 KiB take at most 2 x (2 + 384) x 2 ms with 4 slots on 2 threads: under verdict_wait_ms of 2 s. 256 KiB do not.
+    let mut long = edits.clone();
+    long.push(p("inspect_response_body", 128 * 1024));
+    pass(&long);
+    long.push(p("inspect_response_body", 256 * 1024));
+    refuse(
+        &long,
+        "inspect_response_body is too long for verdict_wait_ms",
+    );
+    // What one request and its response hold: twice the inspected request, its fields and the piece behind it, and
+    // twice the held bytes of the response.
+    let low = 2 * 1_048_576 + 24 * 1024 + 32 * 1024 + 2 * 16 * 1024;
+    let mut budget = edits.clone();
+    budget.push(p("max_buffered_bytes", low));
+    pass(&budget);
+    budget.push(p("max_buffered_bytes", low - 1));
+    refuse(
+        &budget,
+        "max_buffered_bytes is below what a request and its response hold",
+    );
+    // No route inspects: the number of the held bytes asks nothing of the budget.
+    pass(&[p("max_buffered_bytes", low - 2 * 16 * 1024)]);
 }

@@ -108,6 +108,13 @@ pub trait RuleStore {
     fn commit(&mut self) -> Result<Committed, StoreError>;
     /// Throws the staged bundle away, if there is one, and gives the lock back.
     fn discard(&mut self) -> Result<(), StoreError>;
+    /// Writes a bundle where an inspector can read it, as `stage` does, but without the lock of the store: the bundle is
+    /// not staged and never becomes a generation, and no other method sees it, so a change of the store is neither
+    /// refused nor delayed for it. The bundles that an earlier process left are removed first, so only one caller at a
+    /// time may use this. The bundle is not made durable.
+    fn scratch(&self, bundle: &Bundle) -> Result<Staged, StoreError>;
+    /// Throws a bundle that `scratch` wrote away.
+    fn scratch_remove(&self, staged: &Staged) -> Result<(), StoreError>;
     /// Chooses a generation for its engine, after `verify`. A proxy that runs does not notice; one that starts later
     /// uses it.
     fn activate(&mut self, generation: Fingerprint) -> Result<(), StoreError>;

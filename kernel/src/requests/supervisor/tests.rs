@@ -285,6 +285,7 @@ fn faulted() -> (Engine, Instant, ReqId, ReqId) {
         begin: vec![1, 2, 3],
         body: Vec::new(),
         cut: false,
+        resp: None,
     };
     let held = e.submit(t0, request()).unwrap();
     let waiting = e.submit(t0, request()).unwrap();

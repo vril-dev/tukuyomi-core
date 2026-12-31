@@ -74,7 +74,7 @@ static INDEX: File = File {
 };
 
 /// The other files, below `/ui/<version>/`.
-static FILES: [File; 53] = [
+static FILES: [File; 59] = [
     File {
         name: "app.css",
         kind: CSS,
@@ -119,6 +119,16 @@ static FILES: [File; 53] = [
         name: "table.js",
         kind: JAVASCRIPT,
         bytes: include_bytes!("../../../admin-ui/js/table.js"),
+    },
+    File {
+        name: "remote.js",
+        kind: JAVASCRIPT,
+        bytes: include_bytes!("../../../admin-ui/js/remote.js"),
+    },
+    File {
+        name: "remote-words.js",
+        kind: JAVASCRIPT,
+        bytes: include_bytes!("../../../admin-ui/js/remote-words.js"),
     },
     File {
         name: "waf/generations.js",
@@ -201,9 +211,19 @@ static FILES: [File; 53] = [
         bytes: include_bytes!("../../../admin-ui/js/waf/edit/candidates.js"),
     },
     File {
+        name: "waf/edit/names.js",
+        kind: JAVASCRIPT,
+        bytes: include_bytes!("../../../admin-ui/js/waf/edit/names.js"),
+    },
+    File {
         name: "waf/edit/tune.js",
         kind: JAVASCRIPT,
         bytes: include_bytes!("../../../admin-ui/js/waf/edit/tune.js"),
+    },
+    File {
+        name: "waf/edit/try.js",
+        kind: JAVASCRIPT,
+        bytes: include_bytes!("../../../admin-ui/js/waf/edit/try.js"),
     },
     File {
         name: "waf/edit/words.js",
@@ -329,6 +349,16 @@ static FILES: [File; 53] = [
         name: "account/words.js",
         kind: JAVASCRIPT,
         bytes: include_bytes!("../../../admin-ui/js/account/words.js"),
+    },
+    File {
+        name: "search/search.js",
+        kind: JAVASCRIPT,
+        bytes: include_bytes!("../../../admin-ui/js/search/search.js"),
+    },
+    File {
+        name: "search/words.js",
+        kind: JAVASCRIPT,
+        bytes: include_bytes!("../../../admin-ui/js/search/words.js"),
     },
     File {
         name: "upstreams/state.js",

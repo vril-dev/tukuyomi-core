@@ -135,7 +135,7 @@ sequenceDiagram
         else Allow
             R->>U: Forwarding of the request
             U-->>R: Response
-            Note over R,I: Whether to inspect responses is undecided (OV-04)
+            Note over R,I: A route with inspect_response has its response inspected before it is sent (OV-04, decided)
             R-->>C: Response
         end
     end

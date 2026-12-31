@@ -156,7 +156,7 @@ test('an exclusion is made by an operator, of a rule that the record names, for 
 
 test('the rules that are not excluded are the ones that are not rules, the reserved ones and the ones that judge', () => {
   for (const rule of [0, -1, 1.5, 2 ** 53, '911100', null, undefined]) assert.equal(ruleProblem(rule), 'invalid', String(rule));
-  assert.deepEqual([4000000, 4000001, 4000011, 4000012].map(ruleProblem), [null, 'reserved', 'reserved', null]);
+  assert.deepEqual([4000000, 4000001, 4000013, 4000014].map(ruleProblem), [null, 'reserved', 'reserved', null]);
   assert.deepEqual([948999, 949000, 949110, 949999, 950000].map(ruleProblem), [null, 'evaluation', 'evaluation', 'evaluation', null]);
   assert.deepEqual([958999, 959000, 959100, 959999, 960000].map(ruleProblem), [null, 'evaluation', 'evaluation', 'evaluation', null]);
   assert.deepEqual([979999, 980000, 980999, 981000].map(ruleProblem), [null, 'evaluation', 'evaluation', null]);

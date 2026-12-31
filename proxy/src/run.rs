@@ -6,8 +6,9 @@
 //! `/healthz`, `/readyz` and `/metrics`), `delivery` (what the processes that send to the outside share, and the short
 //! commands `notify test` and `reputation fetch`), `control` (the socket on which the admin process asks for the state, for a
 //! switch and for a reading of the configuration with a managed version), `notify` (the notices to the service
-//! manager, which the admin process sends as well) and `host` (the checks of the host process, which the admin process
-//! makes as well).
+//! manager, which the admin process sends as well), `remote` (the request that the admin process gives to a command that
+//! a socket unit of systemd starts for it, and the answer; the commands `acme serve` and `reputation serve` read it) and
+//! `host` (the checks of the host process, which the admin process makes as well).
 //!
 //! Start-up runs in this order: the logger thread, one argument (the absolute clean path of the configuration file),
 //! the host checks, the configuration (when the file has `managed`, with the version of the managed store that its
@@ -38,6 +39,17 @@
 //! environment has `NOTIFY_SOCKET`, `READY=1` is sent (see `notify`). The status listener is not one of the listeners
 //! of the configuration: it is bound earlier, answers before the proxy is ready (`/healthz` 200, `/readyz` 503),
 //! forwards nothing and takes no permit of the accept side (see `status`).
+//!
+//! With `proxy.socket_activation` the listening sockets are the service manager's (a socket unit). The start takes
+//! them before anything else (see the crate `tukuyomi-inherit`: before the host checks, so that they are
+//! close-on-exec when those look at the descriptors), and right after `prepare`, before the inspector starts, matches
+//! them with the listeners of the configuration (see `accept::inherited`): one socket for each listener, found by its
+//! address, and none over. Any other case, and a key that is true where no socket is passed or a socket that is passed
+//! where the key is not true, ends the start with exit code 1. The accept side takes the sockets where it would bind,
+//! after the kernel is ready: the clients that come before that wait in the backlog of the socket, and a stop closes
+//! only the descriptors of this process, so what waits there is accepted by the next one. A reading of the
+//! configuration file again may only put the listeners in another order then: the set of their addresses cannot change
+//! (see `reload::fixed`).
 //!
 //! `config check <config>` refuses a process that runs as root and then takes the steps of `prepare`, and writes the
 //! lines of the start headed `config check:` where the start heads them `start:`. It builds no runtime, starts no
@@ -154,6 +166,7 @@ pub(crate) mod delivery;
 pub(crate) mod host;
 pub(crate) mod notify;
 mod reload;
+pub(crate) mod remote;
 mod serve;
 mod signals;
 mod start;

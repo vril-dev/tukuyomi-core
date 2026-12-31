@@ -8,6 +8,7 @@ use tukuyomi_proxy::log::Log;
 
 use super::host;
 use super::notify::Notify;
+use super::search;
 use super::signals::Signals;
 use crate::dsn;
 use crate::ship::{HEARTBEAT, Settings, Shipper};
@@ -23,21 +24,28 @@ enum Database {
 
 pub const EXIT_OK: u8 = 0;
 pub const EXIT_FAILED: u8 = 1;
-const EXIT_USAGE: u8 = 2;
+pub(super) const EXIT_USAGE: u8 = 2;
 
-/// Runs the process: the arguments are those of the process.
+/// Runs the process: the arguments are those of the process. One argument, the absolute clean path of the
+/// configuration file, ships the records; `search` and that path serve the search of the records.
 pub fn start(log: &Log) -> u8 {
     let mut args = std::env::args_os().skip(1);
-    let path = match (args.next(), args.next()) {
-        (Some(path), None) if config::clean_abs(Path::new(&path)) => PathBuf::from(path),
+    match (args.next(), args.next(), args.next()) {
+        (Some(path), None, None) if config::clean_abs(Path::new(&path)) => {
+            run(&PathBuf::from(path), log)
+        }
+        (Some(word), Some(path), None)
+            if word == "search" && config::clean_abs(Path::new(&path)) =>
+        {
+            search::start(Path::new(&path), log)
+        }
         _ => {
             log.line(
-                "records-ship: expected one argument, the absolute clean path of the configuration file",
+                "records-ship: expected the absolute clean path of the configuration file, or search and that path",
             );
-            return EXIT_USAGE;
+            EXIT_USAGE
         }
-    };
-    run(&path, log)
+    }
 }
 
 fn run(path: &Path, log: &Log) -> u8 {

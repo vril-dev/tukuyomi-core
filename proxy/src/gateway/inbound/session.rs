@@ -65,7 +65,7 @@ use tukuyomi_kernel::Verdict;
 
 use crate::config::{Http2Config, ListenerKind, ProxyConfig, Stream};
 use crate::forward::client_ip::{Cidr, trusts};
-use crate::inbound::answer::{Class, Noted, Out, Reply, Sizes};
+use crate::inbound::answer::{self, Class, Noted, Out, Reply, Sizes};
 use crate::inbound::conn::{Conn, Ctx, Scheme, after};
 use crate::inbound::head::Head;
 use crate::inbound::transport::io::Gauge;
@@ -596,6 +596,8 @@ impl Session {
             return;
         }
         let lengths = noted.body.as_ref().and_then(Sizes::lengths);
+        // The record names the generation that judged last: the response, when it was inspected.
+        let judge = noted.response.or(noted.judged);
         let record = Record::Request(Box::new(Request {
             id: std::mem::take(&mut noted.id),
             conn: self.id,
@@ -610,11 +612,11 @@ impl Session {
             ms: millis(start.elapsed()),
             upstream: noted.via.as_ref().map(|via| via.group.clone()),
             server: noted.via.as_ref().and_then(|via| via.server),
-            mode: noted.judged.map(|judge| judge.mode.name()),
-            engine: noted.judged.map(|judge| judge.engine.name()),
-            generation: noted.judged.map(|judge| judge.generation.bytes()),
+            mode: judge.map(|judge| judge.mode.name()),
+            engine: judge.map(|judge| judge.engine.name()),
+            generation: judge.map(|judge| judge.generation.bytes()),
             rule: reply.rule,
-            matched: noted.judged.map(|judge| judge.matched).unwrap_or_default(),
+            matched: answer::merged(noted.judged, noted.response, reply.rule),
             body: lengths.map(|(length, _)| length),
             inspected: lengths.and_then(|(_, inspected)| inspected),
             sent,

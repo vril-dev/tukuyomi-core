@@ -1,8 +1,9 @@
 // The screen of the versions of the managed configuration: the state of the store and of the proxy (the version that
 // is selected, the one that runs, and whether they differ), the job of a change, the list of the versions, the content
 // of one version for an operator (with an address of its own, `#/managed/<fingerprint>`) and what the managed store
-// holds of the certificates of its sites, the change that applies a version by its name, and the removal of a version
-// from the store. The content of a version may hold secrets, so it stays in this page's memory only while it is open.
+// holds of the certificates of its sites, the issue of those certificates before the version is in force (by the unit that
+// the configuration names, or else the command that the operator runs; see `drawIssue`), the change that applies a
+// version by its name, and the removal of a version from the store. The content of a version may hold secrets, so it stays in this page's memory only while it is open.
 // The small card of the overview is here too. Nothing runs when the module is loaded.
 
 import { ApiError } from '../api.js';
@@ -10,6 +11,7 @@ import { badge, button, buttonClass, el, mount, notice, result } from '../dom.js
 import { t, w } from '../i18n.js';
 import { canChange, confirmChange, diffView, fingerprintText, fingerprintView, hashOf, isFingerprint, kv, panel, panelWith, row, shortOf, timeCell, timeCellText, timeLabel, timeView, working } from '../parts.js';
 import { Table } from '../table.js';
+import { followRun, runKindWords, runOf, runView } from '../remote.js';
 import { draftFromVersion, heldDraft, readableVersion, savingRuns, settleSaving } from './edit/draft.js';
 import { screens as policyScreens } from './edit/screens/policy.js';
 import { screens as routeScreens } from './edit/screens/routes.js';
@@ -96,6 +98,9 @@ class VersionsScreen extends Screen {
     this.detailStates = el('span');
     this.detailActions = el('div', { class: 'tc-panel__foot' });
     this.detailCertificates = el('div', { class: 'tc-stack' });
+    /** Where the issue of the certificates of the open version is drawn, and the read of its run that is followed. */
+    this.issueBox = el('div', { class: 'tc-stack' });
+    this.following = null;
     this.table = new Table({
       caption: w('managed.caption'),
       rowKey: (item, at) => (isFingerprint(item.name) ? item.name : String(at)),
@@ -115,6 +120,7 @@ class VersionsScreen extends Screen {
   stop() {
     super.stop();
     this.detail = null;
+    this.following?.stop();
     this.clearDetail();
   }
 
@@ -128,6 +134,7 @@ class VersionsScreen extends Screen {
     this.detailActions.remove();
     this.detailCertificates.remove();
     mount(this.detailCertificates);
+    mount(this.issueBox);
     mount(this.detailBox);
   }
 
@@ -177,11 +184,13 @@ class VersionsScreen extends Screen {
   }
 
   async openDetail(name, focus) {
-    const detail = { name, data: null, error: null, certificates: null, certificatesFailed: false };
+    // `issue` is undefined until it is read, and null when it could not be: `{ configured, run }` after.
+    const detail = { name, data: null, error: null, certificates: null, certificatesFailed: false, issue: undefined };
     this.detail = detail;
     this.table.update({ selected: name });
     this.drawDetail(false);
     this.readDetailCertificates(detail);
+    this.readIssue(detail);
     try {
       detail.data = await this.ctx.api.call('GET', `/api/managed/versions/${name}`);
     } catch (error) {
@@ -260,7 +269,136 @@ class VersionsScreen extends Screen {
     let shown;
     if (detail.certificates !== null) shown = this.certificateTable(detail.certificates.sites);
     else shown = el('p', { class: 'tc-muted tc-small' }, detail.certificatesFailed ? w('managed.cert.failed') : w('managed.loading'));
-    mount(this.detailCertificates, el('h3', {}, w('managed.cert.title')), shown, el('p', { class: 'tc-muted tc-small' }, w('managed.cert.unchecked')));
+    mount(this.detailCertificates, el('h3', {}, w('managed.cert.title')), shown, el('p', { class: 'tc-muted tc-small' }, w('managed.cert.unchecked')), this.issueBox);
+    this.drawIssue();
+  }
+
+  // ---- the issue of the certificates of a version, before it is in force ----
+
+  /** Whether the certificates that were read for the open version have a site with `acme`. */
+  hasAcme() {
+    const sites = this.detail?.certificates?.sites;
+    return Array.isArray(sites) && sites.some((site) => site?.kind === 'acme');
+  }
+
+  /** A read of the screen also reads the issue again: a run that another session started is found and followed. */
+  afterLoad() {
+    super.afterLoad();
+    if (this.detail !== null && this.detail.data !== null) this.readIssue(this.detail);
+  }
+
+  /** Reads what the admin process says of the issue (whether the configuration names the unit, and the last run) for `detail`, and follows a run that goes on. */
+  async readIssue(detail) {
+    let issue = null;
+    try {
+      const answer = await this.ctx.api.call('GET', '/api/managed/issue');
+      const run = runOf(answer);
+      if (typeof answer?.configured === 'boolean' && run !== undefined) issue = { configured: answer.configured, run };
+    } catch {
+      issue = null;
+    }
+    if (!this.alive || this.detail !== detail) return;
+    detail.issue = issue;
+    this.drawIssue();
+    if (issue?.run?.state === 'running') this.followIssue(detail);
+  }
+
+  /** Reads the last run every 2 seconds while it runs, draws it, and reads the certificates of the version again when it has ended. */
+  followIssue(detail) {
+    this.following?.stop();
+    this.following = followRun({
+      // A detail that is closed or changed is not followed any more: the read says none, and the follow ends.
+      read: async () => (this.detail === detail ? runOf(await this.ctx.api.call('GET', '/api/managed/issue')) : null),
+      show: (run) => {
+        if (this.detail !== detail || detail.issue === null || detail.issue === undefined) return;
+        detail.issue = { ...detail.issue, run };
+        this.drawIssue();
+      },
+      done: () => {
+        if (this.detail === detail) this.readDetailCertificates(detail);
+      },
+      gone: () => {
+        if (this.detail === detail) mount(this.results, notice('warn', w('remote.gone')));
+      },
+      fail: () => {
+        if (this.detail === detail) mount(this.results, notice('warn', w('remote.gone')));
+      },
+    });
+  }
+
+  /**
+   * The part of the detail about the issue: for a version that has a site with `acme`, the button that asks the unit of the
+   * configuration (`admin.acme_socket`) to issue the certificates, with the last run of it, or, when the configuration
+   * names no unit, the command that the operator runs.
+   */
+  drawIssue() {
+    const detail = this.detail;
+    if (detail === null || detail.data === null || !this.hasAcme()) {
+      mount(this.issueBox);
+      return;
+    }
+    const heading = el('h3', {}, w('managed.issue.title'));
+    const { issue } = detail;
+    if (issue === undefined) {
+      mount(this.issueBox, heading, el('p', { class: 'tc-muted tc-small' }, w('managed.loading')));
+      return;
+    }
+    if (issue === null) {
+      mount(this.issueBox, heading, notice('warn', w('managed.issue.failed')));
+      return;
+    }
+    const run = issue.run !== null && issue.run.kind === 'issue' ? issue.run : null;
+    const mine = run !== null && run.target === detail.name;
+    const shown =
+      run === null
+        ? null
+        : [mine ? null : el('p', { class: 'tc-muted tc-small' }, w('managed.issue.other_version'), ' ', el('span', { class: 'tc-mono' }, `${shortOf(run.target ?? '')}…`)), runView(run, runKindWords(run.kind))];
+    if (!issue.configured) {
+      mount(
+        this.issueBox,
+        heading,
+        notice('info', el('p', {}, w('managed.issue.command')), el('pre', { class: 'tc-raw tc-mono' }, `tukuyomi-proxy acme renew <config> ${detail.name}`), el('p', { class: 'tc-muted tc-small' }, w('managed.issue.command_note'))),
+      );
+      return;
+    }
+    const running = run?.state === 'running';
+    mount(
+      this.issueBox,
+      heading,
+      el('p', { class: 'tc-muted tc-small' }, w('managed.issue.what')),
+      el('div', { class: 'tc-actions' }, button('', w('managed.issue.button'), () => this.issue(detail), { disabled: running || this.busy() })),
+      shown,
+    );
+  }
+
+  /** Asks for the issue of the certificates of the open version, after a confirmation that says what it needs and what it uses up. */
+  async issue(detail) {
+    if (this.asking || this.busy()) return;
+    this.asking = true;
+    let yes;
+    try {
+      yes = await confirmChange(this.layer, {
+        title: w('managed.issue.confirm_title'),
+        lines: [el('p', {}, w('managed.issue.confirm_what')), notice('warn', w('managed.issue.confirm_dns')), el('p', { class: 'tc-muted tc-small' }, w('managed.issue.confirm_limit'))],
+        confirm: w('managed.issue.button'),
+      });
+    } finally {
+      this.asking = false;
+    }
+    if (!yes || !this.alive || this.detail !== detail) return;
+    const done = await this.change('managed-issue', () => this.ctx.api.call('POST', '/api/managed/issue', { version: detail.name }));
+    if (done === null || !this.alive) return;
+    if (done.error !== null) {
+      const kind = done.error instanceof ApiError ? done.error.kind : 'other';
+      mount(this.results, notice(kind === 'conflict' || kind === 'limited' ? 'warn' : 'bad', this.ctx.describe(done.error, { change: true })));
+      return;
+    }
+    mount(this.results);
+    const run = runOf(done.body);
+    if (this.detail !== detail || run === undefined || run === null) return;
+    detail.issue = { configured: true, run };
+    this.drawIssue();
+    if (run.state === 'running') this.followIssue(detail);
   }
 
   /** The table of the certificates of the sites `sites` of an answer, in the order of the version. */

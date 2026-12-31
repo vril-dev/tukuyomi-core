@@ -1,6 +1,6 @@
-//! Inspector side of the wire protocol 1.
+//! Inspector side of the wire protocol 2.
 //!
-//! The same bytes as the kernel's `protocol/codec.rs`, fixed by `inspector/testdata/v1-golden.txt`. Every integer is
+//! The same bytes as the kernel's `protocol/codec.rs`, fixed by `inspector/testdata/v2-golden.txt`. Every integer is
 //! big-endian; a `str` is a u16 length and the bytes. Strings stay `&[u8]`: no UTF-8 conversion, normalisation or
 //! trimming. The inspector receives DRAIN, TX_BEGIN, BODY, BODY_END and TX_END and sends HELLO, BYE, VERDICT, ERROR
 //! and CLOSED. The response kinds (RESP_BEGIN, RESP_BODY, RESP_END) belong to the protocol, but the kernel never sends

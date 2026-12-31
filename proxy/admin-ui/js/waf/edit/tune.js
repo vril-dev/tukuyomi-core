@@ -14,6 +14,10 @@ import { ENGINE_IDS, Field, canChange, confirmChange, engineBadge, engineStates,
 import { CHECKS } from '../records.js';
 import { RuleDraft, heldRuleDraft, holdRuleDraft, startProblem } from './draft.js';
 import { ruleProblem } from './candidates.js';
+import { argOk, hostOk, methodOk, pathOk } from './names.js';
+import { TryPanel } from './try.js';
+
+export { argOk, hostOk, methodOk, pathOk };
 
 /** The first and the last number that a rule of an exclusion gets, which is also the number in the name of its file. */
 export const NUMBER_FIRST = 4001001;
@@ -23,45 +27,6 @@ const isText = (value) => typeof value === 'string';
 
 /** The name of the file of an exclusion, and the number in it. */
 const FILE = /^rules\/fp-([1-9][0-9]{6})\.conf$/;
-
-/**
- * Whether `host` is a `Host` that an exclusion names: letters, digits, `-` and `.`, no empty label and no `.` at the end,
- * and a port, if there is one, of 1 to 65535 without a leading zero; 1 to 253 bytes in all. The case is kept as it was
- * written, for the exclusion holds for that text only.
- */
-export function hostOk(host) {
-  if (!isText(host) || host.length < 1 || host.length > 253 || !/^[A-Za-z0-9.:-]+$/.test(host)) return false;
-  const colon = host.indexOf(':');
-  const name = colon < 0 ? host : host.slice(0, colon);
-  if (colon >= 0) {
-    const port = host.slice(colon + 1);
-    if (!/^[1-9][0-9]{0,4}$/.test(port) || Number(port) > 65535) return false;
-  }
-  return name.split('.').every((label) => /^[A-Za-z0-9-]+$/.test(label));
-}
-
-/**
- * Whether `path` is a path that an exclusion names: it starts with `/`, is 1 to 255 bytes, and holds only letters, digits and
- * `/ - _ . ~`, so no `%`, `;`, `\`, quote or space, and no `//` and no segment that is `.` or `..`. It is as narrow as what
- * the proxy takes for a path of a route, or narrower. The case is kept. A `/` at the end is part of it.
- */
-export function pathOk(path) {
-  return isText(path) && path.length <= 255 && /^\/[A-Za-z0-9_.~/-]*$/.test(path) && !path.includes('//') && !path.split('/').some((part) => part === '.' || part === '..');
-}
-
-/** Whether `method` is a method that an exclusion names: 1 to 32 capital letters, and not `CONNECT`. */
-export function methodOk(method) {
-  return isText(method) && /^[A-Z]{1,32}$/.test(method) && method !== 'CONNECT';
-}
-
-/**
- * Whether `name` is the name of an argument that an exclusion names: letters, digits, `_` and `-`, starting with a letter or
- * `_`, and `.` between names (`json.order.name` is a member of a JSON body); 1 to 128 characters, with no `.` at the start or
- * the end and none after another. The case is kept as it was written. This is the one place that says what a name is.
- */
-export function argOk(name) {
-  return isText(name) && name.length >= 1 && name.length <= 128 && /^[A-Za-z_][A-Za-z0-9_-]*([.][A-Za-z0-9_-]+)*$/.test(name);
-}
 
 /**
  * Why no exclusion can be made from `candidate` (a row of `candidatesOf`) by a user of `role`, or null when one can. The
@@ -238,6 +203,7 @@ export class TunePanel {
   stop() {
     this.alive = false;
     this.unwatch();
+    this.try?.stop();
   }
 
   /** A change of the rules starts or ends elsewhere: it is told, and nothing is added to the draft while it runs. */
@@ -329,8 +295,22 @@ export class TunePanel {
     return null;
   }
 
+  /** The edit that the try is of: the exclusion alone, in a draft of the chosen generation that is not kept, or why there is none. */
+  tryEdit() {
+    if (this.scope.value === 'arg' && !argOk(this.argField.control.value)) return { words: w('try.arg_needed') };
+    const draft = new RuleDraft({ detail: this.ready.detail, session: null });
+    const number = nextNumber(draft.rules.map((file) => file.path));
+    if (number === null) return { words: w('fp.full') };
+    const made = this.text(number);
+    if (!made.ok || !draft.add({ name: made.name, placement: 'before', text: made.text }).ok) return { words: w('fp.add_failed') };
+    const built = draft.build();
+    return built.faults === undefined ? { body: built.body } : { words: w('try.draft_faults') };
+  }
+
   drawAll() {
     const { candidate } = this;
+    const fixed = { host: candidate.host, method: candidate.method, path: candidate.path, arg: () => (this.scope.value === 'arg' ? this.argField.control.value : '') };
+    this.try = new TryPanel(this.ctx, { fixed, edit: () => this.tryEdit(), note: el('p', { class: 'tc-muted tc-small' }, w('try.draft_note')) });
     const section = (title, ...items) => el('div', { class: 'tc-stack' }, el('h3', {}, title), ...items);
     mount(
       this.body,
@@ -348,6 +328,7 @@ export class TunePanel {
       section(w('fp.reach.title'), el('ul', { class: 'tc-list' }, el('li', {}, w('fp.reach.same')), el('li', {}, w('fp.reach.upgrade')), el('li', {}, w('fp.reach.listeners')))),
       section(w('fp.skip.title'), el('ul', { class: 'tc-list' }, this.ofRule, this.ofArg, this.ofOwn)),
       notice('warn', w('fp.reach.attack')),
+      section(w('try.title'), this.try.node),
       el('div', { class: 'tc-stack' }, this.notes, el('div', { class: 'tc-actions' }, this.add)),
       section(w('fp.next.title'), el('p', {}, w('fp.tune.next')), el('ol', { class: 'tc-list' }, el('li', {}, w('fp.next.save')), el('li', {}, w('fp.next.switch')), el('li', {}, w('fp.next.verify'))), el('p', { class: 'tc-muted tc-small' }, w('fp.next.undo'))),
     );
@@ -357,6 +338,7 @@ export class TunePanel {
 
   /** What depends on the choice of the scope: the field of the argument, the text, and the sentences that say what the scope removes. */
   draw() {
+    this.try?.invalidate();
     const arg = this.scope.value === 'arg';
     this.argField.node.hidden = !arg;
     this.ofRule.hidden = arg;
@@ -449,6 +431,8 @@ export class TunePanel {
       mount(this.notes, notice('bad', w('fp.add_failed')));
       return;
     }
+    // The editor of the draft starts its try with the request of the log, so that the user need not type it again.
+    draft.hint = { host: this.candidate.host, method: this.candidate.method, path: this.candidate.path, arg: this.scope.value === 'arg' ? this.argField.control.value : '' };
     if (heldRuleDraft() !== draft) holdRuleDraft(draft);
     this.ctx.navigate(hashOf('edit', { id: fresh.current }));
   }

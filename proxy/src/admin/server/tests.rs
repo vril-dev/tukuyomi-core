@@ -117,6 +117,8 @@ pub(crate) fn rig_with(trusted: &[&str], mfa: Mfa) -> Rig {
         session_idle: Duration::from_secs(1800),
         session_total: Duration::from_secs(43_200),
         crs_dir: None,
+        acme_socket: None,
+        reputation_socket: None,
     };
     let app = App::new(
         &config,
@@ -124,6 +126,7 @@ pub(crate) fn rig_with(trusted: &[&str], mfa: Mfa) -> Rig {
         audit,
         RequestIds::new().unwrap(),
         ITER,
+        None,
         None,
         None,
         None,
@@ -1358,4 +1361,48 @@ fn the_routes_that_act_on_a_server_are_for_an_operator_and_a_token_and_a_viewer_
             "{path}"
         );
     }
+}
+
+#[test]
+fn the_search_of_the_records_in_the_database_is_for_an_operator_and_a_token_and_is_404_without_the_search_process()
+ {
+    use crate::admin::users::auth::tokens::mint;
+    let path = "/api/records/search";
+    let rig = rig();
+    assert_eq!(
+        rig.send("GET", path, &[], "").status,
+        StatusCode::UNAUTHORIZED
+    );
+    // A viewer is refused for its role, and the refusal is written with the action.
+    let vera = rig.login("vera");
+    assert_eq!(
+        rig.with(&vera, "GET", path, &[], "").status,
+        StatusCode::FORBIDDEN
+    );
+    let last = rig.audit().pop().unwrap();
+    assert_eq!(
+        (last["action"].as_str(), last["reason"].as_str()),
+        (Some("records_search"), Some("role"))
+    );
+    // An operator passes every check of the server, and the rig has no search process: 404 with its own sentence.
+    let ola = rig.login("ola");
+    let answer = rig.with(&ola, "GET", path, &[], "");
+    assert_eq!(answer.status, StatusCode::NOT_FOUND);
+    assert_eq!(answer.body["error"], crate::admin::search::NOT_CONFIGURED);
+    // A token of an operator passes, and one of a viewer is refused.
+    let store = FileAdminStore::open(rig.dir.path()).unwrap();
+    let mut bearers = Vec::new();
+    for (name, role, id) in [("ola", Role::Operator, 1), ("vera", Role::Viewer, 2)] {
+        let (text, token) = mint(name, role, "test", crate::admin::users::now_ms(), id).unwrap();
+        store.create_token(&token).unwrap();
+        bearers.push(format!("Bearer {}", text.as_str()));
+    }
+    let operator = rig.send("GET", path, &[("authorization", bearers[0].as_str())], "");
+    assert_eq!(operator.status, StatusCode::NOT_FOUND);
+    let viewer = rig.send("GET", path, &[("authorization", bearers[1].as_str())], "");
+    assert_eq!(viewer.status, StatusCode::FORBIDDEN);
+    // Only a read: any other method is 405.
+    let answer = rig.with(&ola, "POST", path, &[], "{}");
+    assert_eq!(answer.status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(answer.allow.as_deref(), Some("GET, HEAD"));
 }

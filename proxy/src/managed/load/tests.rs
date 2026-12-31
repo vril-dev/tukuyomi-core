@@ -103,7 +103,7 @@ fn a_main_file_with_managed_writes_none_of_what_a_version_holds() {
     assert_eq!(
         main_refusal(&fixture, |m| m["rules"]["store"]["dir"] =
             json!(fixture.dir().join("rules"))),
-        "the managed dir is the same as, inside or around the rules store dir, the records dir, the admin store dir or the directory of admin control"
+        "the managed dir is the same as, inside or around the rules store dir, the records dir, the admin store dir, the directory of admin control or the directory of records search socket"
     );
 }
 
@@ -277,6 +277,18 @@ fn a_version_is_checked_against_the_values_of_its_main_file() {
     assert_eq!(
         refused(&|v| v["routes"] = json!([{"path": "/", "upstream": "app", "capture": "judged"}])),
         "a route has capture judged while the file has no capture object"
+    );
+    // The responses of a route are inspected only when the kernel of the main file has a queue for them.
+    assert_eq!(
+        refused(&|v| v["routes"] =
+            json!([{"path": "/", "upstream": "app", "inspect_response": "block"}])),
+        "a route has inspect_response while kernel.response_queue is 0"
+    );
+    assert_eq!(
+        refused(
+            &|v| v["routes"] = json!([{"path": "/", "upstream": "app", "inspect_response": "yes"}])
+        ),
+        "a route inspect_response is not off, block or detect"
     );
     // Not in the one written form: the same content with a space, or with its keys in another order.
     let version = fixture.plain_version(b"chain", b"key");

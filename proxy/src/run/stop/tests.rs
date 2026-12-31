@@ -91,6 +91,9 @@ fn config_for_tests() -> ProxyConfig {
         upstream_keepalive: 0,
         upstream_keepalive_timeout: ms(1),
         upstream_keepalive_requests: 1,
+        socket_activation: false,
+        inspect_response_body: 1024,
+        inspect_response_wait: Duration::from_secs(2),
     }
 }
 

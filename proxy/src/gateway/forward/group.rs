@@ -90,8 +90,8 @@ use tokio::time::Instant;
 use tukuyomi_kernel::Engine;
 
 use crate::config::{
-    AdminWay, Balance, CaptureMode, ForwardConfig, GroupConfig, Health, ProxyConfig, RouteConfig,
-    RouteKeep, ServerConfig, Stream,
+    AdminWay, Balance, CaptureMode, ForwardConfig, GroupConfig, Health, ProxyConfig, ResponseMode,
+    RouteConfig, RouteKeep, ServerConfig, Stream,
 };
 use crate::forward::client_ip::Access;
 use crate::forward::pool::Pool;
@@ -153,6 +153,9 @@ pub struct Route<'a> {
     /// The way to the admin process says `Off`, whatever `capture.requests` is: its requests hold the sessions and the
     /// passwords of the people who use it.
     pub capture: Option<CaptureMode>,
+    /// What the route does with the responses of its requests. The default route and the way to the admin process
+    /// have `Off`: the answers of the admin process hold what its screens show, the attacks that the logs hold.
+    pub inspect_response: ResponseMode,
 }
 
 impl Upstreams {
@@ -223,6 +226,7 @@ impl Upstreams {
                 max_body: None,
                 records: None,
                 capture: Some(CaptureMode::Off),
+                inspect_response: ResponseMode::Off,
             },
             &admin.access,
         ))
@@ -245,6 +249,7 @@ impl Upstreams {
             max_body: found.max_body,
             records: found.records,
             capture: found.capture,
+            inspect_response: found.inspect_response,
         })
     }
 

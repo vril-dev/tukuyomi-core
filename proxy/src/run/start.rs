@@ -11,6 +11,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use tukuyomi_inherit::{self as inherit, Passed};
 use tukuyomi_kernel::Engine;
 
 use super::delivery;
@@ -21,13 +22,15 @@ use crate::acme;
 use crate::admin;
 use crate::config::{
     self, AdminConfig, AdminWay, Capture, CaptureMode, ForwardConfig, Keep, KernelSettings,
-    PolicyConfig, ProxyConfig, Records, ReputationStore, StatusConfig, StoreConfig, addresses,
+    MAX_LISTENERS, PolicyConfig, ProxyConfig, Records, ReputationStore, StatusConfig, StoreConfig,
+    addresses,
 };
 use crate::forward::group::Secret;
 use crate::forward::resolve;
 use crate::forward::tls::{self, Authorities, Fault, Trust};
 use crate::inbound::challenge::Challenge;
 use crate::inbound::session::RequestIds;
+use crate::inbound::transport::accept::inherited::{self, Sockets};
 use crate::inbound::transport::tls::{Files, Tls};
 use crate::inspect::driver::Start;
 use crate::log::sink::RecordFile;
@@ -122,8 +125,25 @@ pub fn start(log: &Log) -> u8 {
             return EXIT_USAGE;
         }
     };
+    // The sockets that the service manager passes are taken before anything else opens a descriptor (see `take`), and
+    // before the host check, which asks every descriptor above 2 for close-on-exec: they have it from here on.
+    let passed = match inherit::take(MAX_LISTENERS) {
+        Ok(passed) => passed,
+        Err(why) => {
+            log.line(&format!("start: passed sockets refused: {why}"));
+            return EXIT_FAILED;
+        }
+    };
     if let Err(text) = host::check() {
         log.line(&format!("start: host check refused: {text}"));
+        // Sockets that are passed and were not taken are the likeliest descriptors that the check found.
+        match passed {
+            Passed::Invalid(why) => log.line(&format!("start: passed sockets not taken: {why}")),
+            Passed::Other => log.line(
+                "start: passed sockets not taken: LISTEN_PID is the process id of another process",
+            ),
+            Passed::Nothing | Passed::Sockets(_) => {}
+        }
         return EXIT_FAILED;
     }
     let Prepared {
@@ -146,6 +166,17 @@ pub fn start(log: &Log) -> u8 {
     } = match prepare(&path, "start", log) {
         Ok(prepared) => prepared,
         Err(code) => return code,
+    };
+    let inherited = match inherited_sockets(
+        proxy.socket_activation,
+        &addresses(&proxy.listeners),
+        passed,
+    ) {
+        Ok(sockets) => sockets,
+        Err(why) => {
+            log.line(&format!("start: passed sockets refused: {why}"));
+            return EXIT_FAILED;
+        }
     };
     if let Some(records) = &records {
         let handed = match RecordFile::open(records) {
@@ -201,6 +232,7 @@ pub fn start(log: &Log) -> u8 {
         }
     };
     let code = runtime.block_on(run(
+        inherited,
         proxy,
         forward,
         tls,
@@ -229,6 +261,35 @@ pub fn start(log: &Log) -> u8 {
         captures.flush(FLUSH_WAIT);
     }
     code
+}
+
+/// The sockets that were passed, in the order of the listeners, when the configuration says they are used. A start
+/// where the configuration and the service manager do not agree is refused here, before the inspector starts,
+/// whichever way they disagree.
+fn inherited_sockets(
+    socket_activation: bool,
+    listeners: &[std::net::SocketAddr],
+    passed: Passed,
+) -> Result<Option<Sockets>, String> {
+    match (socket_activation, passed) {
+        (false, Passed::Sockets(_)) => {
+            Err("sockets are passed, and proxy.socket_activation is not true".to_owned())
+        }
+        // Variables that say nothing for this process, or cannot be read, touch no descriptor and are left alone, as
+        // they were before there was such a key.
+        (false, _) => Ok(None),
+        (true, Passed::Sockets(sockets)) => inherited::match_listeners(listeners, sockets)
+            .map(Some)
+            .map_err(|mismatch| mismatch.to_string()),
+        (true, Passed::Other) => Err(
+            "proxy.socket_activation is true, and LISTEN_PID is the process id of another process"
+                .to_owned(),
+        ),
+        (true, Passed::Invalid(why)) => Err(why.to_string()),
+        (true, Passed::Nothing) => {
+            Err("proxy.socket_activation is true, and no socket is passed".to_owned())
+        }
+    }
 }
 
 /// What the steps of start-up before the runtime give.

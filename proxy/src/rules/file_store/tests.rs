@@ -962,3 +962,83 @@ fn deactivate_leaves_the_engine_with_nothing_chosen_and_the_other_engine_alone()
     assert!(store.deactivate(Engine::ModSecurity).is_err());
     assert!(root.path().join("current.modsecurity").exists());
 }
+
+// ---- the bundle of a try ----
+
+#[test]
+fn a_scratch_bundle_is_written_without_the_lock_and_without_becoming_a_generation_and_goes_away() {
+    let root = scratch();
+    let mut staging = opened(root.path());
+    let mut other = opened(root.path());
+    // A bundle is staged and holds the lock; the scratch bundle is written all the same, and the lock is still the stage's.
+    staging.stage(&rules()).unwrap();
+    let made = rules_of(Engine::Coraza);
+    let kept = other.scratch(&made).unwrap();
+    assert_eq!(kept.fingerprint, made.fingerprint());
+    assert_eq!(kept.dir.parent(), Some(root.path().join("tries").as_path()));
+    assert_eq!(mode(&kept.dir), 0o700);
+    assert_eq!(mode(&kept.dir.join("manifest.json")), 0o600);
+    assert_eq!(
+        fs::read(kept.dir.join("manifest.json")).unwrap(),
+        made.manifest()
+    );
+    assert_eq!(
+        fs::read(kept.dir.join("rules/engine.conf")).unwrap(),
+        b"SecDebugLogLevel 2\n"
+    );
+    // It is not a generation and no method of the store sees it; the staged bundle is as it was.
+    assert!(other.list().unwrap().is_empty());
+    assert_eq!(
+        refusal(other.verify(kept.fingerprint)),
+        "the generation is not a real directory"
+    );
+    assert_eq!(names(&root.path().join("staging")).len(), 1);
+    assert_eq!(
+        refusal(other.activate(kept.fingerprint)),
+        "the rules store is in use by another command"
+    );
+    // It goes away, and only the bundles of this kind go that way.
+    other.scratch_remove(&kept).unwrap();
+    assert!(names(&root.path().join("tries")).is_empty());
+    let outside = Staged {
+        fingerprint: made.fingerprint(),
+        dir: root.path().join("staging").join(store_stage_name(&staging)),
+    };
+    assert_eq!(
+        refusal(other.scratch_remove(&outside)),
+        "the bundle is not one of the tries"
+    );
+    assert!(outside.dir.exists());
+    let named = Staged {
+        fingerprint: made.fingerprint(),
+        dir: root.path().join("tries").join("not-a-bundle"),
+    };
+    assert_eq!(
+        refusal(other.scratch_remove(&named)),
+        "the bundle is not one of the tries"
+    );
+    staging.discard().unwrap();
+}
+
+#[test]
+fn a_scratch_call_removes_the_bundles_that_an_earlier_one_left_and_nothing_else() {
+    let root = scratch();
+    let store = opened(root.path());
+    let first = store.scratch(&rules_of(Engine::Coraza)).unwrap();
+    // A crashed process left it; a stray file, a directory of another name and a link are not bundles of the tries.
+    let tries = root.path().join("tries");
+    fs::write(tries.join("stray"), b"x").unwrap();
+    make_dir(&tries.join("not-a-bundle"));
+    symlink("/nonexistent", tries.join("link")).unwrap();
+    let second = store.scratch(&rules()).unwrap();
+    assert!(!first.dir.exists());
+    let mut expected: Vec<String> = ["link", "not-a-bundle", "stray"].map(String::from).to_vec();
+    expected.push(second.dir.file_name().unwrap().to_str().unwrap().to_owned());
+    expected.sort();
+    assert_eq!(names(&tries), expected);
+    assert_ne!(first.dir, second.dir);
+    // The store of another bundle of the same fingerprint is made again each time: the name is chosen at random.
+    let again = store.scratch(&rules()).unwrap();
+    assert_ne!(second.dir, again.dir);
+    assert!(!second.dir.exists());
+}

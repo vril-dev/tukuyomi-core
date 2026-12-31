@@ -12,12 +12,21 @@
 //! ignored, a port and a trailing dot left out). Those certificates are the ones of the whole configuration that the
 //! proxy serves with: of the TLS listeners, of `admin.route` and of the sites of the managed version, so a new version
 //! read at SIGHUP or for a reload order of the control socket changes the hosts, and the hosts of a site that is no
-//! longer in it are not answered for. The
-//! `access` of `admin.route` does not apply here: the CA asks from any address, and nothing but the file of a token
-//! that `acme renew` puts there for an order is answered with. The answer is the content of the file, with `200` and
-//! `Content-Type: text/plain`, if it is a regular file of at most 1 KiB, else `404`. A link is never followed: the
-//! command writes regular files, and a link in the directory could point at any file. The token can name no other
-//! file than one in `challenge_dir`, and nothing else is looked at.
+//! longer in it are not answered for, with one exception: a host that the command `acme renew` has reserved for an
+//! order (see below). The `access` of `admin.route` does not apply here: the CA asks from any address, and nothing but
+//! the file of a token that `acme renew` puts there for an order is answered with. The answer is the content of the
+//! file, with `200` and `Content-Type: text/plain`, if it is a regular file of at most 1 KiB, else `404`. A link is
+//! never followed: the command writes regular files, and a link in the directory could point at any file. The token
+//! can name no other file than one in `challenge_dir`, and nothing else is looked at.
+//!
+//! The command issues the certificates of a version of the managed store that is not in force yet (`acme renew
+//! <config> <version>`), so their hosts are not among the hosts above. For each token of an order it puts the file
+//! `<token>.host` before the file `<token>`: one host, in lowercase, of 1 to 253 bytes and nothing else. A request whose
+//! `Host` is not one of the hosts above is answered for all the same when that file is a regular file (read as the file
+//! of a token is) and holds exactly the name of the `Host`; a file that is not that, a host that it does not name, and
+//! no file are the answer for a host that is not known: the request goes on to its route. The reservation is read for a
+//! request of the form of a challenge only, with the token of the request, and is removed with the token when the order
+//! ends. `<token>.host` is not a token, for a token has no `.`.
 
 use std::path::PathBuf;
 
@@ -33,6 +42,10 @@ const PATH: &[u8] = b"/.well-known/acme-challenge/";
 const MAX_TOKEN: usize = 128;
 /// The longest file that is answered with, in bytes: a token, a `.` and the 43 characters of a thumbprint fit.
 const MAX_PROOF: u64 = 1024;
+/// The end of the name of the file that reserves a token for a host that the configuration does not have.
+pub const HOST_SUFFIX: &str = ".host";
+/// The longest reservation in bytes: the longest name of a host.
+const MAX_RESERVED: u64 = 253;
 
 /// Where the files of the challenges are, and the hosts they are answered for.
 pub struct Challenge {
@@ -100,14 +113,20 @@ impl Challenge {
             return None;
         }
         let name = host_name(head.host())?;
-        if !self.hosts.contains(&name) {
+        let token = std::str::from_utf8(token).ok()?;
+        if !self.hosts.contains(&name) && !self.reserved(token, &name) {
             return None;
         }
-        let token = std::str::from_utf8(token).ok()?;
         Some(match read_regular(&self.dir.join(token), MAX_PROOF, None) {
             Ok(bytes) => Proof::Found(bytes),
             Err(_) => Proof::Missing,
         })
+    }
+
+    /// Whether the command has reserved `token` for the host `name`: the file `<token>.host` holds exactly `name`.
+    fn reserved(&self, token: &str, name: &str) -> bool {
+        let path = self.dir.join(format!("{token}{HOST_SUFFIX}"));
+        read_regular(&path, MAX_RESERVED, None).is_ok_and(|bytes| bytes == name.as_bytes())
     }
 }
 

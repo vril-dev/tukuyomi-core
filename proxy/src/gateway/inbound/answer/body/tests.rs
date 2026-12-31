@@ -14,7 +14,7 @@ fn body_of(response: Response<Out>) -> Option<Bytes> {
     match response.into_body() {
         Out::Bytes(body) => body,
         Out::Empty => None,
-        Out::Origin(_) => panic!("the body of an upstream"),
+        Out::Origin(_) | Out::Held(_) => panic!("the body of an upstream"),
     }
 }
 

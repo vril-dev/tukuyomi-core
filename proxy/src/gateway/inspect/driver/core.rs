@@ -7,7 +7,7 @@
 //! the stop deadline is reached), and from then on answers every ticket with `Outcome::Unavailable` until the last
 //! sender is gone.
 //!
-//! A ticket goes to the lane of its engine (see `engines`), and to no other. The driver has one lane for each engine,
+//! A ticket goes to the lane that `lane_of` names: the lane of its engine (see `engines`), and to no other. The driver has one lane for each engine,
 //! with a kernel for each engine that was started, and steps them one after the other.
 //!
 //! A switch message makes the driver serve two generations of an engine for a while. It makes a second kernel on the
@@ -28,7 +28,7 @@ use tokio::sync::oneshot;
 use tukuyomi_kernel::{Engine, Shutdown, Status};
 
 use super::{End, Kernel, Limits, Msg, Outcome, Switched, Ticket};
-use crate::inspect::engines::{Lane, MIN_SLICE, Publisher, Switching, Told};
+use crate::inspect::engines::{Lane, MIN_SLICE, Publisher, Switching, Told, lane_of};
 use crate::log::Log;
 use crate::rules::store::index;
 
@@ -220,7 +220,7 @@ impl<K: Kernel> Core<K> {
             let _ = ticket.reply.send(Outcome::Unavailable.into());
             return Ok(());
         }
-        self.lanes[index(ticket.engine)].admit(ticket)
+        self.lanes[lane_of(&ticket)].admit(ticket)
     }
 
     /// The first stop message records one line for each kernel and sets the deadline; a later one can only bring it

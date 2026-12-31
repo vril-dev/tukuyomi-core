@@ -63,6 +63,39 @@ pub struct Request<'a> {
     pub body_cut: bool,
 }
 
+/// One response to inspect, with the request it answers reduced to what the rules of the response may look at: the
+/// method, the path without its query, the protocol and the Host. The query, the other fields and the body of the
+/// request never reach the inspector. The verdict is on these bytes only: when `body_cut` is set, `body` is the first
+/// bytes of the response body and the verdict says nothing of the rest, which the host forwards as it came.
+/// What cannot be inspected faithfully is refused by `submit_response`, and never becomes `Allow`.
+#[derive(Clone, Copy, Debug)]
+pub struct Response<'a> {
+    pub client_addr: &'a [u8],
+    pub client_port: u16,
+    pub server_addr: &'a [u8],
+    pub server_port: u16,
+    /// The method of the request.
+    pub method: &'a [u8],
+    /// The path of the request, as it came, without `?` and the query.
+    pub path: &'a [u8],
+    /// The protocol of the request.
+    pub proto: &'a [u8],
+    /// The Host field of the request, empty for none.
+    pub host: &'a [u8],
+    /// The status of the response: 200 to 599.
+    pub status: u16,
+    /// The protocol of the response.
+    pub resp_proto: &'a [u8],
+    /// The fields of the response head. A coded body (`Content-Encoding` but `identity`) and any `Transfer-Encoding` but a lone
+    /// `chunked` are refused; a `Content-Length` must say `body.len()`, or more when `body_cut` is set.
+    pub headers: &'a [(&'a [u8], &'a [u8])],
+    /// The decoded body, or its first bytes if `body_cut`: at most `limits::RESPONSE_BODY`. With a body, exactly one
+    /// `Content-Type` field is needed and its type must be one that `limits::response_type` knows.
+    pub body: &'a [u8],
+    /// The body goes on after `body` (at least one byte of it is here).
+    pub body_cut: bool,
+}
+
 /// The answer for one request. `Allow` is a verdict on the bytes that were given to `submit`, inspected by the
 /// rules and the fixed trailing directives in the phases 1 and 2, and on nothing else: whatever was not inspected,
 /// or inspected in part, is `Uninspectable`. `Detected` is an `Allow` in which a rule matched while the rules only
@@ -306,6 +339,9 @@ fn wire_kind(k: OutKind) -> u8 {
         OutKind::TxBegin => codec::KIND_TX_BEGIN,
         OutKind::Body => codec::KIND_BODY,
         OutKind::BodyEnd => codec::KIND_BODY_END,
+        OutKind::RespBegin => codec::KIND_RESP_BEGIN,
+        OutKind::RespBody => codec::KIND_RESP_BODY,
+        OutKind::RespEnd => codec::KIND_RESP_END,
         OutKind::TxEnd(_) => codec::KIND_TX_END,
     }
 }
@@ -438,6 +474,7 @@ fn suffix_name<'a>(essence: &'a [u8], tail: &[u8]) -> Option<&'a [u8]> {
 
 mod intake;
 mod lifecycle;
+mod response;
 mod stream;
 
 #[cfg(test)]

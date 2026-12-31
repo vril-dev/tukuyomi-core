@@ -1,12 +1,13 @@
-//! Rust side of the wire protocol 1.
+//! Rust side of the wire protocol 2.
 //!
-//! The same bytes as the Go inspector's `codec.go` and `testdata/v1-golden.txt`. Every integer is big-endian; a `str`
+//! The same bytes as the Go inspector's `codec.go` and `testdata/v2-golden.txt`. Every integer is big-endian; a `str`
 //! is a u16 length and the bytes. Strings stay `&[u8]` / `Vec<u8>`: no UTF-8 conversion, normalisation or trimming.
-//! Rust receives HELLO, BYE, VERDICT, ERROR and CLOSED and sends DRAIN, TX_BEGIN, BODY, BODY_END and TX_END. The
-//! header flags of a frame Rust receives are zero. The only flag Rust sends is `FLAG_BODY_CUT`, on TX_BEGIN. The
-//! response kinds (RESP_BEGIN, RESP_BODY, RESP_END) are kinds of the protocol that Rust never sends: `encode_frame`
-//! refuses them and `check_header` reports one received as a wrong direction. A VERDICT ends with the rules that
-//! matched the request (`matched`).
+//! Rust receives HELLO, BYE, VERDICT, ERROR and CLOSED and sends DRAIN, TX_BEGIN, BODY, BODY_END, RESP_BEGIN,
+//! RESP_BODY, RESP_END and TX_END. The header flags of a frame Rust receives are zero. Rust sends one flag, on TX_BEGIN
+//! alone: `FLAG_BODY_CUT` (the request body goes on past the bytes) or `FLAG_RESPONSE` (the transaction is made for a
+//! response: the request is only what the rules of the response may look at, it has no body, and RESP_BEGIN,
+//! RESP_BODY and RESP_END follow; a transaction of a request has none of those three frames). A VERDICT ends with the
+//! rules that matched (`matched`).
 //!
 //! Faults are split in two types: `ConnError` is a connection-wide violation (header or read; the frame boundary can no
 //! longer be trusted) and `ContentError` is an invalid payload behind a valid header, or a failed check before sending
@@ -29,8 +30,6 @@ pub(crate) const KIND_BYE: u8 = 0x03;
 pub(crate) const KIND_TX_BEGIN: u8 = 0x10;
 pub(crate) const KIND_BODY: u8 = 0x11;
 pub(crate) const KIND_BODY_END: u8 = 0x12;
-// The response kinds are never sent by this side: they only classify a received kind as a wrong direction and a kind
-// to encode as refused.
 pub(crate) const KIND_RESP_BEGIN: u8 = 0x13;
 pub(crate) const KIND_RESP_BODY: u8 = 0x14;
 pub(crate) const KIND_RESP_END: u8 = 0x15;
@@ -49,6 +48,7 @@ pub(crate) const MAX_TX_END: usize = 8;
 pub(crate) const MAX_CLOSED: usize = 8;
 pub(crate) const MAX_BYE: usize = 64;
 pub(crate) const MAX_DECLARED: u64 = 1 << 20; // declared body length limit (Go's `maxDeclared`, 1 MiB)
+pub(crate) const MAX_RESP_BODY: usize = 256 * 1024; // declared response body length limit (Go's `maxRespBody`)
 pub(crate) const MAX_ADDR: usize = 64;
 pub(crate) const MAX_METHOD: usize = 32;
 pub(crate) const MAX_URI: usize = 4096;
@@ -63,13 +63,16 @@ pub(crate) const MAX_ERR_MSG: usize = 256;
 pub(crate) const MAX_CONCUR_TX: u16 = 4;
 pub(crate) const QUEUE_DEPTH: u16 = 17;
 
-// Header flags of a frame Rust sends: the body that follows TX_BEGIN is only the first bytes of the request body.
+// Header flags of a frame Rust sends, on TX_BEGIN: the body that follows is only the first bytes of the request body;
+// or the transaction is made for a response.
 pub(crate) const FLAG_BODY_CUT: u8 = 1 << 0;
+pub(crate) const FLAG_RESPONSE: u8 = 1 << 1;
 
 // VERDICT flags (the two cuts, the detection and the rules past the list) and ERROR classes.
 pub(crate) const FLAG_ACTION_TRUNCATED: u8 = 1 << 0;
 pub(crate) const FLAG_DATA_TRUNCATED: u8 = 1 << 1;
-/// A continue of phase 2 that carries a match which did not stop the request (the rules only detect).
+/// A continue of phase 2 (a request) or of phase 4 (a response) that carries a match which did not stop it (the rules
+/// only detect).
 pub(crate) const FLAG_DETECTED: u8 = 1 << 2;
 /// More rules matched than the `MAX_RULE_IDS` ids that the VERDICT lists.
 pub(crate) const FLAG_MORE_RULES: u8 = 1 << 3;
@@ -152,13 +155,12 @@ fn received_max(kind: u8) -> Option<usize> {
     }
 }
 
-/// Payload length range (min, max) of every kind this side sends; `None` for the kinds it receives, the response kinds
-/// and unknown kinds.
+/// Payload length range (min, max) of every kind this side sends; `None` for the kinds it receives and unknown kinds.
 fn sent_range(kind: u8) -> Option<(usize, usize)> {
     match kind {
-        KIND_DRAIN | KIND_BODY_END => Some((0, 0)),
-        KIND_TX_BEGIN => Some((0, MAX_TX_BEGIN)),
-        KIND_BODY => Some((1, MAX_BODY)),
+        KIND_DRAIN | KIND_BODY_END | KIND_RESP_END => Some((0, 0)),
+        KIND_TX_BEGIN | KIND_RESP_BEGIN => Some((0, MAX_TX_BEGIN)),
+        KIND_BODY | KIND_RESP_BODY => Some((1, MAX_BODY)),
         KIND_TX_END => Some((0, MAX_TX_END)),
         _ => None,
     }
@@ -191,15 +193,11 @@ pub(crate) fn check_header(b: &[u8; HEADER_LEN], run: u64, inc: u32) -> Result<H
         msg: be32(b, 32),
     };
     let Some(limit) = received_max(h.kind) else {
-        return Err(
-            if sent_range(h.kind).is_some()
-                || matches!(h.kind, KIND_RESP_BEGIN | KIND_RESP_BODY | KIND_RESP_END)
-            {
-                ConnError::WrongDirection(h.kind)
-            } else {
-                ConnError::UnknownKind(h.kind)
-            },
-        );
+        return Err(if sent_range(h.kind).is_some() {
+            ConnError::WrongDirection(h.kind)
+        } else {
+            ConnError::UnknownKind(h.kind)
+        });
     };
     if u64::from(h.len) > limit as u64 {
         return Err(ConnError::TooLong {
@@ -269,13 +267,14 @@ pub(crate) fn read_frame<R: Read>(
 }
 
 /// Builds one frame Rust sends. Only the kinds Rust sends are accepted; control (DRAIN) has tx = msg = 0 and the others
-/// both nonzero; the payload length is within the kind's range (BODY 1..=64 KiB, the empty kinds 0). The header
-/// flags are 0, or `FLAG_BODY_CUT` on a TX_BEGIN: no other flag and no other kind is built. The content of
-/// TX_BEGIN and TX_END comes from `encode_tx_begin` and `encode_tx_end`, and is checked here with the rules of Go's
-/// `decodeTxBegin` and `decodeTxEnd`, so no frame Go rejects is built. A TX_BEGIN also needs msg 1: Go does not create a
-/// transaction for another number (ERROR class 1, code 3).
+/// both nonzero; the payload length is within the kind's range (BODY and RESP_BODY 1..=64 KiB, the empty kinds 0). The
+/// header flags are 0, or `FLAG_BODY_CUT` or `FLAG_RESPONSE` on a TX_BEGIN: no other flag and no other kind is built.
+/// The content of TX_BEGIN, RESP_BEGIN and TX_END comes from `encode_tx_begin`, `encode_resp_begin` and
+/// `encode_tx_end`, and is checked here with the rules of Go's `decodeTxBegin`, `decodeRespBegin` and `decodeTxEnd`, so
+/// no frame Go rejects is built. A TX_BEGIN also needs msg 1: Go does not create a transaction for another number
+/// (ERROR class 1, code 3); a cut body has declared bytes and the request of a response has none.
 ///
-/// A kind this side receives, a response kind, an unknown kind and wrong control or transaction ids are the caller's
+/// A kind this side receives, an unknown kind and wrong control or transaction ids are the caller's
 /// mistakes, not an invalid request content; they are reported first, before the payload is looked at.
 pub(crate) fn encode_frame(
     kind: u8,
@@ -289,8 +288,6 @@ pub(crate) fn encode_frame(
     let Some((min, max)) = sent_range(kind) else {
         return Err(ContentError(if received_max(kind).is_some() {
             "frame kind is received, not sent, by this side"
-        } else if matches!(kind, KIND_RESP_BEGIN | KIND_RESP_BODY | KIND_RESP_END) {
-            "frame kind is not sent by this side"
         } else {
             "unknown frame kind"
         }));
@@ -302,7 +299,7 @@ pub(crate) fn encode_frame(
     } else if tx == 0 || msg == 0 {
         return Err(ContentError("transaction frame with zero tx or msg"));
     }
-    if flags != 0 && !(flags == FLAG_BODY_CUT && kind == KIND_TX_BEGIN) {
+    if flags != 0 && !(matches!(flags, FLAG_BODY_CUT | FLAG_RESPONSE) && kind == KIND_TX_BEGIN) {
         return Err(ContentError("frame flags out of range"));
     }
     if payload.len() < min || payload.len() > max {
@@ -313,8 +310,9 @@ pub(crate) fn encode_frame(
             if msg != 1 {
                 return Err(ContentError("tx_begin message number is not 1"));
             }
-            check_tx_begin(payload)?;
+            check_tx_begin(payload, flags)?;
         }
+        KIND_RESP_BEGIN => check_resp_begin(payload)?,
         KIND_TX_END => check_tx_end(payload)?,
         _ => {}
     }
@@ -450,6 +448,39 @@ pub(crate) fn encode_tx_begin(t: &TxBegin) -> Result<Vec<u8>, ContentError> {
     finish_begin(out)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RespBegin<'a> {
+    pub status: u16,
+    pub proto: &'a [u8],
+    /// The bytes of the response body that follow, at most `MAX_RESP_BODY`.
+    pub declared: u64,
+    pub headers: &'a [(&'a [u8], &'a [u8])],
+}
+
+/// The RESP_BEGIN payload, checked with the bounds of Go's `decodeRespBegin` before it is sent: the status 100 to 999,
+/// the protocol, the declared length (at most `MAX_RESP_BODY`) and the headers, with the bounds of the headers of a
+/// request.
+pub(crate) fn encode_resp_begin(r: &RespBegin) -> Result<Vec<u8>, ContentError> {
+    if !(100..=999).contains(&r.status) {
+        return Err(ContentError("response status out of range"));
+    }
+    let mut out = Vec::with_capacity(256);
+    out.extend_from_slice(&r.status.to_be_bytes());
+    put_str(
+        &mut out,
+        r.proto,
+        1,
+        MAX_PROTO,
+        "response protocol length out of range",
+    )?;
+    if r.declared > MAX_RESP_BODY as u64 {
+        return Err(ContentError("declared response body length out of range"));
+    }
+    out.extend_from_slice(&r.declared.to_be_bytes());
+    put_headers(&mut out, r.headers)?;
+    finish_begin(out)
+}
+
 /// The TX_END payload: the reason, 1 complete, 2 blocked, 3 uninspectable, 4 client disconnect, 5 deadline.
 #[cfg_attr(
     not(test),
@@ -484,8 +515,9 @@ fn check_headers(c: &mut Cursor<'_>) -> Result<(), ContentError> {
 }
 
 /// Checks a TX_BEGIN payload with the structure and bounds of Go's `decodeTxBegin`, the same constants as
-/// `encode_tx_begin`.
-fn check_tx_begin(p: &[u8]) -> Result<(), ContentError> {
+/// `encode_tx_begin`, and what the header flags say of the declared length: a cut body has bytes, and the request of a
+/// response has none.
+fn check_tx_begin(p: &[u8], flags: u8) -> Result<(), ContentError> {
     let mut c = Cursor { p };
     c.str16(1, MAX_ADDR)?;
     c.u16()?;
@@ -494,8 +526,30 @@ fn check_tx_begin(p: &[u8]) -> Result<(), ContentError> {
     c.str16(1, MAX_METHOD)?;
     c.str16(1, MAX_URI)?;
     c.str16(1, MAX_PROTO)?;
-    if c.u64()? > MAX_DECLARED {
+    let declared = c.u64()?;
+    if declared > MAX_DECLARED {
         return Err(ContentError("declared body length out of range"));
+    }
+    if flags == FLAG_BODY_CUT && declared == 0 {
+        return Err(ContentError("cut body without declared bytes"));
+    }
+    if flags == FLAG_RESPONSE && declared != 0 {
+        return Err(ContentError("request of a response with a body"));
+    }
+    check_headers(&mut c)?;
+    c.done()
+}
+
+/// Checks a RESP_BEGIN payload with the structure and bounds of Go's `decodeRespBegin`, the same constants as
+/// `encode_resp_begin`.
+fn check_resp_begin(p: &[u8]) -> Result<(), ContentError> {
+    let mut c = Cursor { p };
+    if !(100..=999).contains(&c.u16()?) {
+        return Err(ContentError("response status out of range"));
+    }
+    c.str16(1, MAX_PROTO)?;
+    if c.u64()? > MAX_RESP_BODY as u64 {
+        return Err(ContentError("declared response body length out of range"));
     }
     check_headers(&mut c)?;
     c.done()
@@ -592,9 +646,11 @@ pub(crate) struct Bye {
 
 /// Decodes VERDICT. Go cuts action and data only at their limits and then sets the matching flag (codec.go
 /// `encodeVerdict`), so a flag needs the exact cut length (32 or 256). A continuation carries no rule id, status,
-/// action or data, except the continue of phase 2 with `FLAG_DETECTED`: it carries them like a block, with the same
-/// cuts. That flag is refused on a block and in any other phase. The payload ends with the rules that matched
-/// (`matched::read`): a payload without that end is refused, and so is a value outside its limits.
+/// action or data, except the continue of phase 2 or 4 with `FLAG_DETECTED`: it carries them like a block, with the same
+/// cuts. That flag is refused on a block and in any other phase. A VERDICT of a response phase (3 or 4) carries no data:
+/// a rule can build it from what it matched in the body, and no text of a response comes through here. The payload
+/// ends with the rules that matched (`matched::read`): a payload without that end is refused, and so is a value outside
+/// its limits.
 pub(crate) fn decode_verdict(p: &[u8]) -> Result<Verdict, ContentError> {
     let mut c = Cursor { p };
     let phase = c.u8()?;
@@ -618,12 +674,15 @@ pub(crate) fn decode_verdict(p: &[u8]) -> Result<Verdict, ContentError> {
     let status = c.u16()?;
     let action = c.str16(0, MAX_ACTION)?;
     let data = c.str16(0, MAX_DATA)?;
-    let matched = matched::read(&mut c, phase, flags & FLAG_MORE_RULES != 0)?;
+    let matched = matched::read(&mut c, flags & FLAG_MORE_RULES != 0)?;
     c.done()?;
+    if phase > 2 && !data.is_empty() {
+        return Err(ContentError("verdict of a response phase carries data"));
+    }
     let detected = flags & FLAG_DETECTED != 0;
-    if detected && (block || phase != 2) {
+    if detected && (block || !matches!(phase, 2 | 4)) {
         return Err(ContentError(
-            "verdict detected flag needs a continue of phase 2",
+            "verdict detected flag needs a continue of phase 2 or 4",
         ));
     }
     if !block

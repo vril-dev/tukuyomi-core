@@ -83,14 +83,14 @@ use tukuyomi_kernel::Engine;
 use self::body::Taken;
 use self::fault::{PEER_CLOSED, upstream_stop};
 use self::represent::{Represented, represent};
-use crate::config::{ResponseConfig, Stream};
+use crate::config::{ResponseConfig, ResponseMode, Stream};
 use crate::forward::client_ip::{self, Cidr, Country};
 use crate::forward::group::Route;
 use crate::forward::origin::{self, Forward, OriginBody, Websocket};
 use crate::forward::tunnel::{self, Record, Tunnel};
 use crate::inbound::answer::{
-    Abort, Class, Keeping, Noted, Out, Passed, Reply, Sizes, Stop, Via, answer, answer_after, text,
-    with_body,
+    Abort, Class, Held, Keeping, Noted, Out, Passed, Reply, Sizes, Stop, Via, answer, answer_after,
+    text, with_body,
 };
 use crate::inbound::challenge::Proof;
 use crate::inbound::head::{Head, Reject};
@@ -103,7 +103,9 @@ mod client_body;
 mod ctx;
 mod fault;
 mod keep;
+pub mod probe;
 pub(super) mod represent;
+mod response;
 mod routing;
 mod ticket;
 
@@ -185,6 +187,8 @@ pub(super) struct Conn {
     sizes: Mutex<Option<Sizes>>,
     /// The generation whose rules gave a verdict, and that verdict, set when one did.
     judged: Mutex<Option<Judge>>,
+    /// The same for the response of the upstream, set when it was inspected.
+    response: Mutex<Option<Judge>>,
     /// How the record is kept (see `keep`), set once the route is found.
     keeping: Mutex<Keeping>,
 }
@@ -205,6 +209,13 @@ struct Answered {
     passed: Passed,
     tunnel: Option<Tunnel>,
     stream: Option<Stream>,
+    /// The first bytes of the body, that were held to be inspected, and the piece of a frame that came with them (see
+    /// `response`), when the response was inspected.
+    held: Option<(Arc<BodyHold>, Bytes)>,
+    /// The response was inspected, a rule found something in it, and it was passed on: the rule.
+    detected: Option<i64>,
+    /// The route asks for the inspection of its responses, and this one was passed on without a verdict.
+    unjudged: bool,
 }
 
 impl Conn {
@@ -243,6 +254,7 @@ impl Conn {
             via: Mutex::new(None),
             sizes: Mutex::new(None),
             judged: Mutex::new(None),
+            response: Mutex::new(None),
             keeping: Mutex::new(Keeping::default()),
         }
     }
@@ -275,9 +287,20 @@ impl Conn {
                 passed,
                 tunnel,
                 stream,
+                held,
+                detected,
+                unjudged,
             }) => {
-                let reply = Reply::forwarded(response.status().as_u16(), passed);
-                let response = Ok(response.map(|body| Out::Origin(Box::pin(body))));
+                let mut reply = Reply::forwarded(response.status().as_u16(), passed);
+                if let Some(rule) = detected {
+                    reply = reply.response_detected(rule);
+                } else if unjudged {
+                    reply = reply.response_unjudged();
+                }
+                let response = Ok(response.map(|body| match held {
+                    Some((first, behind)) => Out::Held(Held::new(first, behind, body)),
+                    None => Out::Origin(Box::pin(body)),
+                }));
                 exposes = responses.expose_waf_debug_headers;
                 (reply, response, tunnel, stream)
             }
@@ -431,6 +454,17 @@ impl Conn {
             None => Sizes::whole(declared, read),
         });
         let body = Arc::new(BodyHold::new(bytes, budget));
+        // The way to the driver for the ticket of the response, if the response is to be inspected: it is taken now,
+        // while the request has its own, because once a stop has begun a request that comes after gets none, and a
+        // response that is under way when it begins has to be handed over all the same.
+        let way = (route.inspect_response != ResponseMode::Off && !bypass)
+            .then(|| {
+                self.ingress
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone()
+            })
+            .flatten();
         let passed = if bypass {
             self.bypassed()
         } else {
@@ -451,6 +485,11 @@ impl Conn {
             return Err(Reply::rejected(400, "websocket not allowed for the route").into());
         }
         let hold = websocket.map(|_| self.take(tunnel::HOLD)).transpose()?;
+        // The inspection of the response has its place and its bytes before the request goes on, so that no request
+        // is run whose response cannot be looked at.
+        let reserved = self
+            .reserve(route.inspect_response, engine, bypass, way)
+            .inspect_err(|_| self.inspection_stopped())?;
         let forward = Forward {
             method: parts.method,
             uri: parts.uri,
@@ -467,6 +506,7 @@ impl Conn {
                     Websocket::Upgrade
                 }
             }),
+            identity: reserved.is_some(),
             id: self.request.clone(),
         };
         let sent = origin::forward(
@@ -501,11 +541,32 @@ impl Conn {
         if let Some(stream) = &stream {
             response.body_mut().stream(stream.idle);
         }
+        let (response, held, detected, unjudged) = match reserved {
+            Some(reserved) if tunnel.is_none() => {
+                let inspected = self
+                    .inspect(engine, response, reserved)
+                    .await
+                    .inspect_err(|_| self.inspection_stopped())?;
+                if inspected.unjudged {
+                    self.inspection_stopped();
+                }
+                (
+                    inspected.response,
+                    inspected.held,
+                    inspected.detected,
+                    inspected.unjudged,
+                )
+            }
+            _ => (response, None, None, false),
+        };
         Ok(Answered {
             response,
             passed,
             tunnel,
             stream,
+            held,
+            detected,
+            unjudged,
         })
     }
 

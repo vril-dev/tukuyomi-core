@@ -19,16 +19,20 @@
 //! manager), `dsn` (the file with the connection string), `files` (the record files and the position file as the
 //! proxy names and writes them), `follow` (the reader of the record files, by inode, birth time and offset, through rotations),
 //! `row` (a line as the columns of the table), `store` (the database behind a trait, and its drivers `store::pgsql` and
-//! `store::mysql`), and `ship` (the loop that ties them together).
+//! `store::mysql`), `ship` (the loop that ties them together), and `search` (the search of the records in the database
+//! for the admin screen, which is the other process that this executable can be: `tukuyomi-records-ship search
+//! <config>`).
 //!
 //! The shipper runs as a process of its own, apart from the proxy: the database client and its dependencies are in
 //! this executable and not in the one that takes requests from outside, and the password of the database is known
-//! to this process only.
+//! to this process only, and to the search process, which has a connection string and a user of its own that may only
+//! read.
 
 pub mod dsn;
 pub mod files;
 pub mod follow;
 pub mod row;
 pub mod run;
+pub mod search;
 pub mod ship;
 pub mod store;

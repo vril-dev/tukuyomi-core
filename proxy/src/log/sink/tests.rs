@@ -46,6 +46,7 @@ fn config(dir: &Path, file_bytes: u64, files: usize) -> Records {
         keep: Keep::BestEffort,
         sync_ms: None,
         ship: None,
+        search: None,
     }
 }
 

@@ -53,6 +53,7 @@ use crate::config::Records;
 pub mod capture;
 pub mod counters;
 pub mod record;
+pub mod search;
 pub mod ship;
 pub mod sink;
 pub(crate) mod time;
@@ -525,13 +526,21 @@ impl Drop for Ending {
 
 /// Starts the logger thread.
 pub fn start_logger(format: Format) -> Result<Log, &'static str> {
+    start_logger_to(format, io::stderr())
+}
+
+/// `start_logger` for a logger that writes to `out` in place of the standard error.
+pub fn start_logger_to<W: Write + Send + 'static>(
+    format: Format,
+    mut out: W,
+) -> Result<Log, &'static str> {
     let (log, items) = open(LOG_QUEUE);
     let ending = Ending(log.counts.clone());
     thread::Builder::new()
         .name("logger".into())
         .spawn(move || {
             let ending = ending;
-            run(&items, &ending.0, format, &mut io::stderr());
+            run(&items, &ending.0, format, &mut out);
         })
         .map_err(|_| "cannot start the logger thread")?;
     Ok(log)

@@ -37,6 +37,8 @@ pub(super) enum Cause {
     /// The kernel was not ready within `ready_wait`.
     Late,
     Bind,
+    /// A socket that the service manager passed could not be put to use by the accept side.
+    Passed,
     /// The keys of an endpoint of QUIC could not be made: the crypto provider has no random numbers.
     Random,
 }
@@ -106,6 +108,7 @@ impl Stop {
             }
             Cause::Late => log.line("stop: the kernel was not ready in time"),
             Cause::Bind => log.line("stop: a listen address cannot be bound"),
+            Cause::Passed => log.line("stop: a passed socket cannot be used"),
             Cause::Random => log.line("stop: the keys of QUIC cannot be made"),
         }
         stop
@@ -170,7 +173,9 @@ pub(super) async fn stop(
     let after = |d: Duration| t0.checked_add(d).unwrap_or(t0);
     let mut stop = Stop::begin(cause, log);
 
-    // The listeners are closed here; a connection that was not accepted yet is never accepted. The connections get
+    // The listeners are closed here; a connection that was not accepted yet is never accepted by this process. With
+    // sockets that the service manager passed, only the descriptors of this process are closed: the sockets stay open
+    // there, and the connections in their backlog are accepted by the process that starts next. The connections get
     // no sender for a request that starts from now on, and the ones that wait for a request end.
     waits.accept = None;
     // The endpoints of QUIC turn the attempts that arrive from now on away, and are kept: their connections are wound

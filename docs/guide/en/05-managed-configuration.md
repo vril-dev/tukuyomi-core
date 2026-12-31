@@ -129,18 +129,20 @@ Requests to the admin screens also go through the WAF inspection. The engine tha
 - A configuration with `managed`: the default engine (`kernel.default_engine` in the configuration file; Coraza if it is not written)
 - A configuration without `managed`: the engine of the upstream that forwards to the admin process
 
-The thing to watch is large request bodies. A rule import, or a check or save of the managed configuration, sends a JSON request body that can hold rule files, PEM certificates, or HTML from `block_response` and `upstream_error_response`, up to 12 MiB. If such a body is inspected, a rule may block it, so make the following paths bypass routes in the generations (see Chapter 4).
+The thing to watch is large request bodies. A rule import, or a check or save of the managed configuration, sends a JSON request body that can hold rule files, PEM certificates, or HTML from `block_response` and `upstream_error_response`, up to 12 MiB. A try of an edit (`/api/try`) sends the request that you paste to see whether the edit lets it through, and that request is one that a rule blocked. If such a body is inspected, a rule may block it, so make the following paths bypass routes in the generations (see Chapter 4).
 
 The following example is for a configuration with `managed`, with the routes written in one `--routes` file.
 
 ```json
 [
   {"host": "admin.example.com", "path": "/api/generations", "action": "bypass"},
+  {"host": "admin.example.com", "path": "/api/try", "action": "bypass"},
   {"host": "admin.example.com", "path": "/api/managed/check", "action": "bypass"},
   {"host": "admin.example.com", "path": "/api/managed/apply", "action": "bypass"}
 ]
 ```
 
+- **What the routes open**: a bypass route turns the rules off for that one path of the admin host only. The login, the CSRF token, the `Origin` check, and the operator role are checked by the admin process as before.
 - **Path matching**: `path` does not end with `/`, so it matches only that path.
 - **Routes in every generation**: bypass routes are part of a generation, so keep putting the same routes into every generation of the engine that inspects requests to the admin screens. If you choose a generation that lacks them, these requests are inspected from that generation on.
 - **First generation**: the routes take effect only after a generation that holds them is in use. Import the first generation that holds them with the command (`rules import ... --routes <file>`).
@@ -154,7 +156,7 @@ If the admin host is inspected with the CRS, the PUT and DELETE methods and the 
 There are three roles, `viewer`, `operator`, and `owner`, and each can do more than the one before it.
 
 - **`viewer`**: can read the state of the proxy, of the upstream servers, of the notifications, and of the reputation list (see sections 9.10 and 6.12), the list of generations and the details of a generation (its list of files), the switch history, and the logs, as well as the state of the managed configuration, the list of versions, and the configuration history. A viewer can also manage their own password, two-factor authentication, and API tokens.
-- **`operator`**: everything a viewer can do, plus reading the audit log and the content of the files of a generation, importing rules, making a new generation from a generation by editing its files or upgrading its CRS, choosing generations, rolling back, and removing generations. For the managed configuration, an operator can check, save and apply, apply by name, roll back, and remove versions.
+- **`operator`**: everything a viewer can do, plus reading the audit log, searching the logs in the DB (see section 7.7), and reading the content of the files of a generation, importing rules, making a new generation from a generation by editing its files or upgrading its CRS, trying an edit before it is saved, choosing generations, rolling back, and removing generations. For the managed configuration, an operator can check, save and apply, apply by name, roll back, and remove versions.
 - **`owner`**: everything an operator can do, plus creating users and changing their roles and whether they are enabled. An owner can also reset other users' passwords and two-factor authentication, and view and remove everyone's API tokens.
 
 Users are handled as follows.
@@ -373,6 +375,7 @@ There are two ways to make the running proxy use another version: applying from 
 The admin screens and the admin API apply a version with the following operations.
 
 - **Save and apply**: saves a version made from the draft on the screens, and applies it.
+- **Save without applying**: saves the version and does not apply it (`POST /api/managed/save`). The selected version and the proxy do not change. Use it to issue the certificates of the version's ACME sites first, from the screen of the version, and then to apply it by name (see "Issuing Before You Apply" in section 8.5).
 - **Apply by name**: applies a version in the managed store, given by its name (SHA-256).
 - **Rollback**: goes back to the previous version. The rollback target is the `from` of the newest line in the configuration history whose result is `applied` and whose `from` and `to` differ. Rollback works only when the `to` of that line is the version selected now. After an apply that did not end in `applied`, or after a version was selected with a command, you cannot roll back (409 `the history does not end at the chosen version`). If you roll back again right after a rollback, it goes back to the original version.
 
@@ -381,7 +384,7 @@ In each operation, the admin process sends a `reload` request over the control s
 - **Overwriting from an old screen**: the selected version that you saw on the screen is sent as `expect`. If another user or a command has selected a version since you saw the screen, the request is refused with 409.
 - **Apply job**: an apply is answered with 202 and then continues inside the admin process as an apply job. The admin screens show "Applying" until it ends, and then the result ("Applied", "Refused", "Busy", and so on). An apply job cannot be cancelled.
 - **Managed store lock**: the admin process holds this lock during an apply, and `managed import`, `managed activate`, and `managed remove` are refused meanwhile (`the managed store is in use by another command`).
-- **Adding or changing an ACME site**: when you apply a version that adds an ACME site or changes the hosts of a site, the managed store has no certificate yet for the new set of hosts. TLS connections to all the hosts of that site then fail until `acme renew` issues the certificate, so run `acme renew` and SIGUSR2 right after the apply (see Chapter 8). The confirmation of "Save and apply" also shows this warning.
+- **Adding or changing an ACME site**: when you apply a version that adds an ACME site or changes the hosts of a site, the managed store has no certificate yet for the new set of hosts. TLS connections to all the hosts of that site then fail until `acme renew` issues the certificate, so run `acme renew` and SIGUSR2 right after the apply (see Chapter 8). The confirmation of "Save and apply" also shows this warning. To avoid the failure, use "Save without applying", issue the certificates from the screen of the version, and then apply it (see "Issuing Before You Apply" in section 8.5).
 - **Rewriting the configuration file**: a reload reads the configuration file together with the version. If you have rewritten the configuration file and have not yet sent SIGHUP, an apply from the admin screens also puts that rewrite into effect. If the configuration file has an error, the apply is refused too.
 
 ### Commands and SIGHUP
@@ -414,7 +417,7 @@ Which screens you can use depends on the role, and the menu shows only the scree
 |---|---|---|
 | (no name) | Overview (viewer or above) | The numbers and state of the proxy, the state of the generations for each engine, and the SHA-256 of the configuration file. When the managed configuration is used, the selected and running versions. When notifications are configured, the card of their state (see section 9.10). When the IP reputation store is configured, the card of the state of the reputation list (see section 6.12) |
 | WAF | Rule generations (viewer or above), Rule import (operator or above), Edit rules (operator or above), Switch history (viewer or above) | The list and detail of generations, import, choosing, switching the proxy, starting an engine, removal, and rollback (operator or above). An operator or above can also show the content of a file, edit the draft of a generation and save it as a new generation, and upgrade the CRS (see "Editing Rules on the Admin Screens" in section 4.2) |
-| Logs | Access log (viewer or above), Possible false positives (viewer or above), Audit log (operator or above) | Searching the logs with conditions. Counting the requests that a rule judged, and making exclusions from them (operator or above). The newest 200 lines of the audit log |
+| Logs | Access log (viewer or above), Log search (database) (operator or above), Possible false positives (viewer or above), Audit log (operator or above) | Searching the logs with conditions, and, on the Log search (database) screen, the logs in the DB over a range of up to 31 days (see section 7.7). Counting the requests that a rule judged, and making exclusions from them (operator or above). The newest 200 lines of the audit log |
 | Proxy | Upstream status (viewer or above), Sites, Upstreams, Routes (operator or above) | The state of each upstream's servers in the running configuration (weights, usable, draining, unhealthy (a server that fails its health check), or excluded, failures, and requests in progress). An operator or above can also drain a server, override its weight, and clear its failure counts (see section 9.5). Editing the draft of the managed configuration |
 | Policy | Access control and rate limits (operator or above) | Editing the global settings and the host policies of the draft (see Chapter 6) |
 | Configuration | Configuration versions, Configuration history (viewer or above), Configuration file (operator or above) | The selected and running versions, the contents of a version, apply by name, and removal. The configuration history and rollback. The values of the configuration file (they cannot be changed) |

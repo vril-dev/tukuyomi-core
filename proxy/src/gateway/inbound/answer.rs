@@ -12,12 +12,13 @@ use bytes::Bytes;
 use http::header::{CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, RETRY_AFTER};
 use http::{HeaderValue, Response, StatusCode};
 use http_body::{Body, Frame, SizeHint};
-use tukuyomi_kernel::{Reason, Refused, Verdict};
+use tukuyomi_kernel::{Matched, Reason, Refused, Verdict};
 
+use crate::config::ResponseMode;
 use crate::forward::origin::OriginBody;
 use crate::inbound::head::{Head, Reject};
 use crate::inbound::upload::Fate;
-use crate::inspect::driver::{Judge, Outcome};
+use crate::inspect::driver::{BodyHold, Judge, Outcome};
 use crate::log::Seat;
 use crate::log::counters::RuleHit;
 use crate::log::record::Seen;
@@ -136,6 +137,31 @@ impl Reply {
         }
     }
 
+    /// A rule stopped the response of the upstream: the answer has the status of the rule, and the response is not sent.
+    pub(super) fn response_blocked(status: u16, rule: i64) -> Reply {
+        Reply {
+            status,
+            class: Class::Blocked,
+            reason: "response blocked by a rule",
+            rule: Some(rule),
+            internal: false,
+        }
+    }
+
+    /// The response of the upstream was sent although a rule found something in it, because the rules only detect
+    /// or the route does: the rule is for the record.
+    pub(super) fn response_detected(mut self, rule: i64) -> Reply {
+        self.reason = "response detected by a rule";
+        self.rule = Some(rule);
+        self
+    }
+
+    /// The response of the upstream was sent although its inspection failed, because the route only detects.
+    pub(super) fn response_unjudged(mut self) -> Reply {
+        self.reason = "response inspection failed";
+        self
+    }
+
     pub(super) fn internal(status: u16, reason: &'static str) -> Reply {
         Reply {
             internal: true,
@@ -225,6 +251,57 @@ pub(super) enum Out {
     /// One piece of data, which is gone once it is taken.
     Bytes(Option<Bytes>),
     Origin(Pin<Box<OriginBody>>),
+    /// The response of the upstream behind the bytes of it that were held for the inspection.
+    Held(Held),
+}
+
+/// A response of the upstream whose first bytes were held, and inspected before its head was sent: those bytes, the
+/// piece of a later frame that came with them, and the rest of the body. The bytes carry their share of the byte
+/// budget (see `conn::response::Counted`): it goes back with the last of them, when it has been written.
+pub(super) struct Held {
+    first: Option<Arc<BodyHold>>,
+    behind: Bytes,
+    rest: Pin<Box<OriginBody>>,
+}
+
+impl Held {
+    pub(super) fn new(first: Arc<BodyHold>, behind: Bytes, rest: OriginBody) -> Held {
+        Held {
+            first: Some(first),
+            behind,
+            rest: Box::pin(rest),
+        }
+    }
+
+    fn poll_frame(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
+        if let Some(first) = self.first.take() {
+            // The budget goes back with the last piece of these bytes, which is the frame, once it has been written.
+            return Poll::Ready(Some(Ok(Frame::data(first.bytes.clone()))));
+        }
+        if !self.behind.is_empty() {
+            return Poll::Ready(Some(Ok(Frame::data(std::mem::take(&mut self.behind)))));
+        }
+        self.rest.as_mut().poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.first.is_none() && self.behind.is_empty() && self.rest.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        let ahead = self.first.as_ref().map_or(0, |first| first.bytes.len()) + self.behind.len();
+        let ahead = u64::try_from(ahead).unwrap_or(u64::MAX);
+        let mut hint = self.rest.size_hint();
+        // The upper bound goes first: a lower one may not pass it.
+        if let Some(upper) = hint.upper() {
+            hint.set_upper(upper.saturating_add(ahead));
+        }
+        hint.set_lower(hint.lower().saturating_add(ahead));
+        hint
+    }
 }
 
 impl Body for Out {
@@ -239,6 +316,7 @@ impl Body for Out {
             Out::Empty => Poll::Ready(None),
             Out::Bytes(data) => Poll::Ready(data.take().map(|data| Ok(Frame::data(data)))),
             Out::Origin(body) => body.as_mut().poll_frame(cx),
+            Out::Held(held) => held.poll_frame(cx),
         }
     }
 
@@ -247,6 +325,7 @@ impl Body for Out {
             Out::Empty => true,
             Out::Bytes(data) => data.is_none(),
             Out::Origin(body) => body.is_end_stream(),
+            Out::Held(held) => held.is_end_stream(),
         }
     }
 
@@ -258,6 +337,7 @@ impl Body for Out {
                     .map_or(0, |data| u64::try_from(data.len()).unwrap_or(u64::MAX)),
             ),
             Out::Origin(body) => body.size_hint(),
+            Out::Held(held) => held.size_hint(),
         }
     }
 }
@@ -352,6 +432,8 @@ pub(super) struct Noted {
     pub(super) via: Option<Via>,
     pub(super) body: Option<Sizes>,
     pub(super) judged: Option<Judge>,
+    /// The generation whose rules gave a verdict on the response, and that verdict, if the response was inspected.
+    pub(super) response: Option<Judge>,
     pub(super) keeping: Keeping,
     /// Whether the response may carry `X-WAF-Hit` and `X-WAF-RuleIDs`: the `expose_waf_debug_headers` that held for the
     /// `Host` of the request. It is set only for a response of the upstream, and is `false` for any other answer.
@@ -369,6 +451,7 @@ impl Noted {
             via: None,
             body: None,
             judged: None,
+            response: None,
             keeping: Keeping::default(),
             expose_waf_debug_headers: false,
         }
@@ -383,7 +466,9 @@ impl Noted {
         self.keeping.stopped
             || self
                 .judged
-                .is_some_and(|judge| !matches!(judge.verdict, Verdict::Allow))
+                .into_iter()
+                .chain(self.response)
+                .any(|judge| !matches!(judge.verdict, Verdict::Allow))
             || self.reply.policy_refused()
     }
 
@@ -460,6 +545,103 @@ pub(super) fn decide(outcome: Outcome) -> Decision {
             Refused::IdsExhausted => Reply::failed(503, "kernel ids exhausted"),
         }),
         Outcome::Unavailable => Decision::Answer(Reply::failed(503, "inspection unavailable")),
+    }
+}
+
+/// The rules that the record of a request shows: those of the request, and, when its response was inspected, those of
+/// the response after them, at most 16 in all (the rest is `more`). What decided the request is not in its list
+/// (the record has it as `rule`), so when the response decided and the request was detected, the rule that detected
+/// the request is put at the end of the request's. The severity is the heaviest of the two, and the score the one of
+/// the decision: the response's when the response decided (it was stopped, or detected), the request's otherwise.
+/// `rule` is the rule of the reply, which is the one that decided.
+pub(super) fn merged(
+    request: Option<Judge>,
+    response: Option<Judge>,
+    rule: Option<i64>,
+) -> Matched {
+    let Some(response) =
+        response.filter(|judge| !matches!(judge.verdict, Verdict::Uninspectable(_)))
+    else {
+        return request.map(|judge| judge.matched).unwrap_or_default();
+    };
+    let Some(request) = request else {
+        return response.matched;
+    };
+    let decided = matches!(
+        response.verdict,
+        Verdict::Block { .. } | Verdict::Detected { .. }
+    );
+    let mut ids: Vec<i64> = request.matched.ids().to_vec();
+    if decided
+        && let Verdict::Detected { rule_id, .. } = request.verdict
+        && rule_id > 0
+        && !ids.contains(&rule_id)
+    {
+        ids.push(rule_id);
+    }
+    let own = rule.filter(|_| decided);
+    ids.extend(response.matched.ids().iter().filter(|&&id| Some(id) != own));
+    let more = request.matched.more || response.matched.more || ids.len() > MAX_IDS;
+    ids.truncate(MAX_IDS);
+    let mut all = [0; MAX_IDS];
+    all[..ids.len()].copy_from_slice(&ids);
+    Matched {
+        count: u8::try_from(ids.len()).unwrap_or(u8::MAX),
+        ids: all,
+        more,
+        severity: request.matched.severity.min(response.matched.severity),
+        score: if decided {
+            response.matched.score
+        } else {
+            request.matched.score
+        },
+    }
+}
+
+/// The most rule numbers that a record lists.
+const MAX_IDS: usize = 16;
+
+/// What the verdict on a response comes to.
+pub(super) enum Responded {
+    /// The response goes on.
+    Pass,
+    /// The response goes on, and a rule found something in it (the rules only detect, or the route does).
+    Detected(i64),
+    /// The response is not sent: this is the answer.
+    Answer(Reply),
+    /// The response could not be inspected. It is answered with 503 on a route that blocks, and goes on on one that
+    /// only detects.
+    Failed(Reply),
+}
+
+/// The answer table for a response. `mode` is the `inspect_response` of its route, `Block` or `Detect`: a route that
+/// only detects never stops a response, whatever the rules say, and one that blocks answers with the status of the rule.
+pub(super) fn decide_response(outcome: Outcome, mode: ResponseMode) -> Responded {
+    let failed = |internal| {
+        Responded::Failed(if internal {
+            Reply::internal(500, "response inspection request invalid")
+        } else {
+            Reply::failed(503, "response inspection failed")
+        })
+    };
+    match outcome {
+        Outcome::Verdict(Verdict::Allow) => Responded::Pass,
+        Outcome::Verdict(Verdict::Detected { rule_id, .. }) => Responded::Detected(rule_id),
+        Outcome::Verdict(Verdict::Block {
+            rule_id, status, ..
+        }) => match (mode, status) {
+            (ResponseMode::Detect, _) => Responded::Detected(rule_id),
+            (_, 200..=599) => Responded::Answer(Reply::response_blocked(status, rule_id)),
+            _ => Responded::Answer(Reply {
+                rule: Some(rule_id),
+                ..Reply::internal(500, "block status out of range")
+            }),
+        },
+        Outcome::Verdict(Verdict::Uninspectable(Reason::Invalid)) => failed(true),
+        Outcome::Refused(Refused::Invalid(_)) => failed(true),
+        Outcome::Verdict(Verdict::Uninspectable(_))
+        | Outcome::Refused(_)
+        | Outcome::Unavailable => failed(false),
     }
 }
 

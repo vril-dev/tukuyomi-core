@@ -164,7 +164,7 @@ sequenceDiagram
         else 許可
             R->>U: リクエストの転送
             U-->>R: 応答
-            Note over R,I: 応答を検査するかは未決定（OV-04）
+            Note over R,I: inspect_response を書いたルートは、応答を送る前に検査する（OV-04、決定済み）
             R-->>C: 応答
         end
     end

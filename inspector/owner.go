@@ -150,9 +150,17 @@ type owner struct {
 	// wantProc: the request body processor that the first Content-Type selects (urlencoded and multipart: Coraza;
 	// JSON and XML: begin); empty: none.
 	wantProc string
-	recv     uint64
-	rDecl    uint64
-	rRecv    uint64
+	// response: the transaction is made for a response (flagResponse). Its request is only what the rules of the
+	// response may look at: the request phases run in DetectionOnly (rule 4000012), nothing of them is said, and
+	// only RESP_BEGIN, RESP_BODY and RESP_END follow.
+	response bool
+	// found: in a bundle that only detects, the first interruption of a response phase. The rules of the response
+	// run with the engine On (rule 4000013), so this is the first rule that would have blocked the response; the
+	// Continue of phase 4 that ends the response carries it (foundEnd).
+	found *types.Interruption
+	recv  uint64
+	rDecl uint64
+	rRecv uint64
 }
 
 func (o *owner) run(b txBegin, msg uint32) {
@@ -216,13 +224,19 @@ func (o *owner) verdict(msg uint32, phase uint8, it *types.Interruption) {
 }
 
 // detailFor is what the VERDICT of the phase says about the rules that matched
-// so far; deciding is the rule id of the VERDICT (0 for none). The response
-// phases carry nothing.
+// so far; deciding is the rule id of the VERDICT (0 for none). The request that
+// was made for a response says nothing, and neither does the Continue of phase
+// 3: the VERDICT that ends the response says what its rules matched, and its
+// score is the one of the response.
 func (o *owner) detailFor(phase uint8, deciding int) ruleDetail {
-	if phase > 2 {
+	switch {
+	case !o.response:
+		return detailOf(o.tx, deciding, types.PhaseRequestHeaders, scoreVar)
+	case phase <= 2 || phase == 3 && deciding == 0:
 		return noDetail
+	default:
+		return detailOf(o.tx, deciding, types.PhaseResponseHeaders, outScoreVar)
 	}
-	return detailOf(o.tx, deciding)
 }
 
 // fail sends the transaction's single ERROR and moves to the failed state.
@@ -239,6 +253,11 @@ func (o *owner) begin(b txBegin, msg uint32) {
 	o.tx = o.t.newTx(o.t.txIDString(o.id))
 	o.declared = b.declared
 	o.cut = b.cut
+	o.response = b.response
+	if o.response && !markResponse(o.tx) {
+		o.fail(msg, codeIncomplete, "response inspection incomplete")
+		return
+	}
 	o.tx.ProcessConnection(b.clientAddr, int(b.clientPort), b.serverAddr, int(b.serverPort))
 	o.tx.ProcessURI(b.uri, b.method, b.proto)
 	host, hasHost, hasType := "", false, false
@@ -284,6 +303,10 @@ func (o *owner) begin(b txBegin, msg uint32) {
 	}
 	o.state = stHeaders
 	it := o.tx.ProcessRequestHeaders()
+	if o.response {
+		o.beginResponse(msg, it)
+		return
+	}
 	if it == nil && !requestComplete(o.tx, false, o.declared, o.wantProc, o.cut) {
 		o.fail(msg, codeIncomplete, "request inspection incomplete")
 		return
@@ -314,6 +337,26 @@ func (o *owner) begin(b txBegin, msg uint32) {
 		return
 	}
 	o.verdict(msg, 1, it)
+}
+
+// beginResponse ends the request that was made for a response: phase 1 has run
+// (it is its interruption), and phase 2 runs with no body. Both ran in
+// DetectionOnly, because rule 4000012 ran first, so neither can have interrupted;
+// when the rule did not run (a rule of the operator removed or skipped it) or one
+// did, the response cannot be judged. What is said is the Continue of phase 1.
+func (o *owner) beginResponse(msg uint32, it *types.Interruption) {
+	ok := it == nil && !o.tx.IsRuleEngineOff() && ruleMatched(o.tx, responseBeginID)
+	if ok {
+		var err error
+		it, err = o.tx.ProcessRequestBody()
+		ok = it == nil && err == nil
+	}
+	if !ok {
+		o.fail(msg, codeIncomplete, "response inspection incomplete")
+		return
+	}
+	o.state = stReqDone
+	o.verdict(msg, 1, nil)
 }
 
 // handle applies the frame and state rules to one queued frame.
@@ -348,7 +391,7 @@ func (o *owner) handle(f inFrame) {
 			o.fail(f.msg, codeOrder, "BODY_END not allowed in this state")
 		}
 	case kindRespBegin:
-		if o.state == stReqDone {
+		if o.response && o.state == stReqDone {
 			o.respBegin(f)
 		} else {
 			o.fail(f.msg, codeOrder, "RESP_BEGIN not allowed in this state")
@@ -439,7 +482,7 @@ func (o *owner) continueDetect(msg uint32) {
 		o.verdict(msg, 2, nil)
 		return
 	}
-	b, ok := encodeDetected(o.t.run, o.t.inc, o.id, msg, it.RuleID, it.Status, it.Action, it.Data, o.detailFor(2, it.RuleID))
+	b, ok := encodeDetected(o.t.run, o.t.inc, o.id, msg, 2, it.RuleID, it.Status, it.Action, it.Data, o.detailFor(2, it.RuleID))
 	if !ok {
 		o.fail(msg, codeBadVerdict, "verdict fields out of range")
 		return
@@ -476,75 +519,6 @@ func ruleMatched(tx types.Transaction, id int) bool {
 		}
 	}
 	return false
-}
-
-func (o *owner) respBegin(f inFrame) {
-	r, err := decodeRespBegin(f.payload)
-	if err != nil {
-		o.fail(f.msg, codeBadContent, "invalid RESP_BEGIN")
-		return
-	}
-	o.rDecl = r.declared
-	for _, h := range r.headers {
-		o.tx.AddResponseHeader(h.name, h.value)
-	}
-	it := o.tx.ProcessResponseHeaders(int(r.status), r.proto)
-	if it == nil {
-		o.state = stResp
-	}
-	o.verdict(f.msg, 3, it)
-}
-
-func (o *owner) respInspectable() bool {
-	return o.tx.IsResponseBodyAccessible() && o.tx.IsResponseBodyProcessable()
-}
-
-func (o *owner) respBody(f inFrame) {
-	n := uint64(len(f.payload))
-	if n == 0 {
-		o.fail(f.msg, codeBadContent, "empty RESP_BODY")
-		return
-	}
-	if o.rRecv == 0 && !o.respInspectable() {
-		o.fail(f.msg, codeRespNotInspect, "response body not inspectable")
-		return
-	}
-	if n > o.rDecl-o.rRecv {
-		o.fail(f.msg, codeRespOver, "response body longer than declared")
-		return
-	}
-	it, w, err := o.tx.WriteResponseBody(f.payload)
-	switch {
-	case it != nil:
-		o.verdict(f.msg, 4, it)
-	case err != nil:
-		o.fail(f.msg, codeRespWrite, "response body write failed")
-	case w != len(f.payload):
-		o.fail(f.msg, codeRespShort, "response body short write")
-	default:
-		o.rRecv += n
-	}
-}
-
-func (o *owner) respEnd(f inFrame) {
-	if o.rRecv != o.rDecl {
-		o.fail(f.msg, codeRespTruncated, "response body shorter than declared")
-		return
-	}
-	if o.rDecl != 0 && !o.respInspectable() {
-		o.fail(f.msg, codeRespNotInspect, "response body not inspectable")
-		return
-	}
-	it, err := o.tx.ProcessResponseBody()
-	switch {
-	case it != nil:
-		o.verdict(f.msg, 4, it)
-	case err != nil:
-		o.fail(f.msg, codeRespProcess, "response body processing failed")
-	default:
-		o.state = stRespDone
-		o.verdict(f.msg, 4, nil)
-	}
 }
 
 // close runs the logging phase and Close exactly once, removes the entry and
@@ -655,10 +629,11 @@ func (t *table) dispatch(h header, p []byte) {
 		case h.msg != 1:
 			code, text = codeBadBegin, "TX_BEGIN message number is not 1"
 		default:
-			if b, err = decodeTxBegin(p); err != nil || h.cut && b.declared == 0 { // a cut body has declared bytes
+			// A cut body has declared bytes; the request made for a response has no body.
+			if b, err = decodeTxBegin(p); err != nil || h.cut && b.declared == 0 || h.response && b.declared != 0 {
 				code, text = codeBadBegin, "invalid TX_BEGIN payload"
 			}
-			b.cut = h.cut
+			b.cut, b.response = h.cut, h.response
 		}
 		if code != 0 {
 			t.mu.Unlock()

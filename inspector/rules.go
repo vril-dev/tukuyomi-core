@@ -32,6 +32,11 @@ func withoutPath(err error) error {
 // checkRules looks for the name in lower case text.
 const bodyCutVar = "reserved_body_cut"
 
+// responseVar is the TX variable that the owner puts on a transaction that is
+// made for a response, before its first phase, and that rules 4000012 and
+// 4000013 read (see responseRules). It is in lower case for the same reason.
+const responseVar = "reserved_response"
+
 // xmlErrorVar is the TX variable that the XML processor puts on the transaction
 // of a body that was cut when it finds an error in it, and that rule 4000004
 // reads (see reservedDirectives). It is in lower case for the same reason.
@@ -72,8 +77,17 @@ const xmlErrorVar = "reserved_xml_error"
 // body that fails would run the actions (setvar) that a SecDefaultAction of the
 // operator gives to each rule of the chain that matches, and change what a
 // record of a failed body says. For a body that was not cut rule 4000001 blocks.
+// The response is read by the same directives. The body of a response is
+// accessible, and inspected only as far as the first bytes that the host sends
+// (maxRespBody, so the limit of 1 MiB is never reached, and the limit of
+// Coraza counts a body that reaches it as one that is over); a type that is
+// not in the list is not inspectable (respInspectable), except the types of a
+// structured syntax (+json, +xml), which are read as the type of the syntax
+// (alignType). The list is the one of the kernel (limits::response_type) and
+// of the proxy. Nothing here costs a request anything: its phases 3 and 4
+// never run.
 // Ids 4000001 to 4000005 are reserved for these rules (4000010 and 4000011 for
-// the rules of detectBegin and detectEnd). The start path rejects
+// the rules of detectBegin and detectEnd, 4000012 and 4000013 for responseRules). The start path rejects
 // SecIgnoreRuleCompilationErrors (checkRules) before newWAF, so a rule of the
 // operator with one of these ids stops NewWAF instead of displacing a reserved rule
 // silently. The same guard rejects a rule that names bodyCutVar. The rules can
@@ -87,6 +101,11 @@ const reservedDirectives = `SecRuleEngine On
 SecRequestBodyAccess On
 SecRequestBodyLimitAction Reject
 SecRequestBodyJsonDepthLimit 64
+SecResponseBodyAccess On
+SecResponseBodyLimit 1048576
+SecResponseBodyLimitAction Reject
+SecResponseBodyMimeTypesClear
+SecResponseBodyMimeType text/html text/plain text/xml application/json application/xml application/xhtml+xml
 SecRule ARGUMENTS_LIMIT_REACHED "!@eq 0" "id:4000002,phase:2,t:none,deny"
 SecRule REQBODY_ERROR "!@eq 0" "id:4000001,phase:2,t:none,deny,chain"
 SecRule &TX:` + bodyCutVar + ` "@eq 0" "t:none"
@@ -116,16 +135,54 @@ const (
 	detectEnd     = `SecAction "id:4000011,phase:2,pass,nolog,ctl:ruleEngine=On"` + "\n"
 )
 
+// A transaction that is made for a response (flagResponse) has a request that
+// is only what the response rules may look at, and that request must not decide
+// anything: responseRules go before the files of the operator, in a
+// WithDirectives of their own like detectBegin, and read responseVar, which only
+// such a transaction has. Rule 4000012 makes the engine DetectionOnly in phase 1,
+// so no rule of phase 1 or 2 interrupts (the first match is kept and the phases
+// go on), and rule 4000013 makes it On again before the rules of phase 3, so
+// that the rules of the response decide. A rule of the operator can remove or
+// skip them, so the owner reads the matched rules after phase 1 and after phase 3
+// (responseBegan, respBegin) and a response that cannot be judged is an ERROR.
+// The same rules serve a bundle that only detects: the owner turns an
+// interruption of a response phase into the Continue that carries it
+// (owner.found), so no response phase is run in DetectionOnly, where the first
+// interruption of the request phases would be the one that was kept.
+const (
+	responseBeginID  = 4000012
+	responseResumeID = 4000013
+	responseRules    = `SecRule TX:` + responseVar + ` "@eq 1" "id:4000012,phase:1,t:none,pass,nolog,ctl:ruleEngine=DetectionOnly"
+SecRule TX:` + responseVar + ` "@eq 1" "id:4000013,phase:3,t:none,pass,nolog,ctl:ruleEngine=On"
+`
+)
+
 // The ids from reservedIDFirst to reservedIDLast are the inspector's own
-// rules: the reserved directives and the two rules around the files of a bundle
-// that only detects.
+// rules: the reserved directives, the two rules around the files of a bundle
+// that only detects and the two of responseRules.
 const (
 	reservedIDFirst = 4000001
-	reservedIDLast  = 4000011
+	reservedIDLast  = 4000013
 )
 
 // reservedID reports whether the id is one of them.
 func reservedID(id int) bool { return id >= reservedIDFirst && id <= reservedIDLast }
+
+// markResponse puts responseVar on the transaction of a response, before its
+// first phase. A transaction or collection that is not of the expected type is
+// not marked.
+func markResponse(tx types.Transaction) bool {
+	ts, ok := tx.(plugintypes.TransactionState)
+	if !ok {
+		return false
+	}
+	m, ok := ts.Collection(variables.TX).(collection.Map)
+	if !ok {
+		return false
+	}
+	m.Set(responseVar, []string{"1"})
+	return true
+}
 
 // markCut puts bodyCutVar on the transaction of a body that was cut, which tells
 // rules 4000001 and 4000005 that a failure to parse the body is no reason to
@@ -241,8 +298,8 @@ func newWAF(b *bundle) (coraza.WAF, error) {
 }
 
 // buildWAF builds the WAF from the files of load, in their order, then the
-// reserved directives; with detect, detectBegin comes before the files and
-// detectEnd after them. The rules get the files as their root (bundleFS):
+// reserved directives; responseRules come before the files, and with detect,
+// detectBegin comes before them too and detectEnd after them. The rules get the files as their root (bundleFS):
 // without a root Coraza reads files from the operating system, and the root is
 // set before any rule is read. Every rule file is read through that root, one
 // call each, so Coraza closes its continuation and backtick state at the end of
@@ -255,7 +312,7 @@ func buildWAF(files map[string][]byte, load []string, detect bool) (waf coraza.W
 			waf, err = nil, errors.New("the rules made the WAF build panic")
 		}
 	}()
-	cfg := coraza.NewWAFConfig().WithRootFS(bundleFS{files: files})
+	cfg := coraza.NewWAFConfig().WithRootFS(bundleFS{files: files}).WithDirectives(responseRules)
 	if detect {
 		cfg = cfg.WithDirectives(detectBegin)
 	}
@@ -376,6 +433,9 @@ func checkRules(rules string) error {
 	}
 	if strings.Contains(text, xmlErrorVar) {
 		return errors.New("the name " + xmlErrorVar + " is reserved")
+	}
+	if strings.Contains(text, responseVar) {
+		return errors.New("the name " + responseVar + " is reserved")
 	}
 	if strings.Contains(text, "%{json}") || strings.Contains(text, "%{json.") {
 		return errors.New("the macro %{JSON} is not allowed")

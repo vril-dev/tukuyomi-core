@@ -23,7 +23,8 @@ use std::time::{Duration, SystemTime};
 
 pub use store::{Selection, Store};
 pub use table::ListError;
-use table::{MAX_BYTES, Table};
+pub(crate) use table::MAX_BYTES;
+use table::Table;
 pub use watch::watch;
 
 use crate::config::ReputationStore;

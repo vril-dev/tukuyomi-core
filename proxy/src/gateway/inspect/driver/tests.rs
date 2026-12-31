@@ -8,10 +8,10 @@ use std::sync::mpsc::TryRecvError;
 
 use tokio::sync::oneshot::error::TryRecvError as SlotError;
 use tokio::sync::{Semaphore, mpsc};
-use tukuyomi_kernel::{Config, Phase, Reason};
+use tukuyomi_kernel::{Config, Phase, Reason, Response};
 
 use crate::inspect::engines::{Said, Signals, Switching};
-use crate::inspect::slot::{Pending, deliver, restart_line, submit};
+use crate::inspect::slot::{Pending, deliver, restart_line, submit, submit_response};
 use crate::log::{Format, start_logger};
 use crate::rules::routes::Route;
 use crate::rules::routes::SharedRoutes;
@@ -122,7 +122,7 @@ impl World {
         Made {
             ticket: Ticket {
                 engine,
-                req,
+                work: Work::Request(req),
                 reply,
                 hold,
             },
@@ -214,6 +214,14 @@ impl Fake {
     }
 }
 
+/// The request of a ticket that the test made.
+fn request_of(ticket: &mut Ticket) -> &mut InspectReq {
+    match &mut ticket.work {
+        Work::Request(req) => req,
+        Work::Response(_) => unreachable!("the test made a request"),
+    }
+}
+
 impl Kernel for Fake {
     fn create(_cfg: Config) -> Result<Fake, &'static str> {
         Ok(Fake::new())
@@ -234,6 +242,31 @@ impl Kernel for Fake {
                 .map(|(n, v)| (n.to_vec(), v.to_vec()))
                 .collect(),
             body: req.body.to_vec(),
+        });
+        if let Some(refused) = self.refuse.pop_front() {
+            return Err(refused);
+        }
+        let id = self.ids.pop_front().unwrap_or(self.next);
+        self.next = id + 1;
+        self.calls.push(Call::Submit(id));
+        Ok(id)
+    }
+
+    fn submit_response(&mut self, resp: &Response<'_>) -> Result<ReqId, Refused> {
+        self.seen.push(Seen {
+            client: resp.client_addr.to_vec(),
+            client_port: resp.client_port,
+            server: resp.server_addr.to_vec(),
+            server_port: resp.server_port,
+            method: resp.method.to_vec(),
+            uri: resp.path.to_vec(),
+            proto: resp.proto.to_vec(),
+            headers: resp
+                .headers
+                .iter()
+                .map(|(n, v)| (n.to_vec(), v.to_vec()))
+                .collect(),
+            body: resp.body.to_vec(),
         });
         if let Some(refused) = self.refuse.pop_front() {
             return Err(refused);
@@ -491,9 +524,9 @@ fn the_kernel_gets_the_bytes_of_the_ticket() {
         ("[::ffff:192.0.2.77]:5000", &b"192.0.2.77"[..], 5000),
     ] {
         let mut made = world.ticket(b"/p?q=1", 4);
-        made.ticket.req.client = client.parse().unwrap();
+        request_of(&mut made.ticket).client = client.parse().unwrap();
         let mut kernel = Fake::new();
-        assert_eq!(submit(&mut kernel, &made.ticket.req), Ok(0));
+        assert_eq!(submit(&mut kernel, request_of(&mut made.ticket)), Ok(0));
         assert_eq!(
             kernel.seen,
             vec![Seen {
@@ -512,12 +545,50 @@ fn the_kernel_gets_the_bytes_of_the_ticket() {
 }
 
 #[test]
+fn the_kernel_gets_a_response_with_the_request_it_answers_as_its_path_and_host_only() {
+    let world = World::new();
+    let permit = world.budget.clone().try_acquire_many_owned(8).unwrap();
+    let resp = InspectResp {
+        client: "[::ffff:192.0.2.77]:5000".parse().unwrap(),
+        server: "192.0.2.1:8080".parse().unwrap(),
+        method: Bytes::from_static(b"GET"),
+        path: Bytes::from_static(b"/p"),
+        host: Bytes::from_static(b"example.test"),
+        proto: b"HTTP/1.1",
+        status: 200,
+        resp_proto: b"HTTP/1.1",
+        headers: vec![(
+            Bytes::from_static(b"content-type"),
+            Bytes::from_static(b"text/html"),
+        )],
+        body: Arc::new(BodyHold::new(Bytes::from_static(b"<p>x</p>"), permit)),
+        cut: true,
+    };
+    let mut kernel = Fake::new();
+    assert_eq!(submit_response(&mut kernel, &resp), Ok(0));
+    assert_eq!(
+        kernel.seen,
+        vec![Seen {
+            client: b"192.0.2.77".to_vec(),
+            client_port: 5000,
+            server: b"192.0.2.1".to_vec(),
+            server_port: 8080,
+            method: b"GET".to_vec(),
+            uri: b"/p".to_vec(),
+            proto: b"HTTP/1.1".to_vec(),
+            headers: vec![(b"content-type".to_vec(), b"text/html".to_vec())],
+            body: b"<p>x</p>".to_vec(),
+        }]
+    );
+}
+
+#[test]
 fn the_kernel_gets_the_protocol_of_the_request() {
     let world = World::new();
     let mut made = world.ticket(b"/", 0);
-    made.ticket.req.proto = b"HTTP/1.0";
+    request_of(&mut made.ticket).proto = b"HTTP/1.0";
     let mut kernel = Fake::new();
-    assert_eq!(submit(&mut kernel, &made.ticket.req), Ok(0));
+    assert_eq!(submit(&mut kernel, request_of(&mut made.ticket)), Ok(0));
     assert_eq!(kernel.seen[0].proto, b"HTTP/1.0");
 }
 
@@ -1088,7 +1159,7 @@ fn a_kernel_that_cannot_start_says_so_once_through_ready_and_still_answers() {
             routes: Routes::default(),
             kernel: config(root),
         }],
-        Gates::new(INSPECT),
+        Gates::new(INSPECT, 0, 1),
         limits,
         start_logger(Format::Json).unwrap(),
     )
@@ -1640,4 +1711,16 @@ fn a_stop_stops_the_kernels_of_all_the_engines_by_the_deadline() {
     }
     assert_eq!(outcome(&mut a.answer), Outcome::Verdict(unavailable));
     assert!(r.core.lanes.iter().all(|lane| lane.retired_clean));
+}
+
+/// The responses never hold every slot of the kernel: one is left for the requests, unless there is only one.
+#[test]
+fn the_responses_never_hold_every_slot() {
+    for (slots, run) in [(1, 1), (2, 1), (4, 3)] {
+        let gates = Gates::new(8, 4, slots);
+        assert_eq!(
+            gates.of(Engine::Coraza).response_run.available_permits(),
+            run
+        );
+    }
 }

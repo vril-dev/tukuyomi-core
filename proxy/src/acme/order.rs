@@ -105,6 +105,9 @@ pub struct Session {
     account: Option<String>,
     /// The nonce of the last answer.
     nonce: Option<String>,
+    /// The CA was told to check a challenge in the order that `issue` makes now (or made last): from then on, a failure
+    /// is a failed validation, which the CA counts.
+    challenged: bool,
 }
 
 impl Session {
@@ -125,6 +128,7 @@ impl Session {
             new_order: Url::parse(&directory.new_order)?,
             account: None,
             nonce: None,
+            challenged: false,
         };
         let payload = json!({"termsOfServiceAgreed": true, "contact": [format!("mailto:{email}")]});
         let reply = session
@@ -184,7 +188,7 @@ impl Session {
         &mut self,
         url: &Url,
         hosts: &[String],
-        challenges: &mut Challenges,
+        challenges: &mut Challenges<'_>,
     ) -> Result<(), Failure> {
         let (authorization, _) = self.authorization(url).await?;
         let name = &authorization.identifier;
@@ -207,10 +211,15 @@ impl Session {
             .find(|challenge| challenge.kind == "http-01")
             .ok_or("the CA offers no http-01 challenge")?;
         let challenge_url = Url::parse(&challenge.url)?;
-        challenges.put(
-            &challenge.token,
-            &jws::key_authorization(&challenge.token, &self.key),
-        )?;
+        challenges
+            .put(
+                &challenge.token,
+                &jws::key_authorization(&challenge.token, &self.key),
+                &name.value,
+            )
+            .await?;
+        // From the moment that the request is sent, the CA may have looked, and a failure counts at the CA.
+        self.challenged = true;
         expect(self.post(&challenge_url, b"{}").await?, &[200])?;
         loop {
             let (authorization, pause) = self.authorization(url).await?;
@@ -239,14 +248,20 @@ impl Session {
         }
     }
 
+    /// Whether the CA was told to check a challenge since the last `issue` began (see `challenged`).
+    pub fn challenged(&self) -> bool {
+        self.challenged
+    }
+
     /// Orders a certificate for `hosts` with the request `csr` (base64, URL-safe) and gives the chain of PEM that the CA
     /// made. The files of the challenges are put in `challenges`, which the caller empties.
     pub async fn issue(
         &mut self,
         hosts: &[String],
         csr: &str,
-        challenges: &mut Challenges,
+        challenges: &mut Challenges<'_>,
     ) -> Result<Vec<u8>, Failure> {
+        self.challenged = false;
         let identifiers: Vec<_> = hosts
             .iter()
             .map(|host| json!({"type": "dns", "value": host}))

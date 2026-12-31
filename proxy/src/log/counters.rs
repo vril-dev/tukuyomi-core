@@ -47,6 +47,40 @@ const REASONS: [&str; 10] = [
     "cancelled",
 ];
 
+/// One word for each thing that can become of the inspection of a response: the verdict, or why it was not made.
+pub const RESPONSE_RESULTS: [&str; 11] = [
+    "allowed",
+    "detected",
+    "blocked",
+    "failed",
+    "skipped_busy",
+    "skipped_bypass",
+    "skipped_type",
+    "skipped_encoding",
+    "skipped_status",
+    "skipped_empty",
+    "skipped_wait",
+];
+
+/// The words for the reasons a response cannot be inspected: those of `REASONS` (the kernel's), and three of the
+/// proxy's own. `refused`: the kernel did not take the response; `no_answer`: the ticket was not taken or not answered
+/// in time; `body_wait`: on a route that blocks, no byte of the body came before the request time was used up.
+const RESPONSE_REASONS: [&str; 13] = [
+    "invalid",
+    "queue_full",
+    "unavailable",
+    "wait_deadline",
+    "verdict_deadline",
+    "inspector_lost",
+    "protocol",
+    "inspector_error",
+    "not_created",
+    "cancelled",
+    "refused",
+    "no_answer",
+    "body_wait",
+];
+
 /// The word for `reason`; the codes that some reasons carry are left out.
 fn reason_label(reason: Reason) -> &'static str {
     match reason {
@@ -254,6 +288,14 @@ pub struct Counters {
     pub rule_hits: Family<2>,
     /// The requests that could not be inspected, by the reason the kernel gave.
     pub uninspectable: Family<10>,
+    /// The responses of routes with `inspect_response`, by what became of the inspection (`RESPONSE_RESULTS`).
+    pub responses: Family<11>,
+    /// The inspected responses whose body goes on past the bytes that were inspected.
+    pub responses_cut: Counter,
+    /// The inspected responses whose head was larger than the inspector takes, and was cut for it.
+    pub responses_head_cut: Counter,
+    /// The responses that could not be inspected, by the reason (`RESPONSE_REASONS`).
+    pub response_uninspectable: Family<13>,
     /// The requests turned away before their route was looked for, by what turned them away.
     pub policy_refusals: Family<3>,
     /// The connections of a listener with `proxy_protocol` that were closed before they had a request, by the reason
@@ -294,6 +336,10 @@ impl Counters {
             requests: Family::new(CLASSES),
             rule_hits: Family::new([RuleHit::Block.label(), RuleHit::Detect.label()]),
             uninspectable: Family::new(REASONS),
+            responses: Family::new(RESPONSE_RESULTS),
+            responses_cut: Counter::default(),
+            responses_head_cut: Counter::default(),
+            response_uninspectable: Family::new(RESPONSE_REASONS),
             policy_refusals: Family::new([
                 Policy::Access.label(),
                 Policy::RateLimit.label(),
@@ -344,6 +390,23 @@ impl Counters {
 
     pub fn add_uninspectable(&self, reason: Reason) {
         self.uninspectable.add(reason_label(reason));
+    }
+
+    /// The inspection of a response came to `result`, one of `RESPONSE_RESULTS`.
+    pub fn add_response(&self, result: &str) {
+        self.responses.add(result);
+    }
+
+    /// A response could not be inspected, for this reason of the kernel.
+    pub fn add_response_uninspectable(&self, reason: Reason) {
+        self.response_uninspectable.add(reason_label(reason));
+    }
+
+    /// A response could not be inspected for a reason of the proxy: `refused`, `unavailable`, `no_answer` or
+    /// `body_wait` (`RESPONSE_REASONS`).
+    pub fn add_response_unanswered(&self, reason: &str) {
+        debug_assert!(RESPONSE_REASONS.contains(&reason));
+        self.response_uninspectable.add(reason);
     }
 
     pub fn add_policy_refusal(&self, policy: Policy) {

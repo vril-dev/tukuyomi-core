@@ -31,6 +31,9 @@ pub(super) struct RawKernel {
     gomemlimit: u64,
     slots: usize,
     wait_queue: usize,
+    /// The responses that wait for an inspection, besides the `wait_queue` requests: none when left out.
+    #[serde(default, deserialize_with = "super::present")]
+    response_queue: Option<usize>,
     records: usize,
     discard_limit: u32,
     tick_ms: u64,
@@ -91,6 +94,13 @@ pub(super) fn settings(k: RawKernel, rules: &Path) -> Result<KernelSettings, Con
             "kernel.default_engine is not coraza or modsecurity",
         ))?,
     };
+    // The kernel has one waiting queue for what the requests and the responses wait for; each has permits of its own
+    // (see `inspect::engines`), so a response that waits for the inspector never takes the place of a request.
+    let response_queue = k.response_queue.unwrap_or(0);
+    ensure(
+        response_queue <= MAX_RESPONSE_QUEUE,
+        "kernel.response_queue is out of range",
+    )?;
     let config = tukuyomi_kernel::Config {
         engine: Engine::Coraza,
         inspector: PathBuf::from(k.inspector),
@@ -102,7 +112,10 @@ pub(super) fn settings(k: RawKernel, rules: &Path) -> Result<KernelSettings, Con
         gomaxprocs: k.gomaxprocs,
         gomemlimit: k.gomemlimit,
         slots: k.slots,
-        wait_queue: k.wait_queue,
+        wait_queue: k
+            .wait_queue
+            .checked_add(response_queue)
+            .ok_or(ConfigError("wait_queue is out of range"))?,
         records: k.records,
         discard_limit: k.discard_limit,
         tick: Duration::from_millis(k.tick_ms),
@@ -119,12 +132,15 @@ pub(super) fn settings(k: RawKernel, rules: &Path) -> Result<KernelSettings, Con
         restart_window: Duration::from_millis(k.restart_window_ms),
     };
     config.check().map_err(|e| ConfigError(e.0))?;
-    let settings = KernelSettings(config, engines, default);
+    let settings = KernelSettings(config, engines, default, response_queue);
     settings
         .check_engine(default)
         .map_err(|_| ConfigError("kernel.engines has no inspector for kernel.default_engine"))?;
     Ok(settings)
 }
+
+/// The most `kernel.response_queue`: as many as the most `wait_queue` that the kernel takes.
+const MAX_RESPONSE_QUEUE: usize = 4096;
 
 /// The least time the HTTP side must allow for an inspection: the kernel's wait for the first frame, two
 /// verdicts, and 18 driver steps of one slice and one frame write each. `None` if the sum overflows.
@@ -219,8 +235,12 @@ pub(super) fn relations(proxy: &ProxyConfig, settings: &KernelSettings) -> Resul
     // A connection holds at most one inspection, so a longer queue would never fill. The bound also keeps the
     // queue and its permits small.
     ensure(
-        kernel.wait_queue <= proxy.max_conns,
+        settings.request_queue() <= proxy.max_conns,
         "wait_queue is above max_conns",
+    )?;
+    ensure(
+        settings.response_queue() <= proxy.max_conns,
+        "response_queue is above max_conns",
     )?;
     Ok(())
 }
@@ -228,9 +248,20 @@ pub(super) fn relations(proxy: &ProxyConfig, settings: &KernelSettings) -> Resul
 /// The kernel values of the file, checked, and the engine that `default_engine` names. The rules directory and
 /// fingerprint come from the rules store at start-up, and the engine and its inspector from the generation.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct KernelSettings(pub(super) tukuyomi_kernel::Config, Engines, Engine);
+pub struct KernelSettings(pub(super) tukuyomi_kernel::Config, Engines, Engine, usize);
 
 impl KernelSettings {
+    /// The inspections that wait for the kernel at the most, as the requests have them: `wait_queue` of the file.
+    pub fn request_queue(&self) -> usize {
+        self.0.wait_queue - self.3
+    }
+
+    /// The same for the responses: `response_queue` of the file, which is 0 when it is left out. The waiting queue of
+    /// the kernel holds both.
+    pub fn response_queue(&self) -> usize {
+        self.3
+    }
+
     /// The engine for what names none: `kernel.default_engine`, or Coraza when the file leaves it out.
     pub fn default_engine(&self) -> Engine {
         self.2

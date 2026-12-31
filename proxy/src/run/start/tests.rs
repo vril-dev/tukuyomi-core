@@ -131,3 +131,76 @@ fn a_reputation_store_is_checked_at_the_start_and_by_config_check_whole() {
         Some(EXIT_FAILED)
     );
 }
+
+fn passed_socket(address: &str) -> (std::net::SocketAddr, std::net::TcpListener) {
+    let socket = std::net::TcpListener::bind(address).unwrap();
+    (socket.local_addr().unwrap(), socket)
+}
+
+#[test]
+fn the_passed_sockets_are_used_only_when_the_configuration_says_so_and_both_agree() {
+    use tukuyomi_inherit::Error;
+    let (address, socket) = passed_socket("127.0.0.1:0");
+    let refused = |result: Result<Option<Sockets>, String>| result.map(drop).unwrap_err();
+    // The key is not true: nothing that the environment says matters unless sockets were taken, and those are refused.
+    assert_eq!(
+        refused(inherited_sockets(
+            false,
+            &[address],
+            Passed::Sockets(vec![(address, socket.try_clone().unwrap())])
+        )),
+        "sockets are passed, and proxy.socket_activation is not true"
+    );
+    for passed in [
+        Passed::Nothing,
+        Passed::Other,
+        Passed::Invalid(Error::Environment("LISTEN_FDS")),
+        Passed::Invalid(Error::NotOpen(3)),
+    ] {
+        assert!(matches!(
+            inherited_sockets(false, &[address], passed),
+            Ok(None)
+        ));
+    }
+    // The key is true: the sockets are matched with the listeners, in the order of the listeners.
+    let (other, other_socket) = passed_socket("127.0.0.1:0");
+    let matched = inherited_sockets(
+        true,
+        &[other, address],
+        Passed::Sockets(vec![
+            (address, socket.try_clone().unwrap()),
+            (other, other_socket),
+        ]),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        matched.iter().map(|(a, _)| *a).collect::<Vec<_>>(),
+        [other, address]
+    );
+    assert_eq!(
+        refused(inherited_sockets(
+            true,
+            &[address, other],
+            Passed::Sockets(vec![(address, socket)])
+        )),
+        format!("the listener {other} has no passed socket")
+    );
+    // The key is true and no socket is passed to this process, whatever the reason.
+    assert_eq!(
+        refused(inherited_sockets(true, &[address], Passed::Nothing)),
+        "proxy.socket_activation is true, and no socket is passed"
+    );
+    assert_eq!(
+        refused(inherited_sockets(true, &[address], Passed::Other)),
+        "proxy.socket_activation is true, and LISTEN_PID is the process id of another process"
+    );
+    assert_eq!(
+        refused(inherited_sockets(
+            true,
+            &[address],
+            Passed::Invalid(Error::NotOpen(3))
+        )),
+        "descriptor 3 is not open"
+    );
+}

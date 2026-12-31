@@ -15,11 +15,11 @@ import (
 	"time"
 )
 
-// loadGolden reads testdata/v1-golden.txt, the fixed byte-layout test vectors
+// loadGolden reads testdata/v2-golden.txt, the fixed byte-layout test vectors
 // of protocol 1.
 func loadGolden(t *testing.T) map[string][]byte {
 	t.Helper()
-	raw, err := os.ReadFile("testdata/v1-golden.txt")
+	raw, err := os.ReadFile("testdata/v2-golden.txt")
 	if err != nil {
 		t.Fatalf("golden: %v", err)
 	}
@@ -67,26 +67,33 @@ func TestGoldenOutbound(t *testing.T) {
 	for i := range int64(maxRuleIDs) {
 		many = append(many, 930100+i)
 	}
-	vd, ok := encodeDetected(testRun, testInc, 0x10, 4, 949110, 403, "deny", "", rules([]int64{942100, 941100}, 2, 10))
+	vd, ok := encodeDetected(testRun, testInc, 0x10, 4, 2, 949110, 403, "deny", "", rules([]int64{942100, 941100}, 2, 10))
 	if !ok {
 		t.Fatal("encodeDetected failed")
 	}
 	more := rules(many, 2, 80)
 	more.more = true
+	vrd, ok := encodeDetected(testRun, testInc, 0x10, 9, 4, 959100, 403, "deny", "", rules([]int64{951230}, 2, 5))
+	if !ok {
+		t.Fatal("encodeDetected of a response failed")
+	}
 	cases := map[string][]byte{
-		"hello":                  h,
-		"verdict_continue":       verdict(1, 1, 0, 0, "", "", false, noDetail),
-		"verdict_block":          verdict(2, 2, 1021, 403, "deny", "x", true, rules([]int64{942100}, 2, 5)),
-		"verdict_block_rule0":    verdict(3, 2, 0, 413, "deny", "", true, noDetail),
-		"verdict_truncated":      verdict(6, 4, 1040, 403, strings.Repeat("a", 33), strings.Repeat("d", 300), true, noDetail),
-		"verdict_detected":       vd,
-		"verdict_allow_rules":    verdict(5, 2, 0, 0, "", "", false, rules([]int64{920280, 942100, 7000005}, 5, 0)),
-		"verdict_rules_more":     verdict(7, 2, 949110, 403, "deny", "", true, more),
-		"verdict_rules_severity": verdict(8, 1, 7000006, 403, "deny", "", true, rules(nil, 3, scoreNone)),
-		"error_not_created":      encodeError(testRun, testInc, 0x11, 1, classNotCreated, codeLimit, "concurrency limit"),
-		"error_tx_failed":        encodeError(testRun, testInc, 0x10, 3, classTxFailed, codeReqTruncated, "request body shorter than declared"),
-		"closed":                 encodeClosed(testRun, testInc, 0x10, 7, false),
-		"bye":                    encodeBye(testRun, testInc, 3, 3, 0),
+		"hello":                     h,
+		"verdict_continue":          verdict(1, 1, 0, 0, "", "", false, noDetail),
+		"verdict_block":             verdict(2, 2, 1021, 403, "deny", "x", true, rules([]int64{942100}, 2, 5)),
+		"verdict_block_rule0":       verdict(3, 2, 0, 413, "deny", "", true, noDetail),
+		"verdict_truncated":         verdict(6, 2, 1040, 403, strings.Repeat("a", 33), strings.Repeat("d", 300), true, noDetail),
+		"verdict_detected":          vd,
+		"verdict_allow_rules":       verdict(5, 2, 0, 0, "", "", false, rules([]int64{920280, 942100, 7000005}, 5, 0)),
+		"verdict_rules_more":        verdict(7, 2, 949110, 403, "deny", "", true, more),
+		"verdict_rules_severity":    verdict(8, 1, 7000006, 403, "deny", "", true, rules(nil, 3, scoreNone)),
+		"verdict_response_block":    verdict(8, 4, 959100, 403, "deny", "", true, rules([]int64{951230}, 2, 5)),
+		"verdict_response_detected": vrd,
+		"verdict_response_rules":    verdict(10, 4, 0, 0, "", "", false, rules([]int64{951230, 950130}, 3, 3)),
+		"error_not_created":         encodeError(testRun, testInc, 0x11, 1, classNotCreated, codeLimit, "concurrency limit"),
+		"error_tx_failed":           encodeError(testRun, testInc, 0x10, 3, classTxFailed, codeReqTruncated, "request body shorter than declared"),
+		"closed":                    encodeClosed(testRun, testInc, 0x10, 7, false),
+		"bye":                       encodeBye(testRun, testInc, 3, 3, 0),
 	}
 	// Every valid VERDICT of the golden file is made here. The bad_ ones are
 	// not the output of an encoder: TestEncodeDetailLimits refuses their values.
@@ -105,7 +112,7 @@ func TestGoldenOutbound(t *testing.T) {
 func TestGoldenInbound(t *testing.T) {
 	g := loadGolden(t)
 	// Every inbound golden frame passes the header check of this build.
-	for _, name := range []string{"tx_begin", "tx_begin_cut", "body", "body_end", "resp_begin", "resp_body", "resp_end", "tx_end", "drain"} {
+	for _, name := range []string{"tx_begin", "tx_begin_cut", "tx_begin_response", "bad_tx_begin_response_body", "body", "body_end", "resp_begin", "resp_body", "resp_end", "tx_end", "drain"} {
 		b := g[name]
 		var hb [headerLen]byte
 		copy(hb[:], b)
@@ -169,8 +176,10 @@ func TestCheckHeaderRejects(t *testing.T) {
 		"hello in":      func(b []byte) { b[4] = kindHello },
 		"verdict in":    func(b []byte) { b[4] = kindVerdict },
 		"flags":         func(b []byte) { b[5] = 1 },
-		"flags 2 begin": func(b []byte) { b[4], b[5] = kindTxBegin, 2 },
+		"flags 4 begin": func(b []byte) { b[4], b[5] = kindTxBegin, 4 },
 		"flags 3 begin": func(b []byte) { b[4], b[5] = kindTxBegin, 3 },
+		"flags resp":    func(b []byte) { b[4], b[5] = kindRespBegin, 1 },
+		"flags resp 2":  func(b []byte) { b[4], b[5] = kindRespEnd, 2 },
 		"flags tx end":  func(b []byte) { setLen(kindTxEnd, 1)(b); b[5] = 1 },
 		"reserved":      func(b []byte) { b[7] = 1 },
 		"body len+1":    setLen(kindBody, maxBody+1),
@@ -401,10 +410,10 @@ func TestEncodeLimits(t *testing.T) {
 		t.Errorf("boundary verdict: ok %v err %v %+v", ok, err, o)
 	}
 	// A detection is cut like a block, and its flag stays beside the cut flags.
-	if _, ok := encodeDetected(testRun, testInc, 1, 1, 1, 65536, "deny", "", noDetail); ok {
+	if _, ok := encodeDetected(testRun, testInc, 1, 1, 2, 1, 65536, "deny", "", noDetail); ok {
 		t.Error("status 65536 accepted")
 	}
-	b, ok = encodeDetected(testRun, testInc, 1, 1, 1, 403, strings.Repeat("a", 33), strings.Repeat("d", 257), noDetail)
+	b, ok = encodeDetected(testRun, testInc, 1, 1, 2, 1, 403, strings.Repeat("a", 33), strings.Repeat("d", 257), noDetail)
 	o, err = parseOut(b)
 	if !ok || err != nil || o.phase != 2 || o.block || o.flags != flagDetected|flagActionTruncated|flagDataTruncated || len(o.act) != maxAction || len(o.data) != maxData {
 		t.Errorf("cut detection: ok %v err %v %+v", ok, err, o)
@@ -416,8 +425,8 @@ func TestEncodeLimits(t *testing.T) {
 }
 
 // The detail at the end of a VERDICT is accepted at each of its limits and
-// refused one past it, as the bad_ vectors of the golden file are, and phases
-// 3 and 4 carry nothing. A detail with nothing to carry is written as none.
+// refused one past it, as the bad_ vectors of the golden file are, in every
+// phase. A detail with nothing to carry is written as none.
 func TestEncodeDetailLimits(t *testing.T) {
 	ids := func(n int) []int64 {
 		l := make([]int64, n)
@@ -450,9 +459,10 @@ func TestEncodeDetailLimits(t *testing.T) {
 		"score -2":            {2, with(func(d *ruleDetail) { d.score = -2 }), false},
 		"nothing in phase 3":  {3, noDetail, true},
 		"score 0 in phase 4":  {4, with(func(d *ruleDetail) { d.score = 0 }), true},
-		"id in phase 3":       {3, with(func(d *ruleDetail) { d.ids = ids(1) }), false},
-		"severity in phase 4": {4, with(func(d *ruleDetail) { d.severity = 2 }), false},
-		"score in phase 4":    {4, with(func(d *ruleDetail) { d.score = 1 }), false},
+		"id in phase 3":       {3, with(func(d *ruleDetail) { d.ids = ids(1) }), true},
+		"severity in phase 4": {4, with(func(d *ruleDetail) { d.severity = 2 }), true},
+		"score in phase 4":    {4, with(func(d *ruleDetail) { d.score = 1 }), true},
+		"17 ids in phase 4":   {4, with(func(d *ruleDetail) { d.ids = ids(17) }), false},
 	} {
 		b, ok := encodeVerdict(testRun, testInc, 1, 1, c.phase, 0, 0, "", "", false, c.d)
 		if ok != c.ok {

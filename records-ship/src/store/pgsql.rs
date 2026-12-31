@@ -47,7 +47,7 @@ const CONNECT_WAIT: Duration = Duration::from_secs(10);
 /// The name the server shows for this connection, if the connection string does not say.
 const APPLICATION: &str = "tukuyomi-records-ship";
 /// The version of the layout of the tables.
-const VERSION: i32 = 1;
+pub(crate) const VERSION: i32 = 1;
 /// The key of the advisory lock that setting up takes.
 const SETUP_LOCK: i64 = 0x7475_6b75_7974_6d69;
 
@@ -216,7 +216,7 @@ impl Drop for PgStore {
 }
 
 /// The error of a request: the SQLSTATE if the server answered, else what the kind of the failure says.
-fn failed(error: &tokio_postgres::Error) -> Error {
+pub(crate) fn failed(error: &tokio_postgres::Error) -> Error {
     if let Some(code) = error.code() {
         let code = code.code();
         return Error {
@@ -239,7 +239,7 @@ fn failed(error: &tokio_postgres::Error) -> Error {
 }
 
 /// The error of the connection: as for a request, but a failure without a kind is a failure to connect.
-fn not_connected(error: &tokio_postgres::Error) -> Error {
+pub(crate) fn not_connected(error: &tokio_postgres::Error) -> Error {
     let error = failed(error);
     if error.what == FAILED && error.code.is_none() {
         Error::new(CONNECT)
@@ -418,37 +418,42 @@ fn column(value: u64) -> Result<i64, Error> {
     i64::try_from(value).map_err(|_| Error::new(VALUE))
 }
 
+/// Connects to the server, with TLS unless the connection string says `disable` (see above), and runs the connection
+/// on a task of its own, which the caller ends (`abort`) when it lets the client go.
+pub(crate) async fn open(settings: &Settings) -> Result<(Client, JoinHandle<()>), Error> {
+    let mut config = settings.config.clone();
+    // Plain text is for `disable` alone: with `prefer` a server that answers "no TLS" would get the password.
+    if config.get_ssl_mode() != SslMode::Disable {
+        config.ssl_mode(SslMode::Require);
+    }
+    if config.get_ssl_mode() == SslMode::Disable {
+        let (client, connection) = config.connect(NoTls).await.map_err(|e| not_connected(&e))?;
+        Ok((
+            client,
+            tokio::spawn(async move {
+                let _ = connection.await;
+            }),
+        ))
+    } else {
+        let connector = tls::connector()?;
+        let (client, connection) = config
+            .connect(connector)
+            .await
+            .map_err(|e| not_connected(&e))?;
+        Ok((
+            client,
+            tokio::spawn(async move {
+                let _ = connection.await;
+            }),
+        ))
+    }
+}
+
 impl Store for PgStore {
     type Settings = Settings;
 
     async fn connect(settings: &Settings) -> Result<PgStore, Error> {
-        let mut config = settings.config.clone();
-        // Plain text is for `disable` alone: with `prefer` a server that answers "no TLS" would get the password.
-        if config.get_ssl_mode() != SslMode::Disable {
-            config.ssl_mode(SslMode::Require);
-        }
-        let (client, driver) = if config.get_ssl_mode() == SslMode::Disable {
-            let (client, connection) =
-                config.connect(NoTls).await.map_err(|e| not_connected(&e))?;
-            (
-                client,
-                tokio::spawn(async move {
-                    let _ = connection.await;
-                }),
-            )
-        } else {
-            let connector = tls::connector()?;
-            let (client, connection) = config
-                .connect(connector)
-                .await
-                .map_err(|e| not_connected(&e))?;
-            (
-                client,
-                tokio::spawn(async move {
-                    let _ = connection.await;
-                }),
-            )
-        };
+        let (client, driver) = open(settings).await?;
         let mut store = PgStore {
             client,
             driver,

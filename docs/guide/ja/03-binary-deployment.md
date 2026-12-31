@@ -7,7 +7,7 @@
 
 - 必要な環境と、実行ファイルの置き場
 - OS ユーザーとディレクトリ
-- 6 種類のユニット（プロキシ、管理プロセス、ログ送信プロセス、証明書の更新のタイマー、通知プロセス、レピュテーションリストの取得のタイマー）
+- 7 種類のユニット（プロキシ、管理プロセス、ログ送信プロセス、検索プロセス、証明書の更新のタイマー、通知プロセス、レピュテーションリストの取得のタイマー）と、管理画面が頼む 2 つのソケットのユニット（「管理画面のためのソケットのユニット」）
 - 起動前の検証
 - `systemctl reload` とシグナルの送り方
 - 検査プロセスの権限の制限
@@ -26,9 +26,10 @@ systemd では、プロキシ、管理プロセス、ログ送信プロセス、
 | 検査プロセス（ModSecurity） | `tukuyomi-inspector-modsecurity` | ModSecurity の世代を使うとき、またはデフォルトのエンジンかアップストリームのエンジンに `modsecurity` を指定するとき |
 | 管理プロセス | `tukuyomi-proxy admin <config>` | 管理 API と管理画面を使うとき |
 | ログ送信プロセス | `tukuyomi-records-ship` | ログを PostgreSQL か MySQL へ送るとき |
+| 検索プロセス | `tukuyomi-records-ship search <config>` | 管理画面と管理 API で、DB のログを検索するとき |
 | 通知プロセス | `tukuyomi-proxy notify <config>` | webhook で通知するとき |
 
-- プロキシ、管理プロセス、ログ送信プロセス、通知プロセスは、同じ設定ファイル（JSON のファイル 1 つ）を読みます。
+- プロキシ、管理プロセス、ログ送信プロセス、検索プロセス、通知プロセスは、同じ設定ファイル（JSON のファイル 1 つ）を読みます。
   どのプロセスも同じ OS ユーザーで動かし、検査プロセスもプロキシと同じ OS ユーザーで動きます。
 - 管理プロセスと通知プロセスの実行ファイルは、プロキシと同じ `tukuyomi-proxy` です。
 - レピュテーションリストを取得するときは、同じ設定ファイルと OS ユーザーで `tukuyomi-proxy reputation fetch <config>` を実行する、短く終わるサービスも使います（3.5）。
@@ -72,8 +73,18 @@ systemd では、プロキシ、管理プロセス、ログ送信プロセス、
 CRS（OWASP Core Rule Set）は同梱していないので、第2章の 2.6 の手順でダウンロードします。
 ここでは、運用で決めることを示します。
 
-- 実行ファイルは所有者を root にして、サービスの OS ユーザーが書き換えられない場所に置きます。たとえば、`/opt/tukuyomi-core/bin/` です。
+- 実行ファイルは、サービスの OS ユーザーが書き換えられない場所に、所有者を root、権限を 0711 にして置きます。たとえば、`/opt/tukuyomi-core/bin/` です（2.3 のとおり `sudo install -m 0711 -o root -g root` を使います）。
   ModSecurity の検査プロセス（`tukuyomi-inspector-modsecurity`）とログ送信プロセス（`tukuyomi-records-ship`）を使うときは、同じ場所へ置きます。
+- 権限は 0755 ではなく 0711 にし、実行ファイルを入れ替えるときも保ちます。
+  ユニットどうしでファイルを隠す `InaccessiblePaths=` の行は、そのユニットのファイルシステムの中でだけファイルを隠します。
+  別のユニットで、同じ OS ユーザーで動くプロセスは、そのファイルが見えるプロセスの `/proc/<pid>/root/<パス>` として開けますし、そのプロセスの環境変数、メモリ、開いているファイルも読めます。
+  OS ユーザーが実行ファイルを読めないと、その実行ファイルから起動したプロセスは、カーネルにダンプ不可として扱われ、これらのパスが、同じ OS ユーザーのほかのプロセスに対して閉じます。
+  これらのプロセスのコアダンプも出ません（書かれないか、root だけが読める形です。`fs.suid_dumpable` は 0 か 2）。
+  つまり、行はユニットのファイルシステムの中でファイルを隠し、実行ファイルの権限は `/proc` を通る道を閉じます。両方が必要です。
+- tukuyomi core は、実行ファイルを読みません（プロキシは実行するだけで、`config check` などのコマンドはパスを検証するだけです）。0711 にしても、サービスの動きは変わりません。
+  チェックサム、`ldd`、コピーなどで実行ファイルを読むときは、root で行います。
+  確かめるには、`sudo -u tukuyomi head -c 1 /opt/tukuyomi-core/bin/tukuyomi-proxy` が「Permission denied」になること、サービスが動いている間に `sudo -u tukuyomi ls /proc/<サービスのメイン PID>/root/` も「Permission denied」になることを見ます。
+  詳しくは、「ビルドと配置」の「実行ファイルの置き方」を参照してください。
 - 実行ファイルは、Ubuntu 26.04.1 LTS（glibc 2.43、gcc 15.2.0）で、`rustc` 1.94.1 と Go 1.27.2 を使ってビルドしたものです。
   動作を確認したのは、ビルドしたホストだけです。
 - 検査プロセス（`tukuyomi-inspector`）と TLS のライブラリ（aws-lc）は、静的リンクしてあります。
@@ -96,6 +107,7 @@ CRS（OWASP Core Rule Set）は同梱していないので、第2章の 2.6 の�
   ルールストア、ログのディレクトリ、制御ソケット、managed ストアは、その OS ユーザーだけが使える（0700）ためです。
   別の OS ユーザーで動かすと、どれも使えません。
 - ログ送信プロセスも、同じ OS ユーザーで動かします。
+- 検索プロセスも、同じ OS ユーザーで動かします。その OS ユーザーで動く管理プロセスが、その OS ユーザーだけが使えるソケットで頼むためです。検索プロセスも root では動きません。
   ログのディレクトリを読み、そこに `ship.state` を書くためです。
   ログ送信プロセスも root では動きません。
 - `acme renew` も、root で実行すると拒否します。
@@ -107,7 +119,7 @@ CRS（OWASP Core Rule Set）は同梱していないので、第2章の 2.6 の�
 
 | 例 | 設定キー | 所有者と権限 |
 |---|---|---|
-| `/opt/tukuyomi-core/bin/` の実行ファイル | `kernel.inspector`、`kernel.engines.modsecurity.inspector`（省略できます） | root。サービスの OS ユーザーが書き換えられない場所 |
+| `/opt/tukuyomi-core/bin/` の実行ファイル | `kernel.inspector`、`kernel.engines.modsecurity.inspector`（省略できます） | root。権限は 0711 |
 | `/etc/tukuyomi-core/config.json` | （起動の引数） | root。サービスの OS ユーザーが読めること。256 KiB まで |
 | `/var/lib/tukuyomi-core/store` | `rules.store.dir` | サービスの OS ユーザー。0700 |
 | `/var/lib/tukuyomi-core/tmp` | `kernel.tmp_root` | サービスの OS ユーザー。0700。setgid は付けません |
@@ -124,6 +136,8 @@ CRS（OWASP Core Rule Set）は同梱していないので、第2章の 2.6 の�
 | `/var/lib/tukuyomi-core/records` | `records.dir` | サービスの OS ユーザー。0700 |
 | `/var/lib/tukuyomi-core/capture` | `capture.dir`（リクエストのキャプチャを使う場合） | サービスの OS ユーザー。0700 |
 | `/etc/tukuyomi-core/records-db.dsn` | `records.ship.db_dsn_file`（ログ送信プロセスを使う場合） | サービスの OS ユーザー。0600。root を所有者にしません |
+| `/etc/tukuyomi-search/records.dsn` | `records.search.db_dsn_file`（DB のログを検索する場合） | サービスの OS ユーザー。0600。置くディレクトリは root が管理します。ログ送信プロセスのファイルとは別で、読むことしかできない DB のユーザーのものです |
+| `/var/lib/tukuyomi-search` | `records.search.socket` を置くディレクトリ | サービスの OS ユーザー。権限は 0700。ソケットだけに使います（パスは 107 バイトまで）。`/var/lib/tukuyomi-core` の下には置きません |
 | `/var/lib/tukuyomi-core/admin` | `admin.store.dir` | サービスの OS ユーザー。0700 |
 | `/var/lib/tukuyomi-core/control` | `admin.control` を置くディレクトリ | サービスの OS ユーザー。0700。ソケットのパスは 107 バイトまで |
 | `/var/lib/tukuyomi-core/crs-4.25.3` | `admin.crs_dir`（管理 API で CRS をインポートする場合） | 第2章の 2.6 で作ったディレクトリ。サービスの OS ユーザーが読めること |
@@ -134,12 +148,12 @@ CRS（OWASP Core Rule Set）は同梱していないので、第2章の 2.6 の�
 
 - 表のディレクトリは、プロキシもコマンドも自動では作りません。先に作っておきます。
   ディレクトリの中身は、それぞれ次のものが作ります。
-  - ルールストアの中の `generations/`・`staging/`・`using/` など: コマンドとプロキシ
+  - ルールストアの中の `generations/`・`staging/`・`using/` など: コマンドとプロキシ（`tries/` は、編集を試すときの編集後のルール一式を置く場所で、管理プロセスも作ります）
   - ログファイル、キャプチャのファイル、制御ソケット: プロキシ
   - 管理データの保存先の中身: 管理プロセス
   - レピュテーションリストの保管場所の中身: `reputation import` と `reputation fetch` のコマンド
   - 通知の `dir` の中身: 通知プロセス
-- ルールストア、ログのディレクトリ、キャプチャのディレクトリ、管理データの保存先、制御ソケットを置くディレクトリ、managed ストア、レピュテーションリストの保管場所、通知の `dir`、`challenge_dir` は、別々のディレクトリにします。
+- ルールストア、ログのディレクトリ、キャプチャのディレクトリ、管理データの保存先、制御ソケットを置くディレクトリ、managed ストア、レピュテーションリストの保管場所、通知の `dir`、検索のソケットを置くディレクトリ、`challenge_dir` は、別々のディレクトリにします。
   レピュテーションリストの保管場所、通知の `dir`、キャプチャのディレクトリは、作業ディレクトリ（`kernel.tmp_root`）とも別にします。
   同じディレクトリにした設定も、互いの中に置いた設定も受け付けません。
   `feed` の URL と CA のファイルも、これらのディレクトリの中には置けません。URL のファイルは、`admin.crs_dir` の中にも置けません。
@@ -176,7 +190,7 @@ MaxMind DB 形式（バージョン 2）のファイルを運用者が用意し�
 通知を使う場合は、9.10 の順に進めます。先にディレクトリを作り、設定に `notifications` を書いてユニットを置きます。そのあとで秘密のファイルを置き、通知プロセスのユニットを起動します。
 レピュテーションリストを取得する場合は、6.12 の順に進めます。
 
-ユニットの例は、プロキシ、管理プロセス、ログ送信プロセス、証明書の更新のタイマー、通知プロセス、レピュテーションリストの取得のタイマーの順に示します。
+ユニットの例は、プロキシ（任意のソケットユニットを含みます）、管理プロセス、ログ送信プロセス、検索プロセス、証明書の更新のタイマー、通知プロセス、レピュテーションリストの取得のタイマー、管理画面のためのソケットのユニットの順に示します。
 以降の説明では、プロキシのユニットの名前を `tukuyomi-core.service` とします。
 
 ### プロキシのユニット
@@ -207,7 +221,9 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 ReadWritePaths=/var/lib/tukuyomi-core
+InaccessiblePaths=-/etc/tukuyomi-core/records-db.dsn
 LimitNOFILE=65536
+InaccessiblePaths=-/run/tukuyomi-core-remote
 
 [Install]
 WantedBy=multi-user.target
@@ -237,12 +253,161 @@ WantedBy=multi-user.target
   ログの形式は、第7章を参照してください。
 - ポート 80・443 で待ち受けるには、`CAP_NET_BIND_SERVICE` が必要です。`http3` を使うときは、UDP のポート 443 も同じです。
   ambient ケーパビリティは検査プロセスにも引き継がれますが、検査プロセスは起動時にすべてのケーパビリティを破棄します。
+  ソケットユニットからソケットを渡すときは（下の「ソケットユニット」）、プロキシは TCP のリスナーを自分ではバインドしません。
 - `LimitNOFILE` は、受け付ける接続の数（`max_conns`）とアップストリームへの接続の数の合計より大きくします。
   接続ごとにファイルディスクリプターを使うためです。
 - ログのディレクトリ、キャプチャのディレクトリ、制御ソケットを置くディレクトリ、管理データの保存先、managed ストアは、`ReadWritePaths` の中に置きます（上の例では `/var/lib/tukuyomi-core` の下）。
   別の場所に置く場合は、`ReadWritePaths` に追加してください。
   レピュテーションリストの保管場所は、プロキシが読むだけなので、書き込みの許可は要りません。
 - 設定のエラーなどで起動が拒否されると、`Restart=on-failure` によって `RestartSec` ごとに再起動します。
+- `InaccessiblePaths=-/etc/tukuyomi-core/records-db.dsn` は、ログ送信プロセスの接続文字列のファイルを隠す行です。
+  プロキシはこのファイルを読みません。ただし、どのサービスも同じ OS ユーザーで動くので、プロキシのプロセスが乗っ取られると、読まれるおそれがあります。
+  先頭の `-` があるので、ログ送信プロセスを使わないときも、この行で困ることはありません。
+
+### ソケットユニット
+
+ソケットユニットを使うと、待ち受けのソケットを systemd が開いて持ち続け、プロキシは起動のときにそれを受け取って使います（ソケットアクティベーション）。
+プロキシを再起動しても、ソケットは閉じません。
+古いプロキシが止まってから新しいプロキシが起動するまでの間に届いた接続は、ソケットの待ち行列で待ち、新しいプロキシの準備ができると受け付けられます。
+新しい接続は拒否されません。
+ソケットユニットは省略できます。
+使わないときは、プロキシがリスナーを自分でバインドするので、古いプロキシがリスナーを閉じてから新しいプロキシが待ち受けを始めるまで、接続は拒否されます。
+
+再起動では、切れる接続と、失われる状態があります（下の「それでも切れるもの」）。
+更新に影響が無い、という意味ではありません。
+
+`proxy.listeners` のアドレスを書いたソケットユニットを置きます（ここでは `tukuyomi-core.socket`）。
+
+```ini
+[Unit]
+Description=tukuyomi-core WAF listening sockets
+
+[Socket]
+ListenStream=0.0.0.0:80
+ListenStream=0.0.0.0:443
+
+[Install]
+WantedBy=sockets.target
+```
+
+次に、プロキシのユニットの `[Unit]` に 2 行を足し、設定の `proxy` に `"socket_activation": true` を書きます（付録A 運用リファレンスの `proxy.socket_activation`）。
+ユニットのほかの部分は、上のとおりです。
+
+```ini
+[Unit]
+Requires=tukuyomi-core.socket
+After=network-online.target tukuyomi-core.socket
+```
+
+- `Requires=` は必要です。
+  systemd は、サービスをソケットユニットに依存させません。
+  書かないと、ソケットが無いままサービスが起動することがあり、そのときプロキシは起動を拒否します（`start: passed sockets refused: proxy.socket_activation is true, and no socket is passed`）。
+  書いておくと、ソケットユニットの停止と再起動が、サービスの停止と再起動にもなります。
+- `ListenStream=`: リスナーごとに 1 つ、`proxy.listeners` に書いたとおりのアドレスで書きます。
+  プロキシは、ソケットとリスナーを、アドレスで 1 対 1 に突き合わせます。
+  `0.0.0.0:80` と `[::]:80` は別のアドレスです。
+  ポートだけの `ListenStream=443` は `[::]:443` になり、IPv4 のクライアントも受けるかどうかは `BindIPv6Only=` で決まります。
+  `[::]` のリスナーには、`both` も `ipv6-only` も使えます。
+  ソケットとリスナーが合わないときは、合わないアドレスを出して停止します（付録A 運用リファレンスの `proxy.socket_activation`）。
+- `FileDescriptorName=`: プロキシは読みません。名前を付けたいときに書けますが、動作は変わりません。
+- `FreeBind=yes`: ホストの IP アドレスを書いた `ListenStream=` には、これを付けると、そのアドレスがインターフェースに付く前にソケットを開けます。`0.0.0.0` と `[::]` には要りません。
+- `Backlog=`: 省略します。省略したときの待ち行列の長さは、ホストの `net.core.somaxconn`（普通は 4096）です。
+  自分でバインドするプロキシが求める長さは 128 です。
+  プロキシが止まっている間に届いた接続は、この待ち行列で待ちます。
+  いっぱいになると、システムは新しい接続の試みを捨て、クライアントは約 1 秒後にやり直します。拒否にはなりません。
+  長さは、1 秒あたりの新しい接続の数に、止まっている秒数を掛けた数を目安にしてください。
+- `NoDelay=` と `KeepAlive=`: 省略します。
+  プロキシは、受け付けた接続ごとに `TCP_NODELAY` を設定します。クライアントの接続に keep-alive のプローブは設定しません。
+- `Accept=`: 既定の `no` のままにします。`yes` にすると、接続ごとにサービスを起動して、接続済みのソケットを渡し、プロキシは起動を拒否します。
+  `SocketProtocol=` に `mptcp` は指定しないでください。TCP でないソケットも受け付けません。
+- `Service=`: ソケットユニットとサービスのユニットの名前が同じなので、要りません。
+- `TriggerLimitIntervalSec=` と `TriggerLimitBurst=`: 既定のままにします（2 秒に 20 回）。
+  サービスが動いていないときに届いた接続は、サービスを起動します。
+  上限を超えると、systemd はソケットユニットを failed にし、起動し直すまで新しい接続を拒否します。
+  起動に失敗し続けても上限に届かないように、`RestartSec` は例のままにしてください。
+- 監視用のリスナー（`status`）、制御ソケット、`http3` の UDP のソケットは、ソケットユニットに入れません。プロキシが自分でバインドします。
+  管理プロセス、ログ送信プロセス、通知プロセスはソケットを受け取らないので、ソケットユニットを付けないでください。
+- このとき、プロキシは TCP のリスナーをバインドしないので、そのために `CAP_NET_BIND_SERVICE` は要りません。
+  `http3` のリスナーが無く、監視用のリスナー、管理プロセス、ほかのアドレスがどれも 1024 以上のポートなら、`AmbientCapabilities` は書かなくてもかまいません。`CapabilityBoundingSet` は、行を消さずに、値を空にして `CapabilityBoundingSet=` と書きます。プロキシからすべてのケーパビリティが外れます（`systemd.exec(5)`）。
+
+運用は次のようにします。
+
+- 更新するときは、実行ファイルを入れ替え、`config check` で設定を検証して、サービスのユニットを再起動します。
+
+  ```bash
+  sudo systemctl restart tukuyomi-core.service
+  ```
+
+  このとき、ソケットユニットは再起動しません。
+  ソケットユニットを再起動するとソケットが閉じて、待っていた接続が捨てられます。`Requires=` により、サービスも再起動します。
+- `systemctl stop tukuyomi-core.service` だけでは、ソケットユニットは動いたままなので、次の接続でサービスがまた起動します（`systemctl` が警告を出します）。
+  両方を止めるときは、2 つのユニットを指定します。
+
+  ```bash
+  sudo systemctl stop tukuyomi-core.socket tukuyomi-core.service
+  ```
+- アドレスを変えるときは、`ListenStream=` と `proxy.listeners` を一緒に変え、`systemctl daemon-reload` を実行して、ソケットユニットを再起動します。
+  `socket_activation` が `true` の間は、設定のリロード（SIGHUP）ではリスナーの追加、削除、アドレスの変更ができません（`proxy.listeners cannot change while running` で拒否します）。
+  ソケットユニットの再起動の間は、ソケットユニットを使わない再起動と同じように、接続を拒否します。
+  アドレスを複数のソケットユニットに分け、ほかのユニットをサービスの `Sockets=` に並べることもできます（`systemd.socket(5)` と `systemd.service(5)`）。
+- 起動に失敗しても、ソケットは開いたままです。
+  接続したクライアントは待ち行列で待ち、`Restart=on-failure` でサービスがもう一度起動するまで、拒否されません。
+  リスナーへの TCP 接続ができるかどうかだけを見るロードバランサーは、プロキシが止まっていても、リスナーを正常と見ます。
+  代わりに、監視用のリスナーの `/readyz` を見てください（9.1）。
+
+### それでも切れるもの
+
+再起動の間も、新しい接続は拒否されません。
+一方で、再起動には次の影響が残ります。
+
+- 新しい接続は、古いプロキシが受け付けを止めてから、新しいプロキシの準備ができるまで待ちます。
+  待ちの長さは、古いプロキシが止まるまでの時間と、新しいプロキシが起動するまでの時間（名前解決と検査プロセスの起動を含みます）の合計です。
+  古いプロキシが止まるまでは、処理中のリクエストが無ければ短く、あれば `stop_wait_ms` までかかります（付録A 運用リファレンスの「停止」）。
+- 古いプロキシが受け付けていても、停止が始まった後に最初のリクエストを送ってきた接続には、503 を返して閉じます。
+- `max_conns` をすべて使っているときは、リスナーごとに 1 本だけ、接続を受け付けたうえで、空きが出るまで待たせています。この接続は、プロキシが止まるときにリセットされます。
+- 処理中のリクエストは、`stop_wait_ms` まで終わるのを待ちます。
+  WebSocket のトンネル、`stream` のあるルートの応答、そのときまだ開いているものは、打ち切られます。
+- `http3` の QUIC の接続は切れ、再起動の間は UDP のソケットが閉じます。その間、クライアントは TCP を使います。
+- 監視用のリスナー（`status`）と制御ソケットは、再起動の間は閉じるので、そこへの確認は拒否されます。
+- プロキシがメモリに持っていたものは失われます。
+  レート制限の表、アップストリームのサーバーの失敗の数・drain・重み、sticky の Cookie の鍵、メトリクス、検査プロセスの状態です。
+
+### ソケットユニットへの切り替え
+
+自分でバインドするプロキシ（0.5.1 以前）から切り替える手順です。
+古いプロキシは、ソケットを引き継げません。
+そのため、この最初の切り替えでは、短い間、接続を拒否します。これ以降の更新では拒否しません。
+
+1. 実行ファイルを、すべて新しいものに入れ替えます（9.4）。
+   動いているプロキシは、古いファイルのまま動き続けます。
+2. 今の設定を、新しい `config check` で検証します。
+3. ソケットユニットを置き、プロキシのユニットに 2 行を足して、`systemctl daemon-reload` を実行します。
+   ソケットユニットは、起動時に開始するように `systemctl enable tukuyomi-core.socket` で有効にします（これでは起動しません）。何も止まりません。
+4. 設定の `proxy` に `"socket_activation": true` を足し、`config check` で検証します。
+   古いプロキシに `systemctl reload` を実行してはいけません。古いプロキシは、新しい設定キーを未知のキーとして拒否します。
+5. 切り替えます。
+   接続を拒否するのは、古いプロキシがリスナーを閉じてから、ソケットユニットがソケットを開くまでの間です。
+   リスナーを閉じるのは、古いプロキシが停止で最初にすることです。
+   この間を短くするには、systemd に、古いプロキシの停止を待たずに指示し（`--no-block`）、すぐにソケットユニットを起動します。
+   古いプロキシがまだアドレスを持っている間は開けないので、成功するまで繰り返してください。
+
+   ```bash
+   sudo systemctl stop --no-block tukuyomi-core.service
+   sudo systemctl start tukuyomi-core.socket
+   sudo systemctl start tukuyomi-core.service
+   ```
+
+   3 つ目のコマンドが、新しいプロキシを起動します。古いプロキシの停止が終わるのを待ち、そのあと新しいプロキシの準備ができるまで待ちます。
+   古いプロキシの停止には `systemctl kill` を使わないでください。シグナルを送るだけで、systemd がプロセスの終了を知るまでユニットは動いたままです。動いているユニットへの `start` は何もしないので、クライアントの接続が無いと、新しいプロキシは起動しません。
+   簡単な手順は、`systemctl stop tukuyomi-core.service`、`systemctl start tukuyomi-core.socket`、`systemctl start tukuyomi-core.service` の順です。ただし、古いプロキシが止まるまでの間、接続を拒否します。
+6. `ss -ltnp` で、待ち受けのソケットを持つのが systemd であることを確かめ、`/readyz` と `start: listening` の行で、プロキシの準備ができたことを確かめます。
+
+ソケットユニットを使わない状態へ戻すには、次のようにします。
+
+1. 2 つのユニットを止めます（`systemctl stop tukuyomi-core.service tukuyomi-core.socket`）。ここから接続を拒否します。
+2. 前の設定ファイル（`socket_activation` が無いもの）に戻します。前のプロキシは、この設定キーを未知のキーとして拒否します（exit 2）。
+3. プロキシのユニットから 2 行を外し、`systemctl disable tukuyomi-core.socket` と `systemctl daemon-reload` を実行します。前のプロキシは、ソケットが渡されると起動を拒否します（`a descriptor above 2 is not close-on-exec`）。
+4. 前の実行ファイルに戻し、サービスのユニットを起動します。待ち受けを始めるまでは、そのプロキシの再起動と同じように、接続を拒否します。ルールストアなどは、9.4 の「前のバージョンへの切り戻し」のとおりに戻します。
 
 ### 管理プロセスのユニット
 
@@ -270,6 +435,13 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 ReadWritePaths=/var/lib/tukuyomi-core
+InaccessiblePaths=-/etc/tukuyomi-core/records-db.dsn
+InaccessiblePaths=-/var/lib/tukuyomi-core/acme
+InaccessiblePaths=-/var/lib/tukuyomi-core/tls
+InaccessiblePaths=-/var/lib/tukuyomi-core/challenges
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 
 [Install]
 WantedBy=multi-user.target
@@ -297,6 +469,7 @@ WantedBy=multi-user.target
 - 外部から使う場合は、プロキシの TLS リスナーから管理プロセスへ転送します。
   ルートの書き方は、付録B 管理リファレンスの「外部からの利用」を参照してください。
   管理画面と managed 設定は第5章で説明します。
+- 管理プロセスのユニットも、同じ行（`InaccessiblePaths=-/etc/tukuyomi-core/records-db.dsn`）で、ログ送信プロセスの接続文字列のファイルを隠します。管理プロセスは、このファイルを読みません。アカウントの鍵、TLS の鍵、チャレンジのディレクトリ（`/var/lib/tukuyomi-core/acme`、`tls`、`challenges`）も隠します。管理プロセスは、どれも読み書きしません。`IPAddressDeny=any` と `IPAddressAllow=localhost` で、自分のホスト以外のアドレスには接続できなくします。管理プロセスが待ち受けるのはループバックのアドレスだけで（`admin.listen`。設定は、それ以外を拒否します）、プロキシへは Unix ソケットで届くので、必要なのは `localhost`（127.0.0.0/8 と ::1）だけです。`RestrictAddressFamilies` で、Unix と IP のソケットだけを残します。鍵のファイルを別の場所に置いているときは、その場所を隠してください。どのユニットも同じ OS ユーザーで動くので、乗っ取られた管理プロセスにも、ユニットが残す権限はあります（「管理画面のためのソケットのユニット」）。
 
 ### ログ送信プロセスのユニット
 
@@ -323,6 +496,7 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 ReadWritePaths=/var/lib/tukuyomi-core
+InaccessiblePaths=-/run/tukuyomi-core-remote
 
 [Install]
 WantedBy=multi-user.target
@@ -347,6 +521,58 @@ WantedBy=multi-user.target
 - プロキシが動作していなくても、ログ送信プロセスは起動し、ファイルにあるログを送ります。
 - テーブルの権限、接続文字列の形式、送信の仕組みは、第7章を参照してください。
 
+### 検索プロセスのユニット
+
+管理画面から DB のログを検索する場合（7.7）は、検索プロセス（`tukuyomi-records-ship search`）を、専用のユニットで動かします。
+実行ファイルはログ送信プロセスと同じで、設定ファイルと OS ユーザーはプロキシと同じです。
+先に `records.search` を書き、そのディレクトリ（所有者はサービスの OS ユーザー、権限は 0700。たとえば `/var/lib/tukuyomi-search`）と、接続文字列のファイル（たとえば `/etc/tukuyomi-search/records.dsn`。所有者はサービスの OS ユーザーで、権限は 0600。ディレクトリは root のもの）を作っておきます。
+
+```ini
+# tukuyomi-core-search.service
+[Unit]
+Description=tukuyomi-core log search
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+User=tukuyomi
+Group=tukuyomi
+ExecStart=/opt/tukuyomi-core/bin/tukuyomi-records-ship search /etc/tukuyomi-core/config.json
+KillSignal=SIGTERM
+TimeoutStopSec=30
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/var/lib/tukuyomi-search
+InaccessiblePaths=-/var/lib/tukuyomi-core
+InaccessiblePaths=-/etc/tukuyomi-core/records-db.dsn
+InaccessiblePaths=-/etc/tukuyomi-core/country.mmdb
+InaccessiblePaths=-/etc/tukuyomi-notifications
+InaccessiblePaths=-/var/lib/tukuyomi-notifications
+InaccessiblePaths=-/etc/tukuyomi-reputation
+InaccessiblePaths=-/var/lib/tukuyomi-reputation
+
+[Install]
+WantedBy=multi-user.target
+```
+
+- `Type=notify` にします。
+  検索プロセスは、起動時の検証を終えた後に `READY=1` を送ります。最初の検索までは DB に接続しないので、DB の後に並べる必要はありません。
+  SIGHUP は停止のシグナルで、設定をリロードしません。`ExecReload` は置かず、設定や接続文字列を変更したら、再起動してください。
+- 書き込む場所は、ソケットのディレクトリ（`ReadWritePaths`）だけです。ほかの行は、読まないものを隠します。プロキシのディレクトリや、ログ送信プロセスの接続文字列（書き込める DB のユーザーのもの）などです。検索プロセスが読むのは、設定ファイルと、自分の接続文字列のファイルです。行はユニットのファイルシステムの中でファイルを隠し、実行ファイルの権限（0711。3.3）はプロセスの `/proc` を通る道を閉じます。
+- `records.search` を書く前に、ログ送信プロセスの実行ファイルをプロキシと同じビルドにしてください。前のビルドは、これを未知の設定キーとして受け付けません。
+- 接続文字列とソケットは、ほかのユニットから隠します。使っているすべてのユニットに `InaccessiblePaths=-/etc/tukuyomi-search` を足し、管理プロセス以外のすべて（プロキシ、ログ送信プロセス、証明書の更新、通知プロセス、レピュテーションリストの取得）に `InaccessiblePaths=-/var/lib/tukuyomi-search` も足します。そのあと、`sudo systemctl daemon-reload` を実行して、変えたサービスを再起動します。
+  ソケットに届くのは、管理プロセスだけにします。接続文字列を読めれば、DB のすべてのログを読めるので、この行と実行ファイルの権限の両方が必要です。
+- DB のユーザー、接続文字列、検索の上限、検索の終わり方は、付録A 運用リファレンスの「DB のログの検索」を参照してください。
+
 ### 証明書の更新のタイマー
 
 `acme renew` を毎日実行する例を示します。
@@ -368,6 +594,7 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 ReadWritePaths=/var/lib/tukuyomi-core
+InaccessiblePaths=-/run/tukuyomi-core-remote
 ```
 
 ```ini
@@ -394,8 +621,7 @@ WantedBy=timers.target
   SIGUSR2 を受けたプロキシは、読み込んだ証明書がすべて検証に通るときだけ入れ替えるので、失敗したときに SIGUSR2 を送っても問題はありません。
 - `ExecStopPost` の先頭の `+` は、`systemctl kill` を root で実行するための指定です。
   `acme renew` そのものは、サービスの OS ユーザーで実行されます。
-- `acme renew` には、同時実行を防ぐ仕組みがありません。同じ設定で 2 つ同時に実行しないでください。
-  systemd のタイマーは重なりませんが、cron などで実行する場合は、重ならないようにしてください。
+- 同じ設定の 2 つの `acme renew` は、ロック（`acme.challenge_dir` のファイル `.lock`）で分けます。ロックは、チャレンジのファイルを最初に書く直前に取ります。バージョンを付けた実行（運用者の実行や、管理画面が頼んだ実行）がロックを持たれていると、その証明書は `acme renew: <place>: another acme renew is running` で終わります。タイマーの実行は、1 秒おきに最大 60 秒まで取り直すので、運用者の実行がタイマーの時刻と重なっても、次の日まで待たずに済みます。systemd のタイマーは重なりません。このロックは 0.5.1 には無いので、更新の間は、古いコマンドと新しいコマンドを同時に実行しないでください。
 - ACME のサイトについて、ホストの組み合わせを変更したバージョンを managed 設定で反映したときは、タイマーを待たずに `systemctl start tukuyomi-core-acme.service` でこのサービスを実行してください。
 - 初回の発行の手順は、第8章を参照してください。
 
@@ -435,6 +661,7 @@ InaccessiblePaths=-/etc/tukuyomi-core/records-db.dsn
 InaccessiblePaths=-/etc/tukuyomi-core/country.mmdb
 InaccessiblePaths=-/etc/tukuyomi-reputation
 InaccessiblePaths=-/var/lib/tukuyomi-reputation
+InaccessiblePaths=-/run/tukuyomi-core-remote
 
 [Install]
 WantedBy=multi-user.target
@@ -499,6 +726,7 @@ InaccessiblePaths=-/etc/tukuyomi-core/records-db.dsn
 InaccessiblePaths=-/etc/tukuyomi-core/country.mmdb
 InaccessiblePaths=-/etc/tukuyomi-notifications
 InaccessiblePaths=-/var/lib/tukuyomi-notifications
+InaccessiblePaths=-/run/tukuyomi-core-remote
 ```
 
 ```ini
@@ -531,6 +759,194 @@ WantedBy=timers.target
 - プロキシと管理プロセスには、`ReadOnlyPaths=-/var/lib/tukuyomi-reputation` を足します。そのユニットの中で、保管場所が読み取り専用になります。`ReadOnlyPaths` も `ReadWritePaths` も、所有者やファイルの権限は変えません。`InaccessiblePaths` にしてはいけません。リストを読めなくなります。
 - ログ送信プロセスと証明書の更新には、`InaccessiblePaths=-/var/lib/tukuyomi-reputation` を足します。保管場所を読む必要が無いためです。
 - 管理プロセスは、保管場所の所有者と同じ OS ユーザーで動かします。違うと、所有者の検証で `/api/reputation` が 503 になります。
+
+管理画面のためのソケットのユニットを使うときは、そのディレクトリも、管理プロセスのユニット以外のユニットから隠します。プロキシ、ログ送信プロセス、通知プロセス、証明書の更新、レピュテーションリストの更新に、`InaccessiblePaths=-/run/tukuyomi-core-remote` を足します（例には、この行があります。下の「管理画面のためのソケットのユニット」を参照）。
+
+### 管理画面のためのソケットのユニット
+
+管理画面からは、managed 設定のバージョンを反映する前にそのバージョンの証明書を発行すること、レピュテーションリストを取得・インポートすることができます。
+管理プロセスは、これらを自分では行いません。
+管理プロセスには、ホストの外へ出る手段も、ACME のアカウントの鍵も、証明書の鍵も、リストの URL もありません。
+代わりに、systemd のソケットのユニットに頼みます。
+systemd は、接続のたびにサービスのインスタンスを 1 つ起動し、その接続をインスタンスの標準入力・標準出力・標準エラーにします。
+インスタンスの中のコマンド（`acme serve`、`reputation serve`）が作業をします。
+コマンドは、手で実行するときと同じように、依頼、設定、保管場所をもう一度検証します。
+画面には、コマンドが書いた内容が出ます。
+
+使うには、`admin` オブジェクトに、それぞれのユニットのソケットのパスを書きます（付録A 運用リファレンスの「`admin`」を参照）。
+証明書の発行には `acme_socket`、リストの取得とインポートには `reputation_socket` を使います。
+どちらも省略できます。読むのは管理プロセスだけです。
+キーを書かないと、管理画面にはそのボタンが出ず、ホストで実行するコマンドが表示されます。
+`admin` を変える設定のリロードは、プロキシが断ります。変更したら、プロキシと管理プロセスを再起動します。
+
+証明書の発行のユニットです。
+
+```ini
+# tukuyomi-core-acme-issue.socket
+[Unit]
+Description=tukuyomi-core: the admin screen asks for certificates
+
+[Socket]
+ListenStream=/run/tukuyomi-core-remote/acme.sock
+SocketUser=tukuyomi
+SocketGroup=tukuyomi
+SocketMode=0600
+Accept=yes
+MaxConnections=1
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=sockets.target
+```
+
+```ini
+# tukuyomi-core-acme-issue@.service
+[Unit]
+Description=tukuyomi-core certificate issue for the admin screen (%i)
+After=network-online.target
+Wants=network-online.target
+CollectMode=inactive-or-failed
+
+[Service]
+Type=oneshot
+User=tukuyomi
+Group=tukuyomi
+ExecStart=/opt/tukuyomi-core/bin/tukuyomi-proxy acme serve /etc/tukuyomi-core/config.json
+ExecStopPost=+/bin/systemctl kill --kill-whom=main -s SIGUSR2 tukuyomi-core.service
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+TimeoutStartSec=700
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/tukuyomi-core/managed
+ReadWritePaths=/var/lib/tukuyomi-core/acme
+ReadWritePaths=/var/lib/tukuyomi-core/challenges
+InaccessiblePaths=-/var/lib/tukuyomi-core/admin
+InaccessiblePaths=-/var/lib/tukuyomi-core/records
+InaccessiblePaths=-/var/lib/tukuyomi-core/capture
+InaccessiblePaths=-/var/lib/tukuyomi-core/control
+InaccessiblePaths=-/var/lib/tukuyomi-core/tls
+InaccessiblePaths=-/etc/tukuyomi-core/records-db.dsn
+InaccessiblePaths=-/etc/tukuyomi-reputation
+InaccessiblePaths=-/var/lib/tukuyomi-reputation
+InaccessiblePaths=-/etc/tukuyomi-notifications
+InaccessiblePaths=-/var/lib/tukuyomi-notifications
+InaccessiblePaths=-/etc/tukuyomi-search
+InaccessiblePaths=-/var/lib/tukuyomi-search
+InaccessiblePaths=-/run/tukuyomi-core-remote
+```
+
+レピュテーションリストの取得とインポートのユニットです。
+
+```ini
+# tukuyomi-core-reputation-serve.socket
+[Unit]
+Description=tukuyomi-core: the admin screen asks for the reputation list
+
+[Socket]
+ListenStream=/run/tukuyomi-core-remote/reputation.sock
+SocketUser=tukuyomi
+SocketGroup=tukuyomi
+SocketMode=0600
+Accept=yes
+MaxConnections=1
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=sockets.target
+```
+
+```ini
+# tukuyomi-core-reputation-serve@.service
+[Unit]
+Description=tukuyomi-core reputation list for the admin screen (%i)
+After=network-online.target
+Wants=network-online.target
+CollectMode=inactive-or-failed
+
+[Service]
+Type=oneshot
+User=tukuyomi
+Group=tukuyomi
+ExecStart=/opt/tukuyomi-core/bin/tukuyomi-proxy reputation serve /etc/tukuyomi-core/config.json
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+TimeoutStartSec=90
+TimeoutStopSec=10
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/var/lib/tukuyomi-reputation
+InaccessiblePaths=-/var/lib/tukuyomi-core
+InaccessiblePaths=-/etc/tukuyomi-core/records-db.dsn
+InaccessiblePaths=-/etc/tukuyomi-core/country.mmdb
+InaccessiblePaths=-/etc/tukuyomi-notifications
+InaccessiblePaths=-/var/lib/tukuyomi-notifications
+InaccessiblePaths=-/etc/tukuyomi-search
+InaccessiblePaths=-/var/lib/tukuyomi-search
+InaccessiblePaths=-/run/tukuyomi-core-remote
+```
+
+- 設定の `admin` には、`"acme_socket": "/run/tukuyomi-core-remote/acme.sock"` と `"reputation_socket": "/run/tukuyomi-core-remote/reputation.sock"` を書きます。
+  どちらのパスも、制御ソケット、もう一方のパス、設定の作業ディレクトリ（ルールの保管場所、ログのディレクトリ、管理プロセスの保管場所、制御ソケットのディレクトリ、managed 設定の保管場所、チャレンジのディレクトリ、レピュテーションリストの保管場所など）の中と同じにはできません。
+  `/run/tukuyomi-core-remote` はソケットのユニットが作り、root が所有して、だれでも読めます。ただし、ソケットそのものはサービスの OS ユーザーが所有し、権限が 0600 なので、ほかのユーザーは接続できません。
+  管理プロセスとこれらのユニットは、同じ OS ユーザーで動かします。
+- ソケットのディレクトリ `/run/tukuyomi-core-remote` は、root が所有し、サービスの OS ユーザーが書き込めないようにします。そのユーザーのプロセスが、ここにファイルを作れる、または置き換えられると、管理プロセスの前に自分のソケットを置いたり、ソケットを消したりできてしまうためです。ソケットのユニットは、パスのディレクトリを、root の所有で権限 0755（`DirectoryMode=`）で自分で作るので、このために何かをする必要はありません。ソケットのユニットが起動する前を含めて、起動のたびにディレクトリがあるようにし、ほかの権限で作られていないことを確かめるには、ファイル `/etc/tmpfiles.d/tukuyomi-core-remote.conf` を作り、`d /run/tukuyomi-core-remote 0755 root root -` の行を書きます。中のソケットのファイルは、サービスの OS ユーザーが所有し、権限は 0600 です。
+- このディレクトリは、管理プロセスのユニット以外のすべてのユニットから隠します。プロキシ、ログ送信プロセス、通知プロセス、証明書の更新、レピュテーションリストの更新、上の 2 つのユニットの例に、`InaccessiblePaths=-/run/tukuyomi-core-remote` の行があります。検索のプロセスを使っているときは、そのユニットにも足してください。どれも同じ OS ユーザーで動くので、乗っ取られたプロキシがソケットに接続できると、証明書の発行や `import ... force` を頼めてしまうためです。先頭の `-` で、まだ無いパスは、systemd が飛ばします。上の tmpfiles の行があれば、どのユニットよりも先にディレクトリができます。上の 2 つのユニットは、検索のプロセスの場所と DSN のファイルがある `/var/lib/tukuyomi-search` と `/etc/tukuyomi-search` も、同じように隠します。
+- `Accept=yes` は、接続のたびに systemd がサービスのインスタンスを 1 つ起動する指定です。
+  `MaxConnections=1` で、同時に動くのは 1 つだけになります。2 つ目の接続は、systemd がすぐに閉じ、画面には「ユニットが接続を断った」と出ます。
+  コマンドも、同時に 2 つ動くことを断ります。
+- `TriggerLimitIntervalSec=0` は、ソケットのユニットの起動の制限を切る指定です。デフォルトの制限のままだと、短い間に何回か起動しただけで、ソケットのユニットが失敗の状態になり、`systemctl reset-failed` をするまで戻りません。管理プロセスが持つのは、取得を始めてから 1 分の制限だけで、コマンドにも独自の制限があるので（ロック、CA が誤りとしたホストの記録、リストを置いてから 10 分。運用リファレンスの「ACME のサイト」と「IP レピュテーション」を参照）、systemd の制限は要りません。失敗した取得に対する制限は、この 1 分だけです。
+- `StandardInput=socket` と `StandardOutput=socket` で、接続がコマンドの標準入力と標準出力になり、`StandardError=journal` で標準エラーは journal に送られます。コマンドは、答えのどの行も、その両方に書きます。管理画面にはコマンドが書いた内容が出て、journal にも残ります（`journalctl -u 'tukuyomi-core-acme-issue@*'`）。画面がほかの実行を表示したあとでも、失敗を読めます。`StandardError=socket` にしてはいけません。どの行も 2 回届きます。サービスの終了コードは、接続からは分かりません。そのため、コマンドが最後の行に `exit 0`、`exit 1`、`exit 2` のどれかを書き、管理プロセスは、その行が無い答えを失敗として扱います。
+- コマンドの引数は `serve` です。標準入力から依頼を 1 つ読みます（128 バイトまでの 1 行です。発行では managed 設定のバージョンの名前、インポートでは、その後ろにリストが続きます）。
+  5 秒以内に来なければ、断ります。決まった形以外は、exit 2 で断ります。
+  依頼には、パス、URL、ホストは入りません。リストの取得先は、設定が指すファイルにだけあります。
+- `CollectMode=inactive-or-failed` は、失敗したインスタンスを systemd が片付ける指定です。無いと、失敗したインスタンスが残り、同じ相手からの次の接続が断られることがあります。
+- `ExecStopPost=+...` は、証明書の更新のタイマーと同じです。反映中のバージョンの証明書が新しくなったときに、プロキシに読み込ませます。まだ反映していないバージョンのときは、何も起きません。
+- 発行のユニットの `TimeoutStartSec` は、`acme.timeout_ms`（最大 600 秒）より長くします。取得は 30 秒以内、インポートは数秒で終わります。
+- 発行のサービスは、必要なものにだけ書きます。`/var/lib/tukuyomi-core` の全体ではなく、managed ストア、アカウントの鍵のディレクトリ、チャレンジのディレクトリだけを `ReadWritePaths` に書きます。`InaccessiblePaths` の行は、バージョンを指定した実行が読まない、管理データの保存先（セッション、トークン、監査ログ）、ログ、キャプチャ、制御ソケット、TLS の鍵を隠します。TLS のファイルやアカウントの鍵を別の場所に置いたときは、行を合わせてください。レピュテーションのサービスが書くのは、リストの保管場所だけです。コマンドが読まないファイルを隠す行は、ほかのユニットと同じように残します。
+- 管理プロセスのユニットには、`ReadOnlyPaths=-/var/lib/tukuyomi-reputation` を残します。保管場所に書くのは、管理プロセスではなく、ユニットの中のコマンドです。管理プロセスのユニットには、`IPAddressDeny=any` と `IPAddressAllow=localhost` もあり、アカウントの鍵（`/var/lib/tukuyomi-core/acme`）、TLS の鍵（`/var/lib/tukuyomi-core/tls`）、チャレンジのディレクトリを隠します。管理プロセスは、どれも読み書きしません（読むのは managed ストアで、そこには発行した証明書のチェーンがありますが、鍵は、あるかどうかを見るだけです）。この行があるので、乗っ取られた管理プロセスは、自分のホスト以外のアドレスに接続できず、アカウントの鍵、TLS の鍵、チャレンジを見られません。管理プロセスのコードも、これを守ります。managed ストアには、管理プロセスがバージョンを書くので、書き込みを許したままです。同じ OS ユーザーで動く、乗っ取られたプロセスにできることは、このユニットが残す権限の中で、managed ストア（サイトの発行済みの証明書の鍵があります）、ルールの保管場所、管理データの保存先の読み書きと、2 つのソケットのユニットが受け付けるあらゆる依頼（`import ... force` を含みます）です。
+
+画面を使う前に、ユニットを確かめます。
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now tukuyomi-core-acme-issue.socket tukuyomi-core-reputation-serve.socket
+systemctl status tukuyomi-core-acme-issue.socket tukuyomi-core-reputation-serve.socket
+# どちらも「active (listening)」になります。コマンドが受け付けない依頼を送ると、コマンドが動くことが分かり、何も変わりません。
+sudo -u tukuyomi python3 -c '
+import socket
+s = socket.socket(socket.AF_UNIX)
+s.connect("/run/tukuyomi-core-remote/reputation.sock")
+s.sendall(b"x\n")
+s.shutdown(socket.SHUT_WR)
+print(s.makefile().read(), end="")
+'
+```
+
+答えは、`reputation: the request is not one that this command takes` と `exit 2` です。
+発行のユニットは、もう一方のソケットのパスで確かめます。
+
+ユニットが無い、または動かないときは、管理画面に「ユニットに届きませんでした」と、その理由が出ます。
+
+| 理由 | 意味 | 確かめること |
+|---|---|---|
+| `missing` | そのパスにソケットがありません。 | ソケットのユニットが入っていて、有効で、`active (listening)` であること。起動の回数の制限に当たったソケットのユニットは `failed` になり、ソケットがなくなります。`systemctl reset-failed` をして、起動し直します。設定のパスが `ListenStream` と同じであること。 |
+| `denied` | 管理プロセスがソケットを使えません。 | `SocketUser`、`SocketGroup`、`SocketMode`、管理プロセスの OS ユーザー。 |
+| `busy` | ユニットが、何も言わずに接続を閉じました。 | 別の実行が続いている（`MaxConnections=1`）か、起動の回数の制限に当たっています。 |
+| `timeout` | 時間内に答えがありません。 | インスタンスがまだ動いている場合があります。`systemctl list-units 'tukuyomi-core-*@*'` で見ます。 |
+| `cut` | 答えが途中で切れたか、決まった形ではありません。 | サービスに 3 つの `Standard...=socket` の行があること。コマンドが強制終了されていないこと。 |
+
+コマンドが失敗したときは、それも結果のひとつです。画面には、コマンドが書いた内容と、`failed`（exit 1）または `refused`（exit 2）が出ます。
 
 ### HTTP/3 を受け付けるとき（UDP のポート）
 
@@ -588,6 +1004,7 @@ sudo -u tukuyomi /opt/tukuyomi-core/bin/tukuyomi-proxy config check /etc/tukuyom
 - **2 より大きいファイルディスクリプターが、すべて close-on-exec であること**: 検査プロセスに不要なディスクリプターを渡さないためです。
 
 systemd から起動する場合は、どちらの条件も満たされます。
+ソケットユニットがプロキシにソケットを渡すときは、プロキシがこの検証の前に、そのソケットに close-on-exec を設定します。
 `config check` とほかのコマンドが検証するのは、root でないことだけです。
 
 ## 3.7　設定のリロードとシグナル
@@ -775,6 +1192,9 @@ TCP のロードバランサー（AWS の Network Load Balancer など）の後�
 - **Landlock か seccomp のフィルターが使えない Linux では、検査プロセスもプロキシも起動しません**: 配置の前に、3.2 の条件を確認してください。
 - **HTTP/3 の接続**: `http3` を使うときは、プロキシの再起動と停止で QUIC の接続も終わります。
   UDP のソケットを新しいプロセスへ引き継がないためです。
+- **接続を拒否しない再起動**: ソケットユニットと `socket_activation` を使うと、再起動の間に届いた接続は待たされ、拒否されません。
+  再起動するのはサービスのユニットで、ソケットユニットではありません。
+  ソケットは、プロキシが止まっている間も接続を受け付けるので、プロキシの確認には `/readyz` を使います（ソケットユニットの節）。
 - **ロードバランサーの後ろに置くとき**: `trusted_cidrs` に書くのはロードバランサーのネットワークだけにし、AWS の Network Load Balancer では client IP preservation を off にします。
   配置したら、ロードバランサーのヘルスチェックが通ることを確認してください（3.9）。
 - **IP レピュテーションを使うとき**: ロードバランサーや CDN のネットワークを、`reputation_store.exempt_cidrs` にも書きます（6.12）。

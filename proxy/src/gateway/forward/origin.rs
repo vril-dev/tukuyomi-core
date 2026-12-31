@@ -11,6 +11,11 @@
 //! that asks the upstream to switch protocols: it gets `Connection: upgrade` and `Upgrade: websocket` as fixed
 //! values, which neither the client nor the route can change.
 //!
+//! A request of a route with `inspect_response` asks for a whole answer that is not coded (`Forward::identity`): its
+//! `Accept-Encoding` is `identity` in place of the client's, and its `Range` and `If-Range` are left out, so that the
+//! client cannot have a part of the body, or a body that is not read, in place of the answer. This is done before the
+//! edits of the route are made, so that a route that sets or removes these fields itself has its way.
+//!
 //! The forwarding fields tell the upstream who the client is. A peer that is in `trusted_proxies` is believed: its
 //! `X-Forwarded-For` lines are kept and its own address is added at the end, and its `X-Forwarded-Proto` is kept if
 //! it is exactly `http` or `https`, and otherwise it is the scheme of the listener the request came in on; its other
@@ -100,7 +105,8 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
-use http::{HeaderMap, Method, Request, Uri, Version};
+use http::header::{ACCEPT_ENCODING, IF_RANGE, RANGE};
+use http::{HeaderMap, HeaderValue, Method, Request, Uri, Version};
 use http_body::{Body, Frame, SizeHint};
 use http_body_util::Full;
 use hyper::body::Incoming;
@@ -145,6 +151,10 @@ pub struct Forward {
     pub client: IpAddr,
     pub https: bool,
     pub websocket: Option<Websocket>,
+    /// The upstream is asked for a whole answer that is not coded (`Accept-Encoding: identity`, no `Range` and no
+    /// `If-Range`), whatever the client asked for, so that the answer can be inspected. The edits of the route come
+    /// after, so a route that sets one of the fields has its way.
+    pub identity: bool,
     pub id: String,
 }
 
@@ -386,6 +396,7 @@ pub async fn forward(
         client,
         https,
         websocket,
+        identity,
         id,
     } = f;
     // The key and the cookie come from the fields as the client sent them: `forwarded_fields` and the edits of the
@@ -412,7 +423,14 @@ pub async fn forward(
         https,
         &id,
     )
-    .and_then(|fields| rewrite.request(fields, uri).map_err(|_| OriginError::Send));
+    .and_then(|mut fields| {
+        if identity {
+            fields.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
+            fields.remove(RANGE);
+            fields.remove(IF_RANGE);
+        }
+        rewrite.request(fields, uri).map_err(|_| OriginError::Send)
+    });
     let (fields, uri) = match made {
         Ok(made) => made,
         Err(error) => {

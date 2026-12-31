@@ -9,14 +9,15 @@
 //! client of a request, for the limits and the audit log, is found as the proxy finds the client of a request, with
 //! `admin.trusted_proxies` (see `forward::client_ip`).
 //!
-//! The table of routes is in six parts: `ROUTES` here (`GET /api/audit`), `users::account` (the login, the session, the
+//! The table of routes is in seven parts: `ROUTES` here (`GET /api/audit`), `users::account` (the login, the session, the
 //! password, the second factor and the user's own tokens), `users::manage` (an owner's management of users and tokens),
-//! `waf` (the rules), `managed` (the managed configuration and the main file) and `upstreams` (the state of the
-//! upstream groups, and the orders that drain a server, set its weight or clear its failures). Each route has its
+//! `waf` (the rules), `managed` (the managed configuration and the main file), `upstreams` (the state of the
+//! upstream groups, and the orders that drain a server, set its weight or clear its failures) and `reputation` (the
+//! fetch and the import of a reputation list through a socket unit). Each route has its
 //! method and path (a `*` stands for one part of the path, and a `*` that ends the path of the rules for the rest of
 //! it), the least role that may use it (none: no credential is needed), the kind of state of a session that may use it
 //! (`Gate`), and whether a request with an API token may. A body is at most `BODY_MAX`, but for the routes whose part
-//! says otherwise (the import of a generation, the version to apply or to check: `body_limit`); such a body is read
+//! says otherwise (the import of a generation, the version to apply, to save or to check, and the import of a reputation list: `body_limit`); such a body is read
 //! only for a client of at least the least role of its route (see `body`).
 //!
 //! A request goes through these steps, and the first that refuses answers: the path (404 if the table has no route
@@ -50,6 +51,8 @@ use serde_json::{Value, json};
 
 use super::audit::AuditLog;
 use super::managed::{self, Managed};
+use super::reputation::{self, Reputation};
+use super::search::{self, Search};
 use super::store::AdminStore;
 use super::upstreams::{self, Upstreams};
 use super::users::auth::{Auth, Authed, Credential, Cx, Refusal, Who};
@@ -80,6 +83,8 @@ pub(super) enum Handler {
     Waf(Op),
     Managed(managed::Op),
     Upstreams(upstreams::Op),
+    Reputation(reputation::Op),
+    Search(search::Op),
 }
 
 /// What kind of state of a session may use a route: a pending session (the password was right, the second factor is
@@ -312,6 +317,8 @@ fn routes() -> impl Iterator<Item = &'static Route> {
         .chain(waf::ROUTES.iter())
         .chain(managed::ROUTES.iter())
         .chain(upstreams::ROUTES.iter())
+        .chain(reputation::ROUTES.iter())
+        .chain(search::ROUTES.iter())
 }
 
 /// The path as the table has it: a path below `/api/generations/`, `/api/account/tokens/`, `/api/tokens/`,
@@ -352,7 +359,10 @@ fn pattern(path: &str) -> &str {
 /// when that is over `BODY_MAX`: the role of the route (none for a path that the table does not have, whose body is
 /// then not read, see `body`).
 fn body_limit(method: &Method, path: &str) -> (usize, Option<Role>) {
-    match waf::body_limit(method, path).or_else(|| managed::body_limit(method, path)) {
+    match waf::body_limit(method, path)
+        .or_else(|| managed::body_limit(method, path))
+        .or_else(|| reputation::body_limit(method, path))
+    {
         Some(limit) => {
             let path = pattern(path);
             let route = routes().find(|route| route.path == path && route.method == *method);
@@ -387,14 +397,17 @@ pub struct App {
     waf: Option<Waf>,
     managed: Option<Managed>,
     upstreams: Option<Upstreams>,
+    reputation: Option<Reputation>,
+    search: Option<Search>,
     /// The time an answer may take.
     answer_wait: Duration,
 }
 
 impl App {
     /// The routes over `store` and `audit`, for the configuration. `iterations` are the rounds of a new password
-    /// hash. `waf` are the routes of the rules, `managed` those of the managed configuration and `upstreams` those of
-    /// the state of the upstream groups; without them those routes are 404. None: no random number.
+    /// hash. `waf` are the routes of the rules, `managed` those of the managed configuration, `upstreams` those of
+    /// the state of the upstream groups and `search` the search of the records in the database; without them those
+    /// routes are 404. None: no random number.
     // One argument for each part of what the routes work with; a struct of them would only repeat their names.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -406,6 +419,7 @@ impl App {
         waf: Option<Waf>,
         managed: Option<Managed>,
         upstreams: Option<Upstreams>,
+        search: Option<Search>,
     ) -> Option<App> {
         Some(App {
             origin: config.origin.clone(),
@@ -423,7 +437,16 @@ impl App {
             waf,
             managed,
             upstreams,
+            reputation: None,
+            search,
         })
+    }
+
+    /// These routes with those that fetch and import a reputation list through a socket unit (see `reputation`);
+    /// without them those routes are 404.
+    pub fn with_reputation(mut self, reputation: Reputation) -> App {
+        self.reputation = Some(reputation);
+        self
     }
 
     /// The number of the request: the one the proxy gave it, if that can be believed, else a new one.
@@ -515,6 +538,14 @@ impl App {
             (Handler::Upstreams(op), Some(who)) => match &self.upstreams {
                 Some(upstreams) => upstreams.handle(op, req, &who, cx),
                 None => Answer::error(StatusCode::NOT_FOUND, "not found"),
+            },
+            (Handler::Reputation(op), Some(who)) => match &self.reputation {
+                Some(reputation) => reputation.handle(op, req, &who, cx),
+                None => Answer::error(StatusCode::NOT_FOUND, "not found"),
+            },
+            (Handler::Search(op), Some(who)) => match &self.search {
+                Some(search) => search.handle(op, req, &who, cx),
+                None => Answer::error(StatusCode::NOT_FOUND, search::NOT_CONFIGURED),
             },
             // A route that names a least role has a user by now.
             (_, None) => Answer::error(StatusCode::INTERNAL_SERVER_ERROR, "internal error"),

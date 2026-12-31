@@ -103,7 +103,7 @@ fn shared_with(policy: PolicyConfig) -> Shared {
     let (to_driver, _) = sync_channel(1);
     Shared {
         budget: Arc::new(Semaphore::new(proxy.max_buffered_bytes)),
-        gates: Gates::new(1),
+        gates: Gates::new(1, 0, 1),
         log: recording().0,
         captures: None,
         ingress: Arc::new(Ingress::new(to_driver)),

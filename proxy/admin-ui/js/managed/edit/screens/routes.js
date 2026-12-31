@@ -30,10 +30,12 @@ const TAGS = {
   max_body: () => w('edit.tag.max_body'),
   records: () => w('edit.tag.records'),
   capture: () => w('edit.tag.capture'),
+  inspect_response: () => w('edit.tag.inspect_response'),
 };
 
 const RECORDS = ['best_effort', 'required', 'security'];
 const CAPTURE = ['off', 'judged'];
+const INSPECT_RESPONSE = ['off', 'block', 'detect'];
 
 /** What a route matches the path with, as the version writes it: its regular expression, or its path. */
 const pathOf = (shape) => shape.path_regex ?? shape.path;
@@ -233,6 +235,11 @@ class RoutesScreen extends EditScreen {
       onChange: (value) => draft.writeRoute(route, form, 'capture', value),
     });
     this.placeField(route.cid, 'capture', capture);
+    const inspectResponse = selectBox(w('edit.route.inspect_response'), [{ value: '', label: w('edit.route.inspect_response_unset') }, ...INSPECT_RESPONSE.map((word) => ({ value: word, label: word }))], form.inspect_response, {
+      hint: w('edit.route.inspect_response_hint'),
+      onChange: (value) => draft.writeRoute(route, form, 'inspect_response', value),
+    });
+    this.placeField(route.cid, 'inspect_response', inspectResponse);
     // The path is one field: what it says is written as the path, or as a regular expression, as the choice below it says. Its help follows the choice.
     const pathHint = (regex) => (regex ? w('edit.route.path_regex_hint') : w('edit.route.path_hint'));
     const path = textBox(w('edit.route.path'), form.path, { hint: pathHint(form.regex), onInput: (value) => draft.writeRoute(route, form, 'path', value) });
@@ -255,6 +262,7 @@ class RoutesScreen extends EditScreen {
       maxBody.node,
       records.node,
       capture.node,
+      inspectResponse.node,
     );
   }
 

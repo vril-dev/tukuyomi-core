@@ -18,6 +18,7 @@ fn request() -> Request {
         begin: vec![1, 2, 3],
         body: vec![vec![b'a'; 4], vec![b'b'; 5]],
         cut: false,
+        resp: None,
     }
 }
 
@@ -750,6 +751,7 @@ fn requests_that_fail_the_checks_are_not_sent() {
         begin: frag(MAX_BEGIN),
         body: vec![frag(MAX_FRAG); MAX_FRAGS],
         cut: false,
+        resp: None,
     };
     let id = e.submit(t0, edge).unwrap();
     assert_eq!(out(&e, id).decision, None);
@@ -1405,4 +1407,185 @@ fn a_fault_after_the_halt_decides_the_unsent_requests() {
     e.ready(at(t0, 7), 2);
     assert_eq!((e.held_slots(), e.waiting(), e.records()), (0, 0, 0));
     assert!(e.next_frame(at(t0, 7)).is_none());
+}
+
+// ---- the work for a response ----
+
+/// A work for a response: the request that is made for it (TX_BEGIN `[1, 2, 3]`, no body) and a response of two body
+/// fragments, behind RESP_BEGIN `[9, 9]`.
+fn response() -> Request {
+    Request {
+        begin: vec![1, 2, 3],
+        body: Vec::new(),
+        cut: false,
+        resp: Some(Resp {
+            begin: vec![9, 9],
+            body: vec![vec![b'x'; 4], vec![b'y'; 5]],
+        }),
+    }
+}
+
+/// The frames of a response in the order the writer takes them, after TX_BEGIN (msg 1) and the continue of phase 1:
+/// RESP_BEGIN 2, RESP_BODY 3 and 4, RESP_END 5.
+fn response_frames(e: &mut Engine, t0: Instant) {
+    let b = take(e, t0);
+    assert_eq!(
+        (b.msg, b.kind, b.payload),
+        (1, OutKind::TxBegin, vec![1, 2, 3])
+    );
+    assert!(b.response && !b.cut);
+    cont(e, t0, 100, 1, 1).unwrap();
+    let rb = take(e, t0);
+    assert_eq!(
+        (rb.msg, rb.kind, rb.payload),
+        (2, OutKind::RespBegin, vec![9, 9])
+    );
+    assert!(!rb.response && !rb.cut);
+    for (msg, fill) in [(3, b'x'), (4, b'y')] {
+        let f = take(e, t0);
+        assert_eq!((f.msg, f.kind), (msg, OutKind::RespBody));
+        assert!(f.payload.iter().all(|&b| b == fill));
+    }
+    let re = take(e, t0);
+    assert_eq!((re.msg, re.kind, re.payload), (5, OutKind::RespEnd, vec![]));
+}
+
+/// A response is sent as TX_BEGIN, then (when phase 1 has continued) RESP_BEGIN, RESP_BODY and RESP_END at once, and is
+/// forwarded by the continue of phase 4 that answers RESP_END, with the rules that VERDICT says. The continue of phase
+/// 3 changes nothing.
+#[test]
+fn a_response_goes_out_after_phase_1_and_is_forwarded_by_the_continue_of_phase_4() {
+    let (mut e, t0) = start();
+    let id = e.submit(t0, response()).unwrap();
+    response_frames(&mut e, t0);
+    cont(&mut e, t0, 100, 2, 3).unwrap();
+    assert_eq!(out(&e, id).decision, None);
+    let m = matched(&[951230], 3, 3);
+    cont_with(&mut e, t0, 100, 5, 4, m).unwrap();
+    assert_eq!(e.next_done(), Some((id, Decision::Forward, m)));
+    assert_eq!(only_end(&mut e, t0), (6, 1));
+}
+
+/// A block of phase 3 (answers RESP_BEGIN) and one of phase 4 (answers a RESP_BODY or RESP_END) decide at once, and the
+/// frames not yet taken do not go out.
+#[test]
+fn a_response_is_blocked_in_phase_3_or_4() {
+    let (mut e, t0) = start();
+    let id = e.submit(t0, response()).unwrap();
+    let b = take(&mut e, t0);
+    assert_eq!(b.kind, OutKind::TxBegin);
+    cont(&mut e, t0, 100, 1, 1).unwrap();
+    assert_eq!(take(&mut e, t0).kind, OutKind::RespBegin);
+    blk(&mut e, t0, 100, 2, 3).unwrap();
+    assert_eq!(done(&mut e), Some((id, blocked(3))));
+    assert_eq!(only_end(&mut e, t0), (3, 2));
+
+    let (mut e, t0) = start();
+    let id = e.submit(t0, response()).unwrap();
+    response_frames(&mut e, t0);
+    let m = matched(&[951230], 2, 5);
+    blk_with(&mut e, t0, 100, 5, 4, m).unwrap();
+    assert_eq!(e.next_done(), Some((id, blocked(4), m)));
+    assert_eq!(only_end(&mut e, t0), (6, 2));
+
+    // A block that answers a RESP_BODY frame that was taken.
+    let (mut e, t0) = start();
+    let id = e.submit(t0, response()).unwrap();
+    take(&mut e, t0);
+    cont(&mut e, t0, 100, 1, 1).unwrap();
+    assert_eq!(take(&mut e, t0).kind, OutKind::RespBegin);
+    assert_eq!(take(&mut e, t0).kind, OutKind::RespBody);
+    blk(&mut e, t0, 100, 3, 4).unwrap();
+    assert_eq!(done(&mut e), Some((id, blocked(4))));
+    assert_eq!(only_end(&mut e, t0), (4, 2));
+}
+
+/// The continue of phase 4 that carries the match that the rules only detected is forwarded as `Detected`.
+#[test]
+fn a_response_that_the_rules_only_detect_is_forwarded_as_detected() {
+    let (mut e, t0) = start();
+    let id = e.submit(t0, response()).unwrap();
+    response_frames(&mut e, t0);
+    let m = matched(&[951230], 2, 5);
+    e.on_verdict(t0, 100, 5, 4, false, true, 959100, 403, m, &[4, 0, 5, 4])
+        .unwrap();
+    let d = Decision::Detected {
+        rule_id: 959100,
+        status: 403,
+    };
+    assert_eq!(e.next_done(), Some((id, d, m)));
+    assert_eq!(only_end(&mut e, t0), (6, 1));
+}
+
+/// What does not fit a response is out of order: the request that is made for it cannot block, phase 2 is not a phase
+/// of it, a continue of phase 4 that does not answer RESP_END ends nothing and is a fault, and so is one of phase 3
+/// before RESP_BEGIN was taken.
+#[test]
+fn a_verdict_that_does_not_fit_a_response_is_out_of_order() {
+    let (mut e, t0) = start();
+    let id = e.submit(t0, response()).unwrap();
+    take(&mut e, t0);
+    blk(&mut e, t0, 100, 1, 1).unwrap();
+    assert_unins(&e, id, Why::Order);
+    assert_eq!(only_end(&mut e, t0), (2, 3));
+
+    let (mut e, t0) = start();
+    let id = e.submit(t0, response()).unwrap();
+    take(&mut e, t0);
+    cont(&mut e, t0, 100, 1, 2).unwrap();
+    assert_unins(&e, id, Why::Order);
+
+    let (mut e, t0) = start();
+    let id = e.submit(t0, response()).unwrap();
+    take(&mut e, t0);
+    cont(&mut e, t0, 100, 1, 1).unwrap();
+    cont(&mut e, t0, 100, 2, 3).unwrap(); // RESP_BEGIN was not taken: the number is not one of a frame that was
+    assert_unins(&e, id, Why::Order);
+
+    let (mut e, t0) = start();
+    let id = e.submit(t0, response()).unwrap();
+    response_frames(&mut e, t0);
+    cont(&mut e, t0, 100, 3, 4).unwrap(); // a RESP_BODY
+    assert_unins(&e, id, Why::Order);
+
+    // A response phase for a request is as wrong as a request phase for a response.
+    let (mut e, t0) = start();
+    let id = e.submit(t0, request()).unwrap();
+    take(&mut e, t0);
+    cont(&mut e, t0, 100, 1, 1).unwrap();
+    cont(&mut e, t0, 100, 2, 3).unwrap();
+    assert_unins(&e, id, Why::Order);
+}
+
+/// A response is checked before anything is sent: it has no request body, at most 4 fragments (256 KiB), and none
+/// may be empty or over 64 KiB.
+#[test]
+fn a_response_that_does_not_fit_the_limits_is_invalid() {
+    let (mut e, t0) = start();
+    let with = |f: fn(&mut Request)| {
+        let mut r = response();
+        f(&mut r);
+        r
+    };
+    let cases = [
+        with(|r| r.body = vec![vec![1]]),
+        with(|r| r.cut = true),
+        with(|r| r.resp.as_mut().unwrap().begin = Vec::new()),
+        with(|r| r.resp.as_mut().unwrap().begin = vec![0; MAX_BEGIN + 1]),
+        with(|r| r.resp.as_mut().unwrap().body = vec![vec![1]; MAX_RESP_FRAGS + 1]),
+        with(|r| r.resp.as_mut().unwrap().body = vec![Vec::new()]),
+        with(|r| r.resp.as_mut().unwrap().body = vec![vec![0; MAX_FRAG + 1]]),
+    ];
+    for r in cases {
+        let id = e.submit(t0, r).unwrap();
+        assert_unins(&e, id, Why::Invalid);
+    }
+    // The limits themselves, and a response with no body.
+    for body in [vec![vec![0; MAX_FRAG]; MAX_RESP_FRAGS], Vec::new()] {
+        let mut r = response();
+        r.resp.as_mut().unwrap().body = body;
+        let id = e.submit(t0, r).unwrap();
+        assert_eq!(out(&e, id).decision, None);
+        e.cancel(t0, id);
+    }
 }

@@ -64,8 +64,10 @@ use crate::rules::bundle::{Bundle, Fingerprint, MAX_FILE_BYTES, MAX_FILES, Mode}
 use crate::rules::collect::{CRS_OFF_WITHOUT_CRS, CollectError, Upload, Uploads, collect_uploads};
 use crate::rules::command::describe;
 use crate::rules::derive::{self, Change, Edit, Upgrade};
+use crate::rules::routes::Routes;
 use crate::rules::store::{Committed, Staged};
 use crate::rules::trial::{self, Accepted, Finish, Limits};
+use crate::rules::tryout::{self, Case, Ran};
 
 /// The longest base64 text of a file of 2 MiB.
 const ENCODED_MAX: usize = (MAX_FILE_BYTES as usize).div_ceil(3) * 4;
@@ -81,9 +83,9 @@ struct Part {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Put {
-    path: String,
-    data: String,
+pub(super) struct Put {
+    pub(super) path: String,
+    pub(super) data: String,
 }
 
 /// The body of the request.
@@ -134,7 +136,7 @@ pub struct Request {
 }
 
 /// The content of the file `name`, from its base64 text `data`.
-fn decode(name: &str, data: &str) -> Result<Vec<u8>, CollectError> {
+pub(super) fn decode(name: &str, data: &str) -> Result<Vec<u8>, CollectError> {
     let refuse = |reason: &'static str| CollectError {
         reason,
         subject: Some(OsString::from(name)),
@@ -304,6 +306,21 @@ pub trait Trial: Send + Sync {
         mode: Mode,
         stop: &AtomicBool,
     ) -> Result<Finish, &'static str>;
+
+    /// Runs the `cases` of a try on the bundle in `dir`, which is the generation `fingerprint` of `engine` and `mode`
+    /// with the `routes` it has; the run ends early, as a failure, once `stop` is set. A sentence: the run could not be
+    /// made at all.
+    #[allow(clippy::too_many_arguments)]
+    fn tryout(
+        &self,
+        dir: &Path,
+        fingerprint: Fingerprint,
+        engine: Engine,
+        mode: Mode,
+        routes: &Routes,
+        cases: &[Case],
+        stop: &AtomicBool,
+    ) -> Result<Ran, &'static str>;
 }
 
 /// The trial with an inspector of its own, started with the kernel values of the configuration. The caller has made
@@ -345,6 +362,31 @@ impl Trial for Inspector {
             mode,
         };
         trial::run_supervised(kernel, &limits, stop)
+    }
+
+    fn tryout(
+        &self,
+        dir: &Path,
+        fingerprint: Fingerprint,
+        engine: Engine,
+        mode: Mode,
+        routes: &Routes,
+        cases: &[Case],
+        stop: &AtomicBool,
+    ) -> Result<Ran, &'static str> {
+        let kernel = self
+            .kernel
+            .for_generation(dir.to_path_buf(), fingerprint, engine)
+            .map_err(|e| e.0)?;
+        let limits = Limits {
+            ready_wait: self.waits.ready,
+            inspect_wait: self.waits.inspect,
+            stop_inspect: self.waits.stop,
+            slice: self.waits.slice,
+            accept_block: false,
+            mode,
+        };
+        tryout::run_supervised(kernel, &limits, routes, stop, cases)
     }
 }
 
@@ -400,7 +442,7 @@ struct Made {
 }
 
 /// The answer for a bundle that is not made from its base.
-fn derive_failed(e: derive::Error) -> Answer {
+pub(super) fn derive_failed(e: derive::Error) -> Answer {
     match e {
         derive::Error::NotFound => not_found(),
         derive::Error::Store(e) => refused(e),

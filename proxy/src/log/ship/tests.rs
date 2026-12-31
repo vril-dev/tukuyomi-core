@@ -63,6 +63,7 @@ fn config(dir: &Path, files: usize) -> Records {
         keep: Keep::Required,
         sync_ms: None,
         ship: None,
+        search: None,
     }
 }
 

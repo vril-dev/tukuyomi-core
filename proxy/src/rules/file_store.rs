@@ -64,6 +64,7 @@ const CURRENT_LEN: u64 = 65;
 const STAGE_NAME_LEN: usize = 32;
 const GENERATIONS: &str = "generations";
 const STAGING: &str = "staging";
+const TRIES: &str = "tries";
 const CURRENT: &str = "current";
 const LOCK: &str = "lock";
 const USING: &str = "using";
@@ -257,6 +258,35 @@ impl RuleStore for FileStore {
             fingerprint,
         });
         Ok(Staged { fingerprint, dir })
+    }
+
+    /// The order: the directory `tries/` (the first call makes it), the removal of the bundles an earlier process left
+    /// in it, then the bundle under a name that is chosen at random. Neither the files nor the directories are synced.
+    fn scratch(&self, bundle: &Bundle) -> Result<Staged, StoreError> {
+        let tries = self.ensure_dir(TRIES)?;
+        clear_staging(&tries)?;
+        let dir = tries.join(random_name()?);
+        if write_bundle(&dir, bundle, false).is_err() {
+            let _ = remove_entry(&dir);
+            return Err(StoreError(
+                "the bundle cannot be written to the rules store",
+            ));
+        }
+        Ok(Staged {
+            fingerprint: bundle.fingerprint(),
+            dir,
+        })
+    }
+
+    fn scratch_remove(&self, staged: &Staged) -> Result<(), StoreError> {
+        // Only a directory that `scratch` made: below `tries/`, in the form of its names.
+        let tries = self.dir.join(TRIES);
+        let ours = staged.dir.parent() == Some(tries.as_path())
+            && staged.dir.file_name().is_some_and(is_stage_name);
+        if !ours {
+            return Err(StoreError("the bundle is not one of the tries"));
+        }
+        remove_entry(&staged.dir).map_err(|_| StoreError("the bundle cannot be removed"))
     }
 
     fn commit(&mut self) -> Result<Committed, StoreError> {
@@ -509,18 +539,21 @@ impl Drop for LockedFile {
     }
 }
 
-/// Removes the bundles an earlier command left: the entries of `staging` whose name is 32 lowercase hexadecimal
-/// digits and that are real directories (`remove_dir_all` does not follow links either). Other entries are left.
+/// Whether `name` is the name of a bundle in `staging/` or `tries/`: 32 lowercase hexadecimal digits.
+fn is_stage_name(name: &std::ffi::OsStr) -> bool {
+    let name = name.as_bytes();
+    name.len() == STAGE_NAME_LEN && name.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Removes the bundles an earlier command left: the entries of `staging` (or `tries`) whose name is 32 lowercase
+/// hexadecimal digits and that are real directories (`remove_dir_all` does not follow links either). Other entries
+/// are left.
 fn clear_staging(staging: &Path) -> Result<(), StoreError> {
     const CANNOT: StoreError =
         StoreError("the staged bundles of the rules store cannot be cleared");
     for entry in fs::read_dir(staging).map_err(|_| CANNOT)? {
         let entry = entry.map_err(|_| CANNOT)?;
-        let name = entry.file_name();
-        let name = name.as_bytes();
-        let ours = name.len() == STAGE_NAME_LEN
-            && name.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-        if ours && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+        if is_stage_name(&entry.file_name()) && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             fs::remove_dir_all(entry.path()).map_err(|_| CANNOT)?;
         }
     }
@@ -536,9 +569,14 @@ fn random_name() -> Result<String, StoreError> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Writes the bundle below `dir`, which must not be there: every directory 0700 and every file 0600, the files
-/// and the manifest synced, then the directories.
+/// Writes the bundle below `dir` and makes it durable: `write_bundle`.
 fn write_stage(dir: &Path, bundle: &Bundle) -> io::Result<()> {
+    write_bundle(dir, bundle, true)
+}
+
+/// Writes the bundle below `dir`, which must not be there: every directory 0700 and every file 0600, and with
+/// `durable` the files and the manifest synced, then the directories.
+fn write_bundle(dir: &Path, bundle: &Bundle, durable: bool) -> io::Result<()> {
     DirBuilder::new().mode(0o700).create(dir)?;
     let mut made = BTreeSet::new();
     for (path, data) in bundle.files() {
@@ -548,9 +586,12 @@ fn write_stage(dir: &Path, bundle: &Bundle) -> io::Result<()> {
                 DirBuilder::new().mode(0o700).create(dir.join(parent))?;
             }
         }
-        write_new(&dir.join(path.as_str()), data)?;
+        write_file(&dir.join(path.as_str()), data, durable)?;
     }
-    write_new(&dir.join(MANIFEST_NAME), bundle.manifest())?;
+    write_file(&dir.join(MANIFEST_NAME), bundle.manifest(), durable)?;
+    if !durable {
+        return Ok(());
+    }
     for parent in &made {
         sync_dir(&dir.join(parent))?;
     }
@@ -566,6 +607,25 @@ pub(crate) fn write_new(path: &Path, data: &[u8]) -> io::Result<()> {
         .open(path)?;
     file.write_all(data)?;
     file.sync_all()
+}
+
+/// `write_new` without the sync, for what is not kept: a bundle of a try.
+fn write_unsynced(path: &Path, data: &[u8]) -> io::Result<()> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?
+        .write_all(data)
+}
+
+/// A new file of `write_new` or, when it is not `durable`, of `write_unsynced`.
+fn write_file(path: &Path, data: &[u8], durable: bool) -> io::Result<()> {
+    if durable {
+        write_new(path, data)
+    } else {
+        write_unsynced(path, data)
+    }
 }
 
 /// Makes the entries of a directory durable.

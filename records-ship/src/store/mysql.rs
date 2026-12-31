@@ -63,7 +63,7 @@ const CONNECT_WAIT: Duration = Duration::from_secs(10);
 /// The longest the closing of a connection that is let go may take.
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
 /// The version of the layout of the tables.
-const VERSION: i32 = 1;
+pub(crate) const VERSION: i32 = 1;
 /// The name of the lock of the server that setting up takes, and how many seconds to wait for it.
 const SETUP_LOCK: &str = "tukuyomi_records_setup";
 const SETUP_WAIT: i64 = 20;
@@ -276,7 +276,7 @@ impl Drop for MyStore {
 }
 
 /// The SQLSTATE the server gave, if it is the five characters of one.
-fn sqlstate(state: &str) -> Option<String> {
+pub(crate) fn sqlstate(state: &str) -> Option<String> {
     (state.len() == 5
         && state
             .bytes()
@@ -285,7 +285,7 @@ fn sqlstate(state: &str) -> Option<String> {
 }
 
 /// The error of a request: the SQLSTATE if the server answered, else what the kind of the failure says.
-fn failed(error: &MyError) -> Error {
+pub(crate) fn failed(error: &MyError) -> Error {
     match error {
         MyError::Server(server) => {
             let code = sqlstate(&server.state);
@@ -308,7 +308,7 @@ fn failed(error: &MyError) -> Error {
 }
 
 /// The error of the connection: as for a request, but a failure without a kind is a failure to connect.
-fn not_connected(error: &MyError) -> Error {
+pub(crate) fn not_connected(error: &MyError) -> Error {
     let error = failed(error);
     if error.what == FAILED && error.code.is_none() {
         Error::new(CONNECT)
@@ -457,19 +457,24 @@ fn column(value: u64) -> Result<i64, Error> {
     i64::try_from(value).map_err(|_| Error::new(VALUE))
 }
 
+/// Connects to the server (see above for the TLS), within `CONNECT_WAIT`.
+pub(crate) async fn open(settings: &Settings) -> Result<Conn, Error> {
+    let mut builder = OptsBuilder::from_opts(settings.opts.clone());
+    // Plain text is for a string that says `require_ssl=false` alone; any TLS is the one of the system.
+    if settings.opts.ssl_opts().is_some() {
+        builder = builder.ssl_opts(Some(system_tls()?));
+    }
+    match timeout(CONNECT_WAIT, Conn::new(Opts::from(builder))).await {
+        Ok(conn) => conn.map_err(|e| not_connected(&e)),
+        Err(_) => Err(Error::new(CONNECT)),
+    }
+}
+
 impl Store for MyStore {
     type Settings = Settings;
 
     async fn connect(settings: &Settings) -> Result<MyStore, Error> {
-        let mut builder = OptsBuilder::from_opts(settings.opts.clone());
-        // Plain text is for a string that says `require_ssl=false` alone; any TLS is the one of the system.
-        if settings.opts.ssl_opts().is_some() {
-            builder = builder.ssl_opts(Some(system_tls()?));
-        }
-        let conn = match timeout(CONNECT_WAIT, Conn::new(Opts::from(builder))).await {
-            Ok(conn) => conn.map_err(|e| not_connected(&e))?,
-            Err(_) => return Err(Error::new(CONNECT)),
-        };
+        let conn = open(settings).await?;
         let mut store = MyStore {
             conn: Some(conn),
             source: settings.source.clone(),

@@ -1,6 +1,6 @@
 # Chapter 7. Logs and the Records Shipper
 
-This chapter covers the format of the logs that tukuyomi core writes, the log files (`records`), what happens when logs cannot be kept, searching the logs in the admin screens, the records shipper, which sends the logs to PostgreSQL or MySQL, and request capture, which keeps what the logs do not record for the requests that a rule blocked.
+This chapter covers the format of the logs that tukuyomi core writes, the log files (`records`), what happens when logs cannot be kept, searching the logs in the admin screens, the records shipper, which sends the logs to PostgreSQL or MySQL, the search of those logs from the admin screens, and request capture, which keeps what the logs do not record for the requests that a rule blocked.
 
 How much logging you set up depends on how you use the product, so read the chapter in order and stop when you have what you need.
 
@@ -194,8 +194,8 @@ The logs contain the client address and the path. Who can read them depends on w
 
 - **Journal**: root and, on Ubuntu, members of the `adm` and `systemd-journal` groups can read it. Keep as few OS users in these groups as possible. The journald settings decide how long the journal is kept and how much space it uses (see section 3.5).
 - **Log files (`records`)**: the files are 0600, in a 0700 directory, so only the proxy's OS user and root can read them. The admin process reads them as that same OS user and shows them to users of the admin screens and the admin API.
-- **Admin API**: the log search (`GET /api/records`) is open to the viewer role and above, so keep this in mind when you decide who gets the viewer role (see Chapter 5).
-- **DB tables**: when you use the records shipper, the same logs also go into the DB tables. Keep the DB users who can read them to a minimum as well.
+- **Admin API**: the log search (`GET /api/records`) is open to the viewer role and above, so keep this in mind when you decide who gets the viewer role (see Chapter 5). The search in the DB (`GET /api/records/search`, section 7.7) is open to the operator role and above only, because the DB holds the logs for much longer.
+- **DB tables**: when you use the records shipper, the same logs also go into the DB tables. Keep the DB users who can read them to a minimum as well. The user of the search process reads them all, so keep its connection string where only the search process can read it.
 
 ## 7.6 Access Log in the Admin Screens
 
@@ -207,7 +207,7 @@ When you write `records`, you can search the logs on the Access log screen in th
 - When a failure response has no `error` message (for example, a 403 that a rule gave on `admin.route`, or a 502 because the proxy could not connect to the admin process), the screen shows the request ID from the response's `X-Request-ID` after the failure message. Search the Access log screen with that ID to find the rule that blocked the request and other details. The ID is shown only when it has the form that the proxy and the admin process assign. On a regular route, if a JSON body that you configured has an `error` string that is not empty, the screen does not append the request ID.
 - The audit log does not go into the proxy's log files, so a search with `type=audit` does not find it. Read it on the Audit log screen (or with `GET /api/audit`).
 - If the configuration has no `records`, this API returns 404 (`records are not configured`). If the log directory fails the owner and permission check, it returns 503.
-- Searching the logs in the DB from the admin API or the admin screens is not implemented.
+- To search logs that the files no longer hold, use the search in the DB (section 7.7).
 
 For the condition format, how to continue reading, and the failure responses, see "Reading Logs" in Appendix B (Admin Reference).
 
@@ -337,6 +337,18 @@ Like the proxy's log, the records shipper's log goes to standard error as JSON, 
 - For other refusals, the records shipper retries after the wait described above and writes a line each time.
 
 For the rules not covered here, see "Records Shipper" in Appendix A (Operator Reference).
+
+### Searching the Logs in the DB
+
+The log files hold only the last hours. To search older logs from the admin screens, run the search process (`tukuyomi-records-ship search`) and write `records.search` in the configuration. The Log search (database) screen in the Logs menu (operator or above) and `GET /api/records/search` in the admin API then search the log table in the DB.
+
+- The search process is a separate process, and the same executable as the records shipper. It connects to the DB with a connection string of its own, for a DB user that can only read the two tables it needs (not the user of the records shipper), and it answers the admin process over a Unix domain socket. The admin process never holds the connection string and never connects to the DB, and the proxy executable does not contain the DB client library.
+- An operator or above can use it. The logs in the DB hold the client address and the path of every request for as long as `retention_days` says (up to 10 years, and for good when it is 0), which is much longer than the files do, so a viewer cannot search them. Every search is written to the audit log, with the names of the conditions it used and not their values.
+- A search needs a time range of at most 31 days. It reads the range from its newest end, and stops when it has 500 logs or when 5 seconds have passed, and says how far it went back: "Next" goes on from there. A statement has 10 seconds in the DB. If a part of the range takes longer, the search fails, and you make the range shorter or add a condition. There is no search for a part of a text.
+- Write `records.search` as `{"db_driver", "db_dsn_file", "socket"}` (see Appendix A (Operator Reference) for the keys, the statements that make the DB user, the connection string, and the limits). The unit is in section 3.5. Only the search process may read the connection string file, so the other units hide it.
+- The logs of proxies on several hosts that ship into the same table are mixed in the result: the table does not say which proxy wrote a line.
+- The search changes nothing in the DB: no table, no index, and not the layout version. If you often search a long range by the address of a client, you can add an index on `(client, ts)` by hand (see Appendix A). The newest logs, from the last seconds, are not in the DB yet, and the screen tells you the time of the newest one: read the rest on the Access log screen.
+- To go back to the previous version, remove `records.search` first (the earlier build rejects it) and stop the search process. The DB user can stay.
 
 ## 7.8 Operational Notes
 

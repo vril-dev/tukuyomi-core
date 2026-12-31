@@ -59,7 +59,7 @@ pub fn http_date(at: SystemTime) -> String {
 }
 
 /// The date of the day that is `days` days from 1970-01-01 (proleptic Gregorian calendar): year, month, day.
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
+pub(crate) fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let days = days + 719_468;
     let era = days.div_euclid(146_097);
     let day_of_era = days - era * 146_097;

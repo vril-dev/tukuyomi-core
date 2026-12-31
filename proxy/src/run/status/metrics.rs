@@ -32,6 +32,9 @@ pub(super) struct Scrape<'a> {
     pub(super) body_buffer_bytes: usize,
     /// The inspections that hold a permit of the waiting queue.
     pub(super) inspections_waiting: usize,
+    /// The responses that hold a permit of the queue of the responses: from before their request goes to the upstream
+    /// until their inspection is over.
+    pub(super) responses_waiting: usize,
     /// The name of each upstream group and its failures.
     pub(super) upstream_failures: Vec<(&'a str, u64)>,
     /// Each upstream group of the configuration with its servers, as they are now.
@@ -180,6 +183,30 @@ pub(super) fn render(scrape: &Scrape<'_>) -> String {
         &counters.uninspectable.samples(),
     );
     page.labelled(
+        "tukuyomi_response_inspections_total",
+        "Responses of routes with inspect_response, by what became of the inspection: the verdict, or why the response was not inspected.",
+        "result",
+        &counters.responses.samples(),
+    );
+    page.single(
+        "tukuyomi_response_cut_total",
+        "counter",
+        "Inspected responses whose body was longer than the bytes that were inspected.",
+        counters.responses_cut.get(),
+    );
+    page.single(
+        "tukuyomi_response_head_cut_total",
+        "counter",
+        "Responses whose head was larger than the inspector takes, and was cut for it.",
+        counters.responses_head_cut.get(),
+    );
+    page.labelled(
+        "tukuyomi_response_uninspectable_total",
+        "Responses that could not be inspected, by the reason the kernel gave, or a reason of the proxy (refused, no_answer, body_wait).",
+        "reason",
+        &counters.response_uninspectable.samples(),
+    );
+    page.labelled(
         "tukuyomi_policy_refusals_total",
         "Requests turned away before their route was looked for, by what turned them away.",
         "policy",
@@ -256,6 +283,12 @@ pub(super) fn render(scrape: &Scrape<'_>) -> String {
         "gauge",
         "Inspections that hold a place in the waiting queue.",
         scrape.inspections_waiting,
+    );
+    page.single(
+        "tukuyomi_responses_waiting",
+        "gauge",
+        "Responses that hold a place in the queue of the responses.",
+        scrape.responses_waiting,
     );
     page.single(
         "tukuyomi_inspector_up",

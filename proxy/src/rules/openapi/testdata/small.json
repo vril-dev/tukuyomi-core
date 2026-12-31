@@ -1,0 +1,25 @@
+{
+  "openapi": "3.0.3",
+  "info": {"title": "Golden", "version": "1"},
+  "paths": {
+    "/pets": {
+      "get": {"parameters": [
+        {"name": "limit", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 100}},
+        {"name": "kind", "in": "query", "schema": {"type": "string", "enum": ["cat", "skipAfter:x", "%{JSON}", "a\"b", "setenv:y", "reserved_body_cut"]}},
+        {"name": "tag", "in": "query", "schema": {"type": "string", "pattern": "^[a-z]{1,16}$"}}
+      ]},
+      "post": {"requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Pet"}}}}}
+    },
+    "/pets/{id}": {
+      "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer", "minimum": 1}}],
+      "get": {"parameters": [{"name": "X-Trace-Id", "in": "header", "schema": {"type": "string", "format": "uuid"}}]},
+      "delete": {}
+    },
+    "/pets/{id}.json": {"get": {"parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}]}},
+    "/pets/mine": {"get": {}},
+    "/blobs": {"post": {"requestBody": {"content": {"*/*": {"schema": {"type": "string"}}}}}}
+  },
+  "components": {"schemas": {"Pet": {"type": "object", "required": ["name", "id"], "additionalProperties": false, "properties": {
+    "name": {"type": "string", "maxLength": 40}, "nick": {"type": "string", "nullable": true}, "id": {"type": "integer", "readOnly": true},
+    "age": {"type": "integer", "minimum": 0, "exclusiveMinimum": true}}}}}
+}

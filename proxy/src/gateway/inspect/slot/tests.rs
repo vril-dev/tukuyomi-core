@@ -3,9 +3,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::{Semaphore, oneshot};
-use tukuyomi_kernel::{Config, Phase, Reason};
+use tukuyomi_kernel::{Config, Phase, Reason, Response};
 
-use crate::inspect::driver::{Answer, BodyHold, Hold};
+use crate::inspect::driver::{Answer, BodyHold, Hold, Work};
 
 /// A kernel that is stopped by the test: `shutdown` gives the answer the test chose.
 struct Stub {
@@ -18,6 +18,10 @@ impl Kernel for Stub {
     }
 
     fn submit(&mut self, _req: &Request<'_>) -> Result<ReqId, Refused> {
+        Err(Refused::Full)
+    }
+
+    fn submit_response(&mut self, _resp: &Response<'_>) -> Result<ReqId, Refused> {
         Err(Refused::Full)
     }
 
@@ -70,7 +74,7 @@ fn slot_with_a_request(mode: Mode, done: Shutdown) -> (Slot<Stub>, oneshot::Rece
     let (reply, answer) = oneshot::channel();
     let ticket = Ticket {
         engine: Engine::ModSecurity,
-        req: InspectReq {
+        work: Work::Request(InspectReq {
             client: "192.0.2.10:40000".parse().unwrap(),
             server: "192.0.2.1:8080".parse().unwrap(),
             method: Default::default(),
@@ -79,7 +83,7 @@ fn slot_with_a_request(mode: Mode, done: Shutdown) -> (Slot<Stub>, oneshot::Rece
             body: Arc::new(BodyHold::new(Default::default(), take())),
             cut: false,
             proto: b"HTTP/1.1",
-        },
+        }),
         reply,
         hold: Hold::new(take(), take()),
     };

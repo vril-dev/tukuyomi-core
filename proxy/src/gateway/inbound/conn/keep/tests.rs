@@ -121,6 +121,7 @@ fn a_request_that_the_lag_of_the_shipper_turns_away_is_counted_and_has_no_record
             keep: Keep::Required,
             sync_ms: None,
             ship: None,
+            search: None,
         };
         rig.ctx.shared.log.watch_ship(&records).unwrap();
         let lines = rig.lines.clone();

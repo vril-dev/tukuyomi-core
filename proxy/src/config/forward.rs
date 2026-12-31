@@ -37,7 +37,7 @@
 //! a group without it is not checked. `sticky` of a group is the cookie that brings a client back to the server that
 //! answered it (see `sticky`); a group without it sets none, and no two groups have the same cookie.
 //! `routes` has at most 1024 entries `{"host"?, "path"?, "path_regex"?, "priority"?, "upstream", "access"?, "rewrite"?,
-//! "stream"?, "max_body"?, "records"?, "capture"?}`.
+//! "stream"?, "max_body"?, "records"?, "capture"?, "inspect_response"?}`.
 //! The `host` and the `path` follow the rules of `route` for a forwarding rule, `upstream` names a group, and `access`
 //! and `rewrite` are the networks and countries that may use the route and the edits it makes (see `rewrite`).
 //! `path_regex` is written in place of `path`, not with it, and is a regular expression that the path of a request
@@ -50,6 +50,9 @@
 //! and says how the records of the requests of the route are kept (see `records`); left out, `records.keep` holds.
 //! `capture` is `off` or `judged` and says whether the requests of the route that a rule blocked or detected are
 //! copied (see `capture`); left out, `capture.requests` holds.
+//! `inspect_response` is `off`, `block` or `detect` and says whether the responses of the route are inspected, and
+//! what is done with one that a rule stops (see `build::response`); left out, it is `off`. It needs the engine Coraza,
+//! no `stream` and `kernel.response_queue` above 0.
 //! `max_body` is the most bytes a request body may have on the route
 //! (0: none); it is not above the `max_body` of the proxy, which the route can only lower. `default_upstream` is the
 //! group that serves a request no route holds for, or the empty string, and then such a request is answered with 404.
@@ -76,7 +79,8 @@ use serde::Deserialize;
 use tukuyomi_kernel::Engine;
 
 use self::group::{MAX_GROUPS, engine, engines_apart, servers, tls};
-use super::build::capture;
+use super::build::response::ResponseMode;
+use super::build::{capture, response};
 use super::records;
 use super::rewrite::{self, RawAccess, RawRewrite};
 use super::{
@@ -234,6 +238,8 @@ pub struct RouteConfig {
     /// Whether the requests of this route that a rule blocked or detected are copied, if the route says; else
     /// `capture.requests` holds.
     pub capture: Option<CaptureMode>,
+    /// What the route does with the responses of its requests (see `build::response`).
+    pub inspect_response: ResponseMode,
 }
 
 impl RouteConfig {
@@ -248,6 +254,7 @@ impl RouteConfig {
             max_body: None,
             records: None,
             capture: None,
+            inspect_response: ResponseMode::Off,
         }
     }
 }
@@ -374,6 +381,8 @@ pub(crate) struct RawRoute {
     records: Option<String>,
     #[serde(default, deserialize_with = "super::present")]
     capture: Option<String>,
+    #[serde(default, deserialize_with = "super::present")]
+    inspect_response: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -600,6 +609,20 @@ pub(crate) fn located<T>(
             .map(capture::route_mode)
             .transpose()
             .map_err(key("capture"))?;
+        let inspect_response = route
+            .inspect_response
+            .as_deref()
+            .map(response::route_mode)
+            .transpose()
+            .map_err(key("inspect_response"))?
+            .unwrap_or_default();
+        response::route(
+            inspect_response,
+            groups[group].engine,
+            stream.is_some(),
+            kernel,
+        )
+        .map_err(key("inspect_response"))?;
         entries.push((
             rule,
             RouteConfig {
@@ -610,6 +633,7 @@ pub(crate) fn located<T>(
                 max_body: route.max_body,
                 records,
                 capture,
+                inspect_response,
             },
         ));
     }

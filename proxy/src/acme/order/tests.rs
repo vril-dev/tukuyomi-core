@@ -130,6 +130,7 @@ fn session(dir: &Scratch, server: &Canned) -> Session {
         new_order: Url::parse(&server.url("/order")).unwrap(),
         account: Some(server.url("/acct/1")),
         nonce: Some("n0".to_owned()),
+        challenged: false,
     }
 }
 
@@ -167,10 +168,11 @@ fn an_authorization_for_another_name_or_a_wildcard_or_an_unsafe_token_is_refused
             ));
             let mut challenges = Challenges::new(files.path());
             let url = Url::parse(&server.url("/authz/1")).unwrap();
-            let refused = session(&dir, &server)
-                .authorize(&url, &hosts, &mut challenges)
-                .await;
+            let mut session = session(&dir, &server);
+            let refused = session.authorize(&url, &hosts, &mut challenges).await;
             assert!(refused.is_err(), "{what}");
+            // The CA was not told to check anything: no failed validation was made.
+            assert!(!session.challenged(), "{what}");
             // The authorization was read, and the challenge was not answered.
             assert_eq!(server.asked().len(), 1, "{what}");
             assert_eq!(
@@ -179,5 +181,50 @@ fn an_authorization_for_another_name_or_a_wildcard_or_an_unsafe_token_is_refused
                 "{what}"
             );
         }
+    });
+}
+
+#[test]
+fn a_challenge_that_the_ca_found_wrong_is_a_failure_after_it_was_told_to_check_and_a_refusal_before_is_not()
+ {
+    let dir = Scratch::new();
+    authority(dir.path(), "one");
+    let files = Scratch::new();
+    run(async {
+        let hosts = ["a.test".to_owned()];
+        let server = Canned::start(dir.path(), "one").await;
+        let authorization = |status: &str| {
+            serde_json::json!({
+                "identifier": {"type": "dns", "value": "a.test"},
+                "status": status,
+                "challenges": [{"type": "http-01", "url": server.url("/chall/1"), "token": "tok-1"}],
+            })
+            .to_string()
+        };
+        let nonce = [("Replay-Nonce", "n9")];
+        // The authorization is pending, the challenge is told to go on, and the CA looks and finds it invalid.
+        server.push(response(
+            "200 OK",
+            &nonce,
+            authorization("pending").as_bytes(),
+        ));
+        server.push(response("200 OK", &nonce, b"{}"));
+        server.push(response(
+            "200 OK",
+            &nonce,
+            authorization("invalid").as_bytes(),
+        ));
+        let mut challenges = Challenges::new(files.path());
+        let url = Url::parse(&server.url("/authz/1")).unwrap();
+        let mut session = session(&dir, &server);
+        assert!(!session.challenged());
+        let refused = session.authorize(&url, &hosts, &mut challenges).await;
+        assert!(refused.is_err());
+        assert!(session.challenged());
+        // The next order starts from the beginning: the mark is taken away when `issue` begins.
+        server.push(response("500 Internal Server Error", &nonce, b"{}"));
+        let mut again = Challenges::new(files.path());
+        assert!(session.issue(&hosts, "csr", &mut again).await.is_err());
+        assert!(!session.challenged());
     });
 }

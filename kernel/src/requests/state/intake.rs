@@ -138,10 +138,11 @@ impl Engine {
                 return;
             };
             self.next_tx = tx.checked_add(1);
-            let o = &mut rec(&mut self.reqs, ri).out;
-            o.txs.push(tx);
-            o.created = false;
-            self.held.push(Live::new(tx, ri));
+            let r = rec(&mut self.reqs, ri);
+            let resp = r.req.resp.is_some();
+            r.out.txs.push(tx);
+            r.out.created = false;
+            self.held.push(Live::new(tx, ri, resp));
             self.out.push_back(QFrame {
                 tx,
                 kind: QKind::Begin,

@@ -402,6 +402,18 @@ impl<C: Certificate, T> Raw<C, T> {
             let at = judged.filter(|_| main.capture.is_none());
             (e, at.map(|at| At::Route(at, Some("capture"))))
         })?;
+        config::response_consistent(&main.proxy, &main.kernel, &forward, main.admin.as_ref())
+            .map_err(|e| {
+                // The first route that has it names the place; a refusal about the settings is the file's.
+                let inspected = forward
+                    .routes
+                    .targets()
+                    .position(|route| route.inspect_response != config::ResponseMode::Off);
+                (
+                    e,
+                    inspected.map(|at| At::Route(at, Some("inspect_response"))),
+                )
+            })?;
         let routed = config::routed(
             self.access,
             self.rate_limit,

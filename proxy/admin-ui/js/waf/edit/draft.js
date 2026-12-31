@@ -196,6 +196,8 @@ export class RuleDraft {
     this.confs.sort((a, b) => (a.path < b.path ? -1 : 1));
     /** Grows with every change of the draft. */
     this.revision = 0;
+    /** The request of the access log that the draft was made for, `{ host, method, path, arg }`, or null: what the screen starts the try of the draft with. Nothing that was pasted is kept here. */
+    this.hint = null;
     /** The list of the files of the base, as the API gives it (the place of a file in it is what a read names it by), and the sizes by path. */
     this.files = detail.files.map((entry) => ({ path: entry.path, size: entry.size, sha256: entry.sha256 }));
     this.sizes = new Map(detail.files.map((entry) => [entry.path, entry.size]));

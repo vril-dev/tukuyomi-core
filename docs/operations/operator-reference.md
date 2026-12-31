@@ -19,7 +19,7 @@ tukuyomi-proxy <config>
 ```
 
 - Startup proceeds in this order:
-  1. Checks before start (not root, SIGCHLD, file descriptors)
+  1. Taking the sockets that systemd passes (see `proxy.socket_activation` below), and the checks before start (not root, SIGCHLD, file descriptors)
   2. The configuration file (if `managed` is present, also the selected version in the managed store and the files it points to; if `geo` is present, also loading and checking the country database)
   3. Upstream server name resolution, and the upstream CA files
   4. The TLS listeners' certificates and keys
@@ -28,7 +28,7 @@ tukuyomi-proxy <config>
   7. Binding the monitoring listener (when the configuration has `status`)
   8. Binding the control socket (when the configuration has `admin`)
   9. Starting the inspection kernel and preparing the inspector process (for each engine that starts)
-  10. Binding the listeners
+  10. Binding the listeners (with `proxy.socket_activation`, starting to accept on the sockets that systemd passes)
 - Every engine that has a chosen generation and an inspector process in the configuration starts. The default engine starts first, and the others follow in name order.
   - The default engine and the upstream engines need a chosen generation. If one has none, the proxy writes a `start: rules store refused: no generation is chosen` line and stops (exit 1).
   - If the default engine has no chosen generation but another engine has one, the proxy writes a `start: rules store refused: no generation is chosen for kernel.default_engine, but one is chosen for another engine` line and stops (exit 1). Set `kernel.default_engine`, or choose a generation for the default engine.
@@ -36,6 +36,7 @@ tukuyomi-proxy <config>
 - The log files are opened before the inspector processes. If a log file cannot be opened, the proxy writes a `start: record file refused: ...` line and stops without starting the inspector processes (exit 1). The capture files are opened right after them, and if one cannot be opened the proxy writes a `start: capture file refused: <reason>` line and stops in the same way (exit 1).
 - The monitoring listener and the control socket are bound before the inspector processes. If either cannot be bound, the proxy stops without starting the inspector processes (exit 1). For the control socket, it writes a `start: control socket refused: ...` line.
 - All listeners are bound only after the inspection kernels of every starting engine are ready. If even one cannot be bound, none is used and the proxy stops.
+- With `proxy.socket_activation` set to `true`, the listeners are not bound. The sockets that systemd passes are matched with `proxy.listeners` right after step 5, before the log files are opened, and each listener takes the socket that is bound to its address. If they do not match, the proxy writes a `start: passed sockets refused: <reason>` line and stops without starting the inspector processes (exit 1; see `proxy.socket_activation` below). The proxy starts to accept connections on the sockets in step 10. The connections that arrive before that wait in the queue of the socket.
 - Signal handling becomes active after step 6. Any signal that arrives earlier (name resolution can take up to `resolve_timeout_ms`) simply ends the proxy.
 - The log gets a `start: the kernel is ready` line when the kernels are ready, and a `start: listening` line when the listeners begin to listen (`line` log; see "Logs" below).
 - If the environment variable `NOTIFY_SOCKET` is set, the proxy sends `READY=1` after binding all listeners (see "Notifications to systemd" below).
@@ -44,7 +45,7 @@ tukuyomi-proxy <config>
 | Exit code | Meaning |
 |---|---|
 | 0 | Stopped by a signal, and the inspection kernels were confirmed to have stopped (the inspector processes ended and the work directories were removed) |
-| 1 | Any other exit. This includes starting as root, a failed check before start, an upstream name that cannot be resolved, an unusable CA file, a rejected certificate or key, a rejected rules store or generation, a rejected reputation store or list, a default engine or upstream engine without a chosen generation, a rejected managed store or version, a log file or a capture file that cannot be opened, and a monitoring listener or control socket that cannot be bound (nothing has started in these cases) |
+| 1 | Any other exit. This includes starting as root, a failed check before start, an upstream name that cannot be resolved, an unusable CA file, a rejected certificate or key, a rejected rules store or generation, a rejected reputation store or list, a default engine or upstream engine without a chosen generation, a rejected managed store or version, sockets passed by systemd that are refused, a log file or a capture file that cannot be opened, and a monitoring listener or control socket that cannot be bound (nothing has started in these cases) |
 | 2 | An argument error, or a configuration file that was rejected |
 
 ### `config check`
@@ -57,6 +58,7 @@ tukuyomi-proxy config check <config>
   - If everything passes, it writes a single `accepted` line to standard output and exits 0.
   - Other lines go to standard error and begin with `config check:`. Only an argument error gives a line that begins with `config:`, followed by a usage line.
   - The exit codes are the same as for start.
+  - It does not look at the sockets that systemd passes. The match with `proxy.listeners` is made only at start.
   - It checks the inspection kernel settings for each engine that has a chosen generation. If the inspection kernel settings of a generation cannot be built, it writes a `config check: rules generation refused: <reason>` line and exits 1. The inspection engines in this build are `coraza` and `modsecurity`. `modsecurity` can be used only when `kernel.engines` in the configuration has an inspector process (see `engines` under "`kernel`" below).
   - With the same messages as start, it rejects a default engine or an upstream engine that has no chosen generation (`config check: rules store refused: no generation is chosen`, `config check: rules store refused: no generation is chosen for kernel.default_engine, but one is chosen for another engine`; both exit 1).
   - If the default engine or an upstream engine is `modsecurity` and the configuration has no `kernel.engines`, it rejects the configuration file or version. An engine that no upstream uses is neither checked nor started if the configuration has no inspector process for it, even when a generation is chosen.
@@ -86,6 +88,7 @@ tukuyomi-proxy rules activate <config> <fingerprint>
 tukuyomi-proxy rules deactivate <config> <engine>
 tukuyomi-proxy rules remove <config> <fingerprint>
 tukuyomi-proxy rules list <config>
+tukuyomi-proxy rules openapi <document> --host <host>... --prefix <path> --out <dir> [--name <name>] [--engine <name>] [--block] [--id-base <number>] [--allow-unenforced]
 ```
 
 Each of these is a short-lived command that runs as a process separate from the running proxy. The running proxy does not notice the changes these commands make, so to have it use a new generation, send it SIGUSR1 (see "Signals" below). The API of the admin process chooses a generation and then asks the running proxy to switch (see the [admin reference](admin-reference.md); for the request, see "Control Socket").
@@ -97,6 +100,7 @@ Each of these is a short-lived command that runs as a process separate from the 
 | `deactivate` | Clears an engine's chosen generation. The next proxy to start does not start that engine. A running proxy does not stop an engine it has started. For the default engine and for an upstream engine, the command refuses without clearing the choice (exit 1; see "Chosen Generation per Engine" below) | `<fingerprint> deactivated` (the generation that is no longer chosen) |
 | `remove` | Deletes a generation that is not chosen for any engine and is not used by any proxy | `<fingerprint> removed` |
 | `list` | Lists the generations | The fingerprint, the creation time (seconds since the epoch), the mode (`block`, `detect`, or `unknown` if the manifest cannot be read), the engine (`coraza`, `modsecurity`, or `unknown` if the manifest cannot be read), `routes` and the count if the generation has bypass routes, and `current` on the chosen generation of each engine (if two engines have a chosen generation, two lines have it). When the chosen generation cannot be determined (the file cannot be read, the content is invalid, or `current` and `current.<engine>` disagree), it writes all the generation lines, then writes a `rules list: <reason>` line to standard error and exits 1 |
+| `openapi` | Writes rule files from an OpenAPI document, to be imported with `--rules-before` and `--data`. It takes no `<config>`, and does not open the rules store. See "Protecting an API with an OpenAPI Document" | The paths of the files that you import, and the lines to import them |
 
 `import` takes the following input. The paths in the options can also be relative to the current directory.
 
@@ -234,6 +238,22 @@ These short-lived commands put a list for IP reputation into the reputation stor
 
 The exit codes are as follows. 0 is success. 1 is any other end (a store that is refused, a list that cannot be read, fetched, or is refused, a list that is too far from the chosen list, a store that is in use, and running as root). 2 is an argument error, or a configuration file that was rejected (this includes a configuration file without `reputation_store`: `reputation import: configuration refused: there is no reputation_store object`, and, for `fetch`, one without its `feed`: `reputation fetch: configuration refused: there is no reputation_store feed object`).
 
+### `reputation serve`
+
+```text
+tukuyomi-proxy reputation serve <config>
+```
+
+The command that a socket unit of systemd starts for the admin screen (see "Socket Units for the Admin Screen" in the [build and deployment guide](../build/binary-deployment.md)). The standard input, the standard output, and the standard error are the connection. It reads one request within 5 seconds (and, for an import, the list within 30 more seconds), and does what `reputation fetch` or `reputation import` does:
+
+| Request | What it does |
+|---|---|
+| `fetch` | The same as `reputation fetch`, with one more rule: if the chosen list was put in (or confirmed again) less than 10 minutes ago, it writes `reputation fetch: the list in use was put in less than 10 minutes ago` and exits 1, and makes no connection. A time of the list that is after the clock (the clock was set back) is not held against the fetch. |
+| `import <length>` | A list of `<length>` bytes (1 to 8,388,608) follows the line. It is put in as `reputation import` does, but it is checked against the chosen list as a fetched list is: a list that is far from it (see "When a Fetch Fails" under "IP Reputation") is refused. A store whose chosen list cannot be read is refused too. |
+| `import <length> force` | The same, without the check against the chosen list, as `reputation import` of a file always is. It is the way to put in a list that you have checked and that is far from the chosen list, and to repair a store whose choice cannot be read. |
+
+The request has no path and no URL. A request that is not one of these, comes late, or is cut short ends with exit 2 and a line `reputation: <reason>`. The command checks everything again, as in a run by hand: the configuration, the store, the lock, and the list. The answer is what the commands write (the two result lines, and the other lines, each starting with `reputation import:` or `reputation fetch:`), and a last line `exit 0`, `exit 1`, or `exit 2`. Every line goes to the connection and also to the standard error, which the unit sends to the journal (`StandardError=journal`; see "`acme serve`"). The store gets no new kind of file: a `reputation serve` and a 0.5.1 command can use the same store.
+
 ### `notify`
 
 ```text
@@ -253,7 +273,7 @@ tukuyomi-proxy notify test <config>
 ### `acme renew`
 
 ```text
-tukuyomi-proxy acme renew <config>
+tukuyomi-proxy acme renew <config> [<version>]
 ```
 
 - It checks the certificates that have `acme`, in configuration order (with `managed`, the admin route first and then the version's sites; see "ACME Sites" below). A certificate that meets any of the following needs renewal, and the command places a new order for it with a new key.
@@ -270,6 +290,10 @@ tukuyomi-proxy acme renew <config>
   - A `failed` certificate leaves its files as they were.
 - With `managed` and `acme`, if no certificate has `acme` (neither the admin route nor a site of the version), the command writes no result line, writes one line to standard error, and exits 0.
 - With `managed`, the command loads the `current` version, and that version cannot be deleted until the command exits. It does not take the managed store lock.
+- With `<version>` (64 lowercase hexadecimal digits, the name of a version of the managed store, which need not be the `current` one or the one in force), the command loads that version and checks only its sites that have `acme`. It does not check the certificates of the listeners or the admin route, which the run without a version checks. This issues the certificates of a version before you apply it (see "ACME Sites" below). A version that the store does not have, and a configuration without `managed`, are rejected with exit 2 (`configuration refused`). The DNS name of every host of the version must already point to port 80 of this proxy, because the CA asks there: the command cannot issue a certificate for a host that does not point to this proxy yet.
+- The lock of `acme.challenge_dir` (the file `.lock`) is taken, without waiting, right before the first file of a challenge is written, and kept to the end of the run. A run that has nothing to order, one in which every certificate is `valid`, and one that fails before the CA is asked (the CA file or the account key cannot be read, the CA cannot be reached) take no lock and work as before, also when the directory is not there. If another `acme renew` or `acme serve` holds the lock, the certificate that needed it is `failed` with the line `acme renew: <place>: another acme renew is running`, and the later certificates of the run fail the same way at once. A run with a version (an operator's, or one that the admin process asked for) does not wait. The run without a version (the timer) tries once a second for up to 60 seconds, within `timeout_ms`, so that a run of an operator at the time of the timer does not cost a day.
+- Failed validations are recorded for each host, in the file `.failed` of `acme.challenge_dir`: the last 3 times, none older than an hour, for at most 512 hosts. A failure counts only when the CA was told to check a challenge and did not find it right. A CA that cannot be reached, a file that cannot be read or written, a refused configuration and a lock that is held count for nothing and are tried again at once. A site whose order fails in this way counts for each of its hosts. A run with a `<version>` does not ask the CA for a site one of whose hosts has failed 3 times in the last hour: the site is `failed`, with the line `acme renew: <place>: the CA found the challenge of <host> wrong 3 times in the last hour, and is not asked again until <UTC time> (in <n> seconds)`, where the time is an hour after the oldest of the three. The run without a version (the timer) is not refused, but its failures are recorded. Every save of a version gives it a new name, but the hosts stay the same, so the record follows the hosts and not the version. The number 3 is the limit of this command; the limits of the CA are on its page (for Let's Encrypt, <https://letsencrypt.org/docs/rate-limits/>). To try again at once, delete `.failed` (at your own risk with the CA).
+- For every challenge of an order, the command puts a file `<token>.host` before the file `<token>` in `challenge_dir`: the host to prove, in lowercase. The proxy answers the challenge for a host that its configuration does not have only when this file holds exactly that host (see "Requirements" under "ACME"). Both files are removed when the order ends.
 - From what it receives from the CA, the only thing it writes to standard error is the `type` of a problem document.
 - When it receives SIGINT or SIGTERM, it deletes the challenge files and exits at once.
 - The running proxy does not notice new certificates, so after the command, send it SIGUSR2 (`sudo systemctl kill -s SIGUSR2 --kill-whom=main tukuyomi-core.service`).
@@ -279,6 +303,17 @@ tukuyomi-proxy acme renew <config>
   - 2: an argument error, a configuration file that was rejected (with `managed`, this includes a managed store, `current`, or version with which the proxy would not start), or a configuration file without `acme`
 
 For the procedure, see "ACME" below.
+
+### `acme serve`
+
+```text
+tukuyomi-proxy acme serve <config>
+```
+
+The command that a socket unit of systemd starts for the admin screen (see "Socket Units for the Admin Screen" in the [build and deployment guide](../build/binary-deployment.md)). The standard input, the standard output, and the standard error are the connection. It reads one request, `issue <version>` (a line of at most 128 bytes; the version is 64 lowercase hexadecimal digits), within 5 seconds, and runs `acme renew <config> <version>`. Any other request, a request that comes late, and a request that is cut short are refused with `acme renew: <reason>` and exit 2. The request has no path, no host, and no URL. Everything is checked again as in a run by hand: the version is loaded from the managed store, the lock is taken, and the record of the failed versions is looked at.
+
+- The answer is what `acme renew` writes (the result lines and the other lines, in the order they were written), and a last line `exit 0`, `exit 1`, or `exit 2`: the exit code of the command. Every line goes to the connection (standard output) and also to the standard error: with `StandardError=journal` in the unit (see the example), the journal keeps what the command said, so that a failure can be read later, after the admin screen shows another run. With `StandardError=socket` every line would come twice. The exit code of a service does not come back through the connection, so an answer without that last line is a failure.
+- The command takes the argument `serve`; it does not guess from its standard input that it was started this way. Do not run it from a terminal.
 
 ### `admin` (Admin Process Commands)
 
@@ -316,14 +351,14 @@ Earlier versions stop when they receive SIGHUP. When upgrading from such a versi
 - The proxy also refuses, changing nothing, when an upstream engine in the new configuration is not running or not ready (`reload: configuration refused: the engine of an upstream is not ready (upstream <name>)`, where `<name>` is the name of that upstream). A reload does not start inspector processes, so start that engine first with SIGUSR1 (see "SIGUSR1 (Generation Switch)" and "Chosen Generation per Engine" below). For a `reload` request on the control socket, this refusal has `reason` `fixed`.
 - Both a switch and a refusal are counted in `tukuyomi_config_reloads_total` (`replaced`, `refused`). A reload started with `reload` on the control socket is counted in the same way.
 - What can change:
-  - The `proxy` setting keys (except those that cannot change, below), and the listeners (adding, removing, reordering, TLS and certificates, `http2`, `http3`, `redirect`, `proxy_protocol`)
+  - The `proxy` setting keys (except those that cannot change, below), and the listeners (adding, removing, reordering, TLS and certificates, `http2`, `http3`, `redirect`, `proxy_protocol`). With `proxy.socket_activation` set to `true`, the addresses of the listeners cannot change; only their order can (see below)
   - `forward` (the upstreams and the routes). The names of the upstream servers are resolved again at every reload. An upstream's `engine` can change if the new engine is running. With `managed`, this means the version's sites, upstreams, routes, and default upstream
   - An upstream's `ca_file`, the listeners' certificates and keys, and the ACME challenges
   - The global `access` and `rate_limit`, `reputation`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, and `geo` (the country database is loaded). The list of IP reputation is not read by a reload: the proxy takes up a new list by itself (see "IP Reputation" under "Access Control and Rate Limits" below)
   - The admin route's certificate and `access`
   - `records.keep`
   - `capture.requests`, and the `capture` of a route
-- Setting keys that cannot change while running: `proxy.max_conns`, `max_buffered_bytes`, `drive_slice_ms`, `ready_wait_ms`, `stop_inspect_ms`, `stop_wait_ms`, `records` (everything except `keep`, and whether it is present), `capture` (everything except `requests`, and whether it is present), `status`, `admin`, `admin.route.host`, `rules.store`, `reputation_store` (everything, and whether it is present), `notifications` (everything, and whether it is present), `managed` (whether it is present, and `dir`), and `kernel` (everything, including `default_engine`). A configuration in which any of them differs from start is refused as a whole (`reload: configuration refused: <key> cannot change while running`). To change them, restart.
+- Setting keys that cannot change while running: `proxy.max_conns`, `max_buffered_bytes`, `drive_slice_ms`, `ready_wait_ms`, `stop_inspect_ms`, `stop_wait_ms`, `proxy.socket_activation`, `proxy.listeners` (only while `socket_activation` is `true`: the set of the addresses of the listeners; their order can change), `records` (everything except `keep`, and whether it is present), `capture` (everything except `requests`, and whether it is present), `status`, `admin`, `admin.route.host`, `rules.store`, `reputation_store` (everything, and whether it is present), `notifications` (everything, and whether it is present), `managed` (whether it is present, and `dir`), and `kernel` (everything, including `default_engine`). A configuration in which any of them differs from start is refused as a whole (`reload: configuration refused: <key> cannot change while running`). To change them, restart.
   - The admin process and the records shipper also read `records`, `status`, `admin`, `rules.store`, `managed`, and `kernel` from the same file at start, and the notification process reads `status` and `notifications`, so if only the proxy changed them, the values would no longer match. `admin.route.host` is used together with `admin.origin`, which the admin process reads at start, so it cannot change.
 - Connections:
   - Connections accepted after the switch use the new configuration. Open connections keep using the configuration they were accepted with, and are closed as follows. Requests are not refused.
@@ -394,13 +429,13 @@ Earlier versions stop when they receive SIGHUP. When upgrading from such a versi
 The following are read at start and stay as they are until the proxy is restarted.
 
 - The setting keys that cannot change while running, listed under "SIGHUP (Configuration Reload)" above (the location and size of `records`, the setting keys of `capture` other than `requests`, `status`, the control socket path of `admin`, `admin.route.host`, `rules.store`, `reputation_store`, `notifications`, `managed`, `kernel`, and so on)
-- The admin process, the records shipper, and the notification process do not reload the configuration (all three stop on SIGHUP). After you change the configuration, restart them (see the [admin reference](admin-reference.md), "Records Shipper" below, and "Notifications" under "Monitoring" below).
+- The admin process, the records shipper, the search process, and the notification process do not reload the configuration (all four stop on SIGHUP). After you change the configuration, restart them (see the [admin reference](admin-reference.md), "Records Shipper" below, and "Notifications" under "Monitoring" below).
 
 ## Stopping
 
 Here, t0 is the time of the first reason to stop (a signal, or a failure at start or in the driver).
 
-1. The proxy closes the listeners and refuses new requests. It also closes the control socket and deletes its file (a client that was waiting for a response does not receive it). It closes the connections that are waiting for the next request. The UDP sockets of listeners with `http3` stay open until their QUIC connections have ended, and refuse new connection attempts in the meantime. A QUIC connection that has no open request is closed at once. One that has open requests is sent `GOAWAY`, and is closed after the client has received their responses (for each response, at most `response_idle_ms` after the proxy has written it to its end) (see `http3` under "`proxy.listeners`" below). `/readyz` becomes 503 `stopping`, and if `NOTIFY_SOCKET` is set, the proxy sends `STOPPING=1`.
+1. The proxy closes the listeners and refuses new requests. It also closes the control socket and deletes its file (a client that was waiting for a response does not receive it). It closes the connections that are waiting for the next request. With `proxy.socket_activation`, the proxy only closes its own descriptors of the sockets that systemd passes: systemd keeps the sockets, and the connections that wait in their queues are accepted by the proxy that starts next. The UDP sockets of listeners with `http3` stay open until their QUIC connections have ended, and refuse new connection attempts in the meantime. A QUIC connection that has no open request is closed at once. One that has open requests is sent `GOAWAY`, and is closed after the client has received their responses (for each response, at most `response_idle_ms` after the proxy has written it to its end) (see `http3` under "`proxy.listeners`" below). `/readyz` becomes 503 `stopping`, and if `NOTIFY_SOCKET` is set, the proxy sends `STOPPING=1`.
 2. Inspection ends by `t0 + stop_inspect`.
 3. The proxy waits until `t0 + stop_wait` for connections to finish, and cuts off the rest. WebSocket tunnels do not end when a stop begins, so they are cut off at this point. After this, it closes the monitoring listener.
 4. It waits until `t0 + stop_wait + kill_grace` for the inspection kernels of all running engines to end.
@@ -423,6 +458,7 @@ This lists every top-level setting key. A configuration file that has `managed` 
 {"proxy": {..}, "forward": {..}, "kernel": {..}, "rules": {"store": {..}}, "acme": {..}, "status": {..}, "records": {..}, "capture": {..}, "access": {..}, "rate_limit": {..}, "host_policies": [..], "expose_waf_debug_headers": true, "block_response": {..}, "upstream_error_response": {..}, "reputation_store": {..}, "reputation": true, "notifications": {..}, "geo": {..}, "admin": {..}, "managed": {..}}
 ```
 
+- In the `proxy` object, `socket_activation` can be omitted (see `proxy.socket_activation` below).
 - `acme`, `status`, `records`, `capture`, `access`, `rate_limit`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `reputation_store`, `reputation`, `notifications`, `geo`, `admin`, and `managed` can be omitted (see the sections below). For `reputation_store` and `reputation`, see "IP Reputation" under "Access Control and Rate Limits" below. For `notifications`, see "Notifications" under "Monitoring" below; it is a setting key of the configuration file also with `managed`, and a version cannot have it. For `capture`, see "Request Capture" below; it too is a setting key of the configuration file also with `managed`, and a version cannot have it (a route of a version can have `capture`).
 
 - The file is one JSON object in UTF-8, up to 256 KiB.
@@ -576,12 +612,14 @@ This example shows a TLS listener (with HTTP/2, HTTP/3, and an ACME certificate)
 | Setting key | Range | Meaning |
 |---|---|---|
 | `listeners` | 1 to 8 | The listeners (see `proxy.listeners` below) |
+| `socket_activation` | `true` or `false`. Can be omitted | If `true`, the proxy takes its TCP listeners from the sockets that systemd passes instead of binding them (see `proxy.socket_activation` below). If omitted, it is `false` |
 | `max_conns` | 1 to 65536 | The number of client connections held at the same time. All listeners are counted together. A QUIC connection of a listener with `http3` is counted too, and a new QUIC connection that finds no slot left is refused at once instead of waiting (see `http3` below) |
 | `max_head_bytes` | 1024 to 32768 | The maximum size of the request header section (in bytes). Beyond it, 431 (414 if the limit is reached before the end of the request line appears) |
 | `max_body` | 1 KiB to 4 GiB | The maximum size of the request body (the length after decompression). Beyond it, 413. A gzip body on a route that is inspected can be up to `inspect_body` (see "Request Body Limits and Inspected Length" below). A gzip body on a bypass route is not decompressed, so it is counted at the length as sent |
 | `inspect_body` | 1 KiB to 1 MiB, and at most `max_body` | How many bytes from the start of the body are inspected. For a longer body, the rest is passed on without inspection |
 | `max_body_wire` | `max_body` to `2 × max_body + 4 MiB` | The maximum number of bytes on the wire for a chunked body (including the chunk size lines and delimiters). Beyond it, 413 |
-| `max_buffered_bytes` | `2 × inspect_body + 24 KiB + 32 KiB` to 4 GiB | The total budget of bytes that requests buffer (see "Request Body Limits and Inspected Length" below). When it runs out, 503 |
+| `inspect_response_body` | 1 KiB to 256 KiB. If omitted, 16 KiB | How many bytes from the start of a response body are inspected on a route that has `inspect_response`. The rest of the body is sent without inspection (see "Response Inspection" below) |
+| `max_buffered_bytes` | `2 × inspect_body + 24 KiB + 32 KiB` to 4 GiB (plus `2 × inspect_response_body` when a route has `inspect_response`) | The total budget of bytes that requests buffer (see "Request Body Limits and Inspected Length" below). The first part of a response that is inspected is counted in it too. When it runs out, 503 |
 | `upstream_max_headers` | 1 to 1024 | The maximum number of fields in the header section of a response from an upstream |
 | `upstream_max_head_bytes` | 8192 to 1 MiB | The maximum size of the header section of a response from an upstream (in bytes). It is also the size of the read buffer used on a connection to an upstream |
 | `upstream_head_wire` | `2 × upstream_max_head_bytes` to 4 MiB | The maximum number of bytes read from an upstream up to the final response header section (including 1xx) |
@@ -593,7 +631,7 @@ This example shows a TLS listener (with HTTP/2, HTTP/3, and an ACME certificate)
 
 ### `proxy`: Times
 
-Every range is 1 ms to 3600 s, except that `keepalive_timeout_ms` can also be 0 and `conn_total_ms` can be up to 24 hours.
+Every range is 1 ms to 3600 s, except that `keepalive_timeout_ms` can also be 0, `conn_total_ms` can be up to 24 hours, and `inspect_response_wait_ms` is 1 ms to 60 s.
 
 | Setting key | Meaning |
 |---|---|
@@ -602,6 +640,7 @@ Every range is 1 ms to 3600 s, except that `keepalive_timeout_ms` can also be 0 
 | `head_read_ms` | The time to finish reading the request header section. The first header section on a connection is counted from `accept` (including the TLS handshake, and the PROXY protocol header of a listener that has `proxy_protocol`), and later ones from their first byte. An HTTP/2 header block is counted from the first byte of the `HEADERS` frame. With HTTP/3, the QUIC handshake and a connection that has had no request yet are counted from `accept`, and the `HEADERS` frame of a request stream is counted from the moment the proxy takes the stream (see `http3` below) |
 | `body_read_ms` | The time to finish reading the first part of the body (up to `inspect_body`, or the whole body), counted from the end of the header section. For the rest of a longer body, the connection is cut when the time between reads exceeds this time. With HTTP/3, it is also the time to wait for the end of a stream after a `HEADERS` frame that has `content-length: 0` (see `http3` below) |
 | `inspect_wait_ms` | The time a request waits for the inspection result |
+| `inspect_response_wait_ms` | On a route that has `inspect_response`, the time from the arrival of the response header section of the upstream to the arrival of the first `inspect_response_body` bytes of the body. If omitted, 3000 (see "Response Inspection" below) |
 | `upstream_connect_ms` | The time to connect to an upstream (including the TLS handshake) |
 | `upstream_header_ms` | The time from the start of sending the request to the upstream until the response header section is received. It includes the time to send. For a request whose body is streamed, it is counted from when the last piece is handed to the upstream connection |
 | `request_total_ms` | The maximum time from the start of a request to the response header section. It includes receiving the body and inspection. It does not include the time to stream the response body. For the first request on a connection it is counted from `accept` (including the TLS handshake), and for later requests from the later of the first byte and the previous response. With HTTP/2 it is counted from the moment the header block has been read, and with HTTP/3 from the moment the proxy takes the stream of the request |
@@ -629,6 +668,7 @@ A listener is `{"address", "tls"?, "redirect"?, "proxy_protocol"?}`.
   - At least one normal listener or `tls` listener is needed.
   - If there is a `redirect` listener, a `tls` listener is also needed.
   - Two listeners cannot have the same address. Nor can two listeners have the same port when one of them has `0.0.0.0` or `::`.
+  - With `socket_activation`, each listener needs a socket that systemd passes and that is bound to its address (see `proxy.socket_activation` below).
 
 `tls` is `{"min_version", "certificates", "http2"?, "http3"?}`. With `managed`, it is `{"min_version", "http2"?, "http3"?}`, and writing `certificates` is rejected (`a tls listener has certificates while the configuration has managed`). In that case, write the certificates in the sites of the managed configuration version and in `admin.route` (see "Managed Configuration" below).
 
@@ -804,6 +844,36 @@ The listener works as follows.
 - Whether the header of a health check of an AWS Network Load Balancer is LOCAL or PROXY with the family UNSPEC is not confirmed, because AWS does not document it and it has not been tried against a real load balancer. The proxy accepts both.
 - At a configuration reload (SIGHUP), a change of `proxy_protocol` is used by the connections that are accepted after the switch (see "SIGHUP (Configuration Reload)" above). Because the header is required, a connection of the load balancer is closed in the time between the change of the proxy and the change of the load balancer. To avoid the gap, add a listener with `proxy_protocol` at a new port, point the load balancer at the new port, and then remove the old listener.
 - On a normal listener or a redirect listener that has `proxy_protocol`, the connection of the certificate authority for the ACME challenge must also reach the proxy through the load balancer. A connection that comes without the header, or from a peer that is not trusted, is closed (see "ACME" below).
+
+### `proxy.socket_activation`
+
+`socket_activation` can be omitted from `proxy`. It is `true` or `false`, and if omitted it is `false`: the proxy binds its listeners itself. With `true`, the proxy does not bind its TCP listeners. It takes the listening sockets that a socket unit of systemd holds (socket activation), so that a restart of the proxy does not close them (see "Socket Unit" under "systemd" in the [build and deployment guide](../build/binary-deployment.md)). The UDP sockets of `http3`, the monitoring listener (`status`), and the control socket are still bound by the proxy.
+
+- The proxy needs both: `socket_activation` set to `true`, and sockets that systemd passes to it. It knows that sockets are passed from the environment variables `LISTEN_PID` (the process ID of the proxy) and `LISTEN_FDS` (the number of sockets, up to 8; the sockets are the descriptors 3 and up). `LISTEN_FDNAMES` is not read, and the environment is not changed. If only one of the two is there, the proxy stops (exit 1) before it starts the inspector processes.
+- Each listener of `proxy.listeners` needs exactly one passed socket, and every passed socket must be the socket of a listener. A socket is matched with a listener by its address and port, as the configuration writes them: `0.0.0.0` and `[::]` are different addresses, and so are `127.0.0.1` and `[::ffff:127.0.0.1]`. A `[::]` socket that systemd opens with `BindIPv6Only=both` takes IPv4 clients too, and one with `ipv6-only` does not. The proxy accepts both for a listener at `[::]`. The order of the sockets does not matter.
+- A passed socket must be a listening TCP socket of IPv4 or IPv6. A UDP socket, a Unix socket, a socket that is not listening (a socket unit with `Accept=yes` passes connected sockets), and a socket of another protocol (`SocketProtocol=mptcp`, for example) are refused.
+- The proxy sets close-on-exec and non-blocking mode on the sockets it takes. They are not passed to the inspector processes.
+- The refusals are written as one `start: passed sockets refused: <reason>` line, and the exit code is 1.
+
+| `<reason>` | Case |
+|---|---|
+| `proxy.socket_activation is true, and no socket is passed` | `true`, and `LISTEN_PID` and `LISTEN_FDS` do not pass sockets to this process |
+| `sockets are passed, and proxy.socket_activation is not true` | Sockets are passed, and the setting key is omitted or `false` |
+| `proxy.socket_activation is true, and LISTEN_PID is the process id of another process` | `LISTEN_PID` is not the process ID of the proxy (for example, a script starts the proxy as a child process without `exec`) |
+| `LISTEN_PID is not a number`, `LISTEN_FDS is not a number`, `<n> sockets are passed, and the most is 8` | The environment variable cannot be read, or passes more than 8 sockets |
+| `descriptor <n> is not open`, `descriptor <n> is not a socket` | `socket_activation` is `true`, and `LISTEN_FDS` is larger than what systemd passed, or names a descriptor that is not a socket |
+| `descriptor <n> is not an IPv4 or IPv6 socket`, `descriptor <n> is not a TCP stream socket`, `descriptor <n> is not a listening socket` | The passed socket is of another kind (see above) |
+| `descriptor <n>: <call> failed` | A system call on the descriptor failed |
+| `two passed sockets are bound to <address>` | Two sockets have the same address (the same socket passed twice, for example) |
+| `a passed socket is bound to <address>, which no listener has` | A socket that no listener of `proxy.listeners` uses |
+| `the listener <address> has no passed socket` | A listener that has no socket |
+
+- When the proxy cannot start because of the environment (`LISTEN_PID` that names another process, or a value that is not a number) and a passed descriptor is still open, the check before start refuses first with `start: host check refused: a descriptor above 2 is not close-on-exec`, and a `start: passed sockets not taken: <reason>` line follows it with the reason.
+- A refused start closes only the descriptors of the proxy. The sockets stay in systemd, and connections that arrive wait in their queues until the service is started again; they are not refused.
+- If the key is omitted or `false` and systemd passes no socket, nothing changes. A value of `LISTEN_PID` or `LISTEN_FDS` that cannot be read, that is for another process, or that names a descriptor that is not open, is ignored then. A passed descriptor that is open but is not wanted (a socket passed with the setting key omitted, for example) is still refused, as it was before: by the check before start, or by the line `sockets are passed, and proxy.socket_activation is not true`.
+- A configuration reload (SIGHUP) cannot change `proxy.socket_activation`, nor add, remove, or change the address of a listener while it is `true`: the sockets are systemd's, and an address that is left out would stay open with nobody to accept on it. The configuration is refused whole with `reload: configuration refused: proxy.listeners cannot change while running` (or `proxy.socket_activation cannot change while running`). The listeners can be put in another order, and their other settings (TLS, `http2`, `redirect`, and so on) can change. To change the addresses, change the socket unit and the configuration, and restart the socket unit (see "Socket Unit" in the build and deployment guide). A listener with `http3` can be added to or removed from an address that stays.
+- The size of the queue of the connections that are not accepted yet is that of the socket unit (`Backlog=`). A proxy that binds itself asks for a queue of 128.
+- The admin process, the records shipper, and the notification process read `socket_activation` too (they read the same file), so replace all the executables together. These processes do not take sockets, so do not give them a socket unit.
 
 ### `forward`
 
@@ -1000,7 +1070,7 @@ Sending a small share of an upstream's requests to a server of a new version (a 
 - A status code that the new server returns (500, for example) is not a failure (see above), so the proxy does not take the server out of use for answering with errors. The request log has `upstream`, `server`, and `status` for each request (see "Request Log (`request`)" under "Logs" below), and counting its lines by `server` shows how the new server is doing.
 - The new server is in the same upstream, which has one `engine`, so the generation of that engine (its mode and its bypass routes included) inspects a request in the same way whichever server it goes to.
 
-A route is `{"host"?, "path"?, "path_regex"?, "priority"?, "upstream", "access"?, "rewrite"?, "stream"?, "max_body"?, "records"?, "capture"?}`.
+A route is `{"host"?, "path"?, "path_regex"?, "priority"?, "upstream", "access"?, "rewrite"?, "stream"?, "max_body"?, "records"?, "capture"?, "inspect_response"?}`.
 
 | Setting key | Meaning |
 |---|---|
@@ -1015,6 +1085,7 @@ A route is `{"host"?, "path"?, "path_regex"?, "priority"?, "upstream", "access"?
 | `max_body` | The body limit for that route. It is at most `proxy.max_body`, so it can only lower the limit. If 0, no body is accepted |
 | `records` | How logs are kept for that route's requests: one of `best_effort`, `required`, and `security`. If omitted, it follows `records.keep` (see "How Logs Are Kept (`keep` and the `records` of a Route)" under "Logs" below) |
 | `capture` | Whether the requests that a rule blocked, or would have blocked in detect-only mode, are copied to the capture files: `off` or `judged`. If omitted, it follows `capture.requests`. `judged` needs the setting key `capture` in the configuration file (see "Request Capture" below) |
+| `inspect_response` | Whether the responses of the upstream are inspected before they are sent: `off`, `block`, or `detect`. If omitted, `off`. It needs `kernel.response_queue` of 1 or more, and the engine `coraza`, and a route cannot have it together with `stream` (see "Response Inspection" below) |
 
 - A route compares the request's `Host`, and the request target up to the first `?`, as the bytes received.
   - Nothing is decoded or normalized. The path is case-sensitive.
@@ -1026,7 +1097,7 @@ A route is `{"host"?, "path"?, "path_regex"?, "priority"?, "upstream", "access"?
   - Then `priority`: the smaller number first.
   - Then the path: a route for exactly that path before a route with a `path_regex`, a route with a `path_regex` before a prefix, a longer prefix before a shorter one, and a route with a path before one without.
   - Of two routes with a `path_regex` that are equal in all of these, the one written first is used.
-- The default upstream has no `access`, `rewrite`, `stream`, `max_body`, `records`, or `capture`. The log of a request that goes to the default upstream follows `records.keep`, and whether it is copied follows `capture.requests`.
+- The default upstream has no `access`, `rewrite`, `stream`, `max_body`, `records`, `capture`, or `inspect_response`. The log of a request that goes to the default upstream follows `records.keep`, and whether it is copied follows `capture.requests`.
 - Before a route is chosen, the proxy handles the admin route, applies the global `access`, `reputation`, and `rate_limit` and the host policies, and checks `Host` on TLS connections (see "Order of Request Checks" under "Access Control and Rate Limits" below).
 - After a route is chosen, and before reading the body or inspecting, the proxy responds as follows.
   - No route matches and there is no default upstream: 404
@@ -1157,7 +1228,8 @@ There is one inspection kernel for each engine that has started. `slots`, `wait_
 | `gomemlimit` | 1 to 9223372036854775807 (bytes) | The inspector process's `GOMEMLIMIT`. The ModSecurity inspector process does not use it (it only returns the received value in the first message, and it is not a memory limit) |
 | `slots` | 1 to 4 | The number of requests inspected at the same time |
 | `wait_queue` | 1 or more, at most `max_conns` | The number of requests waiting for an inspection slot. For each engine, the proxy lets at most this many requests be in inspection or waiting at the same time, and a request beyond that gets 503 (`no inspection permit` in the `reason` of its log line). When the admin screens first load through the proxy, they request about 50 files at once over one HTTP/2 or HTTP/3 connection, so a smaller value can make some of them fail with 503 (the example uses 62) |
-| `records` | At least `slots + wait_queue` | The number of request records held at the same time. This is a different setting key from the top-level `records` (the log files) |
+| `response_queue` | 0 to 4096, at most `max_conns`. If omitted, 0 | The number of responses that can be in inspection, or waiting for it, at the same time for each engine (see "Response Inspection" below). It is separate from `wait_queue`, so a response never takes the place of a request. A request of a route with `inspect_response` takes its place before it goes to the upstream, so this is also the number of such requests that can be under way at once. A route with `inspect_response` other than `off` is rejected while it is 0. It cannot change while running |
+| `records` | At least `slots + wait_queue + response_queue` | The number of request records held at the same time (the records of responses are included). This is a different setting key from the top-level `records` (the log files) |
 | `discard_limit` | Less than the maximum value of `u32` | The number of responses that may be discarded in one run of an inspector process. Beyond it, it is treated as a connection error |
 | `tick_ms` | Up to 1 s, and at most any other time | The longest wait in one step |
 | `hello_wait_ms` | | The time from the start of the inspector process to the first message (HELLO) |
@@ -1218,7 +1290,7 @@ Write it only when you want a monitoring listener (see "Monitoring" below). If o
 Settings for the admin process (`tukuyomi-proxy admin`). It is optional. If it is omitted, there is no admin process and the proxy does not create a control socket.
 
 ```text
-{"listen", "control", "store", "origin", "trusted_proxies", "mfa", "session_idle_ms", "session_total_ms", "crs_dir"?, "route"?}
+{"listen", "control", "store", "origin", "trusted_proxies", "mfa", "session_idle_ms", "session_total_ms", "crs_dir"?, "acme_socket"?, "reputation_socket"?, "route"?}
 ```
 
 - The proxy and the admin process read the same configuration file. The proxy uses `listen`, `control`, and `route`, and only checks the values of the other setting keys, so that the proxy and the admin process both accept, or both reject, the same file. For the meaning and ranges of the other setting keys, see the [admin reference](admin-reference.md).
@@ -1227,8 +1299,11 @@ Settings for the admin process (`tukuyomi-proxy admin`). It is optional. If it i
 |---|---|---|
 | `listen` | A loopback IP (`127.0.0.0/8` or `::1`) and a port (0 is not allowed) | The address of the admin process's listener. The form `::ffff:127.0.0.1` is not regarded as loopback. It cannot overlap a listener (`proxy.listeners`) or the monitoring listener (the same rule as between listeners). Without `managed`, an upstream server can have this address. In a managed configuration version, it cannot |
 | `control` | Absolute path, up to 107 bytes | The path of the control socket over which the admin process sends requests to the proxy (below) |
+| `acme_socket` | Absolute path, up to 107 bytes. Optional | The socket of the unit that runs `acme serve`. The admin process asks it to issue the certificates of a version of the managed store before the version is applied (see "ACME Sites" below). Without it, the admin screen has no button for it and shows the command to run. Only the admin process reads it; the proxy only checks it |
+| `reputation_socket` | Absolute path, up to 107 bytes. Optional | The socket of the unit that runs `reputation serve`. The admin process asks it to fetch the list for IP reputation and to import a list (see "From the Admin Screen" under "IP Reputation"). Without it, the admin screen has no button for it. Only the admin process reads it; the proxy only checks it |
 | `route` | `{"host", "certificate", "access"}` | The admin route (below). Required in a configuration file with `managed`, and not allowed in one without `managed` |
 
+- `acme_socket` and `reputation_socket` are not the control socket or each other, and are not inside any of the working directories of the configuration or a file that another part keeps (see "Relations Between Values" below). They are made by the socket units of systemd, not by the proxy. The proxy refuses a reload that changes `admin`: change them with a restart of the proxy and of the admin process. Keep them out of the configuration if you do not use the units: nothing else changes. A 0.5.1 proxy rejects them as unknown setting keys, so remove them before you go back to 0.5.1.
 - Overlaps among `rules.store.dir`, `records.dir`, `admin.store.dir`, the directory of `admin.control`, and `managed.dir` are rejected (see "Relations Between Values" below), so that one cannot change the contents of another (for example, log file rotation replacing a socket in the same directory).
 
 With `managed`, `route` is the route through which the proxy forwards requests to the admin process.
@@ -1393,6 +1468,10 @@ Besides the range of each value, start and `config check` check the following re
 | `max_body ≤ max_body_wire ≤ 2 × max_body + 4 MiB` | A chunked body also carries the chunk size lines and delimiters on the wire |
 | `max_buffered_bytes ≥ 2 × inspect_body + 24 KiB + 32 KiB` | The most that one request buffers: the first part to be inspected, the copy for the inspection kernel, the header fields, and the piece being streamed |
 | `routes[].max_body ≤ max_body` | A route can only lower it |
+| If a route has `inspect_response` other than `off`: `max_buffered_bytes ≥ 2 × inspect_body + 24 KiB + 32 KiB + 2 × inspect_response_body` | A request that is inspected holds the bytes above, and its response holds the first part to be inspected and the copy for the inspection kernel |
+| If a route has `inspect_response` other than `off`: `inspect_response_wait ≤ request_total` | A stage within the request time |
+| If a route has `inspect_response` other than `off`: `2 × (2 ms + 3 ms × KiB of inspect_response_body) × ceil(slots / gomaxprocs) ≤ verdict_wait` | The time that the inspections of responses that take the slots at once need, with a margin of two times (see "Cost" under "Response Inspection" below). With 16 KiB, 2 slots, and `gomaxprocs` 2, it is 100 ms |
+| A route with `inspect_response` other than `off`: its upstream has the engine `coraza`, it has no `stream`, `kernel.response_queue` is 1 or more, and none of the servers of its upstream is at `admin.listen` | Only the engine Coraza reads a response; a stream is not held; the responses need a queue; the screens of the admin process show attacks that the rules would stop |
 | `http2.max_header_list ≤ 4 × max_head_bytes`, and the same for `http3.max_header_list` | The size of the header fields after expansion |
 | `connection_window + max_streams × (send_buffer + 32 KiB) ≤ 16 MiB`, for `http2` and for `http3` | The amount that one HTTP/2 or HTTP/3 connection can hold |
 | The above plus `max_streams × (max_header_list + upstream_max_head_bytes)` is also at most 16 MiB | Same as above (the header fields of each stream, and the piece read from the upstream) |
@@ -1409,8 +1488,8 @@ Besides the range of each value, start and `config check` check the following re
 | `keepalive_time + request_total ≤ conn_total` | A request that started before `keepalive_time` receives the response header section within the connection time |
 | `lingering_timeout ≤ lingering_time` | Reading before closing |
 | `stop_inspect < stop_wait`, `stop_inspect + kill_grace < stop_wait` | The order of the stop stages |
-| `wait_queue ≤ max_conns` | One connection holds one inspection |
-| `kernel.records ≥ slots + wait_queue` | The records of the inspection kernel |
+| `wait_queue ≤ max_conns`, `response_queue ≤ max_conns` | One connection holds one inspection |
+| `kernel.records ≥ slots + wait_queue + response_queue` | The records of the inspection kernel |
 | `tick ≤ 1 s`, and `tick` is at most any other time of the inspection kernel | One step of the inspection kernel |
 | An upstream's `engine` and `kernel.default_engine` can only be engines for which the configuration has an inspector process (`modsecurity` needs `kernel.engines`) | An engine without an inspector process cannot inspect |
 | Upstreams that have servers with the same address all have the same engine | Otherwise, a client could reach the same server through the upstream with the weakest engine or mode just by choosing `Host` (see "Choosing the Inspection Engine" below) |
@@ -1424,6 +1503,7 @@ Besides the range of each value, start and `config check` check the following re
 | If `notifications` is present, `status` is present | The notification process reads the monitoring listener |
 | `notifications.dir` is not the same as any of the other working directories (`rules.store.dir`, `kernel.tmp_root`, `records.dir`, `capture.dir`, `admin.store.dir`, the directory of `admin.control`, `managed.dir`, `acme.challenge_dir`, and `reputation_store.dir`), is not inside any of them, and does not contain any of them. The URL file, the key file, and the CA file are not inside any of those directories or inside `notifications.dir`. The URL file and the key file are not inside `admin.crs_dir`, and are different from each other, from the CA file, and from the other files of the configuration (certificates and keys, the DSN file, the country database, the ACME account key, the CA files). Those other files are not inside `notifications.dir`. The CA file is none of the certificates, keys, DSN file, country database, and ACME account key, but it can be the same file as another CA file of the configuration (`acme.ca_file` or the CA file of an upstream) | The URL and the key are hidden from the other services: the notification process, and `notify test` run as the service user, read them, and the admin process reads the state file. No import may read or replace these files or the state directory |
 | `capture.dir` is not the same as any of the other working directories (`rules.store.dir`, `kernel.tmp_root`, `records.dir`, `admin.store.dir`, the directory of `admin.control`, `managed.dir`, `acme.challenge_dir`, `reputation_store.dir`, and `notifications.dir`), is not inside any of them, and does not contain any of them. This also applies without `managed` | The proxy writes and rotates the capture files there, and nothing else may write in the directory (see "Request Capture" below) |
+| `admin.acme_socket` and `admin.reputation_socket`, when they are written, are different from `admin.control` and from each other, and are not inside any of the working directories (`rules.store.dir`, `kernel.tmp_root`, `records.dir`, `capture.dir`, `admin.store.dir`, the directory of `admin.control`, `managed.dir`, `acme.challenge_dir`, and `reputation_store.dir`), and are not any of the files that another part keeps (certificates, keys, the DSN file, the country database, the ACME account key, the CA files) | The sockets are made by socket units of systemd, and the proxy and the commands write in the working directories: a socket in one of them could be replaced by, or replace, a file of another part |
 | `capture.file_bytes` is at least the longest line that `capture.body_bytes` allows, and `capture.queue_bytes` is at least `capture.body_bytes + 28704` | A file always holds one whole line, and the queue always holds the largest copy that one request can make (see "Request Capture" below) |
 | If `reputation` is `true` in the configuration file, the version, or any host policy, `reputation_store` is present | The list that the check reads is kept in the reputation store |
 | With `managed`, `acme.account_key_file`, `acme.ca_file`, and the `cert_file` and `key_file` of `admin.route` are not inside `managed.dir` | Keeps `acme renew` from overwriting a name inside the managed store |
@@ -1458,6 +1538,135 @@ Besides the range of each value, start and `config check` check the following re
   - `upstream_header_ms` is counted from the moment the last piece of the body is handed to the upstream. Set it larger if the upstream takes a long time to process large requests.
   - While the body is being streamed, the interval between reads from the client can be at most `body_read_ms`.
 
+## Response Inspection
+
+A route with `inspect_response` has the first part of each response from its upstream inspected by the rules of the chosen generation before any of the response is sent to the client. It finds responses that leak what they should not, such as the text of an SQL error or the stack trace of an application. A response that a rule stops is not sent, and the client gets the status code of the rule instead.
+
+- Only a Coraza generation inspects responses. A route to an upstream with the engine `modsecurity` cannot have `inspect_response` (see "Relations Between Values" above).
+- The response files of the Core Rule Set (`RESPONSE-950` to `RESPONSE-956`, and `RESPONSE-959` that decides) do the work. Rules of your own in phase 3 (the response header section) and phase 4 (the response body) run too.
+- A route that does not have it works as before, and so do a configuration file, a version, and a generation that do not use it.
+
+### Setting Keys
+
+| Setting key | Where | Range | Meaning |
+|---|---|---|---|
+| `inspect_response` | A route | `off`, `block`, or `detect`. If omitted, `off` | `off`: responses are not inspected. `block`: a response that a rule stops is not sent, and the client gets the status code of the rule (403 with the Core Rule Set). A response that cannot be inspected gets 503. `detect`: the response is always sent as the upstream made it. What the rules found, and an inspection that failed, are only in the log. The default upstream has no `inspect_response` |
+| `inspect_response_body` | `proxy` | 1 KiB to 256 KiB. If omitted, 16 KiB | How many bytes from the start of the body are inspected. The rest of the body is sent without inspection |
+| `inspect_response_wait_ms` | `proxy` | 1 to 60000. If omitted, 3000 | How long to wait, from the response header section of the upstream, for those bytes of the body. A route with `block` that has seen no byte of the body waits for the first one longer (see "What Happens to a Response" below) |
+| `response_queue` | `kernel` | 0 to 4096, and at most `max_conns`. If omitted, 0 | The number of responses that can be in inspection, or waiting for it, at the same time for each engine. It is separate from `wait_queue`, so that a response that waits for a slow upstream never takes the place of a request. A place is also what a request of a route with `inspect_response` takes before it goes to the upstream (see "What Happens to a Response" below). A route with `inspect_response` other than `off` is refused while this is 0 |
+
+- `response_queue` is in `kernel`, so it cannot change while running (see "SIGHUP (Configuration Reload)" above). `inspect_response`, `inspect_response_body`, and `inspect_response_wait_ms` can change with a reload. A route can have `inspect_response` in a managed version, and the Routes screen of the admin screens has a field for it.
+- A route cannot have both `inspect_response` and `stream` (a response is held before it is sent, and a stream is not).
+- A route cannot have `inspect_response` if one of its upstream's servers is at the address of `admin.listen`: the admin screens show the attacks that the rules block, and the response would be blocked.
+- `config check` and the start check the relations in "Relations Between Values" above. They are checked only when some route has `inspect_response`.
+
+### What Happens to a Response
+
+1. The request is inspected as before. A request that a rule stops is not sent to the upstream, so it has no response.
+2. Before the request goes to the upstream, the proxy takes a place in `response_queue`, and from `max_buffered_bytes` the bytes for the first part of the response and for the copy that the inspection kernel keeps (`2 × inspect_response_body`). If it cannot, a route with `block` answers 503 (`reason`: `no response inspection permit`, or the reason of the budget) and the upstream is not called, so that the application never runs a request whose response cannot be inspected. A route with `detect` sends the request on, and the response is not inspected (`skipped_busy`). The place is kept until the verdict, so `response_queue` limits the requests of these routes that are on their way to the upstream, being answered by it, or held, all together. Size it as the number of requests per second to these routes times the seconds that the upstream needs to answer, with room for the busiest moment (at most `max_conns`).
+3. When the response header section arrives, the response is passed on without inspection in the cases of "Responses That Are Not Inspected" below.
+4. Otherwise the proxy reads the first part of the body, up to `inspect_response_body` bytes. It stops waiting `inspect_response_wait_ms` after the header section arrived (and never later than `request_total_ms` from the start of the request). Nothing of the response goes to the client in the meantime. If the body ends first, the whole body is inspected. If it has not ended, the part that has arrived is inspected, and the rest is not (`tukuyomi_response_cut_total`). If not one byte of the body has arrived when the time is up, a route with `detect` passes the response on without inspection (`skipped_wait`), and a route with `block` goes on waiting for the first byte until the time of the request is used up, as it waits for the header section, and then answers 503 (`reason`: `request time used up`). Once one byte is held, the time is the one of `inspect_response_wait_ms`, and the part that has arrived is inspected as it is.
+5. The inspection kernel gives the verdict (at most `slots - 1` responses are in the kernel at once; see "Cost" below), and the response is dealt with as follows.
+
+| Verdict | `block` | `detect` |
+|---|---|---|
+| No rule stops it, or none matched | The response is sent: its header section, the part that was held, and then the rest of the body as it comes | The same |
+| A rule stops it | The client gets the status code of the rule (403 with the Core Rule Set) and an empty body, or the body of `block_response` (see "Response Bodies for Blocked Requests and Upstream Errors" below). The response of the upstream is dropped, with the connection to the upstream. `class` is `blocked`, `reason` is `response blocked by a rule` | The response is sent. `class` is `forwarded`, `reason` is `response detected by a rule` |
+| It could not be inspected (the inspector process is unavailable, the answer was late, and so on) | 503. `class` is `failed`, `reason` is `response inspection failed` | The response is sent. `reason` is `response inspection failed` |
+
+- A generation that only detects (`--detect-only`) behaves like `detect` for the rules: the response is sent, and the rule that would have stopped it is in the log.
+- Only the first `inspect_response_body` bytes are inspected. A leak that begins after them is not found.
+- The time that a response is held and inspected counts in `request_total_ms`, so a response that is judged late cannot make a request last longer than that time. It does not count as silence of the upstream: `response_idle_ms` starts again when the response is sent. The place in `response_queue` is given back when the verdict is taken, and the budget of the bytes of the first part when the last of them has been written to the client, so a client that reads slowly does not keep the queue. A stop of the proxy that begins while a response is waited for, held, or judged does not turn it away: the response is judged and sent, or stopped, as it would have been.
+- The application has already run the request when its response is stopped. A request that changes data (a `POST`, for example) has changed it, and the client gets 403 or 503. Choose the routes that have `block` with this in mind, or start with `detect`.
+- The rest of the connection is as before: HTTP/1.1, HTTP/2, and HTTP/3 are handled alike, and a response that is stopped does not stop the connection of the client.
+
+### Responses That Are Not Inspected
+
+A response in the following cases is sent as the upstream made it, and each case is counted in `tukuyomi_response_inspections_total` under the `result` in the left column.
+
+| `result` | Case |
+|---|---|
+| `skipped_bypass` | The request matched a bypass route of the generation (see "Bypass Routes" below). The routes of the admin screens are among them |
+| `skipped_status` | The request is a `HEAD`, or the status code is 1xx, 204, 205, or 304 (a 206 has a body, which is inspected like the body of any other answer) |
+| `skipped_encoding` | The response has a `Content-Encoding` that is not `identity` (see "What the Request to the Upstream Changes" below) |
+| `skipped_empty` | `Content-Length` is 0, or the body ended with no byte |
+| `skipped_type` | `Content-Type` is none, is written twice, or is not one of `text/html`, `text/plain`, `text/xml`, `application/json`, `application/xml`, and `application/xhtml+xml`, or a type whose name ends in `+json` or `+xml` (`application/problem+json`, `image/svg+xml`; the case and the parameters, such as `charset`, do not matter). A stream of events (`text/event-stream`) and a file for download are not read |
+| `skipped_wait` | A route with `detect`: not one byte of the body arrived within `inspect_response_wait_ms` |
+| `skipped_busy` | A `detect` route found no place in `response_queue`, or no budget (a `block` route answers 503 instead) |
+
+The other results are `allowed` (sent after the inspection), `detected`, `blocked`, and `failed`. A header section of the response that is larger than the inspector takes (more than 64 fields, a name over 256 bytes, a value over 4096 bytes, or more than 24 KiB in all) is not a reason to skip the body: the inspector is given a cut copy of it, in which a value is cut at its limit and the fields that carry the type, the length, and the coding stay while the others are left out when there is no room for them, and the client gets the header section as it is (`tukuyomi_response_head_cut_total`).
+
+### What the Request to the Upstream Changes
+
+A response with `Content-Encoding` cannot be read by the rules, and a part of a response is not the response that the rules are meant to read, so the proxy changes the request that goes to the upstream on a route with `inspect_response` other than `off`:
+
+- `Accept-Encoding` is `identity`, whatever the client sent. This changes the traffic. An upstream that compressed its responses for the clients now sends them without compression, to the clients too (the proxy does not compress). Look at the bandwidth between the proxy and the upstream and to the clients before you turn it on for a route that carries large pages.
+- `Range` and `If-Range` are left out, so that the client cannot have a part of the answer, which an upstream that honours `Range` would send as a 206, in place of the answer. Downloads are not resumed on such a route: a client that asks for a range gets the whole answer with a 200. A conditional request (`If-None-Match`, `If-Modified-Since`) is passed on, and its 304 has no body to inspect.
+- If `rewrite.request_headers` of the route sets `Accept-Encoding`, `Range`, or `If-Range`, the proxy leaves the value that you wrote.
+- A response that comes back compressed all the same (`Content-Encoding` other than `identity`, because the upstream compresses without being asked or you wrote `Accept-Encoding` yourself) is passed on without inspection (`skipped_encoding`). `Content-Encoding: identity` is no coding, and the body is inspected.
+- A 206 that comes all the same (an upstream that does not follow the request, or a `Range` that you wrote) is inspected like any answer: the bytes that the client gets are the bytes that the rules see. It is not turned away, because a 206 is a valid answer, and because letting it through uninspected would be a way around the inspection. A 206 of a type that is not read (`multipart/byteranges`, a file for download) is passed on as any answer of such a type.
+- Routes with `off` send the request as the client wrote it.
+
+### What the Rules See
+
+The rules run on a request that the proxy makes up for the response: the method, the path without the query, the protocol, and `Host`, and the addresses of the client and of the listener. It has no other header, no query, and no body.
+
+- The rules of phases 1 and 2 run, so that variables they set are there, but they never stop a response, and what they match is not listed. `REQUEST_URI` and `REQUEST_FILENAME` are the path, and a rule of phase 1 that excludes a rule of the response for some paths works as it does for a request (see below).
+- The rules of phase 3 see the status code and the header section of the response. The rules of phase 4 see the first part of the body, as `RESPONSE_BODY`.
+- The inspector process tells the proxy the IDs of the rules, and not what matched, as for a request. So a rule with the action `redirect` stops a response with its status (302) and no `Location`, as it does for a request: the address in the rule is not passed on.
+- A rule of yours that turns the response body off for a request (`ctl:responseBodyAccess=Off`) makes the response of that request not inspectable. A route with `block` answers it with 503 and a route with `detect` sends it. The trial of an import does not look for this, so a rule set that does it is imported all the same.
+- With the Core Rule Set, the rules of the response files add to a score (`tx.blocking_outbound_anomaly_score`), and rule 959100 stops the response when the score reaches `tx.outbound_anomaly_score_threshold` (4 by default), with the status code of the `SecDefaultAction` (403). The rules that matched are in `rules` of the log, and the score is in `score`. With `tx.early_blocking` set to 1, rule 959101 can stop a response as soon as its header section is known.
+- The paranoia level of the generation applies. At level 2 and above, the CRS stops a response with a status code of 500 or more (rule 950100), so the error pages of the application are replaced with 403. Use level 1, or take that rule away for the routes that need it.
+
+### False Positives and Exclusions
+
+Ordinary pages and API answers pass with the rules of the CRS at paranoia level 1. A check against 30 samples (a top page, a blog, a product page, a cart, a search, code samples, a page that talks about errors and exceptions, JSON lists and an OpenAPI fragment, `robots.txt`, a CSV file, and so on) stopped none. It is not a guarantee. Start with `detect`, and read the log, before you use `block`. A response that holds one of the following is stopped.
+
+- The text of an error of a database or of a language runtime (an SQL error of MySQL, Oracle, or Java; a PHP `Fatal error`; a Java stack trace; a Ruby `RoutingError`), whether the application leaks it, or a page shows it as an example (a help page, a bulletin board, or a viewer of logs).
+- A listing of a directory (`Index of /`), and code in the response (`<?php`, or a first line `#!/bin/sh`).
+
+To let such a route through, add a rule to a file that you give to `--rules` (see "`rules`" above). A rule in phase 1 that matches the path takes a rule of the CRS away for it:
+
+```text
+SecRule REQUEST_FILENAME "@beginsWith /support/errors/" \
+    "id:1000301,phase:1,pass,nolog,ctl:ruleRemoveById=951230"
+```
+
+`SecRuleRemoveById 951230` takes the rule away for every route, and `tx.crs_skip_response_analysis` (set in `crs-setup.conf`) turns off the whole analysis of responses of the CRS. It is better to turn `inspect_response` on only for the routes that need it. `rules import --crs-off <file name>` leaves out a file of the CRS (for example `RESPONSE-951-DATA-LEAKAGES-SQL.conf`). The files named `RESPONSE-` work on responses only, so leaving one out does not change the inspection of requests.
+
+### What a Client Can Still Do
+
+Response inspection is a net for the leaks that show at the start of a response. These are the ways left for a client to get a response that is not read, or read only in part. Decide with them in hand whether a route needs more than this feature.
+
+- Text that the client makes the application repeat before the leak. The first `inspect_response_body` bytes are read, and a leak behind them is not (`inspect_response_body` can be raised, at a cost; see "Cost" below). A search term or a name that the page echoes at the top can be as long as the request allows.
+- A type that is not read. The type of the answer is the application's choice, but an application that makes it from the request (an extension, `Accept`, a parameter) lets the client choose a type that is not read, or no type, and such an answer is passed on (`skipped_type`).
+- A slow answer. A route with `detect` passes an answer of which no byte came within `inspect_response_wait_ms`; on a route with `block` the answer that comes slowly is held for at most the time of the request. With one byte or more held, what has arrived is inspected, and the rest of the answer, which an application can send late, is not read.
+- A response with a coding that the upstream applies on its own, or any response of a bypass route, is passed on (`skipped_encoding`, `skipped_bypass`).
+- A request with `HEAD` has no body to read (`skipped_status`).
+- A rule that you took away with an exclusion is not applied to the paths of the exclusion.
+
+What the client cannot do any more: ask for a coded answer (`Accept-Encoding` is replaced), ask for a part of the answer (`Range` and `If-Range` are left out), and have a header section that is large skipped (it is cut for the inspector).
+
+### Cost
+
+An inspection of a response uses time of the inspector process (CPU) and an inspection slot (`kernel.slots`), like a request, and it holds the response before the first byte is sent.
+
+- The time before the first byte grows by the time to read the first part of the body, and the time of the inspection. The cost does not grow with the length of the body after the first part, and it is about in proportion to the length of the first part (`inspect_response_body`).
+- The CPU time for a response, measured with the CRS (paranoia level 1) and a first part of 16 KiB: about 1 ms for a response with no body, and about 0.4 ms for each KiB of an ordinary page (6 to 8 ms for 16 KiB). The words in the page change it. Rule 951100 of the CRS looks for 171 words of SQL error messages (`Error`, `Warning`, `Exception`, `Driver`, and others), and when a page has one of them, 17 regular expressions read it: 2 to 3 ms for each KiB, 30 ms for 16 KiB. A page that has the word `Warning` once costs about five times as much as the same page without it. The rules are not changed to make it cheaper. These figures were measured on a test host (CPU of the inspector process for one response, found in a test of the inspector alone); the constants of the relation in "Relations Between Values" (2 ms and 3 ms for each KiB) are not measured figures, but values chosen with room above the figures.
+- `rules import --crs-off RESPONSE-951-DATA-LEAKAGES-SQL.conf` takes about 85% of this cost away, and the detection of SQL error messages is lost with it. That detection is the main use of this feature, so decide with the pages of your site in hand. The other `RESPONSE-` files cost little (about 0.4 ms for each KiB together).
+- The request that is made up for the response runs the rules of phases 1 and 2 too (see "What the Rules See" above). The cost of inspecting requests does not change.
+- An example (a test host with 8 CPUs that was shared with other work, HTTP/1.1, 8 connections, `slots` 2, `gomaxprocs` 2, the CRS with paranoia level 1, the default first part of 16 KiB; the figures are a guide and differ by host and by rules): a route with `block` served the same pages as the route with `off` at about one ninth of the requests per second for a page of 1 KiB, about one twentieth for a page of ordinary text of 16 KiB or 256 KiB, and about one fiftieth to one sixtieth for a page with common words of SQL messages. The median time of a response went from about 5 ms to about 50 ms, 110 ms, and 290 to 310 ms. With `slots` 4 and `gomaxprocs` 4, the page of 256 KiB with common words was served twice as often.
+- A response never holds every slot. At most `slots - 1` responses (one when `slots` is 1) are in the inspection kernel at once, and the others wait in `response_queue`, for at most `inspect_wait_ms` (a response that has waited that long is dealt with as one that could not be inspected). So a request to another route finds a free slot even while a route with `inspect_response` is busy. In the same test, a plain `GET` of another route took 1.9 ms (median) and 6.4 ms (99th percentile) beside a busy route with `block`, against 1.7 ms and 3.0 ms alone (and 5.7 ms and 11.7 ms beside a busy route with `off`). The price is that fewer responses are inspected at once: with `slots` 2, one. If responses wait too long, raise `slots` (up to 4) and `gomaxprocs`, shorten `inspect_response_body`, or use `inspect_response` on fewer routes, and watch `tukuyomi_responses_waiting`.
+- `kernel.verdict_wait_ms` has to be longer than the inspection that waits for all slots (see "Relations Between Values" above). A response whose inspection does not end in `verdict_wait_ms` is answered with 503 on a route with `block` (`reason`: `response inspection failed`), and the inspector process keeps using CPU until it ends.
+
+### Log Lines, Metrics, and Limits
+
+- A request whose response was inspected has one line in the request log. `rule`, `rules`, `severity`, and `score` tell what the response and the request found: `rule` is the rule that decided, `rules` has the IDs of the request and then those of the response (up to 16 in all), and `score` is the outbound score if the response decided. `reason` is `response blocked by a rule`, `response detected by a rule`, or `response inspection failed` (see "Request Log (`request`)" under "Logs" below). The body of the response and the values that matched are not logged.
+- `tukuyomi_response_inspections_total`, `tukuyomi_response_cut_total`, `tukuyomi_response_uninspectable_total`, and `tukuyomi_responses_waiting` count and show it (see "Metrics (`/metrics`)" under "Monitoring" below). The WAF detection headers (`X-WAF-Hit`, `X-WAF-RuleIDs`) show the rules of the request only; what the rules found in a response is in the log.
+- The request capture (`capture`) copies requests, and does not copy responses.
+- The rule's decision is made on the part that was held. A leak that begins after `inspect_response_body` bytes, or after the time `inspect_response_wait_ms`, is not found, and a response that the upstream compresses, or whose type is not in the list, is not read. Use `inspect_response` as a net for the leaks that show at the start of a response, such as an error page, and not as the only protection against leaks.
+- The responses of HTTP/2 and HTTP/3 clients are inspected in the same way as those of HTTP/1.1.
+
 ## Rule Sets and Generations
 
 - A generation is a complete rule set created by `rules import`. It is identified by its fingerprint (the SHA-256 of the manifest). It does not change after it is created.
@@ -1469,6 +1678,7 @@ Besides the range of each value, start and `config check` check the following re
   - `current.<engine>.new`: what is left over when choosing a generation stopped halfway. The next choice for the same engine cleans it up
   - `using/<fingerprint>`: the marker for a generation in use
   - `staging/`: an import in progress
+  - `tries/`: the edited bundle of a try of an edit (see "Trying an Edit" in the [admin reference](admin-reference.md)); the next try cleans up what a try that stopped halfway left behind
   - `lock`: the lock for commands
 - Only one command or admin process at a time can change the rules store. The next command cleans up what a command that stopped halfway left behind.
 - The fingerprint detects accidental corruption and mix-ups, and a start whose contents differ from the fingerprint held by the running proxy. It does not prevent a process running as the same OS user (the inspector process runs as the same OS user) from rewriting the rules store. It is not authentication across restarts either.
@@ -1487,13 +1697,13 @@ Besides the range of each value, start and `config check` check the following re
 In a Coraza generation, the inspector process adds the following after the operator's rules. Operator rules cannot change them (for a ModSecurity generation, see "ModSecurity Generations" below).
 
 - The inspection engine is On, it reads the body, and it refuses a body that exceeds the body limit. JSON nesting is limited to 64 levels.
-- The inspector process uses rule IDs 4000001 to 4000005 (in order, they block on a body parse failure, on reaching the limit on the number of arguments, on a URI parse failure, on a parse failure of an XML body that was cut (see "Inspection of XML Bodies" below), and on a multipart body that applications can read in different ways (see "Multipart Bodies" below)). It also uses 4000010 and 4000011 in a detect-only generation. If an operator's rule uses one of these IDs, the rule set of that generation cannot be built. In a generation in block mode, a rule set that uses 4000010 or 4000011 can be built, but it can no longer be imported again as a detect-only generation, so do not use them there either.
+- The inspector process uses rule IDs 4000001 to 4000005 (in order, they block on a body parse failure, on reaching the limit on the number of arguments, on a URI parse failure, on a parse failure of an XML body that was cut (see "Inspection of XML Bodies" below), and on a multipart body that applications can read in different ways (see "Multipart Bodies" below)). It also uses 4000010 and 4000011 in a detect-only generation, and 4000012 and 4000013 in every Coraza generation (they make a request that is made up for a response never stop it; see "What the Rules See" under "Response Inspection" above). If an operator's rule uses one of these IDs, the rule set of that generation cannot be built. In a generation in block mode, a rule set that uses 4000010 or 4000011 can be built, but it can no longer be imported again as a detect-only generation, so do not use them there either.
 - A rule that contains any of the following is rejected. The first two items are checked by the name of the directive. The others are checked on the text with white space and quotation marks removed, ignoring case, so they also match words inside `msg`.
   - `Include`, `SecIgnoreRuleCompilationErrors` (even if the argument is `Off`)
   - Directives whose names start with `SecAuditLog`, `SecDebugLog`, or `SecUpload`
   - `ctl:ruleEngine`, `ctl:requestBodyAccess`, `ctl:requestBodyLimit`
   - `@inspectFile`, `@rbl`, `setenv:`
-  - The variable names `reserved_body_cut` and `reserved_xml_error`
+  - The variable names `reserved_body_cut`, `reserved_xml_error`, and `reserved_response`
   - A `setvar` without a value (`setvar:tx.name` or `setvar:!tx.name`) and the macro `%{JSON}` (also `%{JSON.name}`). Specify a value even when removing a variable, as in `setvar:!tx.name=1`. A comma inside quotation marks also counts as a separator, so a `setvar` whose name has a comma, such as `setvar:'tx.a,b=1'`, is rejected too
 - If an operator's rule changes body processing (for example with `ctl:requestBodyProcessor`) or removes one of the rules above at run time, so that the proxy cannot verify that inspection has finished, the request gets 503. For other requests that a ModSecurity generation treats as uninspectable, see "ModSecurity Generations".
 
@@ -1539,7 +1749,7 @@ Settings and rules added by the inspector process (operator rules cannot change 
 - The limits on the body and the arguments are not set in ModSecurity. The inspector process counts them itself. The number of arguments is limited to 1000 each for the query, a form body, a JSON body, and a multipart body. Above that, rule 4000002 blocks (for JSON, the number of values and the number of non-empty arrays are counted separately; for multipart, only the fields are counted, not the files).
 - ModSecurity also has a limit of its own that no setting changes. The names and values of the arguments that it makes from a JSON body may take 64 KiB in all, or 8 times the length of the body if that is more. Above that, rule 4000001 blocks the body as a parse failure.
 - Of the `SecDefaultAction` directives for one phase, only the ones in the file loaded last have an effect. In a file that is loaded after the CRS, they apply to the CRS rules of that phase as well.
-- Rule IDs 4000001 to 4000011 are reserved for the inspector process. If an operator's rule uses one of them, the rule set of that generation cannot be built, whatever the mode. A ModSecurity generation does not add the marker rules (4000010, 4000011), even in a detect-only generation.
+- Rule IDs 4000001 to 4000013 are reserved for the inspector process. If an operator's rule uses one of them, the rule set of that generation cannot be built, whatever the mode. A ModSecurity generation does not add the marker rules (4000010, 4000011), even in a detect-only generation, and does not inspect responses.
 - Rules 4000001 (body parse failure), 4000002 (limit on the number of arguments), 4000003 (URI parse failure), and 4000005 (a multipart body that applications can read in different ways; see "Multipart Bodies" above) block with 403, even in a detect-only generation. 4000001 and 4000005 do not block a body that was cut at the inspected length.
 
 In the import trial, the inspector process reads and checks the rule files. If any of the following is present, the inspector process does not start (exit 11) and the import fails. A line that starts with `rules import: the inspector said:` on standard error (the `detail` of `trial` in the admin API) gives the reason and the name of the rule file. Even syntax that ModSecurity can read is rejected unless it is in the fixed form that can be checked, so a harmless rule may be rejected.
@@ -1613,7 +1823,7 @@ Number of processes and memory estimates:
 - The number of inspector processes increases in the following cases.
   - During a generation switch, that engine has one more inspector process. Only one switch at a time can run in the whole proxy, so there is at most one extra. The inspector processes that are child processes of the proxy therefore number at most the number of started engines plus 1.
   - A trial (`rules import` and an import through the admin API) starts one inspector process.
-- The admin process, the records shipper, and the notification process are separate from these.
+- The admin process, the records shipper, the search process, and the notification process are separate from these.
 
 The memory estimate has three parts: the values measured for each inspector process, an estimate made by adding them, and a measurement with two engines started. The unit is MiB. The values change with the host and the content of the requests.
 
@@ -1723,7 +1933,7 @@ The file for `rules import --routes <file>` is a JSON array of the following for
 ```
 
 - `host` is optional. Other setting keys are rejected. `action` can only be `bypass`.
-- A request that matches a route is not inspected and is forwarded to the upstream. Its response does not have the WAF detection headers.
+- A request that matches a route is not inspected and is forwarded to the upstream. Its response does not have the WAF detection headers. The response is not inspected either, also on a route with `inspect_response` (`skipped_bypass`; see "Response Inspection" above).
   - The proxy does its own checks (the header section and the body size limit) before that. It does not check the body type (see "Body Types" below).
   - The upstream is chosen by a `forward` route or the default upstream, not by the bypass route. Matching a bypass route does not change the response to a request that gets 404, 403, or 421 there, a request refused by the global `access`, `reputation`, or `rate_limit` or by the host policies (403, 429), or a request refused by the admin route (`admin.route`) (421, 404, 403).
   - A bypass request does not take an inspection slot, so it passes even when inspection is busy or the inspector process is stopped.
@@ -1736,6 +1946,181 @@ The file for `rules import --routes <file>` is a JSON array of the following for
 - A bypass route with `host` does not match a `Host` with a trailing `.` (`app.example.com.`), and the request is inspected, because the upstream might interpret it as a different host. A route without `host` also matches a `Host` with a trailing `.`.
 - A request whose path can be read in more than one way (the forms listed in "Notes on using `access`") does not match a bypass route and is inspected.
 - Routes are part of the generation's manifest and of its fingerprint. When the running proxy switches an engine's generation, it switches that engine's routes too.
+
+## Protecting an API with an OpenAPI Document
+
+`tukuyomi-proxy rules openapi` reads an OpenAPI document and writes rule files that make the traffic to an API follow it. You import the files with `rules import` (`--rules-before` and `--data`), so they go through the same steps as any rule set: import, trial, choice, switch with SIGUSR1, and going back to an earlier generation. The command reads no configuration file, does not open the rules store, and starts no inspector process. The proxy itself reads nothing of the document.
+
+The rules only detect, unless you give `--block`. In a generation that blocks, a rule that detects writes a line to the log and lets the request through, and the CRS goes on blocking as before.
+
+### What the Rules Check
+
+The rules check a request only if it is inside the scope (see "The Scope" below). With `--block`, a request that fails a check gets the status in the table. Without it, the request is let through and the number of the rule is in the log.
+
+| Check | Status |
+|---|---|
+| The path is not a path of the document (it ends in a `/` that the document does not have, it differs in letter case, or it can be read in more than one way, see "The Scope") | 404 |
+| The method is not one of the methods of the path. `HEAD` is allowed for a path that has `GET` and no `HEAD`. A request that a browser makes to ask which methods it may use (`OPTIONS` with `Access-Control-Request-Method`) is let through, with none of the other checks, if it asks for a declared method | 405 |
+| A parameter of the path is not of its type | 400 |
+| The query has a name that the operation does not have (for a parameter that is an object, its own name and the names of its properties are allowed, and `name[...]` for a `deepObject`), a required parameter of the query or of the headers is missing, a parameter that is not an array is given more than once, or a value is not of its type | 400 |
+| The request has a body for an operation that has none, or has none for an operation that requires one | 400 |
+| The media type of the body is not one of the declared types (a declaration of `*/*` allows every type that the proxy takes at all, see "Body Types"; the proxy answers 415 to any other type before the rules run) | 415 |
+| The JSON body does not follow its schema (Coraza only; see "The Two Engines") | 400 |
+
+The type of a value is checked with these keywords: `type` (`integer`, `number`, `boolean`, `string`), `enum`, `format` (`uuid`, `date`, `date-time`, `int32`, `int64`), `minimum`, `maximum`, and the limits that go with them (an integer only), `pattern`, `minLength`, `maxLength`, and, for an array, `items`, `minItems`, `maxItems`, `explode` and `style` (`form`, `simple`, and `deepObject` for the names of the query).
+
+An `integer` is written with digits and an optional `-`. With `format` of `int32` or `int64` the whole range of the type is taken, and no number beyond it. With no `format`, up to 40 digits are taken. The engines compare numbers of up to 18 digits, so with `minimum` or `maximum` a number of 19 digits or more is decided by its sign instead: a positive one is above every maximum and a negative one is below every minimum that the command takes. A limit is written as a whole number from -9007199254740991 to 9007199254740991; one beyond that is declared and not checked. An integer value of 19 digits or more is taken only without zeros at its start (`0000000000000000005` is not taken as 5).
+
+The rules also add the method of each declared operation (`PUT`, `PATCH`, `DELETE`, and so on) to `tx.allowed_methods` of the CRS, for that operation only, so that rule 911100 of the CRS does not block it. Every other request keeps the list that the CRS has.
+
+### What the Rules Do Not Check
+
+- Security (`security` and `securitySchemes`), parameters in cookies, responses, `servers`, callbacks, webhooks, and `allowReserved`. Each is a line of the report, and so is `servers` when a path of it does not fit `--prefix`, and `nullable` where there is no `type` beside it (a null is then refused).
+- The properties of an object in the query, and of a `deepObject`: only the names are checked (and, for a `deepObject` and for a name such as `page[size]` that is required, that a name of the parameter is in the query). For a required object of the form style, that any of its properties is there is not checked, and the report says so. If the object allows properties that the document does not name, the names of the query are not checked for that operation, and the report says so.
+- A value that is empty in a parameter that has `allowEmptyValue: true`: it is let through.
+- The content of a body that is not JSON (`multipart/form-data`, XML, `application/x-www-form-urlencoded`). Its type, and whether there is a body, are checked.
+- The schema of a JSON body, when the engine is ModSecurity.
+- The schema of a body that is longer than `proxy.inspect_body`: only the first part of such a body is inspected, and the rule that checks the schema does not run on it, so the request is let through.
+- `Allow` is not added to the answer to a 405.
+- Whether a value is the right length in characters. The rules count bytes. The count is exact for a value that has no character outside ASCII: one that the type, an `enum`, a `format`, or a `pattern` that begins with `^` and ends with `$` holds to ASCII, and any other value that has no byte above 0x7f. A value that has other characters is held to 1 to 4 bytes for a character: `maxLength` of 10 lets through 5 Japanese letters (15 bytes) and stops a value of more than 40 bytes, and stops 11 letters of ASCII. `minLength` stops a value that has fewer bytes than the minimum, and lets through a value of other characters that has enough bytes and too few characters. The report has a note for each place where the length is checked in this way.
+
+### The Two Engines
+
+| | Coraza | ModSecurity |
+|---|---|---|
+| Path, method, parameters, media type, body or not | Yes | Yes |
+| JSON Schema of a body (`@validateSchema`) | Yes. One file for each schema, with `--data` | No. The command says how many operations have a schema that is not checked |
+| File to import | `openapi-<name>-coraza.conf` | `openapi-<name>-modsecurity.conf` |
+
+A keyword of a schema of a body that the engine does not read (`format`, for example) is not checked, and the report says so.
+
+Run the command once for each engine that inspects the host. Run both in the same directory with the same `--name`: the two files then have the same numbers for the same checks.
+
+### The Scope
+
+A request is inside the scope when its `Host` is one of the `--host` names (the case, one dot at the end, and the port do not matter; `*.example.com` stands for one label or more, so `a.example.com` and `a.b.example.com` and not `example.com`, as in a route) or is a `Host` that the proxy cannot read (the default upstream may send such a request to the same back end), and its path is one of these. The path is the one after one decoding.
+
+- It starts with the prefix, in any letter case, followed by a `/` or the end of the path.
+- Or it does after `//`, `/./` and `/../` are resolved, where `;` and the text after it are allowed after each segment of the prefix, and so are dots and spaces at the end of a segment (`/API/v1`, `//api/v1`, `/x/../api/v1`, `/api;a=b/v1`, `/api./v1`).
+- Or it does after the path is decoded a second time (`/%2561pi/v1` is `/%61pi/v1` after one decoding, and `/api/v1` after the second), and resolved as above. A page that is not for the API is affected only if its path, decoded a second time, starts with the prefix.
+- Or it has a form that a back end may read in a second way, and that ordinary pages do not have: a control character, `\`, `/.;`, `/..;`, or `%2e`, `%2f`, `%25` or `%5c` that is left after one decoding.
+
+A path inside the scope that can be read in more than one way gets 404 (`\`, `;`, `//`, a segment of `.` or `..`, and `%2e`, `%2f`, `%25`, `%5c` and `%00` in either case, in the target as it was sent; the same forms as in "Notes on using `access`" under "`forward`"). A path outside the scope is not touched. With `--prefix /` every path of the host is inside.
+
+With `--prefix /api/v1`, these paths are inside the scope: `/API/V1/x`, `//api/v1/x`, `/api//v1/x`, `/api/./v1/x`, `/x/../api/v1/x`, `/api;x=1/v1/x`, `/api/v1;jsessionid=1/x`, `/x/..;/api/v1/x`, `/api/v1/..;/v1/x`, `/%61pi/v1/x`, `/%2561pi/v1/x`, `/api%2fv1/x`, `/api%5cv1/x`, `/api\v1/x`, `/api%252fv1/x`, `/api%00/v1/x`, `/api/v1%09/x`, `/api./v1/x`, `/api/v1%20/x`. These are outside: `//images/x.png`, `/shop;jsessionid=1`, `/static/a%20b.png`, `/search/100%25`, `/api/v10/x`, `/other//x`, `/files/a.tar.gz`, `/a;b/c;d`. Not covered: an overlong UTF-8 form of `/` (`%c0%af`), the full-width solidus (`%ef%bc%8f`), short file names of Windows (`API~1`) and names of NTFS streams.
+
+Other hosts that the same engine inspects are not touched. A request with another `Host` is outside the scope even if the default upstream sends it to the same back end: list every `Host` that reaches the API with `--host`.
+
+### Running the Command
+
+```text
+tukuyomi-proxy rules openapi <document> --host <host>... --prefix <path> --out <dir> [--name <name>] [--engine <name>] [--block] [--id-base <number>] [--allow-unenforced]
+```
+
+| Option | Content |
+|---|---|
+| `<document>` | An OpenAPI 3.0 or 3.1 document in JSON, a regular file that is not a link, up to 4 MiB. YAML and Swagger 2.0 are not read: convert YAML to JSON with another tool first |
+| `--host <host>` | A name of the host (letters, digits, `-`, and `.`), or `*.` and a name, which stands for one label or more before the name. 1 to 16 times. No port |
+| `--prefix <path>` | The path under which the API is served, such as `/api/v1`, or `/`. The paths of the document are added to it. Letters, digits, and `. _ ~ - : @ ! $ & ' ( ) * + , =` in segments, no `/` at the end. A `+` is a plus sign: it is not read as a space in a path |
+| `--out <dir>` | The directory of the files. It must exist and must not be a link |
+| `--name <name>` | 1 to 32 letters, digits, `_` and `-`. The default is `api`. It is in the names of the files and of the markers, so two documents in one generation need two names |
+| `--engine <name>` | `coraza` (the default) or `modsecurity` |
+| `--block` | Make the rules block. Without it they only detect |
+| `--id-base <number>` | The first of 10000 numbers for the rules, a multiple of 10000 from 10000 to 90000 (zeros at the start do not matter). The default is 60000 |
+| `--allow-unenforced` | Write the files although the document declares something that no rule checks (see "What the Command Refuses") |
+
+The command does not run as root. It takes a lock on `<dir>/openapi-<name>.lock`, so that two runs do not write the same files, and a second run is refused.
+
+### The Files
+
+All files are written whole under a temporary name and then renamed, and the table last. A name that is taken by something that is not a regular file is refused before anything is written. The command does not delete files.
+
+| File | Content | Use |
+|---|---|---|
+| `openapi-<name>-<engine>.conf` | The rules | `rules import --rules-before` |
+| `openapi-<name>-<n>.json` | A JSON Schema of a body, for Coraza only. One file for each different schema | `rules import --data` |
+| `openapi-<name>.table.json` | The table of the numbers of the rules (see "Reading the Numbers in the Log"). Keep it with the document: the next run reads it | Not imported |
+| `openapi-<name>-<engine>.report.txt` | What is not checked, what was left out, and the numbers of the rules by operation | Not imported |
+| `openapi-<name>.lock` | The lock. It is empty | Not imported |
+
+### Importing, Updating, and Going from Detecting to Blocking
+
+The command writes the paths of the files that you import, and the lines to import them, to the standard output. Fill in `<config>`, `<crs>` and `<fingerprint>`.
+
+```text
+$ tukuyomi-proxy rules openapi api.json --host api.example.com --prefix /api/v1 --out oas
+oas/openapi-api-coraza.conf
+oas/openapi-api-1.json
+# The first time (fill in <config> and <crs>, and add the --rules, --data and other options that you use):
+tukuyomi-proxy rules import <config> --crs <crs> --rules-before oas/openapi-api-coraza.conf --data oas/openapi-api-1.json
+# The next time, from the generation that has the files of the last time (fill in <config> and <fingerprint>):
+tukuyomi-proxy rules import <config> --base <fingerprint> --put rules/openapi-api-coraza.conf=oas/openapi-api-coraza.conf --put rules/openapi-api-1.json=oas/openapi-api-1.json
+```
+
+1. Make the files, import them, choose the generation, and send SIGUSR1 (see "Rule Sets and Generations"). The rules only detect.
+2. Watch the log (see below) and change the document, or the application, until the lines that you did not expect are gone.
+3. Run the command again with `--block`, and import with the second line above. The same document and the same table give the same numbers.
+4. To go back, choose the earlier generation with `rules activate` and send SIGUSR1.
+
+An update that makes a schema file unused names it in the output (`#   --remove rules/openapi-api-3.json`). The file stays in the generation that you update from. If you want it out, add `--remove` for it to the update line; a generation that does not have the file refuses the command. The command does not delete files in `<dir>`.
+
+A byte of a path that is not 0x20 to 0x7e is written as `\xNN` in the `$'...'` form that bash, zsh and ksh read.
+
+The trial of `rules import` sends `GET /` with the `Host` `example.test`. Rules that block can stop it if `--prefix` is `/` and `--host` is `example.test`; give `--accept-block` to the import then (see "Accepting a Block in the Trial" in section 4.2 of the guide).
+
+A generation that was imported with `--detect-only` lets through the requests that blocking rules would stop, as it does for the CRS: the log has `reason` of `detected by a rule` and the number of the rule in `rule`.
+
+### Reading the Numbers in the Log
+
+The log tells only the number of a rule. When the rules block, `rule` has the number of the check that stopped the request. When they only detect, the numbers are in `rules` (at most 16, and `rules_more` is `true` if there are more; the numbers of the CRS follow those of the rules of the document). Look the number up in `openapi-<name>.table.json` (`checks`), or in the report. Each entry has the operation, the check, and the status that the check gives when it blocks.
+
+The numbers are 60000 to 69999 unless you change `--id-base`. A check keeps its number from run to run, by a key made of the operation and the check, as long as the table is kept. The numbers of checks that are gone are in `retired` and are not given again. If a document needs more checks than the 9999 numbers (500 operations with 8 parameters each do not fit), the command stops and says so. Split the document into parts that have each their own `--host` or `--prefix` (for example `/api/v1/users` and `/api/v1/orders`, with the paths of each part written after its prefix), and run the command for each part with its own `--name` and its own `--id-base`; import the files of all the parts together. Two parts that have the same host and the same prefix stop each other's paths with 404, because each part refuses a path that it does not have. If the table holds the numbers of many checks that are gone, a new table (without the table file) gives all the numbers again, and the checks then get other numbers. If a rule of your own has a number in the range, the import fails (a number twice). The numbers 1 to 99 above the base are the rules that every document has (the scope, the path that is not declared, and so on). The CRS, the inspector process (4000001 to 4000013), and the exclusions of the admin screen (4001001 to 4001999) do not use this range.
+
+### What the Command Refuses
+
+The rule is that a document must not look more protected than it is.
+
+- **Refused** (exit 1; no file of the rules, no schema file and no table is written): a document that is not JSON, that has a key twice in one object, that is nested deeper than 64 levels, or is larger than 4 MiB; an `openapi` that is not 3.0.x or 3.1.x (Swagger 2.0 included); a `$ref` that is not `#/components/<kind>/<name>` of the same document, that has no target, or that is followed more than 16 steps or 100000 times in all; a path that is not allowed (`..`, an empty segment, `%`, `;`, `\`, more than one parameter in a segment, 256 bytes or more, more than 16 segments); two paths that can match one request when neither is the more exact (`/a/{x}/c` and `/a/b/{y}`) or that are the same with other names; two parameters of an operation that the rules cannot tell apart (the names differ only in letter case, or `a.b` and `a_b`); a parameter declared twice; a minimum that is above its maximum (`minLength`, `minItems`, `minimum`); more than 500 operations, 32 parameters in one operation, 60 different schemas of bodies; a byte in a name that is not 0x20 to 0x7e; a file of rules of 2 MiB or more or with a line of 60000 bytes or more; more checks than the range of numbers holds.
+- **Declared and not checked** (exit 1 unless you give `--allow-unenforced`; the report lists them all): `pattern` that is not in the part that both engines read in the same way (no `.`, `\s`, `\b`, negated classes, lookaround, flags, lazy repetition, or a repeated group that holds a repetition or an alternative; counts up to 1000); a `pattern` in which a repeat can take the same characters as the repeat next to it, or as a part that may be absent between them (`[a-z]*[a-z]*`, `[a-z]*x?[a-z]*`), or that has more than three parts of this kind (PCRE2 tries every way to divide the value between such repeats, and a long value takes the time of the inspector; write one repeat, or put a character between them); a `pattern` in which a repeat without an end is followed by more than 32 characters that can be what it takes (`^[a-z]+[a-z]{801}`); a `pattern` that does not begin with `^` and has a repeat without an end, or can take more than 32 characters (the engines try it at every place of the value: write `^...$`); `minItems` or `maxItems` of more than 1000; a value in an `enum` that is not a text, number or boolean of 0x20 to 0x7e bytes, or more than 64 values; `multipleOf`, `uniqueItems`, and limits on a number that is not an integer, in a parameter; `style` other than `form`, `simple` and `deepObject`; an object as the value of a parameter (the names of its properties are allowed in the query, and nothing of the values is checked); a parameter with `content`; an array in a path; the name of a query parameter or header that cannot be written as a variable of a rule (its name is allowed, nothing of its value is checked); a keyword of a schema of a body that is not on the list of the command, or that is mistyped; a body whose media types the proxy always answers with 415 (for example `application/octet-stream`).
+- **Left out** (a note in the report): `security` and `securitySchemes`, `servers` (and a path of `servers` that does not fit `--prefix`), responses, `allowReserved`, `allowEmptyValue` (an empty value is let through), `nullable` where there is no `type` beside it, lengths that are checked loosely, an operation for which the names of the query are not checked, cookie parameters, `Accept`, `Content-Type` and `Authorization` as parameters (OpenAPI says to leave them out), `format` values that are not checked, the media types with parameters, callbacks and webhooks, the content of bodies that are not JSON.
+
+A body schema is written from a list of keywords, because `@validateSchema` leaves out, without any message, a keyword that it does not know (a mistyped `properties` is a check that is gone) and a `$ref` to an address (the value passes). Only `$ref` to `#/components/schemas/<name>` is written, as `#/$defs/<name>`. OpenAPI 3.0 is written as 2020-12 (`nullable`, the flags of `exclusiveMinimum` and `exclusiveMaximum`), and a property with `readOnly` is not asked for in a request.
+
+### Limits
+
+| Limit | Value |
+|---|---|
+| Document | 4 MiB, nesting of 64 levels, 500 operations, 32 parameters in an operation |
+| Path | 255 bytes, 16 segments. A segment is a literal, or one `{name}` with literal text before and after it (`/users/{id}.json`, `/orders/{id}:cancel`) |
+| Names | 128 bytes for a parameter, 64 bytes for `{name}` and for the name of a component |
+| `enum` | 64 values of up to 128 bytes |
+| `pattern` | 255 bytes, counts up to 1000 and 5000 in all |
+| Schemas of bodies | 60 different files of up to 256 KiB. A file may refer to 100 components |
+| `$ref` | A chain of 16, and 100000 references in all |
+| Hosts | 16, 253 bytes each |
+| File of rules | Under 2 MiB (the limit of `rules import`), and no line of 60000 bytes |
+| Numbers | 9999 from the base |
+
+### Cost
+
+Every request that the engine inspects goes through the rules of the file, also a request outside the scope, because the engine steps over the rules that it skips. With 500 operations (about 2,200 rules, a file of 0.55 MB) the inspector process used 1 to 2 ms more of CPU for each request with Coraza (up to 2.2 ms for a request in the scope), and 0.6 to 1.2 ms more with ModSecurity, on top of about 1 ms of the CRS alone. The same measurement with 100 operations (about 440 rules) was 0.1 to 1.5 ms. The size of the file is far from the limit of the import. Use the smallest documents that you can, and one host for one engine. The longest value that the proxy takes in a query or in a header is about 4000 bytes. Of about 2,100 different patterns that the command took (drawn at random from the forms that it takes, each tried with 28 values of 3800 characters that do not match it), the slowest request took 3.3 ms with Coraza and 2.8 ms with ModSecurity, where a short value takes 1 ms, the CRS included. The patterns that the command refuses took longer: `^[a-z]*[a-z]*[a-z]*[a-z]*[0-9]$` took 230 ms and ended in a 503 with ModSecurity, and `[a-z]{738,1000}[A-Z][a-f0-9]\d(?:@\.)?` took 40 ms with Coraza.
+
+### Exit Codes and Messages
+
+| Exit | Meaning |
+|---|---|
+| 0 | The files were written |
+| 1 | A document, a limit, a table or a directory was refused; something is declared and not checked and `--allow-unenforced` is not given; a write failed; the process runs as root |
+| 2 | A wrong argument |
+
+A line of the standard error starts with `rules openapi:` (a wrong argument starts with `rules:` and is followed by the usage). Text of the document in a message is written with every byte outside 0x20 to 0x7e as `\xNN`. The first line of a successful run has the counts (`39 operations, 323 rules, 10 schema files, 1 not checked`; `1 operation` and `1 schema file` for one). A refusal names the place in the document (`paths./users/{id}.get.parameters[0](id)`) and the reason, and when something is declared and not checked, one line for each (the first 20) and that no file of the rules was written.
+
+### Notes
+
+- A route that lets requests through without inspection (a bypass route) is not checked by these rules.
+- The rules only see what the inspector sees. The body that the rules see is the first `proxy.inspect_body` bytes.
+- If two documents are used for one engine, give them two names and two `--id-base`.
+- The files are plain rule files. Do not edit them: run the command again.
 
 ## Managed Configuration
 
@@ -2008,11 +2393,12 @@ If you set the `certificate` of a site in a version to `{"acme": {"renew_before_
   ```
 
 - `acme/` and the directories in it are created by `acme renew` if they do not exist (0700). If something other than a directory, such as a symbolic link, is in its place, that site becomes `failed` without an order being placed with the CA.
-- `acme renew` reads the `current` version. It handles the admin route first, if the route has `acme`, and then the sites of the version. The result lines are `admin route renewed|valid|failed` and `site <name> renewed|valid|failed`.
+- `acme renew` without a version reads the `current` version. It handles the admin route first, if the route has `acme`, and then the sites of the version. With a version (`acme renew <config> <version>`) it handles the sites of that version only (see "`acme renew`" above). The result lines are `admin route renewed|valid|failed` and `site <name> renewed|valid|failed`.
   - If there is neither an admin route that has `acme` nor an ACME site, it writes no result line, writes one line to standard error, and ends with exit 0 (so that the timer does not fail).
   - If `current` or the version cannot be read, it rejects the configuration and ends with exit 2. It does not renew the certificate of the admin route in the configuration file either.
 - While the files of a site do not exist yet, its certificate counts as not issued. Start, a configuration reload, `config check`, and `managed activate` do not refuse; they write a `tls certificate not issued yet (site <name>)` line and refuse handshakes for the hosts of that site. The certificate is used from the first SIGUSR2 after the files exist.
-- When you apply a version that changes the hosts of an ACME site (a host was added to a site or changed, or `{"chain", "key"}` was changed to `acme`), the new directory has no certificate yet, so TLS connections to all the hosts of that site fail (including hosts that could connect before). Run `acme renew` and send SIGUSR2 right after applying (start the service from "Certificate Renewal Timer" in the [build and deployment guide](../build/binary-deployment.md) with `systemctl start tukuyomi-core-acme.service`). If you leave it to the timer, connections fail until the next timer run.
+- To have the certificates before you apply a version, save it without applying (`managed import`, or the admin screen's "Save without applying"), issue its certificates (`acme renew <config> <version>`, or the button of the version on the admin screen, see below), and then apply it. The certificates are in `acme/<hosts-sha256>/` already, so the reading of the configuration finds them and no TLS connection fails. This works only for hosts whose DNS names already point to port 80 of this proxy, because the CA checks with HTTP-01: it cannot be used to move a host to this proxy before its DNS is switched.
+- When you apply a version that changes the hosts of an ACME site (a host was added to a site or changed, or `{"chain", "key"}` was changed to `acme`) without having issued its certificates, the new directory has no certificate yet, so TLS connections to all the hosts of that site fail (including hosts that could connect before). Run `acme renew` and send SIGUSR2 right after applying (start the service from "Certificate Renewal Timer" in the [build and deployment guide](../build/binary-deployment.md) with `systemctl start tukuyomi-core-acme.service`). If you leave it to the timer, connections fail until the next timer run.
 - When you go back to an earlier version (rollback, applying by name), if the old certificate is still in the directory for that set of hosts, it is used without being issued again. The proxy does not check certificate expiry, so it uses an expired certificate too. Run `acme renew` after going back (it issues the certificate again if it is close to expiry).
 - The proxy responds to challenges for the host of the admin route, if it has `acme`, and for the hosts of the ACME sites in the running version. These hosts change together with the version when applying switches it. `admin.route.access` does not apply to challenges (because the CA can connect from any address).
   - If you run `acme renew` after selecting a version with the `managed activate` command but before SIGHUP, the hosts that are only in the new version become `failed`, because the proxy does not respond to challenges for them. After `managed activate`, reload the configuration immediately (see "Applying" above).
@@ -2115,7 +2501,7 @@ The proxy removes the per-connection headers (`Connection` and the headers it na
 
 | Status code | Case |
 |---|---|
-| The status code of the rule | A rule blocked the request (500 if the code is outside 200 to 599). A status code of 400 to 599 can have the body of `block_response` |
+| The status code of the rule | A rule blocked the request, or the response of the upstream on a route with `inspect_response` `block` (500 if the code is outside 200 to 599). A status code of 400 to 599 can have the body of `block_response` |
 | 400, 408, 413, 414, 415, 417, 431 | The header section or the body was refused; or an extended CONNECT for a WebSocket went to a route that does not let one through (`websocket not allowed for the route`) |
 | 403 | Refused by the global `access`, the `access` of a host policy, the `access` of a route, or the `admin.route.access` of the admin route (`denied by route access`); or refused by IP reputation (`denied by reputation`) |
 | 404 | No route matches and there is no default upstream; a `Host` that is not redirected; or the host of the admin route received on a plain listener that is not a redirect listener (`admin host over plain http`) |
@@ -2123,7 +2509,7 @@ The proxy removes the per-connection headers (`Connection` and the headers it na
 | 429 | Refused by the global `rate_limit` or the `rate_limit` of a host policy. The response has `Retry-After` |
 | 501 | An extended CONNECT whose `:protocol` is not `websocket` (`protocol not supported`) |
 | 502 | The proxy cannot connect to the upstream, the upstream's response is invalid, the upstream timed out, or no server of the upstream is usable. When the upstream is the cause, the response can have the body of `upstream_error_response` |
-| 503 | The request cannot be inspected (the inspector process is unavailable, or the wait for an inspection slot is full or timed out), the budget ran out, the request timed out, or the proxy itself cannot make a connection to the upstream |
+| 503 | The request cannot be inspected (the inspector process is unavailable, or the wait for an inspection slot is full or timed out), the budget ran out, the request timed out, or the proxy itself cannot make a connection to the upstream. On a route with `inspect_response` `block`, also when the response cannot be inspected or the queue of the responses is full (see "Response Inspection" above) |
 | 500 | An inconsistency occurred inside the proxy (a line `internal fault` also appears in the log) |
 
 A response that the proxy creates itself has an empty body and `Content-Length: 0` (204 and 304 have no `Content-Length`, and the 429 of `rate_limit` also has `Retry-After`). The exceptions are the 200 for an ACME challenge, which has that file as its body, and the responses that have the body of `block_response` or `upstream_error_response` (see "Response Bodies for Blocked Requests and Upstream Errors" below).
@@ -2530,6 +2916,16 @@ Follow the steps in this order. The proxy restarts only once, whether or not the
 
   The certificate chain of the provider must fit the name in the URL, and must be checked from the authorities of `ca_file`. The whole run takes at most 30 seconds, from the lookup of the name to the end of the body. The lookup, the connection, and the TLS handshake each take at most 3 seconds, and a read or a write that makes no progress ends the run after 10 seconds. Choose a provider whose responses meet these conditions: a plain file that is served with its length, or in chunks, without compression.
 
+#### From the Admin Screen
+
+The Overview screen can fetch the list and import a list, if the configuration has `admin.reputation_socket` and the unit behind it is installed (see "Socket Units for the Admin Screen" in the [build and deployment guide](../build/binary-deployment.md)). The admin process does not fetch or write anything: it asks the unit, which runs `reputation serve` (see above), and shows what the command wrote. An operator or an owner can use it (an API token too). Without the key, the screen shows the commands to run on the host.
+
+- **Fetch** asks for `fetch`. It is refused when the chosen list was put in less than 10 minutes ago (the screen disables the button until then), and when the admin process started a fetch less than a minute ago. A fetch that failed has no other limit than that minute: the command refuses only within 10 minutes of a list that was put in, so a provider that fails is asked again as soon as the minute has passed. The list is checked and chosen as `reputation fetch` does. The address is fixed by `feed` and cannot be given from the screen.
+- **Import** sends the text that you paste or the file that you choose (at most 8 MiB). The unit checks it as it checks a fetched list: a list that is far from the chosen list is refused, and the screen says so and offers "Import it as it is, after checking" (`force`), which puts the list in without that check. Use it only for a list that you have checked: it takes effect for every request within a second, and the list that was chosen before is not kept.
+- The audit log has the line `reputation-fetch` or `reputation-import` before the unit is asked, and a second line with the result `failed` when the run does not end with exit 0. An import has the SHA-256 of the list as its target. No line has the list, the URL, or a word of the provider.
+- One run at a time in the admin process (a second request is 409). The store lock decides between the screen and a timer: the one that comes second is refused with `the reputation store is in use`. A list that you put in by the screen makes the difference check of the next timer run work from that list: if it is far from the list of the provider, the timer's fetch is refused until a list that is near it is chosen.
+- If the unit is not there or fails, the screen says so with a reason (see "Socket Units for the Admin Screen"): `missing`, `denied`, `busy`, `timeout`, or `cut`.
+
 #### The List
 
 - The file is ASCII text: the bytes 0x20 to 0x7e, and the tab. The line ends are LF or CRLF, and the last line can lack one. A list with any other byte (NUL, another control character, a byte of 0x80 or more including a UTF-8 byte order mark, a CR that is not part of CRLF) is refused as a whole, with the line number.
@@ -2733,11 +3129,11 @@ One line is written for each request whose response was written to the client. T
 | `ms` | The time taken (milliseconds) |
 | `upstream`, `server` | The upstream name and the address of the last server that the proxy tried to connect to (`server` is not present if it tried none) |
 | `mode`, `engine`, `generation` | The mode of the rule generation that made the decision (`block` or `detect`), its engine (`coraza` or `modsecurity`), and the first 16 digits of the generation's fingerprint. Not present for a request that was not inspected (including a request that a bypass route let through) |
-| `rule` | The ID of the rule that blocked the request, or that would have blocked it in detect-only mode |
-| `rules` | The IDs of the other rules that matched. Up to 16, in the order of evaluation. Rules that are not logged (`nolog`) and the rules added by the inspector process (4000001 to 4000011) are not included. In a ModSecurity generation, the same ID can appear more than once (when one rule matches in several arguments, for example). The IDs of `X-WAF-RuleIDs` are made from these and from `rule` (see "WAF Detection Headers" above) |
+| `rule` | The ID of the rule that blocked the request, or that would have blocked it in detect-only mode. For a response that was stopped, or found by a rule on a route with `inspect_response`, the ID of the rule that stopped or found it |
+| `rules` | The IDs of the other rules that matched. When the response was inspected, the IDs of the rules that matched in the response follow those of the request. Up to 16 in all, in the order of evaluation. Rules that are not logged (`nolog`) and the rules added by the inspector process (4000001 to 4000013) are not included. In a ModSecurity generation, the same ID can appear more than once (when one rule matches in several arguments, for example). The IDs of `X-WAF-RuleIDs` are made from these and from `rule` (see "WAF Detection Headers" above) |
 | `rules_more` | `true` when more than 16 rules matched. It does not tell whether an ID was left out of the WAF detection headers |
 | `severity` | The highest severity among the matched rules (the value of a rule's `severity`; 0 is the most severe) |
-| `score` | The CRS inbound anomaly score (`tx.blocking_inbound_anomaly_score`). Not present when it is 0 or when the rule set has no CRS |
+| `score` | The CRS inbound anomaly score (`tx.blocking_inbound_anomaly_score`). For a response that a rule stopped or found, the outbound score (`tx.blocking_outbound_anomaly_score`). Not present when it is 0 or when the rule set has no CRS |
 | `body` | The length of the body. `Content-Length` if there is one, otherwise the number of bytes read so far (for a gzip body, the gzip length). Not present for a request without a body, for a request refused by a route, and for a request whose body could not be read to the end of its first part |
 | `inspected` | When only the first part of the body was inspected and the rest was streamed, the number of bytes inspected. Not present for a body streamed on a bypass route |
 | `sent` | The number of response body bytes sent to the client |
@@ -2747,7 +3143,7 @@ One line is written for each request whose response was written to the client. T
 | `class` | Case |
 |---|---|
 | `forwarded` | The response of the upstream was returned |
-| `blocked` | A rule blocked the request |
+| `blocked` | A rule blocked the request, or its response (see "Response Inspection" above) |
 | `rejected` | The header section or the body was refused. This also includes the 403 and 429 of the global `access`, `reputation`, and `rate_limit` and of the host policies, the 403, 404, and 421 that a route refused, the 421, 404, and 403 that the admin route refused, and the 404 of a redirect listener |
 | `redirected` | The request was redirected to https |
 | `answered` | The proxy responded to an ACME challenge |
@@ -2758,6 +3154,8 @@ The `reason` of `forwarded` is one of the following.
 
 - `forwarded`: allowed by the inspection
 - `detected by a rule`: an operator's rule would have blocked the request in detect-only mode, and it was let through
+- `response detected by a rule`: a rule found something in the response of a route with `inspect_response`, and the response was sent (the route has `detect`, or the generation only detects). `rule` is the rule, and `rules` has the rules of the request and then those of the response
+- `response inspection failed`: the route has `detect`, and the response could not be inspected and was sent
 - `bypassed by a route`: the request matched a bypass route
 - `closed while the response was sent`: the connection was cut before the response was completely sent
 
@@ -2779,7 +3177,7 @@ The `line` messages are as follows.
 
 | Message | Case |
 |---|---|
-| `start: ...` | The startup steps (`start: managed version <version>`; for each engine that starts, `start: rules generation <fingerprint>`, `start: rules engine <name>`, `start: rules mode block` (or `detect`), and `start: rules routes <count>` (the default engine first); for each upstream that points to an engine whose chosen generation is detect-only, `start: upstream <name>: engine <engine>, mode detect`; `start: rules store refused: <reason>`, `start: rules generation refused: <reason>`, `start: tls certificate not issued yet (<place>)`, `start: the kernel is ready`, `start: listening`, `start: record file refused: <reason>`, `start: control socket refused: <reason>`, `start: reputation list <SHA-256>`, `start: reputation list is not chosen yet`, `start: reputation list is old`, `start: reputation store refused: <reason>`, and so on) |
+| `start: ...` | The startup steps (`start: managed version <version>`; for each engine that starts, `start: rules generation <fingerprint>`, `start: rules engine <name>`, `start: rules mode block` (or `detect`), and `start: rules routes <count>` (the default engine first); for each upstream that points to an engine whose chosen generation is detect-only, `start: upstream <name>: engine <engine>, mode detect`; `start: rules store refused: <reason>`, `start: rules generation refused: <reason>`, `start: tls certificate not issued yet (<place>)`, `start: the kernel is ready`, `start: listening`, `start: record file refused: <reason>`, `start: control socket refused: <reason>`, `start: passed sockets refused: <reason>`, `start: passed sockets not taken: <reason>`, `start: reputation list <SHA-256>`, `start: reputation list is not chosen yet`, `start: reputation list is old`, `start: reputation store refused: <reason>`, and so on) |
 | `reload: ...` | Receipt of SIGHUP, SIGUSR1, SIGUSR2, and a `reload` request on the control socket (`reload: SIGHUP`, `reload: control reload <version>`, and so on). The stages and the result of a configuration reload (`reload: configuration replaced <sha256>`, `reload: configuration replaced <sha256> managed <version>` in a configuration with `managed`, `reload: configuration refused: <reason>`, `reload: tls certificate not issued yet (<place>)`, `reload: rate limit table started anew`, `reload: rate limit table of host policy <name> started anew`, `reload: upstream <name>: failure counts started anew, servers <number>` for each upstream that has servers that were in the old configuration and count from 0 at the reload, `reload: upstream <name>: drain and weight overrides dropped, servers <number>` for each upstream that had servers with a drain or a weight override that are not in the new configuration, `reload: upstream <name>: health state started anew, servers <number>` for each upstream that the new configuration has too and that had servers found unhealthy by its health check that do not stay so at the reload, `reload: upstream <name>: engine <engine>, mode detect` for each upstream that points to an engine whose chosen generation is detect-only, and so on; see "SIGHUP (Configuration Reload)" above). A switch (SIGUSR1 and the control socket; for each engine, `reload: starting generation <fingerprint>`, `reload: rules engine <name>`, `reload: rules mode block` (or `detect`), and `reload: rules routes <count>` when it starts, `reload: generation <fingerprint> is ready, switched` when it is ready, `reload: generation <fingerprint> retired, engine <engine>, clean true` (or `false`) when the previous generation was stopped, `reload: generation <fingerprint> is already running` for a generation that is already running, `reload: generation <fingerprint> failed to start: <reason>` when it failed to start, `reload: a switch is in progress, ignored` when a switch is in progress, and `reload: rules store refused: <reason>` when it was refused), and the result of a certificate replacement |
 | `reputation: ...` | The list of IP reputation while the proxy runs: `reputation: list <SHA-256>` when a new list is in use, `reputation: list is old` and `reputation: list is not old`, `reputation: <reason>` when the store or the chosen list cannot be taken up, and `reputation: the store is read again` after that (see "When the List Is Old or Broken" under "IP Reputation" above). `<SHA-256>` here is that of the list, not of the configuration file |
 | `notifications: ...` | The log of the notification process, which writes to its own standard error (see "The Notification Process" under "Notifications" below): `notifications: ready`, `notifications: stopped`, `notifications: a notice was not delivered: <kind>`, `notifications: the notification state cannot be written`, and the lines for a start that is refused. It does not write to the log files of the proxy |
@@ -2788,7 +3186,7 @@ The `line` messages are as follows.
 | `driver: stop, engine <engine>, records <count>, held <count>, waiting <count>` | One line for each running engine, written when a stop begins (see "Stopping" above) |
 | `conn <number>: internal fault: <reason>` | An inconsistency inside the proxy |
 | `notify: <notice> not sent ...` | A notification to systemd could not be sent |
-| `stop: ...` | The reason for the stop and the result of the last stop (when the proxy cannot start, `stop: a listen address cannot be bound` for a TCP or UDP address that cannot be bound, and `stop: the keys of QUIC cannot be made` when the system gives no random numbers for the keys that QUIC needs) |
+| `stop: ...` | The reason for the stop and the result of the last stop (when the proxy cannot start, `stop: a listen address cannot be bound` for a TCP or UDP address that cannot be bound, `stop: a passed socket cannot be used` for a socket that systemd passed and the accept side cannot use, and `stop: the keys of QUIC cannot be made` when the system gives no random numbers for the keys that QUIC needs) |
 | `accept: the quic endpoint at <address> ended` | The UDP socket of the listener at `<address>` has ended. The proxy goes on, and takes no QUIC connection at this address until a configuration reload binds it again |
 | `quic: a task panicked` | A task of the code that handles QUIC panicked. When this line is written, the proxy goes on (see the last limitation under `http3` above) |
 
@@ -2809,7 +3207,7 @@ The `line` messages are as follows.
 When you write `records` in the configuration, the proxy also writes the lines that it writes to standard error to files in a directory. If it is omitted, logs go only to standard error. The first lines at start, before the log files are opened (such as the `start: configuration accepted` and `start: rules …` lines), go only to standard error. The admin process searches the logs by reading these files.
 
 ```text
-{"dir", "file_bytes", "files", "keep"?, "sync_ms"?, "ship"?}
+{"dir", "file_bytes", "files", "keep"?, "sync_ms"?, "ship"?, "search"?}
 ```
 
 `dir`, `file_bytes`, and `files` are required.
@@ -2822,6 +3220,7 @@ When you write `records` in the configuration, the proxy also writes the lines t
 | `keep` | `best_effort`, `required` | How logs are kept for the routes that have no `records` of their own and for the default upstream (see "How Logs Are Kept (`keep` and the `records` of a Route)" below). `best_effort` if omitted |
 | `sync_ms` | 1 to 60000 | The longest time before written lines are synced to disk (`fsync`). If omitted, the proxy does not sync and leaves it to the OS (see "Lines that go into the file" below) |
 | `ship` | `{"db_driver", "db_dsn_file", "batch", "interval_ms", "retention_days"}` | The records shipper settings (see "Records Shipper" below). The proxy does not run the records shipper; it only watches how far it is behind |
+| `search` | `{"db_driver", "db_dsn_file", "socket"}` | The search of the logs in the DB (see "Searching the Logs in the DB" below). The proxy does not run the search process and does not open its files; the admin process only asks it over the socket |
 
 - The disk used is at most `file_bytes × files`. One line is less than 4 KiB, so one file never exceeds `file_bytes`.
 - Names and rotation:
@@ -3100,7 +3499,7 @@ tukuyomi-records-ship <config>
 ```
 
 - `<config>` is the same configuration file as the proxy's, written as an absolute path. It is read with the same checks as the proxy, and `records.ship` is required. If it is missing, the records shipper writes a `records-ship: configuration refused: there is no records.ship object` line and exits.
-- It reads only the configuration file, not the versions in the managed store or the country database. It rejects a configuration file with unknown setting keys, so before you write a new setting key (`managed`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `reputation_store`, `reputation`, `notifications`, `kernel.default_engine`, the `engine` of an upstream, `http3`, and so on) in the configuration, replace the records shipper with the same build as the proxy (see "Records Shipper Unit" in the [build and deployment guide](../build/binary-deployment.md)).
+- It reads only the configuration file, not the versions in the managed store or the country database. It rejects a configuration file with unknown setting keys, so before you write a new setting key (`managed`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `reputation_store`, `reputation`, `notifications`, `kernel.default_engine`, the `engine` of an upstream, `http3`, `records.search`, and so on) in the configuration, replace the records shipper with the same build as the proxy (see "Records Shipper Unit" in the [build and deployment guide](../build/binary-deployment.md)).
 - Run it as the same OS user as the proxy. It does not run as root (it does not start if any of its four user IDs is 0). Because it writes `ship.state` in the log directory, it also checks that the directory belongs to this OS user, is not a symbolic link, and has no permissions for the group and other users.
 - The file system of the log directory must return the creation time of files (the btime of `statx`). The records shipper identifies log files by their inode and creation time together (a file system reuses the inode number of a deleted file right away). With a file system that does not return it, the records shipper does not start, and the proxy treats the delay as "unknown" and refuses `required` requests.
 - At start, it handles the configuration, the log directory, the connection string file (below), signal handling, and `READY=1` (if there is `NOTIFY_SOCKET`), in this order. It connects to the DB in its first round of work. If the DB cannot be reached, the records shipper waits and retries, just as when the DB stops while it is running.
@@ -3220,6 +3619,120 @@ GRANT SELECT ON tukuyomi_records_schema TO tukuyomi_ship;
 - When the DB refuses the login (a PostgreSQL SQLSTATE that starts with 28, or MySQL 1045), waiting will not help, so the records shipper writes the line `records-ship: stop: the login is refused, which waiting does not mend` and exits (exit 1).
 - For other refusals, the records shipper retries after the wait described above and writes a line each time. These include a DB that does not exist, missing privileges on the DB, and, for MySQL, a host that is not allowed to connect (1130) and a locked account (3118).
 
+## Searching the Logs in the DB
+
+The search process (`tukuyomi-records-ship search`) reads the log table in the DB and answers the admin process, so that the admin screens and the admin API can search logs that are older than the log files hold. It is the same executable as the records shipper, started with another argument, and it runs as a process of its own. The admin process neither holds the connection string nor connects to the DB. It asks the search process over a Unix domain socket, and the request holds only the time range and the conditions. The search process makes the SQL statement from fixed parts, and gives the values of the request to the DB as bound values, so a value is never part of the statement. The admin process receives the logs and a few fixed words, and nothing that the DB or the search process wrote as a message. The executable of the proxy and of the admin process does not contain the DB client library, and the DB password is read only by the records shipper and the search process. The search is written for PostgreSQL and MySQL 8.0 or later (MySQL needs `max_execution_time`, so MariaDB is not covered). For the unit, see the [build and deployment guide](../build/binary-deployment.md); for the API and the screen, see "Reading Logs in the DB" in the [admin reference](admin-reference.md).
+
+### Starting the Search Process
+
+```text
+tukuyomi-records-ship search <config>
+```
+
+- `<config>` is the same configuration file as the proxy's, written as an absolute path. It is read with the same checks as the proxy, and `records.search` is required. If it is missing, the search process writes a `records-search: configuration refused: there is no records.search object` line and exits. It rejects a configuration file with unknown setting keys, so replace the records shipper executable with the same build as the proxy before you write `records.search` (see "Records Shipper Unit" in the [build and deployment guide](../build/binary-deployment.md)).
+- Run it as the same OS user as the proxy. It does not run as root (it does not start if any of its four user IDs is 0).
+- At start, it checks the following in this order: the user, the configuration, the connection string file (the same checks as for the records shipper's: a regular file of this OS user, 0600, at most 16 KiB of UTF-8 text), the DB settings (the TLS rules of "Connection String (`db_dsn_file`)" above), the directory of the socket (a directory, not a symbolic link, owned by this OS user, with no permissions for the group and other users), the socket, the signal handling, and `READY=1` (if there is `NOTIFY_SOCKET`). It makes the socket with 0600. It replaces a socket that a killed process left, and it does not start while another process listens on that path.
+- It does not connect to the DB at start. It connects for each search and closes the connection at the end, so it holds no connection between searches. A DB that cannot be reached, or that refuses the login, does not stop the process: that search is answered with a failure, and the next search tries again.
+
+| exit | Case |
+|---|---|
+| 0 | Stopped by SIGTERM, SIGINT, or SIGHUP. It sends `STOPPING=1` and takes no new connection from then on (a client that connects is refused); a search under way has up to 10 seconds to end. The file of the socket is removed when it ends |
+| 1 | The connection string cannot be read or was rejected, the socket cannot be made, or any other failure |
+| 2 | An argument error, or the configuration was rejected |
+
+- It reads the configuration file and the connection string file only once, at start. After you change them, restart it. It does not run as a part of the proxy, so `systemctl reload` of the proxy does not reach it.
+- It writes its log to standard error as JSON, one line per entry, like the proxy (`type` is `line`, and the message starts with `records-search:`). The lines are `records-search: configuration accepted`, `records-search: serving`, `records-search: stop: SIGTERM`, a line for each search that was answered, and, for a DB error, a fixed message with the SQLSTATE (example: `records-search: the database refused or failed a request (SQLSTATE 42501)`). The line of a search has the names of its conditions and how many logs it gave, or the word of its failure (`records-search: search by from,to,client: 3 records`, `records-search: search by from,to: timeout`). It is a record of what was searched that does not depend on the admin process. The messages contain neither the connection string, nor logs, nor the values of a request, nor text from the server's error messages.
+
+### `records.search`
+
+```text
+{"db_driver", "db_dsn_file", "socket"}
+```
+
+Write all three. `records.search` is a key of `records`, next to `ship`; `ship` is not needed.
+
+| Setting key | Range | Meaning |
+|---|---|---|
+| `db_driver` | `pgsql`, `mysql` | The kind of DB to search. It does not depend on `ship`, so it may point at another DB (a read replica, for example) |
+| `db_dsn_file` | An absolute path, up to 3840 bytes | The connection string file of the user for the search (see "The DB User for the Search" below). It cannot be the same file as `ship.db_dsn_file`. Only the search process opens it |
+| `socket` | An absolute path, up to 107 bytes | The Unix domain socket that the search process listens on and the admin process asks at. Its directory must be a directory of its own: it cannot be the same as, inside, or around the rules store, the log directory, the admin store, the directory of the control socket (`admin.control`), the managed store, the directory of the challenge files of ACME, the directory of the reputation store, the notifications directory, the capture directory, or the work directory of the inspector processes (`kernel.tmp_root`) |
+
+```json
+"records": {
+  "dir": "/var/lib/tukuyomi-core/records",
+  "file_bytes": 16777216,
+  "files": 8,
+  "search": {
+    "db_driver": "pgsql",
+    "db_dsn_file": "/etc/tukuyomi-search/records.dsn",
+    "socket": "/var/lib/tukuyomi-search/search.sock"
+  }
+}
+```
+
+- Without `records.search`, nothing changes: the admin API answers 404 for the search (`records search is not configured`), and the search screen says so.
+- `records.search` cannot change while the proxy runs. A reload (SIGHUP) with another value, with the key added, or with the key removed is refused (the reason names `records`). Restart the proxy, the admin process, and the search process.
+- An earlier build rejects `records.search` as an unknown setting key. The proxy, the admin process, the records shipper, and the certificate renewal all stop with it, so write it only after all the executables are replaced (see "Going Back to the Previous Version" under "Version Updates" below).
+
+### The DB User for the Search
+
+Use a DB user for the search that is not the records shipper's. It only reads, but unlike the user that is limited to adding rows (see "Log Table" above), it reads `raw`, the whole line, so everything in the logs is in its reach. Give it these privileges. For PostgreSQL, run them as the user that owns the tables (or an administrator), connected to the DB that has the tables, with the tables in the `public` schema:
+
+```sql
+CREATE ROLE tukuyomi_search LOGIN PASSWORD '<password>' CONNECTION LIMIT 2;
+GRANT CONNECT ON DATABASE records TO tukuyomi_search;
+GRANT SELECT ON tukuyomi_records, tukuyomi_records_schema TO tukuyomi_search;
+```
+
+For MySQL, with the tables in the DB `records` (put the host that the search process connects from in `<host>`):
+
+```sql
+CREATE USER 'tukuyomi_search'@'<host>' IDENTIFIED BY '<password>' REQUIRE SSL WITH MAX_USER_CONNECTIONS 2;
+GRANT SELECT ON records.tukuyomi_records TO 'tukuyomi_search'@'<host>';
+GRANT SELECT ON records.tukuyomi_records_schema TO 'tukuyomi_search'@'<host>';
+```
+
+- The search does not need `tukuyomi_records_state`, so do not grant it.
+- If the tables are in a schema of their own, also grant `USAGE` on that schema in PostgreSQL, and write `options='-c search_path=<schema>'` in the connection string. Without the `USAGE`, or without the `SELECT` above, the user cannot see the tables, and the search answers that the tables are not in the database or that the user of the search cannot see them.
+- The search process makes each connection read-only itself (PostgreSQL: `default_transaction_read_only` and `statement_timeout`; MySQL: `SET SESSION TRANSACTION READ ONLY` and `max_execution_time`) and its statements are only `SELECT`. This is a second wall. The privileges above are the first one: a process that is taken over can use whatever the user can, so do not give more.
+- The connection string file has the same forms as the records shipper's (see "Connection String (`db_dsn_file`)" above) and the same TLS rules. Put it where only the search process can read it (see "Search Process Unit" in the [build and deployment guide](../build/binary-deployment.md)): the proxy and the admin process, which a request from outside can reach, must not be able to read it.
+- The tables must be there already, with a layout that this build reads. The records shipper creates them (run it once). The search never creates or changes a table, an index, or the layout version.
+
+### How a Search Is Carried Out
+
+- A search needs a time range, at most 31 days, written as both its ends. The one search that needs none is the search by a request ID alone. The records are read from the newest end of the range, in slices of 6 hours, and each slice is read with one statement.
+- A search ends when the answer has 500 records or 2 MiB of lines, when the whole range was searched, or when 5 seconds have passed since it began (the slice that is being read is read to its end). When it ends before the range does, the answer says where it stopped (`next`), and the next request goes on from there: send the same conditions, with `to` written out as in the first request (a request without `to` gets the time of that moment each time), and the two values of `next`. The answer can have no record at all and still have `next`: the records in that part of the range did not match, and the search stopped before it got further. A request that goes on from `next` neither repeats nor skips a record, also for records that have the same time.
+- A statement has 10 seconds in the DB. A slice that takes longer fails the whole search (`timeout`), and no part of it is given. Make the range shorter, add a condition, or add an index (see "Indexes for Long Searches" below). The whole search, with the connection, has 22 seconds.
+- The process answers one search at a time, in the order of the connections, and the admin process runs one search at a time as well (another one is refused with 503). A search whose client has gone away ends, and its connection to the DB is closed. A statement that is still running in the DB ends at the 10 seconds at the latest.
+- The conditions mean what they mean for the log files (`type`, `class`, `status`, `rule` (the rule that decided, or one of the rules that matched), `id` (the request ID), `client`, `generation` (the first 16 digits), `engine`, and `ruled`), and the search process checks every value again by the same rules as the admin process, so a request that the admin process would refuse is refused by it too. There is no search for a part of a text (no `LIKE`), no count, and no export.
+- A line that is longer than 12288 bytes, or that is empty or has a line feed in it, is not given. The shipper never stores such a line.
+- The answer also has `latest`, the time of the newest record that the table has. The records of the last seconds are not in the DB yet: the shipper sends a round every `interval_ms`, and more when it is behind. The newest records are in the log files (the access log screen).
+- Records that `retention_days` removed are gone. A range that lies wholly in the removed time gives an empty answer. When `retention_days` is 0, the shipper removes nothing, and the table keeps every record that was sent.
+- The records of proxies on several hosts that ship into the same table are mixed in the result: the table has no column that says which proxy wrote a line (`host` is the `Host` of the request, not the proxy).
+- The search changes nothing in the DB. It does not change the tables, the indexes, or the layout version.
+
+### Indexes for Long Searches
+
+The table has indexes on `ts`, `(type, ts)`, `request_id`, and `rule` only. A search by `client`, `status`, `class`, `generation`, `engine`, or a rule that is among the matched ones reads the rows of each slice in the order of time and checks the condition on each, so a rare value over a long range can take more than the 10 seconds that a slice has. If you often search long ranges by the address of a client, add an index on `(client, ts)`. In PostgreSQL:
+
+```sql
+CREATE INDEX CONCURRENTLY tukuyomi_records_client_ts_idx ON tukuyomi_records (client, ts);
+```
+
+In MySQL:
+
+```sql
+CREATE INDEX tukuyomi_records_client_ts_idx ON tukuyomi_records (client, ts);
+```
+
+- Run it as the user that owns the table. It takes time and space in proportion to the table, and it makes inserts slightly slower. The search needs no change: the DB chooses the index.
+- The records shipper creates only the four indexes that it names, and leaves the others as they are. The index stays when you go back to the previous version.
+- For a search with `ruled`, the statement for MySQL carries the hint `NO_INDEX` on the index on `rule`, so that the newest matches are read through the index on `(type, ts)`. The hint is from MySQL 8.0.20. An earlier 8.0 does not know it and reads the statement without it, so a search with `ruled` over a long range can be slow there. PostgreSQL has no such hint.
+
+### The Search and the Shipper
+
+The search and the shipper use the same DB, but with different users. The limit on the connections of the user (2 in the example above) and the 10 seconds for a statement keep the search from using the DB for long, but a DB that is busy with searches can slow the shipper. If the shipper falls behind by `files − 2` files or more while a route has `required`, the proxy refuses the requests of that route (see "How Logs Are Kept (`keep` and the `records` of a Route)" above), so with a small `files`, do not search long ranges often. For heavy use, point `records.search` at a read replica: `db_driver` and `db_dsn_file` are separate from `ship`, so this needs no other change. The search then sees the records that the replica has.
+
 ## Monitoring
 
 When you write `status` in the configuration, the proxy responds to the following three requests on that loopback address. The responses are not authenticated.
@@ -3246,6 +3759,10 @@ The metric values are kept in the proxy's memory. The counters start again from 
 | `tukuyomi_requests_total` | `counter` | `class` | The number of requests. Requests whose logs are not written are also counted (`class` has the same 7 values as in the log) |
 | `tukuyomi_waf_rule_hits_total` | `counter` | `decision` (`block`, `detect`) | `block` is the requests that a rule blocked. `detect` is the requests that a rule would have blocked in detect-only mode and whose upstream response the proxy returned. Neither is the number of responses that have the WAF detection headers |
 | `tukuyomi_uninspectable_total` | `counter` | `reason` | Requests that could not be inspected (`invalid`, `queue_full`, `unavailable`, `wait_deadline`, `verdict_deadline`, `inspector_lost`, `protocol`, `inspector_error`, `not_created`, `cancelled`) |
+| `tukuyomi_response_inspections_total` | `counter` | `result` (`allowed`, `detected`, `blocked`, `failed`, `skipped_busy`, `skipped_bypass`, `skipped_type`, `skipped_encoding`, `skipped_status`, `skipped_empty`, `skipped_wait`) | The responses of routes with `inspect_response` other than `off`, by what became of the inspection: a verdict, or why the response was not inspected (see "Response Inspection" above). A response that a rule blocked is counted in `blocked` here, and in `tukuyomi_requests_total` and `tukuyomi_waf_rule_hits_total` as a request that was blocked |
+| `tukuyomi_response_cut_total` | `counter` | | Inspected responses whose body went on past the bytes that were inspected |
+| `tukuyomi_response_head_cut_total` | `counter` | | Responses whose header section was larger than the inspector takes, and was cut for the inspection (see "Response Inspection" above) |
+| `tukuyomi_response_uninspectable_total` | `counter` | `reason` (the words of `tukuyomi_uninspectable_total`, and `refused`: the inspection kernel did not take the response; `no_answer`: the request to the inspection was not taken or not answered in time; `body_wait`: on a route with `block`, no byte of the body came before the time of the request was used up) | Responses that could not be inspected |
 | `tukuyomi_policy_refusals_total` | `counter` | `policy` (`access`, `reputation`, `rate_limit`) | Requests refused by the access control, IP reputation, and the rate limit (the 403 of the access control, the 403 of IP reputation, and the 429 of the rate limit, for the global settings and the host policies). A 403 from the `access` of a route or from `admin.route.access` is not counted |
 | `tukuyomi_proxy_protocol_refusals_total` | `counter` | `reason` (`untrusted`, `invalid`, `timeout`, `closed`) | Connections of a listener with `proxy_protocol` that were closed before they had a request: the peer is not in `trusted_cidrs`, the header is not accepted, it was not whole in time, and the connection closed before it was whole (see "PROXY Protocol (`proxy_protocol`)" above). It is not divided by listener |
 | `tukuyomi_reputation_loaded` | `gauge` | | 1 if the proxy has a list of IP reputation in use, 0 if not (no list chosen yet, or no list could be taken up). It is 1 also when IP reputation is off for every host. Exposed only when the configuration has `reputation_store` |
@@ -3263,6 +3780,7 @@ The metric values are kept in the proxy's memory. The counters start again from 
 | `tukuyomi_quic_handshake_failures_total` | `counter` | | QUIC handshakes that failed or were not finished in time |
 | `tukuyomi_body_buffer_bytes` | `gauge` | | The bytes of the budget in use for buffering bodies and so on (the part of `max_buffered_bytes` that is in use) |
 | `tukuyomi_inspections_waiting` | `gauge` | | Requests waiting for an inspection slot (the part of the `wait_queue` of each engine that is in use, totaled over all engines) |
+| `tukuyomi_responses_waiting` | `gauge` | | Responses that hold a place in the queue of the responses (`kernel.response_queue`), from before their request goes to the upstream until their inspection is over, totaled over all engines |
 | `tukuyomi_inspector_up` | `gauge` | | 1 if the inspection kernels of all the engines that have started are ready, 0 otherwise |
 | `tukuyomi_inspector_restarts_total` | `counter` | | Restarts of inspector processes (total over all engines) |
 | `tukuyomi_inspector_engine_up` | `gauge` | `engine` (`coraza`, `modsecurity`) | 1 if the inspection kernel of the engine is ready, 0 otherwise. One for each engine that has started |
@@ -3548,7 +4066,7 @@ If the environment has `NOTIFY_SOCKET`, the proxy sends `READY=1` to that socket
 - A normal listener and a redirect listener respond to the following requests before the admin route, the policies (the global settings and the host policies), routes, the `access` of a route, inspection, forwarding, and redirects. A TLS listener does not respond to them.
   - The method is `GET` or `HEAD`.
   - The request target is `/.well-known/acme-challenge/<token>` with nothing after it (no query and no escapes). The token is 1 to 128 characters of letters and digits, `-`, and `_`.
-  - The `Host` is the host of a certificate that has `acme` (case, the port, and a trailing `.` are ignored). With `managed`, it is the host of the admin route that has `acme`, or a host of an ACME site of the running version (see "ACME Sites" above).
+  - The `Host` is the host of a certificate that has `acme` (case, the port, and a trailing `.` are ignored). With `managed`, it is the host of the admin route that has `acme`, or a host of an ACME site of the running version (see "ACME Sites" above); or a host that a running `acme renew <config> <version>` has reserved for the token of the request (the file `<token>.host` of `challenge_dir` holds exactly that host, in lowercase, as a regular file of up to 253 bytes and not a link). A reservation names one host and one token, and is removed with the token. A reservation file that is left behind after a crash does no harm: tokens are new for every order.
 - A request that is not in the form above is not treated as a challenge, and goes to routes and inspection like other requests.
 - The response is either 200 with the file `<token>` in `challenge_dir` as its body (a regular file of up to 1 KiB), or 404. Symbolic links are not followed.
 - `admin.route.access` does not apply to challenges (because the CA can connect from any address).
@@ -3576,9 +4094,22 @@ If the environment has `NOTIFY_SOCKET`, the proxy sends `READY=1` to that socket
    - Most setting keys of `acme`, such as `directory_url`, `ca_file`, and `contact_email`, are read only by the command, so the proxy does not need a restart. `challenge_dir` and the hosts of a certificate that has `acme` are also read by the proxy, so when you change them, reload the proxy's configuration (SIGHUP, `systemctl reload`; the hosts of an ACME site switch when a version is applied).
 6. Install the daily timer (see "Certificate Renewal Timer" in the [build and deployment guide](../build/binary-deployment.md)).
 
+### Issuing from the Admin Screen
+
+With `admin.acme_socket` and the unit behind it (see "Socket Units for the Admin Screen" in the [build and deployment guide](../build/binary-deployment.md)), the screen of a version has a button that issues the certificates of its ACME sites before you apply the version, and the editing screen has "Save without applying". The admin process does not reach the CA and does not hold the account key or the keys of the certificates: it asks the unit, which runs `acme serve`, and shows what the command wrote. An operator or an owner can use it (an API token too).
+
+1. Save the version without applying it. Use "Save without applying" on the editing screen or `managed import`. A draft cannot be issued for, because it is not in the store.
+2. Open the version, and press "Issue the certificates". The CA checks with HTTP-01, so the DNS of the hosts of the sites must already point to port 80 of this proxy (see "ACME Sites" above); this cannot move a host to this proxy before its DNS is switched.
+3. When the run has ended, the table of the certificates of the version shows each site as issued. Apply the version. The reading of the configuration finds the certificates, and no TLS connection fails. A running proxy needs no SIGUSR2 for a version that is not in force.
+
+- A host that the CA found wrong 3 times in the last hour is not asked of the CA again until an hour after the oldest of the three, in whatever version it is (the command refuses the site and says from when; the admin process holds nothing of its own for the issue). The CA limits the failed validations of a host for each hour (see <https://letsencrypt.org/docs/rate-limits/> for Let's Encrypt), and a wrong host name or a DNS that is not switched yet would use them up. Fix the cause first. A unit that is not there, a refused configuration, and a run that is under way are not held: correct them and ask again at once.
+- One issue at a time in the admin process (a second request is 409), and one run at a time in the unit (`MaxConnections=1` and the lock of `challenge_dir`).
+- The audit log has the line `managed-issue` with the version before the unit is asked, and a second line with the result `failed` when the run does not end with exit 0. No line has a host, a certificate, a key, or a word of the CA.
+- Without the key, the screen shows the command `tukuyomi-proxy acme renew <config> <version>` to run on the host. A staging certificate that was issued by this is kept like any other: see step 5 of "First Issue" for how to replace it with a production one.
+
 ### Notes
 
-- Do not run two `acme renew` commands at the same time with the same configuration. Nothing prevents concurrent runs.
+- Two `acme renew` commands with the same configuration do not run at the same time when both get as far as writing a file of a challenge: the second ends that certificate with `another acme renew is running` (the lock `.lock` in `challenge_dir`; see "`acme renew`" above; the timer waits up to 60 seconds for it). The lock does not exist in 0.5.1, so during an update, do not run the old command and the new one together.
 - Unless you send SIGUSR2 after the command, the new certificate is not used.
 - The key and the certificate are each written to a separate file and synced, and then they replace the old files, the key first and then the certificate.
   - If the command stops between the two replacements, a key that does not match the certificate is left behind. The running proxy refuses that pair at SIGUSR2 and keeps using the current one, and the next run recreates them. If you start the proxy in the meantime, however, it refuses that pair and does not start (exit 1).
@@ -3589,7 +4120,7 @@ If the environment has `NOTIFY_SOCKET`, the proxy sends `READY=1` to that socket
 
 ## Version Updates
 
-Until 1.0, only updates from the previous release are supported. To skip releases in between, update one release at a time, in order. To go back to the previous version, restore the backup taken before the update (see "Going Back to the Previous Version" below). For how to write the unit, see "systemd" in the [build and deployment guide](../build/binary-deployment.md).
+Until 1.0, only updates from the previous release are supported. To skip releases in between, update one release at a time, in order. To go back to the previous version, restore the backup taken before the update (see "Going Back to the Previous Version" below). For how to write the unit, see "systemd" in the [build and deployment guide](../build/binary-deployment.md). Install the new executables as before: owned by root, with permissions 0711 (see "Installing the Executables" in the same guide), and restart the services after you replace them. If the proxy takes its sockets from systemd (`proxy.socket_activation`), replace the executables and restart the service unit. Do not restart the socket unit (see "Socket Unit" in the same document).
 
 ### Backup Before an Update
 
@@ -3685,8 +4216,9 @@ The log directory (`records.dir`), the capture directory (`capture.dir`), and th
 
 Updating the executables:
 
-- The configuration file, the rules store, and the managed store are read as they are. There is no new setting key. Take the backup described in "Backup Before an Update" above, and then replace the executables.
-- Use the same release for the proxy and the ModSecurity inspector process (`tukuyomi-inspector-modsecurity`). The new proxy does not accept the `tukuyomi-inspector-modsecurity` of 0.5.1, and the proxy of 0.5.1 does not accept the new one. If they do not match, `rules import` of a ModSecurity generation fails, and a proxy that uses a ModSecurity generation does not start. Stop the proxy, and then replace the four executables together.
+- The configuration file, the rules store, and the managed store are read as they are. The setting keys for the inspection of responses are new and optional: `inspect_response` of a route, `inspect_response_body` and `inspect_response_wait_ms` of `proxy`, and `response_queue` of `kernel`. Responses are not inspected until you write them (see "Response Inspection" above). Take the backup described in "Backup Before an Update" above, and then replace the executables.
+- Before you update, check the chosen Coraza generation for rules of your own that use the ID 4000012 or 4000013, or that contain the string `reserved_response` (also in `msg`). The new inspector process cannot build such a generation (exit 11), so the proxy does not start with it, and a switch to it fails. If you find one, change the ID of the rule, import the generation again, and choose it with `rules activate` before you update. The new inspector process of ModSecurity refuses the IDs 4000012 and 4000013 too, with the same message as the other reserved IDs.
+- Use the same release for the proxy and the ModSecurity inspector process (`tukuyomi-inspector-modsecurity`). The new proxy does not accept the `tukuyomi-inspector-modsecurity` of 0.5.1, and the proxy of 0.5.1 does not accept the new one. If they do not match, `rules import` of a ModSecurity generation fails, and a proxy that uses a ModSecurity generation does not start. The protocol between the proxy and the inspector processes is now version 2, so the new proxy does not accept the `tukuyomi-inspector` of 0.5.1 either, and the proxy of 0.5.1 does not accept the new one. Stop the proxy, and then replace the four executables together.
 - After the update, the following changes with either engine.
   - The restriction of an exact-match route that has `access` (such as `/admin`) also applies to the path with a trailing `/` (`/admin/`); see "Notes on using `access`" above. To let other clients use `/admin/`, write a route for `/admin/`.
   - A request with more than 200 cookies in all gets 431 (see "Header Checks" above).
@@ -3729,7 +4261,7 @@ SecAction "id:900510,phase:1,pass,t:none,nolog,setvar:'tx.crs_xml_attr_inspect=1
 
 Restore the backup taken before the update, and start the executables of the previous version. The steps are the same for every version.
 
-1. If you use notifications, run `sudo systemctl disable --now tukuyomi-core-notifications.service` first: it stops the notification process, and keeps it from starting at the next boot with the executable of the previous version. If you fetch the reputation list, run `sudo systemctl disable --now tukuyomi-core-reputation.timer` too. Then stop the admin process, the proxy, the records shipper, and the certificate renewal timer (and wait for a running `tukuyomi-core-acme.service` and `tukuyomi-core-reputation.service` to end).
+1. If you use notifications, run `sudo systemctl disable --now tukuyomi-core-notifications.service` first: it stops the notification process, and keeps it from starting at the next boot with the executable of the previous version. If you fetch the reputation list, run `sudo systemctl disable --now tukuyomi-core-reputation.timer` too. Then stop the admin process, the proxy, the records shipper, the search process (`tukuyomi-core-search.service`, if you use it), and the certificate renewal timer (and wait for a running `tukuyomi-core-acme.service` and `tukuyomi-core-reputation.service` to end).
 2. Move the current configuration file and the directories you backed up aside to other names (keep them; do not delete them).
 3. Restore the backup.
 4. Put back the executables of the previous version, and check that the previous version's `config check` writes `accepted`.
@@ -3749,9 +4281,9 @@ sudo tar -C / -xpf /var/backups/tukuyomi-core/before-update.tar
 - What you changed after the update is lost: the generations you imported or chose, the managed configuration versions and applies, the users, API tokens, and sessions you made, and the audit log lines in the admin store. The audit log lines were also written to standard error (the journal).
 - The selected list of IP reputation goes back to the list at the time of the backup only if you restore the reputation store too (the `reputation` lines in steps 2 and 3). The store before the restore stays under the name that you moved it to.
 - The log directory is not restored. Logs written after the update remain.
-- An earlier build rejects the setting keys `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `reputation_store`, `reputation`, `notifications`, and `capture`, and the `capture` of a route, whatever their values (`false` and `{}` too). The backup taken before the update does not have the keys that you did not use then, so restoring it needs none of the following. To go back and keep the settings that you changed after the update, remove all these keys, and do the following instead of steps 2 and 3.
-  1. With `managed`, use the executables of the new version to make a version that the earlier build can read. Delete the keys from the document, in the top level and in every host policy, and delete the `capture` of every route. Delete a host policy that is left with only `name` and `hosts`, and check how this changes the policies that apply to its hosts. Then `managed import` the document and `managed activate` the new version (or `managed activate` an existing version that has none of these keys). A saved version does not change, and the admin screens keep a top-level `false` that the version already has (`expose_waf_debug_headers`, `reputation`), so the admin screens cannot do this.
-  2. Delete these keys from the configuration file: `reputation_store`, `notifications`, `capture`, and the others if you wrote them there (without `managed`, clean the host policies and the routes in the same way).
+- An earlier build rejects the setting keys `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `reputation_store`, `reputation`, `notifications`, `capture`, and `records.search`, the `capture` and the `inspect_response` of a route, `socket_activation`, `inspect_response_body`, and `inspect_response_wait_ms` of `proxy`, `response_queue` of `kernel`, and `acme_socket` and `reputation_socket` of `admin`, whatever their values (`false` and `{}` too). The backup taken before the update does not have the keys that you did not use then, so restoring it needs none of the following. To go back and keep the settings that you changed after the update, remove all these keys, and do the following instead of steps 2 and 3.
+  1. With `managed`, use the executables of the new version to make a version that the earlier build can read. Delete the keys from the document, in the top level and in every host policy, and delete the `capture` and the `inspect_response` of every route. Delete a host policy that is left with only `name` and `hosts`, and check how this changes the policies that apply to its hosts. Then `managed import` the document and `managed activate` the new version (or `managed activate` an existing version that has none of these keys). A saved version does not change, and the admin screens keep a top-level `false` that the version already has (`expose_waf_debug_headers`, `reputation`), so the admin screens cannot do this.
+  2. Delete these keys from the configuration file: `reputation_store`, `notifications`, `capture`, `records.search`, `socket_activation`, `inspect_response_body`, and `inspect_response_wait_ms` of `proxy`, `response_queue` of `kernel`, `acme_socket` and `reputation_socket` of `admin`, and the others if you wrote them there (without `managed`, clean the host policies and the routes in the same way).
   3. Put back the executables of the previous version, and check that the previous version's `config check` writes `accepted`.
   An earlier build does not read the reputation store, so you can leave the directory as it is. A list is not part of a version, so going back to another version does not change the list. If you restore the reputation store from the backup, the list returns to the one at the time of the backup. The earlier build does not have the notification process: the unit was disabled in step 1, and you can remove its file.
 - The ACME site certificates in `acme/` in the managed store go back to those at the time of the backup. The next `acme renew` renews them depending on how much validity they have left (see "ACME" above).

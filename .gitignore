@@ -1,4 +1,5 @@
 /inspector-modsecurity/target/
+/inherit/target/
 /kernel/target/
 /proxy/target/
 /records-ship/target/

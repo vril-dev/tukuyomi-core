@@ -1,9 +1,11 @@
 //! The commands `reputation import` and `reputation fetch`: put a list of addresses to turn away into the reputation
-//! store and choose it.
+//! store and choose it; and `reputation serve`, which does the same for the admin process, which asks through a socket
+//! unit.
 //!
 //! ```text
 //! tukuyomi-proxy reputation import <config> <file>
 //! tukuyomi-proxy reputation fetch <config>
+//! tukuyomi-proxy reputation serve <config>
 //! ```
 //!
 //! The configuration is the main file of the proxy, as an absolute clean path, and it has `reputation_store`; for
@@ -27,6 +29,19 @@
 //! is whole is chosen. It tries once and does not try again: the next try is the next run of the command, which is the
 //! work of a timer. It does not wait for the proxy, and the proxy need not run.
 //!
+//! `serve` is the command as a socket unit starts it for the admin process (see `run::remote`): the standard input is
+//! the connection, and the one request on it is `fetch`, or `import <length>` and the list that follows the line, with
+//! `force` after the length when the list is not to be held against the list in use. `fetch` is the command `fetch`,
+//! but for one more rule: a list that was put in less than 10 minutes before (the time that `current` was written,
+//! which `import` sets as well) is not replaced by a fetch, for a person at a screen could ask again and again and the
+//! provider of the list would turn the host away; the command says so and ends with exit 1. `import` is checked as
+//! `fetch` checks a list: a list that is not near the list in use (see below) is refused, and `force` is the way to
+//! put in one that is far from it, as the command `import` by hand always is, and the only way to put one in over a
+//! choice that cannot be read. A request that is anything else, comes late or is cut, ends with exit 2. Whatever the
+//! request, the command takes the lock, looks at the store and checks the list as the commands by hand do. The answer
+//! is what the command writes, on the standard output and the standard error alike, and the last line is `exit` and
+//! the code below.
+//!
 //! The result goes to the standard output, in two lines: the SHA-256 of the list and `created`, `existing` (it was in
 //! the store already and was right) or `repaired` (it was there and was not right), and the counts of what the list
 //! held (`entries`, those that are `blocked` and `allowed` lines, the entries `special` that are in the special-purpose
@@ -46,20 +61,26 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use super::store::Placed;
 use super::{ListError, MAX_BYTES, Selection, Store};
 use crate::config::{self, Feed};
-use crate::log::{Log, escaped};
+use crate::log::{FLUSH_WAIT, Format, Log, escaped, start_logger_to};
 use crate::rules::bundle::hex;
 use crate::rules::file_store::read_regular;
 use crate::run::delivery;
 use crate::run::host;
+use crate::run::remote::{self, Allowed, Request};
 
-const USAGE: [&str; 2] = [
+const USAGE: [&str; 3] = [
     "usage: tukuyomi-proxy reputation import <config> <file> (the list is chosen as soon as it is in the store)",
     "       tukuyomi-proxy reputation fetch <config> (the list is chosen as soon as it is fetched whole and checked)",
+    "       tukuyomi-proxy reputation serve <config> (the one request on the standard input, from a socket unit)",
 ];
+
+/// The time after a list was put in before a fetch that the admin process asked for replaces it.
+const FETCH_GAP: Duration = Duration::from_secs(600);
 
 /// How the command ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,11 +90,23 @@ pub enum Exit {
     Usage,
 }
 
+impl Exit {
+    /// The exit code of the process, which `serve` writes as the last line of its answer too.
+    fn code(self) -> u8 {
+        match self {
+            Exit::Done => 0,
+            Exit::Failed => 1,
+            Exit::Usage => 2,
+        }
+    }
+}
+
 /// What `args` name.
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     Import { config: PathBuf, file: PathBuf },
     Fetch { config: PathBuf },
+    Serve { config: PathBuf },
 }
 
 /// The command that puts the list in.
@@ -81,20 +114,31 @@ enum Command {
 enum How<'a> {
     Import(&'a Path),
     Fetch,
+    /// The request that `serve` took.
+    Asked(Asked<'a>),
 }
 
-/// Where the list comes from: the file that `import` is given, or the feed of the configuration.
+/// What `serve` was asked for.
+#[derive(Clone, Copy)]
+enum Asked<'a> {
+    Fetch,
+    Import { list: &'a [u8], force: bool },
+}
+
+/// Where the list comes from: the file that `import` is given, the feed of the configuration, or the bytes that
+/// `serve` was sent (`force`: they are not held against the list in use).
 enum Source<'a> {
     File(&'a Path),
     Feed(&'a Feed),
+    Sent { list: &'a [u8], force: bool },
 }
 
 impl How<'_> {
     /// The head of the lines of the command.
     fn name(self) -> &'static str {
         match self {
-            How::Import(_) => "reputation import",
-            How::Fetch => "reputation fetch",
+            How::Import(_) | How::Asked(Asked::Import { .. }) => "reputation import",
+            How::Fetch | How::Asked(Asked::Fetch) => "reputation fetch",
         }
     }
 }
@@ -111,7 +155,52 @@ pub fn run(args: &[OsString], out: &mut dyn Write, log: &Log) -> Exit {
         }
         Ok(Command::Import { config, file }) => put_in(&config, How::Import(&file), out, log),
         Ok(Command::Fetch { config }) => put_in(&config, How::Fetch, out, log),
+        Ok(Command::Serve { config }) => {
+            // Every line, the results and the log, goes to the connection and to the standard error, which the unit
+            // sends to the journal. The log of this process is not used: its lines go to the standard error alone.
+            let Ok(log) = start_logger_to(Format::Text, remote::both()) else {
+                return Exit::Failed;
+            };
+            serve(&config, io::stdin(), &mut remote::both(), &log)
+        }
     }
+}
+
+/// `serve`: the one request that `input`, the connection of a socket unit, brings, and the answer that ends with the
+/// code of the exit (see the head of this file).
+fn serve<R: io::Read + Send + 'static>(
+    config: &Path,
+    input: R,
+    out: &mut dyn Write,
+    log: &Log,
+) -> Exit {
+    let exit = match remote::receive(input, Allowed::Reputation) {
+        Ok(taken) => {
+            let asked = match taken.request {
+                Request::Fetch => Some(Asked::Fetch),
+                Request::Import { force, .. } => Some(Asked::Import {
+                    list: &taken.body,
+                    force,
+                }),
+                Request::Issue(_) => None,
+            };
+            match asked {
+                Some(asked) => put_in(config, How::Asked(asked), out, log),
+                None => {
+                    log.line("reputation: the request is not one that this command takes");
+                    Exit::Usage
+                }
+            }
+        }
+        Err(refused) => {
+            log.line(&format!("reputation: {}", refused.sentence()));
+            Exit::Usage
+        }
+    };
+    // The logger writes the lines on a thread of its own: they are out before the last line of the answer.
+    log.flush(FLUSH_WAIT);
+    remote::end(out, exit.code());
+    exit
 }
 
 /// The command and its arguments.
@@ -134,6 +223,14 @@ fn parse(args: &[OsString]) -> Result<Command, &'static str> {
                 config: PathBuf::from(config),
             }),
             _ => Err("fetch takes one argument, the configuration file"),
+        }
+    } else if name == "serve" {
+        match rest {
+            [config] if !config::clean_abs(Path::new(config)) => Err(unclean),
+            [config] => Ok(Command::Serve {
+                config: PathBuf::from(config),
+            }),
+            _ => Err("serve takes one argument, the configuration file"),
         }
     } else {
         Err("unknown command")
@@ -193,8 +290,9 @@ fn put_in(config: &Path, how: How<'_>, out: &mut dyn Write, log: &Log) -> Exit {
     };
     let source = match (how, &settings.feed) {
         (How::Import(file), _) => Source::File(file),
-        (How::Fetch, Some(feed)) => Source::Feed(feed),
-        (How::Fetch, None) => {
+        (How::Asked(Asked::Import { list, force }), _) => Source::Sent { list, force },
+        (How::Fetch | How::Asked(Asked::Fetch), Some(feed)) => Source::Feed(feed),
+        (How::Fetch | How::Asked(Asked::Fetch), None) => {
             log.line(&format!(
                 "{name}: configuration refused: there is no reputation_store feed object"
             ));
@@ -211,29 +309,49 @@ fn put_in(config: &Path, how: How<'_>, out: &mut dyn Write, log: &Log) -> Exit {
         Ok(writer) => writer,
         Err(e) => return refused(how, log, e),
     };
-    let (bytes, previous) = match source {
-        Source::File(file) => match read_list(file, how, log) {
-            Some(bytes) => (bytes, None),
-            None => return Exit::Failed,
-        },
-        Source::Feed(feed) => {
-            // The list in use is read under the lock, so that it is the one that this list replaces; one that cannot be
-            // read stops the command before any connection is made. Its table is let go: the counts are kept.
-            let previous = match store.attempt() {
-                Ok(Selection::Chosen(chosen)) => Some(chosen.counts),
-                Ok(Selection::Unchosen) => None,
-                Err(e) => return refused(how, log, e),
-            };
-            match delivery::fetch(&main, feed, MAX_BYTES) {
-                Ok(bytes) => (bytes, previous),
-                Err(e) => {
-                    log.line(&format!("{name}: {e}"));
+    // The list in use is read under the lock, so that it is the one that this list replaces; one that cannot be read
+    // stops the command before any connection is made, and a list that was sent is not put in over it unless `force`
+    // is there. Its table is let go: the counts are kept. A list from a file, and one that is sent with `force`, are not
+    // held against it.
+    let previous = match source {
+        Source::File(_) | Source::Sent { force: true, .. } => None,
+        Source::Feed(_) | Source::Sent { force: false, .. } => match store.attempt() {
+            Ok(Selection::Chosen(chosen)) => {
+                if matches!(how, How::Asked(Asked::Fetch)) && !fetch_allowed(chosen.checked) {
+                    log.line(&format!(
+                        "{name}: the list in use was put in less than {} minutes ago",
+                        FETCH_GAP.as_secs() / 60
+                    ));
                     return Exit::Failed;
                 }
+                Some(chosen.counts)
             }
-        }
+            Ok(Selection::Unchosen) => None,
+            Err(e) => return refused(how, log, e),
+        },
     };
-    let imported = writer.import(&bytes, previous.as_ref());
+    let fetched;
+    let bytes: &[u8] = match source {
+        Source::File(file) => match read_list(file, how, log) {
+            Some(bytes) => {
+                fetched = bytes;
+                &fetched
+            }
+            None => return Exit::Failed,
+        },
+        Source::Sent { list, .. } => list,
+        Source::Feed(feed) => match delivery::fetch(&main, feed, MAX_BYTES) {
+            Ok(bytes) => {
+                fetched = bytes;
+                &fetched
+            }
+            Err(e) => {
+                log.line(&format!("{name}: {e}"));
+                return Exit::Failed;
+            }
+        },
+    };
+    let imported = writer.import(bytes, previous.as_ref());
     // The lock goes back before the result is written: a standard output that does not take the lines (a pipe that is
     // full and not read) holds no lock of the store, and the 30 seconds of a fetch are long over.
     drop(writer);
@@ -263,6 +381,16 @@ fn put_in(config: &Path, how: How<'_>, out: &mut dyn Write, log: &Log) -> Exit {
             Exit::Done
         }
         Err(e) => refused(how, log, e),
+    }
+}
+
+/// Whether a list that was put in at `checked` is old enough for a fetch that the admin process asked for to replace
+/// it: `FETCH_GAP` or more has passed. A time that is after the clock (the clock was set back) is not held against the
+/// fetch: it would shut the fetch out until the clock catches up.
+fn fetch_allowed(checked: SystemTime) -> bool {
+    match SystemTime::now().duration_since(checked) {
+        Ok(age) => age >= FETCH_GAP,
+        Err(_) => true,
     }
 }
 

@@ -40,6 +40,7 @@ fn scrape<'a>(counters: &'a Counters, groups: Vec<(&'a str, u64)>) -> Scrape<'a>
         permit_waits: 5,
         body_buffer_bytes: 4096,
         inspections_waiting: 1,
+        responses_waiting: 0,
         upstream_failures: groups,
         upstream_servers: Vec::new(),
         rate_limit_keys: 12,
@@ -77,6 +78,9 @@ fn every_family_has_its_help_and_type_once_and_its_samples_follow_them() {
     counters.add_request("blocked");
     counters.add_rule_hit(RuleHit::Block);
     counters.add_uninspectable(Reason::InspectorLost);
+    counters.add_response("blocked");
+    counters.add_response_uninspectable(Reason::VerdictDeadline);
+    counters.responses_cut.add();
     counters.add_policy_refusal(Policy::Access);
     counters.add_proxy_protocol_refusal(ProxyProtocolRefusal::Invalid);
     counters.add_config_reload(ReloadResult::Refused);
@@ -104,7 +108,7 @@ fn every_family_has_its_help_and_type_once_and_its_samples_follow_them() {
             samples += 1;
         }
     }
-    assert_eq!(families.len(), 38);
+    assert_eq!(families.len(), 43);
     assert!(samples >= 36, "{samples}");
 
     for line in [
@@ -113,6 +117,11 @@ fn every_family_has_its_help_and_type_once_and_its_samples_follow_them() {
         "tukuyomi_requests_total{class=\"closed\"} 0",
         "tukuyomi_waf_rule_hits_total{decision=\"block\"} 1",
         "tukuyomi_uninspectable_total{reason=\"inspector_lost\"} 1",
+        "tukuyomi_response_inspections_total{result=\"blocked\"} 1",
+        "tukuyomi_response_inspections_total{result=\"skipped_type\"} 0",
+        "tukuyomi_response_uninspectable_total{reason=\"verdict_deadline\"} 1",
+        "tukuyomi_response_cut_total 1",
+        "tukuyomi_responses_waiting 0",
         "tukuyomi_policy_refusals_total{policy=\"access\"} 1",
         "tukuyomi_policy_refusals_total{policy=\"rate_limit\"} 0",
         "tukuyomi_policy_refusals_total{policy=\"reputation\"} 0",
@@ -184,7 +193,7 @@ fn the_capture_has_two_families_only_with_a_capture() {
         assert!(text.lines().any(|have| have == line), "{line} in {text}");
     }
     let families = text.lines().filter(|l| l.starts_with("# HELP ")).count();
-    assert_eq!(families, 40);
+    assert_eq!(families, 45);
 }
 
 #[test]
@@ -196,7 +205,7 @@ fn the_list_of_the_reputation_store_has_four_families_only_with_a_store_and_a_sa
     let text = render(&seen);
     assert!(!text.contains("tukuyomi_reputation_"));
     let families = |text: &str| text.lines().filter(|l| l.starts_with("# HELP ")).count();
-    assert_eq!(families(&text), 38);
+    assert_eq!(families(&text), 43);
     // A list in use that is as old as the limit: 1, and 1 for old.
     let standing = |loaded, age: Option<u64>, stale, reload_errors| Standing {
         loaded,
@@ -206,7 +215,7 @@ fn the_list_of_the_reputation_store_has_four_families_only_with_a_store_and_a_sa
     };
     seen.reputation = Some(standing(true, Some(90), Some(true), 4));
     let text = render(&seen);
-    assert_eq!(families(&text), 42);
+    assert_eq!(families(&text), 47);
     for line in [
         "tukuyomi_reputation_loaded 1",
         "tukuyomi_reputation_age_seconds 90",
@@ -222,7 +231,7 @@ fn the_list_of_the_reputation_store_has_four_families_only_with_a_store_and_a_sa
     ] {
         seen.reputation = Some(standing);
         let text = render(&seen);
-        assert_eq!(families(&text), 42);
+        assert_eq!(families(&text), 47);
         assert!(text.contains("# TYPE tukuyomi_reputation_age_seconds gauge\n"));
         assert!(text.contains("# TYPE tukuyomi_reputation_stale gauge\n"));
         assert!(!text.contains("\ntukuyomi_reputation_age_seconds "));

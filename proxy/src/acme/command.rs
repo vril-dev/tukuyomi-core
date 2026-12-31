@@ -1,7 +1,8 @@
 //! The command that issues and renews the certificates that have `acme`.
 //!
 //! ```text
-//! tukuyomi-proxy acme renew <config>
+//! tukuyomi-proxy acme renew <config> [<version>]
+//! tukuyomi-proxy acme serve <config>
 //! ```
 //!
 //! A command is a short process of its own, apart from a running proxy, which does not notice what it does (the proxy
@@ -19,14 +20,33 @@
 //! makes the site `failed`, and nothing is asked of the CA for it. For the first certificate that is due the account
 //! key is read or made, and the account is made or found at the CA; then each due certificate is ordered in turn with
 //! a new key (see `order`, `files`), the chain the CA made is checked as the proxy checks a chain when it reads it
-//! (the key goes with it, and it covers the hosts), and the key and the chain are written. The command takes no lock
-//! of the managed store: it changes no version and not `current`, and two of it are not run on one configuration at
-//! once. It holds the version that it read (see `managed::Hold`) until it ends, so that the version is not removed
-//! meanwhile and the directories of `acme/` of its sites, which it writes, are not cleaned up. The whole command, the
-//! CA's answers and its waiting included, takes at most `timeout_ms`; a certificate that is still due when the time is
-//! gone is `failed`, and so is every one after it. SIGINT and SIGTERM end the command at once, with the files of its
-//! challenges removed. However it ends, the command does not wait for the system to answer the lookup of the name of
-//! the CA.
+//! (the key goes with it, and it covers the hosts), and the key and the chain are written. The command changes no
+//! version and not `current`, so it takes no lock of the managed store. It holds the version that it read (see
+//! `managed::Hold`) until it ends, so that the version is not removed meanwhile and the directories of `acme/` of its
+//! sites, which it writes, are not cleaned up. The whole command, the CA's answers and its waiting included, takes at
+//! most `timeout_ms`; a certificate that is still due when the time is gone is `failed`, and so is every one after it.
+//! SIGINT and SIGTERM end the command at once, with the files of its challenges removed. However it ends, the command
+//! does not wait for the system to answer the lookup of the name of the CA.
+//!
+//! With a `<version>` (64 lowercase hexadecimal digits, a version of the managed store, which need not be the one that
+//! `current` names, nor the one in force) the command reads that version and looks at its sites with `acme` only: not at
+//! the certificates of the listeners and of `admin.route`, which the daily run looks at. That is how the certificates
+//! of a version are issued before the version is put in force: the proxy answers the challenge for their hosts (see
+//! `inbound::challenge`; the command reserves each host with the token, see `files`), and the certificates are there
+//! when the version is read. A version that is not in the store, and a configuration without `managed`, are refused
+//! (exit 2). The hosts must already be at this proxy (their DNS names its address on port 80): the CA asks there.
+//!
+//! A run that has a challenge to answer takes the lock of `challenge_dir` right before it writes the first file there: a
+//! run with a version does not wait for another run that holds it, and the run without one waits for up to 60 seconds. The
+//! failed checks of a host are recorded, and a run with a version does not ask the CA for a host that failed 3 times in
+//! the last hour, and says from when it can be asked again (see `guard` for both).
+//!
+//! `serve` is the command as a socket unit starts it for the admin process (see `run::remote`): the standard input is
+//! the connection, and the one request on it, `issue <version>`, is the run with that version. The result lines and
+//! the lines of the standard error go on the connection as they do on a terminal, and the last line is `exit` and the
+//! code below, for the exit code of a service does not come back through a connection. Whatever the request, the run
+//! checks everything again as a run by hand does: the version is read as above, the lock is taken, the record is
+//! looked at. A request that is not `issue <version>`, one that comes late or is cut, is exit 2.
 //!
 //! The result is one line on the standard output for each certificate with `acme`: its place, a space, and
 //! `renewed`, `valid` or `failed`. The place of a certificate of a listener is `<listener>.<certificate>`, both counted
@@ -43,12 +63,13 @@
 //! that runs as another user.
 //!
 //! The exit code is 0 if every certificate is `renewed` or `valid`, 1 if one is `failed` (or the command was stopped,
-//! cannot run, or runs as root), and 2 for a wrong argument, a refused configuration (with `managed`, a store, a
-//! `current` or a version that the proxy would not start with as well), or a configuration without the `acme` object.
+//! cannot run, runs as root, or was kept off by the lock or the record), and 2 for a wrong argument, a refused
+//! configuration (with `managed`, a store, a `current`, a version or a `<version>` that the proxy would not start with
+//! as well), or a configuration without the `acme` object.
 
 use std::ffi::OsString;
 use std::future::{Future, poll_fn};
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::task::Poll;
@@ -63,15 +84,21 @@ use tokio::time::{Instant, timeout_at};
 
 use super::client::Client;
 use super::files::{Challenges, account_key, install};
+use super::guard::{self, Held};
 use super::key::Key;
 use super::order::Session;
 use super::{Failure, base64, der};
 use crate::config::{self, AcmeConfig, CertificateConfig, ListenerKind, Loaded};
 use crate::inbound::transport::tls::{Files, KeySource, certified, check};
-use crate::managed::{SiteCertificate, Store, acme_name};
+use crate::managed::{self, Choice, SiteCertificate, Store, acme_name};
+use crate::rules::bundle::Fingerprint;
 use crate::run::host;
+use crate::run::remote::{self, Allowed, Request};
 
-const USAGE: &str = "usage: tukuyomi-proxy acme renew <config>";
+const USAGE: [&str; 2] = [
+    "usage: tukuyomi-proxy acme renew <config> [<version>]",
+    "       tukuyomi-proxy acme serve <config> (the one request on the standard input, from a socket unit)",
+];
 const NAME: &str = "acme renew";
 /// The most certificates in a chain that is written (as the proxy reads at most).
 const MAX_CHAIN: usize = 10;
@@ -83,6 +110,29 @@ pub enum Exit {
     Done,
     Failed,
     Usage,
+}
+
+impl Exit {
+    /// The exit code of the process, which `serve` writes as the last line of its answer too.
+    fn code(self) -> u8 {
+        match self {
+            Exit::Done => 0,
+            Exit::Failed => 1,
+            Exit::Usage => 2,
+        }
+    }
+}
+
+/// What the arguments name.
+#[derive(Debug, PartialEq, Eq)]
+enum Command {
+    Renew {
+        config: PathBuf,
+        version: Option<[u8; 32]>,
+    },
+    Serve {
+        config: PathBuf,
+    },
 }
 
 /// Where a command writes.
@@ -169,32 +219,96 @@ impl<'a> Target<'a> {
 pub fn run(args: &[OsString], out: &mut dyn Write, err: &mut dyn Write) -> Exit {
     let mut term = Terminal { out, err };
     match parse(args) {
-        Ok(config) => renew(&config, &mut term),
+        Ok(Command::Renew { config, version }) => renew(&config, version, &mut term),
+        Ok(Command::Serve { config }) => {
+            // Every line goes to the connection and to the standard error, which the unit sends to the journal.
+            let (mut to_out, mut to_err) = (remote::both(), remote::both());
+            let mut term = Terminal {
+                out: &mut to_out,
+                err: &mut to_err,
+            };
+            serve(&config, io::stdin(), &mut term)
+        }
         Err(why) => {
             term.note(&format!("acme: {why}"));
-            term.note(USAGE);
+            for line in USAGE {
+                term.note(line);
+            }
             Exit::Usage
         }
     }
 }
 
-fn parse(args: &[OsString]) -> Result<PathBuf, &'static str> {
+fn parse(args: &[OsString]) -> Result<Command, &'static str> {
     let (name, rest) = args.split_first().ok_or("a command is missing")?;
-    if name != "renew" {
-        return Err("unknown command");
-    }
-    match rest {
-        [] => Err("the configuration file is missing"),
-        [config] if config::clean_abs(Path::new(config)) => Ok(PathBuf::from(config)),
-        [_] => Err("the configuration file is not an absolute clean path"),
-        _ => Err("renew takes one argument, the configuration file"),
+    let unclean = "the configuration file is not an absolute clean path";
+    if name == "renew" {
+        match rest {
+            [] => Err("the configuration file is missing"),
+            [config, ..] if !config::clean_abs(Path::new(config)) => Err(unclean),
+            [config] => Ok(Command::Renew {
+                config: PathBuf::from(config),
+                version: None,
+            }),
+            [config, version] => Ok(Command::Renew {
+                config: PathBuf::from(config),
+                version: Some(
+                    version
+                        .to_str()
+                        .and_then(|text| Fingerprint::from_hex(text.as_bytes()))
+                        .map(|name| name.bytes())
+                        .ok_or("the version is not 64 lowercase hexadecimal digits")?,
+                ),
+            }),
+            _ => Err("renew takes the configuration file and, if you like, one version"),
+        }
+    } else if name == "serve" {
+        match rest {
+            [] => Err("the configuration file is missing"),
+            [config] if !config::clean_abs(Path::new(config)) => Err(unclean),
+            [config] => Ok(Command::Serve {
+                config: PathBuf::from(config),
+            }),
+            _ => Err("serve takes one argument, the configuration file"),
+        }
+    } else {
+        Err("unknown command")
     }
 }
 
-/// The certificates with `acme` of the whole configuration `loaded`, in the order of the head of this file.
-fn targets(loaded: &Loaded) -> Vec<Target<'_>> {
+/// `serve`: the one request that `input`, the connection of a socket unit, brings, and the answer that ends with the
+/// code of the exit (see the head of this file).
+fn serve<R: io::Read + Send + 'static>(config: &Path, input: R, term: &mut Terminal<'_>) -> Exit {
+    let exit = match remote::receive(input, Allowed::Acme) {
+        Ok(taken) => match taken.request {
+            Request::Issue(version) => renew(config, Some(version), term),
+            Request::Fetch | Request::Import { .. } => {
+                term.note(&format!(
+                    "{NAME}: the request is not one that this command takes"
+                ));
+                Exit::Usage
+            }
+        },
+        Err(refused) => {
+            term.note(&format!("{NAME}: {}", refused.sentence()));
+            Exit::Usage
+        }
+    };
+    remote::end(term.out, exit.code());
+    exit
+}
+
+/// The certificates with `acme` of the whole configuration `loaded`, in the order of the head of this file; of the
+/// sites of its version alone when `sites_only` (a run with a version).
+fn targets(loaded: &Loaded, sites_only: bool) -> Vec<Target<'_>> {
     let mut found = Vec::new();
-    for (at, listener) in loaded.proxy.listeners.iter().enumerate() {
+    // A run with a version looks at the sites of the version alone.
+    let listeners = if sites_only {
+        &[][..]
+    } else {
+        &loaded.proxy.listeners[..]
+    };
+    for (at, listener) in listeners.iter().enumerate() {
         let ListenerKind::Tls(tls) = &listener.kind else {
             continue;
         };
@@ -205,7 +319,7 @@ fn targets(loaded: &Loaded) -> Vec<Target<'_>> {
             ));
         }
     }
-    if let Some(route) = &loaded.admin_route {
+    if let Some(route) = loaded.admin_route.as_ref().filter(|_| !sites_only) {
         found.extend(Target::named("admin route".to_owned(), &route.certificate));
     }
     if let Some(version) = &loaded.version {
@@ -251,16 +365,31 @@ fn due(target: &Target<'_>, now: i64) -> bool {
         .is_none_or(|end| expires_soon(end, now, target.renew_before_days))
 }
 
-fn renew(config: &Path, term: &mut Terminal<'_>) -> Exit {
+/// The configuration read for a run: the version that `current` names, or the one of the store that `version` names.
+fn load(config: &Path, version: Option<[u8; 32]>) -> Result<Loaded, &'static str> {
+    match version {
+        None => config::load(config).map_err(|e| e.0),
+        Some(name) => {
+            let loaded = managed::load(config, &Choice::Named(name)).map_err(|e| e.sentence().0)?;
+            // A file without `managed` is read whole without a version, whatever is asked for.
+            if loaded.version.is_none() {
+                return Err("the configuration has no managed object");
+            }
+            Ok(loaded)
+        }
+    }
+}
+
+fn renew(config: &Path, version: Option<[u8; 32]>, term: &mut Terminal<'_>) -> Exit {
     if let Err(text) = host::not_root() {
         term.note(&format!("{NAME}: host check refused: {text}"));
         return Exit::Failed;
     }
     // With `managed`, `loaded` holds the version it was read with until the command ends.
-    let loaded = match config::load(config) {
+    let loaded = match load(config, version) {
         Ok(loaded) => loaded,
-        Err(e) => {
-            term.note(&format!("{NAME}: configuration refused: {}", e.0));
+        Err(sentence) => {
+            term.note(&format!("{NAME}: configuration refused: {sentence}"));
             return Exit::Usage;
         }
     };
@@ -270,11 +399,16 @@ fn renew(config: &Path, term: &mut Terminal<'_>) -> Exit {
         ));
         return Exit::Usage;
     };
-    let targets = targets(&loaded);
+    let targets = targets(&loaded, version.is_some());
     // Only a file with `managed` has the object with no certificate with `acme`: its sites with `acme` may be to come.
     if targets.is_empty() {
         term.note(&format!(
-            "{NAME}: no certificate has acme, neither that of admin route nor a site of the managed version"
+            "{NAME}: {}",
+            if version.is_some() {
+                "the version has no site with acme"
+            } else {
+                "no certificate has acme, neither that of admin route nor a site of the managed version"
+            }
         ));
         return Exit::Done;
     }
@@ -289,6 +423,13 @@ fn renew(config: &Path, term: &mut Terminal<'_>) -> Exit {
             return Exit::Failed;
         }
     };
+    // The lock is taken when the first file of a challenge is written (see `guard`); the run without a version waits for
+    // it, the others do not.
+    let mut run = Run {
+        versioned: version.is_some(),
+        held: Held::new(version.is_none().then_some(guard::WAIT)),
+        counted: Vec::new(),
+    };
     let ended = runtime.block_on(async {
         let (Ok(mut interrupt), Ok(mut terminate)) = (
             signal(SignalKind::interrupt()),
@@ -297,7 +438,7 @@ fn renew(config: &Path, term: &mut Terminal<'_>) -> Exit {
             return Err("cannot install the signal handlers");
         };
         // The signals are looked at first, and the work is dropped, with its files of challenges, when one comes.
-        let mut work = pin!(renew_all(acme, &targets, now, term));
+        let mut work = pin!(renew_all(acme, &targets, now, term, &mut run));
         poll_fn(|cx| {
             if interrupt.poll_recv(cx).is_ready() || terminate.poll_recv(cx).is_ready() {
                 return Poll::Ready(Err("stopped by a signal"));
@@ -309,6 +450,7 @@ fn renew(config: &Path, term: &mut Terminal<'_>) -> Exit {
     // Dropping the runtime would wait for its blocking tasks. The lookup of a host name runs in one, the time it takes
     // is the system's, and it may take longer than the time of the command (see `Client`).
     runtime.shutdown_background();
+    note_failures(&run, term);
     match ended {
         Ok(exit) => exit,
         Err(why) => {
@@ -316,6 +458,59 @@ fn renew(config: &Path, term: &mut Terminal<'_>) -> Exit {
             Exit::Failed
         }
     }
+}
+
+/// What a run keeps while it orders: whether it has a version, the lock, and the hosts that the CA found wrong.
+struct Run {
+    versioned: bool,
+    held: Held,
+    counted: Vec<String>,
+}
+
+/// Writes the hosts that the CA counted a failed validation for to the record, under the lock that the run holds (it
+/// holds it when a challenge was told to the CA, which a counted failure needs). A record that cannot be written is
+/// said; the run ends as it did.
+fn note_failures(run: &Run, term: &mut Terminal<'_>) {
+    if run.counted.is_empty() {
+        return;
+    }
+    let (Some(guard), Some(now)) = (run.held.guard(), unix_now()) else {
+        return;
+    };
+    if guard.failed(&run.counted, now).is_err() {
+        term.note(&format!(
+            "{NAME}: the record of the failed validations cannot be written"
+        ));
+    }
+}
+
+/// The time `at` (seconds since the epoch) as `2026-12-31 08:15:00`, in UTC.
+fn utc(at: i64) -> String {
+    let (days, rest) = (
+        at.div_euclid(SECONDS_PER_DAY),
+        at.rem_euclid(SECONDS_PER_DAY),
+    );
+    // The civil date of a day number (days since 1970-01-01), by the algorithm of Howard Hinnant.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let day_of_era = z.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
+    )
 }
 
 /// The account at the CA, made when the first certificate needs it. A failure is kept, and every certificate after it
@@ -354,6 +549,7 @@ async fn renew_all(
     targets: &[Target<'_>],
     now: i64,
     term: &mut Terminal<'_>,
+    run: &mut Run,
 ) -> Exit {
     let deadline = Instant::now()
         .checked_add(acme.timeout)
@@ -365,24 +561,62 @@ async fn renew_all(
             term.result(&format!("{} valid", target.label));
             continue;
         }
+        // A run with a version does not ask the CA for a host that it has refused too often in the last hour.
+        let held = run
+            .versioned
+            .then(|| guard::held_until(&acme.challenge_dir, target.hosts, now))
+            .flatten();
+        if let Some((host, until)) = held {
+            term.note(&format!(
+                "{NAME}: {}: the CA found the challenge of {host} wrong {} times in the last hour, and is not asked again until {} UTC (in {} seconds)",
+                target.label,
+                guard::LIMIT,
+                utc(until),
+                until.saturating_sub(now).max(0)
+            ));
+            term.result(&format!("{} failed", target.label));
+            exit = Exit::Failed;
+            continue;
+        }
         // The places are made sure of before anything is asked of the CA.
         let done = match target.places() {
             Ok(places) => match session_of(&mut session, acme, deadline).await {
-                Ok(session) => renew_one(session, acme, target, &places, deadline).await,
-                Err(failure) => Err(failure),
+                Ok(session) => {
+                    renew_one(session, acme, target, &places, deadline, &mut run.held).await
+                }
+                Err(failure) => Err(Ended::nothing(failure)),
             },
-            Err(failure) => Err(failure),
+            Err(failure) => Err(Ended::nothing(failure)),
         };
         match done {
             Ok(()) => term.result(&format!("{} renewed", target.label)),
-            Err(failure) => {
-                term.note(&format!("{NAME}: {}: {failure}", target.label));
+            Err(ended) => {
+                term.note(&format!("{NAME}: {}: {}", target.label, ended.failure));
                 term.result(&format!("{} failed", target.label));
+                if ended.counts {
+                    run.counted.extend(target.hosts.iter().cloned());
+                }
                 exit = Exit::Failed;
             }
         }
     }
     exit
+}
+
+/// How a certificate ended that did not: the failure, and whether the CA counts it (it was told to check a challenge).
+struct Ended {
+    failure: Failure,
+    counts: bool,
+}
+
+impl Ended {
+    /// A failure that the CA does not count: before it was told to check, or after it was done with the order.
+    fn nothing(failure: Failure) -> Ended {
+        Ended {
+            failure,
+            counts: false,
+        }
+    }
 }
 
 /// Orders a new certificate for `target`, checks it, and writes it and its key to `places` (the chain, the key).
@@ -392,30 +626,47 @@ async fn renew_one(
     target: &Target<'_>,
     places: &(PathBuf, PathBuf),
     deadline: Instant,
-) -> Result<(), Failure> {
+    held: &mut Held,
+) -> Result<(), Ended> {
+    let local = Ended::nothing;
     let hosts = target.hosts;
-    let (key, key_pem) = Key::generate()?;
-    let csr = der::csr_text(&key, hosts)?;
+    let (key, key_pem) = Key::generate().map_err(local)?;
+    let csr = der::csr_text(&key, hosts).map_err(local)?;
     // Dropped when this function ends, with the files of the order's challenges.
-    let mut challenges = Challenges::new(&acme.challenge_dir);
-    let ordered = timeout_at(deadline, session.issue(hosts, &csr, &mut challenges))
-        .await
-        .map_err(|_| Failure::Text("the time for the command is used up"))??;
+    let mut challenges = Challenges::locked(&acme.challenge_dir, held);
+    let ordered = match timeout_at(deadline, session.issue(hosts, &csr, &mut challenges)).await {
+        Ok(Ok(ordered)) => ordered,
+        Ok(Err(failure)) => {
+            return Err(Ended {
+                failure,
+                counts: session.challenged(),
+            });
+        }
+        Err(_) => {
+            return Err(Ended {
+                failure: Failure::Text("the time for the command is used up"),
+                counts: session.challenged(),
+            });
+        }
+    };
     let chain = CertificateDer::pem_slice_iter(&ordered)
         .take(MAX_CHAIN + 1)
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| "the chain of the CA is not certificates in PEM")?;
+        .map_err(|_| local("the chain of the CA is not certificates in PEM".into()))?;
     if chain.is_empty() || chain.len() > MAX_CHAIN {
-        return Err("the chain of the CA does not hold 1 to 10 certificates".into());
+        return Err(local(
+            "the chain of the CA does not hold 1 to 10 certificates".into(),
+        ));
     }
     let text: String = chain
         .iter()
         .map(|der| base64::pem("CERTIFICATE", der.as_ref()).to_string())
         .collect();
-    check(&CertifiedKey::new(chain, key.signing_key()), hosts)
-        .map_err(|_| "the chain of the CA does not go with the key or does not cover the hosts")?;
+    check(&CertifiedKey::new(chain, key.signing_key()), hosts).map_err(|_| {
+        local("the chain of the CA does not go with the key or does not cover the hosts".into())
+    })?;
     let (chain_file, key_file) = places;
-    install(chain_file, key_file, &key_pem, &text)
+    install(chain_file, key_file, &key_pem, &text).map_err(local)
 }
 
 #[cfg(test)]

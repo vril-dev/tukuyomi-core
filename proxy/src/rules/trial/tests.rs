@@ -28,7 +28,7 @@ struct Fake {
     /// The verdicts of the requests in the order they come; a request past the end is never answered.
     verdicts: VecDeque<Verdict>,
     refuse: Option<Refused>,
-    answers: Vec<(ReqId, Verdict)>,
+    answers: Vec<(ReqId, Verdict, Matched)>,
     sent: Vec<Sent>,
     cancelled: Vec<ReqId>,
     shutdowns: u32,
@@ -84,7 +84,7 @@ impl TrialKernel for Fake {
             body_cut: req.body_cut,
         });
         if let Some(verdict) = self.verdicts.pop_front() {
-            self.answers.push((id, verdict));
+            self.answers.push((id, verdict, Matched::NONE));
         }
         Ok(id)
     }
@@ -93,7 +93,7 @@ impl TrialKernel for Fake {
         self.cancelled.push(id);
     }
 
-    fn poll(&mut self, _until: Instant) -> Vec<(ReqId, Verdict)> {
+    fn poll(&mut self, _until: Instant) -> Vec<(ReqId, Verdict, Matched)> {
         if let Some(next) = self.script.pop_front() {
             self.phase = next;
         }

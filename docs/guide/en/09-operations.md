@@ -89,7 +89,7 @@ When the admin process applies a managed configuration version, it sends a `relo
 
 A configuration reload can change the following.
 
-- The setting keys of `proxy` (except the setting keys that cannot change, listed below), and the listeners (adding, removing, reordering, TLS and certificates, `http2`, `http3`, `redirect`, `proxy_protocol`)
+- The setting keys of `proxy` (except the setting keys that cannot change, listed below), and the listeners (adding, removing, reordering, TLS and certificates, `http2`, `http3`, `redirect`, `proxy_protocol`). While `socket_activation` is `true`, the addresses of the listeners cannot be added, removed, or changed; the rest of this list still can (see "Connections and Listeners" below)
 - `forward` (the upstreams and the routes; with `managed`, the sites, upstreams, routes, and default upstream of the version). The `engine` of an upstream can change if the new engine is running.
 - The `ca_file` of an upstream, the certificates and keys of the listeners, and the ACME challenges
 - The global `access`, `rate_limit`, `reputation`, `expose_waf_debug_headers`, `block_response`, and `upstream_error_response`, `host_policies`, and `geo`
@@ -99,7 +99,8 @@ A configuration reload can change the following.
 
 The setting keys that cannot change while running are as follows. If any of them differs from start, the whole configuration is refused (`reload: configuration refused: <key> cannot change while running`). To change them, restart with `systemctl restart`.
 
-- `proxy.max_conns`, `max_buffered_bytes`, `drive_slice_ms`, `ready_wait_ms`, `stop_inspect_ms`, `stop_wait_ms`
+- `proxy.max_conns`, `max_buffered_bytes`, `drive_slice_ms`, `ready_wait_ms`, `stop_inspect_ms`, `stop_wait_ms`, `socket_activation`
+- `proxy.listeners`, only while `socket_activation` is `true`: the set of the addresses of the listeners cannot change, and their order can (see "Connections and Listeners" below)
 - `records` (everything except `keep`, and whether it is present), `capture` (everything except `requests`, and whether it is present), `status`, `admin`, `admin.route.host`
 - `rules.store`, `managed` (whether it is present, and `dir`), `reputation_store` (whether it is present, and everything in it), `notifications` (whether it is present, and everything in it), `kernel` (everything, including `default_engine`)
 
@@ -113,6 +114,8 @@ Connections accepted after the switch use the new configuration. Open connection
 - WebSocket tunnels and responses of routes with `stream` continue with the previous configuration, up to their own timeouts.
 
 When the listeners change, the proxy first binds every address in the new configuration that it is not listening on now, and then switches. If even one cannot be bound, the whole configuration is refused (`reload: configuration refused: listener <number> cannot be bound`).
+
+While `socket_activation` is `true`, the sockets are the ones that systemd passed (see "Socket Unit" in section 3.5), so no address can be added, removed, or changed: the whole configuration is refused (`reload: configuration refused: proxy.listeners cannot change while running`). The listeners can be put in another order, and their other settings can change. To change the addresses, change the socket unit and the configuration together, and restart the socket unit.
 
 An address that overlaps one that is being listened on now (for example, `127.0.0.1:8080` while `0.0.0.0:8080` is being listened on) cannot be bound, so the whole configuration is refused. In that case, split the change into one reload that removes the listener and another that adds the new one, or restart.
 
@@ -134,13 +137,13 @@ A listener with `http3` also has a UDP socket. The proxy binds the new UDP addre
 
 The setting keys that cannot change while running, listed above, are read at start and stay as they are until the proxy is restarted.
 
-The admin process, the records shipper, and the notification process do not reload the configuration. For all of them, SIGHUP is a stop signal, so do not put `ExecReload` in their units, and restart these processes after you change the configuration.
+The admin process, the records shipper, the search process, and the notification process do not reload the configuration. For all of them, SIGHUP is a stop signal, so do not put `ExecReload` in their units, and restart these processes after you change the configuration.
 
 ## 9.3 Stopping
 
 The proxy stops when it receives SIGTERM or SIGINT. Let t0 be the time when the first reason to stop occurs (a signal, or a failure at start or in the driver). The stop proceeds in the following order.
 
-1. The proxy closes the listeners and refuses new requests. It also closes the control socket and deletes its file, and closes the connections that are waiting for the next request. A QUIC connection (HTTP/3) that has no open request is closed at once, and one that has open requests gets `GOAWAY` once and is closed after the client has received the responses (for each response, at most `response_idle_ms` after the proxy has written it to its end). The UDP sockets of listeners with `http3` stay open until their QUIC connections have ended (see `http3` under "`proxy.listeners`" in Appendix A (Operator Reference)). `/readyz` starts returning 503 `stopping`, and if `NOTIFY_SOCKET` is set, the proxy sends `STOPPING=1`.
+1. The proxy closes the listeners and refuses new requests. (With a socket unit, the proxy closes only its own descriptors of the sockets. systemd keeps the sockets, and the connections that wait in their queues are accepted by the proxy that starts next.) It also closes the control socket and deletes its file, and closes the connections that are waiting for the next request. A QUIC connection (HTTP/3) that has no open request is closed at once, and one that has open requests gets `GOAWAY` once and is closed after the client has received the responses (for each response, at most `response_idle_ms` after the proxy has written it to its end). The UDP sockets of listeners with `http3` stay open until their QUIC connections have ended (see `http3` under "`proxy.listeners`" in Appendix A (Operator Reference)). `/readyz` starts returning 503 `stopping`, and if `NOTIFY_SOCKET` is set, the proxy sends `STOPPING=1`.
 2. Inspection ends by `t0 + stop_inspect`.
 3. The proxy waits for connections until `t0 + stop_wait` and then cuts off any that remain. WebSocket tunnels do not end when a stop begins; they are cut off at this point. The proxy then closes the monitoring listener.
 4. It waits until `t0 + stop_wait + kill_grace` for the inspection kernels of all the running engines to end.
@@ -155,31 +158,41 @@ The exit code is 0 only when both of the following hold.
 
 Set the unit's `TimeoutStopSec` longer than the sum of `stop_wait_ms`, `kill_grace_ms`, and the 200 ms log flush (another 200 ms when you use `capture`). If it is shorter, systemd sends SIGKILL before the proxy exits (see section 3.5).
 
-The admin process, the records shipper, and the notification process stop differently from the proxy.
+The admin process, the records shipper, the search process, and the notification process stop differently from the proxy.
 
 - When the admin process receives a stop signal (SIGTERM, SIGINT, or SIGHUP), it closes the listener and waits up to 10 seconds for requests in progress.
 - The records shipper finishes the round in progress, then stops and sends `STOPPING=1`. The stop signal is not handled while a DB call is in progress, so a stop can take 1 to 2 minutes in the worst case. Even if it is stopped with SIGKILL, the next start continues from the position left in the DB (see Chapter 7).
+- When the search process receives a stop signal (SIGTERM, SIGINT, or SIGHUP), it sends `STOPPING=1`, takes no new connection from then on, and gives the search under way up to 10 seconds to end. The file of the socket is removed when it ends (see section 7.7).
 - When the notification process receives a stop signal (SIGTERM, SIGINT, or SIGHUP), it discards the notifications that are waiting and sends `STOPPING=1`. It then waits up to 5 seconds for the one that is being sent and for the write of the `stopping` state, and up to 5 seconds more for the write of the `stopped` state. It does not retry, and it ends in about 10 seconds at the longest (see section 9.10).
 
 For the detailed order of the stop and the meaning of each item, see "Stopping" in Appendix A (Operator Reference).
 
 ## 9.4 Version Updates
 
-Until 1.0, only updates from the previous release are supported. To move up two or more releases, update one release at a time, in order. To go back to the previous version, restore the backup taken before the update. For getting and verifying the executables of a new release, see section 3.3.
+Until 1.0, only updates from the previous release are supported. To move up two or more releases, update one release at a time, in order. To go back to the previous version, restore the backup taken before the update. For getting and verifying the executables of a new release, see section 3.3. Install the new executables as before, owned by root with permissions 0711 (see section 3.3), and restart the services after you replace them.
 
 Before an update, check the following.
 
 - 0.5.2 moves to ModSecurity 3.0.19, so a ModSecurity generation newly blocks a multipart body that applications can read in different ways and a multipart body with more than 1000 fields. If you have rules of your own, check them as described in "Updating from 0.5.1" in Appendix A (Operator Reference).
 - `scripts/fetch-crs.sh` of 0.5.2 fetches CRS 4.25.3. Updating the executables does not change the CRS in a generation. 4.23.0 lacks the security fixes published since, so upgrade the CRS after the update with the steps in the same section.
 - Check that the operator rules loaded by each Coraza generation do not use ID 4000005. From 0.5.1, the inspector process uses this ID, and the proxy does not start with such a generation. 0.5.1 moves to Coraza 3.9.0, which also changes the value of `REQUEST_URI`, what `^` and `$` match in `@rx`, and how an empty line after a `\` at the end of a line is read. If you have rules of your own, check them as described in "Updating from 0.5.0" in Appendix A (Operator Reference).
+- Check that the operator rules loaded by each Coraza generation use neither ID 4000012 nor 4000013 nor the reserved variable name `reserved_response` (the name is rejected even inside `msg`). The inspector process uses these IDs, and the proxy does not start with such a generation. The proxy and the inspector processes also speak a new version of the protocol, so replace the four executables together.
+- The inspection of responses (see "Response Inspection" in Appendix A) needs nothing from you if you do not use it. If you use it, replace the executables first, and then write `kernel.response_queue`, `inspect_response` of a route, and, if you need them, `proxy.inspect_response_body` and `proxy.inspect_response_wait_ms`. An earlier build rejects them as unknown setting keys, and so do the records shipper and the certificate renewal, which read the same configuration file. It also asks the upstream of the routes that inspect for whole responses that are not compressed (it sends no `Range`, so downloads are not resumed there), which changes the traffic.
 - Notifications (see section 9.10) need nothing from you if you do not use them. If you use them, replace the executables first, and then write `notifications`. An earlier build rejects `notifications` as an unknown setting key, and so do the records shipper and the certificate renewal, which read the same configuration file, so they would not start.
 - Request capture (see section 7.9) needs nothing from you if you do not use it. If you use it, replace the executables first, and then write `capture`. An earlier build rejects `capture` and the `capture` of a route as unknown setting keys, and so do the records shipper and the certificate renewal, which read the same configuration file.
+- The search of the logs in the DB (see section 7.7) needs nothing from you if you do not use it. If you use it, replace the executables first, and then write `records.search`. An earlier build rejects `records.search` as an unknown setting key, and so do the proxy, the admin process, the records shipper, and the certificate renewal, which read the same configuration file, so none of them would start. To go back, remove `records.search` first. The tables in the DB are not changed by the search or by this version.
 - IP reputation (see section 6.12) needs nothing from you if you do not use it. If you use it, replace the executables first, and then write `reputation_store` and `reputation`. An earlier build rejects both as unknown setting keys.
 - A Coraza generation now inspects XML bodies that the proxy used to refuse with 415, and forwards the request to the upstream if it passes inspection. To refuse XML from the first start of the new proxy, prepare a generation in block mode with the `Content-Type` rule in section 4.10. Import it and choose it with `rules activate` before you start the new proxy (importing alone does not change the chosen generation). If you import it in 0.3.0, the trial has no XML request and `--accept-block` is not needed. If you import it in 0.4.0, see "Accepting a Block in the Trial" in section 4.2.
 - Check that the operator rules loaded by each Coraza generation use neither ID 4000004 nor the reserved variable name `reserved_xml_error` (the name is rejected even inside `msg`). From 0.4.0, a `setvar` without a value (`setvar:tx.name` or `setvar:!tx.name`) and the macro `%{JSON}` are also rejected. Give the `setvar` a value (`setvar:tx.name=1` or `setvar:!tx.name=1`), and remove `%{JSON}`. If necessary, correct the rules, import the generation again, and choose it before updating. Using the chosen generation as it is does not run the trial, and `config check` does not show whether the new inspector process can build it.
 - Use the same build for the proxy and the inspector process. With the new proxy and the inspector process of 0.3.0, the XML request in the trial cannot be inspected unless a rule blocks it first, and the import fails (`--accept-block` does not accept a failure to inspect a request). If a rule blocks the request first, passing the trial does not establish that the builds match. Between 0.5.0 and 0.5.1, the proxy and the Coraza inspector process cannot be combined: if they do not match, a proxy that uses a Coraza generation does not start. Between 0.5.1 and 0.5.2, the proxy and the ModSecurity inspector process cannot be combined.
 
 For the details, see "Updating from 0.3.0", "Updating from 0.5.0", and "Updating from 0.5.1" in Appendix A (Operator Reference).
+
+### Restarting With a Socket Unit
+
+When the proxy takes its listening sockets from a socket unit (`socket_activation`, see "Socket Unit" in section 3.5), an update does not refuse new connections. Replace the executables, check the configuration with `config check`, and restart the service unit with `systemctl restart tukuyomi-core.service`. Do not restart the socket unit: it closes the sockets. The connections that arrive while the old proxy stops and the new proxy starts wait in the queue of the socket, and the new proxy accepts them when it is ready.
+
+This is not an update without effects. A connection that the old proxy accepted but that sends its first request after the stop began gets 503; at most one connection for each listener that waits for a free slot of `max_conns` is reset; WebSocket tunnels, responses of routes with `stream`, and requests that last beyond `stop_wait_ms` are cut; QUIC connections are cut; and the rate limit tables, the failure counts, drains, and weights of the upstream servers, the key of sticky cookies, and the metrics start again. The monitoring listener and the control socket are closed while the proxy restarts. Section 3.5 lists these, and also shows how to move to a socket unit and how to go back.
 
 ### Backup Before an Update
 
@@ -352,10 +365,10 @@ To keep a client on the same server every time, use `hash` or `sticky` in the up
 Here are the points to watch in day-to-day operation.
 
 - **Results of configuration changes**: even when `systemctl reload` reports success, check the result with the `reload: configuration replaced` or `reload: configuration refused` line in the log.
-- **Setting keys that cannot change while running**: change them by restarting with `systemctl restart`. When you change setting keys that the admin process, the records shipper, or the notification process reads, restart those processes too.
+- **Setting keys that cannot change while running**: change them by restarting with `systemctl restart`. When you change setting keys that the admin process, the records shipper, the search process, or the notification process reads, restart those processes too.
 - **Rule generations**: a configuration reload does not switch them. Switch generations with SIGUSR1 or in the admin screens.
 - **Reloading only certificates and keys**: send SIGUSR2, not SIGHUP. SIGHUP reads the whole configuration file, so it can pick up a configuration that is only half written.
-- **Builds of the executables**: use the same build for the admin process, the proxy, the records shipper, and the notification process.
+- **Builds of the executables**: use the same build for the admin process, the proxy, the records shipper, the search process, and the notification process.
 - **Taking a server out of service**: drain it first, and wait until its requests in progress reach 0 before you start the work. Draining and weight overrides are cleared when the proxy restarts.
 - **Servers that fail the health check**: a server that the Upstream status screen shows as "Unhealthy" is not chosen until its checks succeed again. If every server of an upstream fails, requests to it fail with 502 (see section 9.6).
 - **Keeping a client on the same server**: drain a server as usual, and its clients move to other servers. Restarting the proxy makes every cookie stop working, and clients get a new one on their next response (see section 9.7).

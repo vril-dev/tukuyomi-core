@@ -21,8 +21,8 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use tukuyomi_kernel::{
-    Config, Engine, Failure, Matched, Phase, Reason, Refused, ReqId, Request, Status, Supervisor,
-    Verdict,
+    Config, Engine, Failure, Matched, Phase, Reason, Refused, ReqId, Request, Response, Status,
+    Supervisor, Verdict, limits,
 };
 
 const MS: Duration = Duration::from_millis(1);
@@ -97,6 +97,25 @@ fn request<'a>(
     }
 }
 
+/// A response of status 200 that the kernel accepts: the request it answers has a path and a Host, no query.
+fn response<'a>(headers: &'a [(&'a [u8], &'a [u8])], body: &'a [u8], status: u16) -> Response<'a> {
+    Response {
+        client_addr: b"192.0.2.1",
+        client_port: 40000,
+        server_addr: b"192.0.2.2",
+        server_port: 80,
+        method: b"GET",
+        path: b"/a",
+        proto: b"HTTP/1.1",
+        host: b"example.test",
+        status,
+        resp_proto: b"HTTP/1.1",
+        headers,
+        body,
+        body_cut: false,
+    }
+}
+
 /// The ledger of one Supervisor: what was submitted and every result received, so that the end of a test can
 /// check that each submitted request was answered exactly once.
 struct Run {
@@ -130,6 +149,26 @@ impl Run {
             .unwrap_or_else(|e| panic!("submit was refused: {e:?}"));
         self.submitted.push(id);
         id
+    }
+
+    fn submit_response(&mut self, resp: &Response<'_>) -> ReqId {
+        let id = self
+            .sup
+            .submit_response(resp)
+            .unwrap_or_else(|e| panic!("submit_response was refused: {e:?}"));
+        self.submitted.push(id);
+        id
+    }
+
+    /// `submit_response` must refuse, and a refusal makes no record.
+    fn refused_response(&mut self, resp: &Response<'_>) -> Refused {
+        let before = self.sup.status();
+        let e = self
+            .sup
+            .submit_response(resp)
+            .expect_err("submit_response must refuse this response");
+        assert_eq!(self.sup.status(), before, "a refusal must change nothing");
+        e
     }
 
     /// `submit` must refuse, and a refusal makes no record.
@@ -1156,4 +1195,308 @@ fn a_full_restart_window_waits_and_the_supervisor_does_not_fail() {
     run.got.extend(sd.results);
     let (st, bye) = run.finish();
     assert_eq!((st.phase, bye), (Phase::Stopped, false));
+}
+
+// ---- A response ----
+
+const HTML: (&[u8], &[u8]) = (b"Content-Type", b"text/html");
+
+/// What `submit_response` lets in, at its limits, and the first thing past each of them. No process is started.
+#[test]
+fn a_response_is_taken_at_its_limits_and_refused_one_past_them() {
+    let mut cfg = fake_config();
+    (cfg.wait_queue, cfg.records) = (30, 40);
+    let mut run = Run::new(cfg, None);
+    let hs = [HTML];
+    let big = vec![b'x'; limits::RESPONSE_BODY];
+    let ok = [
+        response(&hs, b"", 200),
+        response(&[], b"", 204),
+        response(&hs, &big, 200),
+        response(&hs, b"x", 599),
+        response(
+            &[(b"content-type", b"Text/HTML ; charset=utf-8")],
+            b"x",
+            200,
+        ),
+        response(&[HTML, (b"Content-Length", b"1")], b"x", 200),
+        response(&[HTML, (b"Transfer-Encoding", b"Chunked")], b"x", 200),
+        // A partial body is read like any other, and `identity` is no coding.
+        response(&hs, b"x", 206),
+        response(&[HTML, (b"Content-Encoding", b"Identity ")], b"x", 200),
+        // The types of a structured syntax: any name that ends in `+json` or `+xml`.
+        response(&[(b"Content-Type", b"application/problem+json")], b"x", 200),
+        response(
+            &[(b"Content-Type", b"image/SVG+XML; charset=utf-8")],
+            b"x",
+            200,
+        ),
+    ];
+    for r in &ok {
+        run.submit_response(r);
+    }
+    let one_past = vec![b'x'; limits::RESPONSE_BODY + 1];
+    let cut = Response {
+        body_cut: true,
+        ..response(&[HTML, (b"Content-Length", b"2")], b"x", 200)
+    };
+    let bad: Vec<(Response<'_>, Refused)> = vec![
+        (
+            response(&hs, &one_past, 200),
+            Refused::Unsupported("body over the response limit"),
+        ),
+        (response(&hs, b"x", 100), Refused::Unsupported("status")),
+        (response(&hs, b"x", 199), Refused::Unsupported("status")),
+        (response(&hs, b"x", 600), Refused::Unsupported("status")),
+        (
+            response(&[HTML, (b"Content-Encoding", b"gzip")], b"x", 200),
+            Refused::Unsupported("content-encoding"),
+        ),
+        (
+            response(&[HTML, (b"Content-Encoding", b"identity, gzip")], b"x", 200),
+            Refused::Unsupported("content-encoding"),
+        ),
+        (
+            response(
+                &[
+                    HTML,
+                    (b"Content-Encoding", b"identity"),
+                    (b"Content-Encoding", b"br"),
+                ],
+                b"x",
+                200,
+            ),
+            Refused::Unsupported("content-encoding"),
+        ),
+        (
+            response(&[HTML, (b"Transfer-Encoding", b"gzip, chunked")], b"x", 200),
+            Refused::Unsupported("transfer-encoding"),
+        ),
+        (
+            response(
+                &[
+                    HTML,
+                    (b"Transfer-Encoding", b"chunked"),
+                    (b"Content-Length", b"1"),
+                ],
+                b"x",
+                200,
+            ),
+            Refused::Unsupported("transfer-encoding"),
+        ),
+        (
+            response(&[HTML, (b"Content-Length", b"2")], b"x", 200),
+            Refused::Unsupported("content-length"),
+        ),
+        (
+            response(&[HTML, (b"Content-Length", b"x")], b"x", 200),
+            Refused::Unsupported("content-length"),
+        ),
+        (
+            response(
+                &[HTML, (b"Content-Length", b"1"), (b"Content-Length", b"1")],
+                b"x",
+                200,
+            ),
+            Refused::Unsupported("content-length"),
+        ),
+        (
+            Response {
+                body_cut: true,
+                ..response(&[HTML, (b"Content-Length", b"1")], b"x", 200)
+            },
+            Refused::Unsupported("content-length"),
+        ),
+        (
+            Response {
+                body_cut: true,
+                ..response(&hs, b"", 200)
+            },
+            Refused::Invalid("cut body without bytes"),
+        ),
+        (
+            response(&[], b"x", 200),
+            Refused::Unsupported("content-type"),
+        ),
+        (
+            response(&[(b"Content-Type", b"image/png")], b"x", 200),
+            Refused::Unsupported("content-type"),
+        ),
+        (
+            response(&[(b"Content-Type", b"text/htmlx")], b"x", 200),
+            Refused::Unsupported("content-type"),
+        ),
+        // Not a structured syntax: nothing before the suffix, no slash, a slash too many, a letter after the suffix.
+        (
+            response(&[(b"Content-Type", b"application/+json")], b"x", 200),
+            Refused::Unsupported("content-type"),
+        ),
+        (
+            response(&[(b"Content-Type", b"x+json")], b"x", 200),
+            Refused::Unsupported("content-type"),
+        ),
+        (
+            response(&[(b"Content-Type", b"a/b/c+xml")], b"x", 200),
+            Refused::Unsupported("content-type"),
+        ),
+        (
+            response(&[(b"Content-Type", b"application/x+jsonp")], b"x", 200),
+            Refused::Unsupported("content-type"),
+        ),
+        (
+            response(&[HTML, (b"Content-Type", b"text/plain")], b"x", 200),
+            Refused::Unsupported("content-type"),
+        ),
+        (
+            Response {
+                path: b"/a?x=1",
+                ..response(&hs, b"x", 200)
+            },
+            Refused::Invalid("path with a query"),
+        ),
+        (
+            Response {
+                path: b"/a#x",
+                ..response(&hs, b"x", 200)
+            },
+            Refused::Invalid("path with a query"),
+        ),
+        (
+            Response {
+                path: b"",
+                ..response(&hs, b"x", 200)
+            },
+            Refused::Invalid("uri length out of range"),
+        ),
+    ];
+    for (r, why) in &bad {
+        assert_eq!(run.refused_response(r), *why, "{r:?}");
+    }
+    // The body that goes on needs a length that is more than the bytes; both are taken.
+    run.submit_response(&cut);
+    // The ok list holds what the real types are: each one is read.
+    for ty in limits::RESPONSE_TYPES {
+        run.submit_response(&response(&[(b"Content-Type", ty.as_bytes())], b"x", 200));
+    }
+}
+
+/// The inspector of ModSecurity has no response phase: its supervisor takes no response.
+#[test]
+fn a_response_is_refused_for_the_engine_modsecurity() {
+    let mut cfg = fake_config();
+    cfg.engine = Engine::ModSecurity;
+    let mut run = Run::new(cfg, None);
+    let hs = [HTML];
+    assert_eq!(
+        run.refused_response(&response(&hs, b"x", 200)),
+        Refused::Unsupported("engine")
+    );
+}
+
+/// The request of a response is the method, the path, the protocol and the Host, and its limits are those of a request.
+#[test]
+fn the_request_of_a_response_is_held_to_the_limits_of_a_request() {
+    let mut run = Run::new(fake_config(), None);
+    let hs = [HTML];
+    let long = vec![b'a'; 4096];
+    let longer = vec![b'a'; 4097];
+    run.submit_response(&Response {
+        path: &long,
+        ..response(&hs, b"x", 200)
+    });
+    assert_eq!(
+        run.refused_response(&Response {
+            path: &longer,
+            ..response(&hs, b"x", 200)
+        }),
+        Refused::Invalid("uri length out of range")
+    );
+    run.submit_response(&Response {
+        host: b"",
+        ..response(&hs, b"x", 200)
+    });
+    let many: Vec<(&[u8], &[u8])> =
+        std::iter::repeat_n((b"X".as_slice(), b"y".as_slice()), 65).collect();
+    assert_eq!(
+        run.refused_response(&response(&many, b"", 200)),
+        Refused::Invalid("header count out of range")
+    );
+}
+
+#[test]
+#[ignore = "needs a built inspector"]
+fn a_response_is_allowed_blocked_in_phase_3_or_4_and_judged_by_its_first_bytes() {
+    let mut run = real_run("response");
+    let hs = [HTML];
+    let clean = run.submit_response(&response(&hs, b"<p>all is well</p>", 200));
+    let leak = run.submit_response(&response(&hs, b"<p>a kernel-leak here</p>", 200));
+    let status = run.submit_response(&response(&hs, b"<p>fine</p>", 502));
+    run.wait_results(3);
+    // The first bytes of a longer body: the leak is in them, and the rest is not read.
+    let cut = Response {
+        body_cut: true,
+        ..response(
+            &[HTML, (b"Content-Length", b"99999")],
+            b"a kernel-leak",
+            200,
+        )
+    };
+    let cut_leak = run.submit_response(&cut);
+    let cut_clean = run.submit_response(&Response {
+        body: b"all is well",
+        ..cut
+    });
+    run.wait_results(5);
+    assert_eq!(run.verdict(clean), Verdict::Allow);
+    assert_eq!(
+        run.verdict(leak),
+        Verdict::Block {
+            phase: 4,
+            rule_id: 9401,
+            status: 403
+        }
+    );
+    assert_eq!(
+        run.verdict(status),
+        Verdict::Block {
+            phase: 3,
+            rule_id: 9402,
+            status: 403
+        }
+    );
+    assert_eq!(
+        run.verdict(cut_leak),
+        Verdict::Block {
+            phase: 4,
+            rule_id: 9401,
+            status: 403
+        }
+    );
+    assert_eq!(run.verdict(cut_clean), Verdict::Allow);
+    finish_stopped(run);
+}
+
+/// The request of a response does not block, whatever the rules say of its path, and a request is blocked as before.
+#[test]
+#[ignore = "needs a built inspector"]
+fn the_request_of_a_response_is_not_blocked_by_the_rules_of_requests() {
+    let mut run = real_run("response_request");
+    let hs = [HTML];
+    let resp = run.submit_response(&Response {
+        path: b"/block-probe/x",
+        ..response(&hs, b"<p>all is well</p>", 200)
+    });
+    let req_hs = [header(b"Host", b"example.test")];
+    let req = run.submit(&request(b"GET", b"/block-probe/x", &req_hs, b""));
+    run.wait_results(2);
+    assert_eq!(run.verdict(resp), Verdict::Allow);
+    assert_eq!(
+        run.verdict(req),
+        Verdict::Block {
+            phase: 1,
+            rule_id: 9201,
+            status: 403
+        }
+    );
+    finish_stopped(run);
 }

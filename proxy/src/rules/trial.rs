@@ -20,8 +20,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use tukuyomi_kernel::{
-    Config, Engine, Failure, Phase, Reason, Refused, ReqId, Request, Shutdown, Status, Supervisor,
-    Verdict,
+    Config, Engine, Failure, Matched, Phase, Reason, Refused, ReqId, Request, Shutdown, Status,
+    Supervisor, Verdict,
 };
 
 use crate::rules::bundle::Mode;
@@ -37,7 +37,7 @@ const PROTO: &[u8] = b"HTTP/1.1";
 pub trait TrialKernel {
     fn submit(&mut self, req: &Request<'_>) -> Result<ReqId, Refused>;
     fn cancel(&mut self, id: ReqId);
-    fn poll(&mut self, until: Instant) -> Vec<(ReqId, Verdict)>;
+    fn poll(&mut self, until: Instant) -> Vec<(ReqId, Verdict, Matched)>;
     fn status(&self) -> Status;
     fn shutdown(&mut self, deadline: Instant) -> Shutdown;
     fn start_detail(&self) -> Option<Vec<u8>>;
@@ -52,11 +52,8 @@ impl TrialKernel for Supervisor {
         Supervisor::cancel(self, id);
     }
 
-    fn poll(&mut self, until: Instant) -> Vec<(ReqId, Verdict)> {
+    fn poll(&mut self, until: Instant) -> Vec<(ReqId, Verdict, Matched)> {
         Supervisor::poll(self, until)
-            .into_iter()
-            .map(|(id, verdict, _)| (id, verdict))
-            .collect()
     }
 
     fn status(&self) -> Status {
@@ -285,12 +282,12 @@ fn judge(
 }
 
 /// `at + d`, or `at` itself when the sum does not fit in an `Instant` (a deadline that has passed).
-fn after(at: Instant, d: Duration) -> Instant {
+pub(crate) fn after(at: Instant, d: Duration) -> Instant {
     at.checked_add(d).unwrap_or(at)
 }
 
 /// Steps the kernel until it is ready.
-fn ready(
+pub(crate) fn ready(
     kernel: &mut impl TrialKernel,
     limits: &Limits,
     interrupt: &AtomicBool,
@@ -334,8 +331,12 @@ fn inspect(
         headers.push((b"Content-Type", kind));
         headers.push((b"Content-Length", length.as_bytes()));
     }
-    let id = kernel
-        .submit(&Request {
+    exchange(
+        kernel,
+        limits,
+        interrupt,
+        probe.name,
+        &Request {
             client_addr: CLIENT,
             client_port: CLIENT_PORT,
             server_addr: SERVER,
@@ -346,11 +347,23 @@ fn inspect(
             headers: &headers,
             body: probe.body.map_or(&[][..], |(_, body)| body),
             body_cut: false,
-        })
-        .map_err(|refused| Failed::Refused {
-            probe: probe.name,
-            refused,
-        })?;
+        },
+    )
+    .map(|(verdict, _)| verdict)
+}
+
+/// Submits `request`, named `name` in a failure, and steps the kernel until its verdict, with the rules that matched.
+pub(crate) fn exchange(
+    kernel: &mut impl TrialKernel,
+    limits: &Limits,
+    interrupt: &AtomicBool,
+    name: &'static str,
+    request: &Request<'_>,
+) -> Result<(Verdict, Matched), Failed> {
+    let id = kernel.submit(request).map_err(|refused| Failed::Refused {
+        probe: name,
+        refused,
+    })?;
     let deadline = after(Instant::now(), limits.inspect_wait);
     loop {
         if interrupt.load(Ordering::SeqCst) {
@@ -360,11 +373,11 @@ fn inspect(
         let now = Instant::now();
         if now >= deadline {
             kernel.cancel(id);
-            return Err(Failed::NoVerdict { probe: probe.name });
+            return Err(Failed::NoVerdict { probe: name });
         }
         let results = kernel.poll(after(now, limits.slice).min(deadline));
-        if let Some((_, verdict)) = results.into_iter().find(|&(got, _)| got == id) {
-            return Ok(verdict);
+        if let Some((_, verdict, matched)) = results.into_iter().find(|&(got, _, _)| got == id) {
+            return Ok((verdict, matched));
         }
     }
 }

@@ -41,7 +41,8 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use tokio::sync::{OwnedSemaphorePermit, mpsc, oneshot, watch};
 use tukuyomi_kernel::{
-    Engine, Failure, Matched, Phase, Refused, ReqId, Request, Shutdown, Status, Supervisor, Verdict,
+    Engine, Failure, Matched, Phase, Refused, ReqId, Request, Response, Shutdown, Status,
+    Supervisor, Verdict,
 };
 
 use self::core::Core;
@@ -68,18 +69,52 @@ pub struct InspectReq {
     pub proto: &'static [u8],
 }
 
+/// One response for inspection, as a connection hands it over: the request it answers, which is only its method, its
+/// path (no query), its protocol and its `Host`, and the head and the first bytes of the response. `body` holds those
+/// bytes, which are the whole body unless `cut` tells that it goes on.
+pub struct InspectResp {
+    pub client: SocketAddr,
+    pub server: SocketAddr,
+    pub method: Bytes,
+    pub path: Bytes,
+    pub host: Bytes,
+    /// The protocol of the request: `HTTP/1.0` or `HTTP/1.1`.
+    pub proto: &'static [u8],
+    pub status: u16,
+    /// The protocol of the response: `HTTP/1.0` or `HTTP/1.1`.
+    pub resp_proto: &'static [u8],
+    pub headers: Vec<(Bytes, Bytes)>,
+    pub body: Arc<BodyHold>,
+    pub cut: bool,
+}
+
+/// What a ticket asks the kernel to inspect: a request, or the response to one.
+pub enum Work {
+    Request(InspectReq),
+    Response(InspectResp),
+}
+
 /// The decoded body, or its first bytes if it is cut, shared by the connection and the ticket. Its share of the byte
 /// budget returns when the last holder drops it.
 pub struct BodyHold {
     pub bytes: Bytes,
-    _budget: OwnedSemaphorePermit,
+    _budget: Option<OwnedSemaphorePermit>,
 }
 
 impl BodyHold {
     pub fn new(bytes: Bytes, budget: OwnedSemaphorePermit) -> BodyHold {
         BodyHold {
             bytes,
-            _budget: budget,
+            _budget: Some(budget),
+        }
+    }
+
+    /// Bytes that carry their share of the byte budget themselves (`Bytes::from_owner`): it goes back with the last
+    /// of them, which is later than the last holder of this.
+    pub fn counted(bytes: Bytes) -> BodyHold {
+        BodyHold {
+            bytes,
+            _budget: None,
         }
     }
 }
@@ -101,9 +136,9 @@ impl Hold {
 }
 
 pub struct Ticket {
-    /// The engine that is to inspect the request: the one of the upstream group it goes to.
+    /// The engine that is to inspect the request or the response: the one of the upstream group it goes to.
     pub engine: Engine,
-    pub req: InspectReq,
+    pub work: Work,
     pub reply: oneshot::Sender<Answer>,
     pub hold: Hold,
 }
@@ -419,6 +454,7 @@ pub(super) trait Kernel: Send + 'static {
     where
         Self: Sized;
     fn submit(&mut self, req: &Request<'_>) -> Result<ReqId, Refused>;
+    fn submit_response(&mut self, resp: &Response<'_>) -> Result<ReqId, Refused>;
     fn cancel(&mut self, id: ReqId);
     fn poll(&mut self, until: Instant) -> Vec<(ReqId, Verdict, Matched)>;
     fn status(&self) -> Status;
@@ -433,6 +469,10 @@ impl Kernel for Supervisor {
 
     fn submit(&mut self, req: &Request<'_>) -> Result<ReqId, Refused> {
         Supervisor::submit(self, req)
+    }
+
+    fn submit_response(&mut self, resp: &Response<'_>) -> Result<ReqId, Refused> {
+        Supervisor::submit_response(self, resp)
     }
 
     fn cancel(&mut self, id: ReqId) {

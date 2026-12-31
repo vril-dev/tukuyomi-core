@@ -4,14 +4,16 @@
 // and the sentences that the frame or more than one folder of screens can show; a folder of screens keeps the words
 // that only it uses in its `words.js` (and the words of how a request is sent on, whether a route captures the
 // requests that a rule blocked or detected, how its servers are checked and how a client is kept on one of them, in
-// `route-words.js`, the words of the card of the notifications in `notification-words.js`, and the words of the card
-// of the IP reputation in `waf/reputation/words.js`), and
+// `route-words.js`, the words of the card of the notifications in `notification-words.js`, the words of the card
+// of the IP reputation in `waf/reputation/words.js`, and the words of the search in the database in `search/words.js`), and
 // `dictionaries` is all of them together. Nothing runs when the module is loaded.
 
 import { en as accountEnglish, ja as accountJapanese } from './account/words.js';
 import { en as routeEnglish, ja as routeJapanese } from './managed/edit/route-words.js';
 import { en as editEnglish, ja as editJapanese } from './managed/edit/words.js';
 import { en as managedEnglish, ja as managedJapanese } from './managed/words.js';
+import { en as remoteEnglish, ja as remoteJapanese } from './remote-words.js';
+import { en as searchEnglish, ja as searchJapanese } from './search/words.js';
 import { en as upstreamEnglish, ja as upstreamJapanese } from './upstreams/words.js';
 import { en as ruleEditEnglish, ja as ruleEditJapanese } from './waf/edit/words.js';
 import { en as notificationEnglish, ja as notificationJapanese } from './waf/notification-words.js';
@@ -381,8 +383,8 @@ const en = {
 };
 
 export const dictionaries = {
-  ja: { ...ja, ...wafJapanese, ...notificationJapanese, ...reputationJapanese, ...ruleEditJapanese, ...accountJapanese, ...managedJapanese, ...editJapanese, ...routeJapanese, ...upstreamJapanese },
-  en: { ...en, ...wafEnglish, ...notificationEnglish, ...reputationEnglish, ...ruleEditEnglish, ...accountEnglish, ...managedEnglish, ...editEnglish, ...routeEnglish, ...upstreamEnglish },
+  ja: { ...ja, ...wafJapanese, ...notificationJapanese, ...reputationJapanese, ...ruleEditJapanese, ...accountJapanese, ...managedJapanese, ...editJapanese, ...routeJapanese, ...upstreamJapanese, ...remoteJapanese, ...searchJapanese },
+  en: { ...en, ...wafEnglish, ...notificationEnglish, ...reputationEnglish, ...ruleEditEnglish, ...accountEnglish, ...managedEnglish, ...editEnglish, ...routeEnglish, ...upstreamEnglish, ...remoteEnglish, ...searchEnglish },
 };
 
 let current = 'en';

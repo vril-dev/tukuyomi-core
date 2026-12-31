@@ -18,6 +18,14 @@
 //!   (0 to 3650; 0 keeps the records for ever). With `ship` the proxy turns away the requests that need their record
 //!   kept before the shipper falls so far behind that a rotation would delete records it has not shipped.
 //!
+//! - `search`: the search of the records in the database, which the admin screen uses (see `log::search`). It is a
+//!   process of its own, `tukuyomi-records-ship search`, that reads the database with a connection string of its own
+//!   (`db_dsn_file`, a user that may only read the two tables it needs; the proxy and the admin process never open it)
+//!   and answers the admin process on a Unix socket (`socket`, an absolute clean path of at most 107 bytes, in a
+//!   directory of its own: it is one of the working directories that may not overlap). All three keys are there.
+//!   `db_driver` is that of the database that the shipper writes to or another, and `ship` is not needed. The
+//!   connection string is not the one of `ship`, which holds the right to write.
+//!
 //! A route may have `records` of its own: `best_effort`, `required` or `security` (see `forward`). A route with
 //! `required`, and `keep` as `required`, need this object. With a `ship` and anything required there must be 3 files
 //! or more, for a request that needs its record kept is turned away when the shipper is `files - 2` files behind (see
@@ -34,6 +42,8 @@ use super::{
 
 /// The most files that `files` can keep.
 pub(crate) const MAX_RECORD_FILES: usize = 64;
+/// The longest `search.socket` in bytes: the path of a socket address, without its end byte, fits `sun_path`.
+const MAX_SOCKET: usize = 107;
 /// The longest `sync_ms`.
 pub(super) const MAX_SYNC_MS: u64 = 60_000;
 
@@ -52,6 +62,8 @@ pub struct Records {
     pub sync_ms: Option<u32>,
     /// The shipper, if the file has one.
     pub ship: Option<Ship>,
+    /// The search of the records in the database, if the file has one.
+    pub search: Option<Search>,
 }
 
 /// What is done with a request whose record cannot be kept: `records.keep`.
@@ -104,6 +116,16 @@ pub struct Ship {
     pub retention_days: u32,
 }
 
+/// The `search` object, checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Search {
+    pub driver: Driver,
+    /// The file that holds the connection string of the search. Only the search process opens it.
+    pub dsn_file: PathBuf,
+    /// The socket that the search process listens on and the admin process asks at.
+    pub socket: PathBuf,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct RawRecords {
@@ -116,6 +138,8 @@ pub(super) struct RawRecords {
     sync_ms: Option<u64>,
     #[serde(default, deserialize_with = "super::present")]
     ship: Option<Object<RawShip>>,
+    #[serde(default, deserialize_with = "super::present")]
+    search: Option<Object<RawSearch>>,
 }
 
 #[derive(Deserialize)]
@@ -126,6 +150,14 @@ struct RawShip {
     batch: u64,
     interval_ms: u64,
     retention_days: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSearch {
+    db_driver: String,
+    db_dsn_file: String,
+    socket: String,
 }
 
 /// `value` as a `u32` if it is from `low` to `high`, else `text` is the refusal.
@@ -143,11 +175,10 @@ pub(super) fn number(
 
 /// The `ship` object, checked.
 fn ship(raw: RawShip) -> Result<Ship, ConfigError> {
-    let driver = match raw.db_driver.as_str() {
-        "pgsql" => Driver::Pgsql,
-        "mysql" => Driver::Mysql,
-        _ => return Err(ConfigError("records ship db_driver is not pgsql or mysql")),
-    };
+    let driver = driver(
+        &raw.db_driver,
+        "records ship db_driver is not pgsql or mysql",
+    )?;
     let dsn_file = PathBuf::from(raw.db_dsn_file);
     ensure(
         clean_abs(&dsn_file) && dsn_file.as_os_str().as_bytes().len() <= MAX_STORE_DIR,
@@ -169,6 +200,43 @@ fn ship(raw: RawShip) -> Result<Ship, ConfigError> {
             3650,
             "records ship retention_days is not 0 to 3650",
         )?,
+    })
+}
+
+/// The driver that `name` names, or the refusal of the object `what`.
+fn driver(name: &str, what: &'static str) -> Result<Driver, ConfigError> {
+    match name {
+        "pgsql" => Ok(Driver::Pgsql),
+        "mysql" => Ok(Driver::Mysql),
+        _ => Err(ConfigError(what)),
+    }
+}
+
+/// The `search` object, checked.
+fn search(raw: RawSearch, ship: Option<&Ship>) -> Result<Search, ConfigError> {
+    let driver = driver(
+        &raw.db_driver,
+        "records search db_driver is not pgsql or mysql",
+    )?;
+    let dsn_file = PathBuf::from(raw.db_dsn_file);
+    ensure(
+        clean_abs(&dsn_file) && dsn_file.as_os_str().as_bytes().len() <= MAX_STORE_DIR,
+        "records search db_dsn_file is not an absolute clean path of at most 3840 bytes",
+    )?;
+    // The shipper's user may write the records; the user of the search may only read them.
+    ensure(
+        ship.is_none_or(|ship| ship.dsn_file != dsn_file),
+        "records search db_dsn_file is the db_dsn_file of ship",
+    )?;
+    let socket = PathBuf::from(raw.socket);
+    ensure(
+        clean_abs(&socket) && socket.as_os_str().as_bytes().len() <= MAX_SOCKET,
+        "records search socket is not an absolute clean path of at most 107 bytes",
+    )?;
+    Ok(Search {
+        driver,
+        dsn_file,
+        socket,
     })
 }
 
@@ -199,13 +267,19 @@ pub(super) fn check(raw: Option<Object<RawRecords>>) -> Result<Option<Records>, 
         .sync_ms
         .map(|ms| number(ms, 1, MAX_SYNC_MS, "records sync_ms is not 1 to 60000"))
         .transpose()?;
+    let ship = raw.ship.map(|Object(raw)| ship(raw)).transpose()?;
+    let search = raw
+        .search
+        .map(|Object(raw)| search(raw, ship.as_ref()))
+        .transpose()?;
     Ok(Some(Records {
         dir,
         file_bytes: raw.file_bytes,
         files: raw.files,
         keep,
         sync_ms,
-        ship: raw.ship.map(|Object(raw)| ship(raw)).transpose()?,
+        ship,
+        search,
     }))
 }
 

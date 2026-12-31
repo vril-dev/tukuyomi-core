@@ -1,6 +1,8 @@
 use std::fs;
+use std::io::Cursor;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
+use std::time::{Duration, SystemTime};
 
 use serde_json::json;
 
@@ -158,7 +160,7 @@ fn a_wrong_argument_or_a_configuration_that_is_refused_is_a_usage_error() {
     ] {
         let (exit, out, said) = run_with(&args);
         assert_eq!((exit, out.as_str()), (Exit::Usage, ""), "{args:?}");
-        assert_eq!(said[said.len() - 2..], USAGE, "{said:?}");
+        assert_eq!(said[said.len() - 3..], USAGE, "{said:?}");
     }
     // A file that is no configuration, and one that has no `reputation_store`.
     let broken = rig.fixture.dir().join("broken.json");
@@ -232,8 +234,8 @@ fn fetch_takes_one_absolute_clean_path_and_says_the_usage_for_anything_else() {
         let (exit, out, said) = run_with(&args);
         assert_eq!((exit, out.as_str()), (Exit::Usage, ""), "{args:?}");
         assert_eq!(said[0], format!("reputation: {why}"), "{said:?}");
-        assert_eq!(said[said.len() - 2..], USAGE, "{said:?}");
-        assert_eq!(said.len(), 3);
+        assert_eq!(said[said.len() - 3..], USAGE, "{said:?}");
+        assert_eq!(said.len(), 4);
     }
 }
 
@@ -300,4 +302,181 @@ fn fetch_needs_the_feed_and_the_store_is_looked_at_before_the_url_is_read_or_any
 fn put_in_rig(rig: &Rig) {
     let (exit, _, said) = import(&[rig.config.as_os_str(), rig.list.as_os_str()]);
     assert_eq!((exit, said.len()), (Exit::Done, 0), "{said:?}");
+}
+
+// ---- `serve`, the command as a socket unit starts it ----
+
+/// The command `serve` with `input` as the connection: its exit, the standard output (the answer ends with its last
+/// line) and the lines of the log.
+fn serve_with(rig: &Rig, input: &[u8]) -> (Exit, String, Vec<String>) {
+    let (log, lines) = recording();
+    let mut out = Vec::new();
+    let exit = serve(&rig.config, Cursor::new(input.to_vec()), &mut out, &log);
+    (exit, String::from_utf8(out).unwrap(), lines.texts())
+}
+
+fn sent(list: &str, force: bool) -> Vec<u8> {
+    let force = if force { " force" } else { "" };
+    format!("import {}{force}\n{list}", list.len()).into_bytes()
+}
+
+#[test]
+fn a_list_that_serve_is_sent_is_held_against_the_list_in_use_unless_force_is_there() {
+    let rig = rig("20.0.0.0/8\n");
+    put_in_rig(&rig);
+    // Near the list in use (the same range, a note more): taken, and the answer ends with the code.
+    let (exit, out, said) = serve_with(&rig, &sent("; same\n20.0.0.0/8\n", false));
+    assert_eq!((exit, said.len()), (Exit::Done, 0), "{said:?}");
+    assert!(
+        out.contains(" created\n") || out.contains(" existing\n"),
+        "{out}"
+    );
+    assert!(out.ends_with("\nexit 0\n"), "{out}");
+    // Far from it (three ranges for one): refused with the sentence, nothing changes, and the code is 1.
+    let far = "30.0.0.0/8\n40.0.0.0/8\n50.0.0.0/8\n";
+    let before = fs::read(rig.store.0.join("current")).unwrap();
+    let (exit, out, said) = serve_with(&rig, &sent(far, false));
+    assert_eq!((exit, out.as_str()), (Exit::Failed, "exit 1\n"));
+    assert_eq!(
+        said,
+        ["reputation import: the reputation list differs too much from the current list"]
+    );
+    assert_eq!(fs::read(rig.store.0.join("current")).unwrap(), before);
+    // With `force` it is put in and chosen, as the command by hand puts in a list.
+    let (exit, out, said) = serve_with(&rig, &sent(far, true));
+    assert_eq!((exit, said.len()), (Exit::Done, 0), "{said:?}");
+    let sha = hex(&crate::rules::bundle::sha256(far.as_bytes()));
+    assert!(out.starts_with(&format!("{sha} created\n")), "{out}");
+    assert_eq!(
+        fs::read(rig.store.0.join("current")).unwrap(),
+        format!("{sha}\n").as_bytes()
+    );
+    // A list that is refused is refused whatever `force` says.
+    let (exit, out, said) = serve_with(&rig, &sent("20.0.0.0/8\nnot an address\n", true));
+    assert_eq!((exit, out.as_str()), (Exit::Failed, "exit 1\n"));
+    assert_eq!(
+        said,
+        ["reputation import: a reputation list entry is malformed (line 2)"]
+    );
+}
+
+#[test]
+fn a_store_whose_choice_cannot_be_read_takes_a_list_from_serve_only_with_force() {
+    let rig = rig("20.0.0.0/8\n");
+    put_in_rig(&rig);
+    fs::remove_file(rig.store.0.join("current")).unwrap();
+    let list = "30.0.0.0/8\n";
+    let (exit, out, said) = serve_with(&rig, &sent(list, false));
+    assert_eq!((exit, out.as_str()), (Exit::Failed, "exit 1\n"));
+    assert_eq!(
+        said,
+        [
+            "reputation import: the reputation store has a list and no record of the one that was chosen"
+        ]
+    );
+    let (exit, _, said) = serve_with(&rig, &sent(list, true));
+    assert_eq!((exit, said.len()), (Exit::Done, 0), "{said:?}");
+}
+
+#[test]
+fn a_fetch_that_serve_is_asked_for_waits_ten_minutes_after_a_list_was_put_in() {
+    let rig = fetch_rig();
+    // Nothing is chosen yet: the fetch goes on to the file of the URL, which is not there.
+    let (exit, out, said) = serve_with(&rig, b"fetch\n");
+    assert_eq!((exit, out.as_str()), (Exit::Failed, "exit 1\n"));
+    assert_eq!(
+        said,
+        ["reputation fetch: the reputation url_file cannot be used"]
+    );
+    // A list that was put in just now is not replaced, and nothing of the feed is looked at.
+    put_in_rig(&rig);
+    let (exit, out, said) = serve_with(&rig, b"fetch\n");
+    assert_eq!((exit, out.as_str()), (Exit::Failed, "exit 1\n"));
+    assert_eq!(
+        said,
+        ["reputation fetch: the list in use was put in less than 10 minutes ago"]
+    );
+    // The command by hand has no such wait.
+    let (_, _, said) = fetch(&[rig.config.as_os_str()]);
+    assert_eq!(
+        said,
+        ["reputation fetch: the reputation url_file cannot be used"]
+    );
+    // The time of `current` is the time that the list was put in: 9 minutes 59 seconds ago is too soon, 10 minutes is not.
+    let current = fs::File::options()
+        .write(true)
+        .open(rig.store.0.join("current"))
+        .unwrap();
+    current
+        .set_modified(SystemTime::now() - Duration::from_secs(599))
+        .unwrap();
+    assert_eq!(serve_with(&rig, b"fetch\n").2.len(), 1);
+    assert!(serve_with(&rig, b"fetch\n").2[0].contains("less than 10 minutes"));
+    current
+        .set_modified(SystemTime::now() - Duration::from_secs(601))
+        .unwrap();
+    assert_eq!(
+        serve_with(&rig, b"fetch\n").2,
+        ["reputation fetch: the reputation url_file cannot be used"]
+    );
+    // A time that is after the clock (it was set back) is not held against the fetch: the fetch goes on.
+    current
+        .set_modified(SystemTime::now() + Duration::from_secs(3600))
+        .unwrap();
+    assert_eq!(
+        serve_with(&rig, b"fetch\n").2,
+        ["reputation fetch: the reputation url_file cannot be used"]
+    );
+}
+
+#[test]
+fn a_request_that_serve_does_not_take_is_exit_2_with_its_sentence_and_changes_nothing() {
+    let rig = rig("20.0.0.0/8\n");
+    for (input, why) in [
+        (
+            &b"issue 0000000000000000000000000000000000000000000000000000000000000000\n"[..],
+            "the request is not one that this command takes",
+        ),
+        (
+            b"export\n",
+            "the request is not one that this command takes",
+        ),
+        (
+            b"import 0\n",
+            "the request is not one that this command takes",
+        ),
+        (b"fetch", "the request was cut short"),
+        (b"import 10\n20.0.0.0", "the request was cut short"),
+        (b"", "the request was cut short"),
+    ] {
+        let (exit, out, said) = serve_with(&rig, input);
+        assert_eq!((exit, out.as_str()), (Exit::Usage, "exit 2\n"), "{input:?}");
+        assert_eq!(said, [format!("reputation: {why}")], "{input:?}");
+    }
+    assert_eq!(fs::read_dir(&rig.store.0).unwrap().count(), 0);
+}
+
+#[test]
+fn serve_takes_one_absolute_clean_path() {
+    let word = OsString::from("serve");
+    for (args, why) in [
+        (
+            vec![word.clone()],
+            "serve takes one argument, the configuration file",
+        ),
+        (
+            vec![word.clone(), "config.json".into()],
+            "the configuration file is not an absolute clean path",
+        ),
+        (
+            vec![word.clone(), "/etc/a.json".into(), "/etc/b.json".into()],
+            "serve takes one argument, the configuration file",
+        ),
+    ] {
+        assert_eq!(parse(&args).err(), Some(why), "{args:?}");
+    }
+    assert!(matches!(
+        parse(&[word, "/etc/a.json".into()]),
+        Ok(Command::Serve { .. })
+    ));
 }

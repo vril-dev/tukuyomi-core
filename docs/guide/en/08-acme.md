@@ -182,7 +182,7 @@ A site whose certificate files do not exist yet is treated as having a certifica
 
 ### When You Change Versions
 
-Issuing a version's ACME certificates before the version is applied is not implemented.
+To avoid this, issue the certificates of the version before you apply it (see "Issuing Before You Apply" below).
 
 When you apply a version that changes a site's set of hosts (a host was added to the site or changed, `{"chain", "key"}` was changed to `acme`, and so on), the new directory has no certificate yet, so TLS connections to all the hosts of that site fail, including hosts that worked before.
 
@@ -194,11 +194,28 @@ Right after applying, run `acme renew` and send SIGUSR2: start the renewal servi
 
 When you remove a version, the `acme/` directories for sets of hosts that no site in the remaining versions uses are removed too. If you later use an ACME site with the same set of hosts, the certificate is issued again, and this issuance also counts toward the number of issuances at the CA.
 
+### Issuing Before You Apply
+
+You can issue the certificates of a version's ACME sites before the version is applied, so that no TLS connection fails when you apply it.
+
+1. Save the version without applying it: "Save without applying" on the editing screen of the admin screens, or `managed import` on the command line. A draft that is only in the browser cannot be issued for.
+2. Issue the certificates. In the admin screens, open the version and press "Issue the certificates" (this needs `admin.acme_socket` and its unit, see "Socket Units for the Admin Screen" in section 3.5). On the command line, run `acme renew <config> <version>` as the OS user of the service, with the version's name (64 digits).
+3. Check that every site of the version is `renewed` or `valid`, in the lines of the command or in the table of the certificates of the version.
+4. Apply the version. The reading of the configuration finds the certificates in `acme/`, so the handshakes work from the first connection. You do not need SIGUSR2 for a version that is not in force.
+
+The command with a version reads only that version, and handles only its sites that have `acme`, not the certificates of the listeners or of the admin route: the daily timer does those. It reserves each host that it asks the CA to check, so the running proxy answers the challenge for a host that its running configuration does not have yet. Three limits to know:
+
+- **The DNS must already point to this proxy.** The CA checks with HTTP-01, on port 80 of the host. If the host's DNS names another server, the check fails. This cannot be used to move a host to this proxy before its DNS is switched: in that case, switch the DNS and the version together, as before, and issue after the switch.
+- **A host that the CA found wrong three times in an hour waits.** The CA limits the failed checks of each host for each hour, and stops an account that has too many (see its page, for Let's Encrypt <https://letsencrypt.org/docs/rate-limits/>). The command records the failed checks of each host (only those where the CA was told to check and did not find the challenge right) and, for a run with a version, does not ask the CA for a site one of whose hosts failed 3 times in the last hour: it says from when a new try is allowed. It is the host that counts, not the version, so saving the version again does not clear it. The run of the timer is not refused, but its failures count. A unit that is not there, a refused configuration, and a run that is under way are not held. Find the cause (the DNS, the host name, port 80 of the listener) first.
+- **One run at a time.** Two `acme renew` runs that both reach the point of writing a file of a challenge do not run together: the second ends that certificate with `another acme renew is running`. A run with a version does not wait for the lock. The run of the timer tries once a second for up to 60 seconds.
+
+Update the proxy before you run the command with a version. A 0.5.1 proxy does not answer the challenge for a host that it does not have, so the check fails, and the failure counts at the CA.
+
 ## 8.6 Operational Notes
 
 To close the chapter, here are the points to watch when you run ACME.
 
-- Do not run two `acme renew` commands at the same time with the same configuration. Nothing prevents concurrent runs (see section 3.5).
+- Two `acme renew` commands with the same configuration that both write a file of a challenge do not run at the same time (see section 8.5), and the timer waits up to 60 seconds for the lock. The lock (the file `.lock` in `acme.challenge_dir`) does not exist in 0.5.1, so do not run the old command and the new one together during an update.
 - The key and the certificate are each written to a separate file and synced, and then replaced, key first. If the command stops between the two replacements, a key that does not match the certificate is left behind. The running proxy refuses that pair even on SIGUSR2 and keeps using the current one, and the next run of the command recreates them. However, if you start the proxy before then, it refuses that pair and does not start (exit 1).
 - If a configuration reload (SIGHUP, `reload` on the control socket), `managed activate`, `config check`, or a start happens between the two replacements, the certificate check can be refused (`tls refused`). If that happens, run it again. For how applying from the admin screens and the admin API handles this, see "Control Socket" in Appendix B (Admin Reference).
 - The key is written with 0600 and the certificate with 0644 (minus the umask).

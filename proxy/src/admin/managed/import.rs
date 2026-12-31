@@ -62,9 +62,10 @@ use crate::admin::audit::Outcome;
 use crate::admin::server::{Answer, Req, json_body};
 use crate::admin::users::auth::{Cx, Who};
 use crate::admin::users::password::Secret;
+use crate::config::Built;
 use crate::managed::import::{self, LARGE_FILE, MANY_FILES, MAX_FILES, Placing, Reading, Refused};
 use crate::managed::store::MAX_BYTES;
-use crate::managed::{LoadError, ManagedError, Objection, Placed, sent};
+use crate::managed::{LoadError, ManagedError, Objection, Placed, Store, sent};
 use crate::rules::bundle::{hex, sha256};
 
 /// The action of the audit log for the line that comes before anything is saved.
@@ -224,10 +225,6 @@ impl Managed {
         if self.audit.write(&event).is_err() {
             return Answer::unavailable();
         }
-        let fail = |reason: &'static str| {
-            let event = caller.event(IMPORT, Outcome::Failed);
-            let _ = self.audit.write(&event.target(&name).reason(reason));
-        };
         let Ready {
             seat,
             built,
@@ -235,22 +232,9 @@ impl Managed {
             store,
             ..
         } = ready;
-        let placed = match import::place(built, &store, &import, Reading::WithoutCountries) {
-            Ok((_, Placed::Created)) => "created",
-            Ok((_, Placed::Existing)) => "existing",
-            Ok((_, Placed::Recreated)) => "recreated",
-            Err(Placing::Store(e) | Placing::Load(LoadError::Store(e))) => {
-                fail("store");
-                return conflict(e.0);
-            }
-            Err(Placing::Load(LoadError::Version(e))) => {
-                fail("version");
-                return invalid(&Objection::whole(e.0));
-            }
-            Err(Placing::Load(LoadError::Main(e))) => {
-                fail("configuration");
-                return conflict(e.0);
-            }
+        let placed = match self.place_saved(&caller, IMPORT, &name, built, &store, &import) {
+            Ok(placed) => placed,
+            Err(answer) => return answer,
         };
         let order = Order {
             kind: Kind::Apply,
@@ -266,6 +250,41 @@ impl Managed {
             began,
             json!({"version": name, "placed": placed}),
         )
+    }
+
+    /// Step 6 of the module documentation, and of the saving without a job (see `save`): puts the version and its files
+    /// in the store under its lock, as `action` audits it; what the write found, as the word of the answer. A refusal
+    /// is the answer, and has its line of the audit log (`failed`, with `store`, `version` or `configuration`).
+    pub(super) fn place_saved(
+        &self,
+        caller: &Caller,
+        action: &'static str,
+        name: &str,
+        built: Built,
+        store: &Store,
+        import: &import::Import,
+    ) -> Result<&'static str, Answer> {
+        let fail = |reason: &'static str| {
+            let event = caller.event(action, Outcome::Failed);
+            let _ = self.audit.write(&event.target(name).reason(reason));
+        };
+        match import::place(built, store, import, Reading::WithoutCountries) {
+            Ok((_, Placed::Created)) => Ok("created"),
+            Ok((_, Placed::Existing)) => Ok("existing"),
+            Ok((_, Placed::Recreated)) => Ok("recreated"),
+            Err(Placing::Store(e) | Placing::Load(LoadError::Store(e))) => {
+                fail("store");
+                Err(conflict(e.0))
+            }
+            Err(Placing::Load(LoadError::Version(e))) => {
+                fail("version");
+                Err(invalid(&Objection::whole(e.0)))
+            }
+            Err(Placing::Load(LoadError::Main(e))) => {
+                fail("configuration");
+                Err(conflict(e.0))
+            }
+        }
     }
 }
 

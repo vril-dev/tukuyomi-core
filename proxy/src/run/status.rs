@@ -111,6 +111,8 @@ pub(super) struct View {
     shared: Arc<Shared>,
     /// The inspection permits `shared` holds were made for this many waiting inspections.
     wait_queue: usize,
+    /// The permits of the responses `shared` holds were made for this many waiting inspections.
+    response_queue: usize,
     /// The byte budget `shared` holds was made for this many bytes.
     max_buffered_bytes: usize,
     state: watch::Receiver<States>,
@@ -121,6 +123,7 @@ impl View {
     pub(super) fn new(
         shared: Arc<Shared>,
         wait_queue: usize,
+        response_queue: usize,
         max_buffered_bytes: usize,
         state: watch::Receiver<States>,
         readiness: Arc<Readiness>,
@@ -128,6 +131,7 @@ impl View {
         View {
             shared,
             wait_queue,
+            response_queue,
             max_buffered_bytes,
             state,
             readiness,
@@ -154,6 +158,7 @@ impl Source for View {
                 .max_buffered_bytes
                 .saturating_sub(shared.budget.available_permits()),
             inspections_waiting: shared.gates.waiting(self.wait_queue),
+            responses_waiting: shared.gates.responding(self.response_queue),
             upstream_failures: setup.upstreams.failures().collect(),
             upstream_servers: setup.upstreams.states(Instant::now()).collect(),
             rate_limit_keys: setup.scopes.keys(),

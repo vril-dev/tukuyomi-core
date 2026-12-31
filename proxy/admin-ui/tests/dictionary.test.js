@@ -173,6 +173,27 @@ test('the sentences that the API gives for the capture of a route have their wor
   setLanguage('en');
 });
 
+test('the sentences that the API gives for the response inspection of a route have their words in both languages, spelled as the API gives them', () => {
+  const sentences = [
+    'a route inspect_response is not off, block or detect',
+    'a route has inspect_response while its upstream has the engine modsecurity',
+    'a route has inspect_response and a stream',
+    'a route has inspect_response while kernel.response_queue is 0',
+    'a route has inspect_response and a server at the address of the admin process',
+    'max_buffered_bytes is below what a request and its response hold',
+    'inspect_response_body is too long for verdict_wait_ms',
+    'inspect_response_wait_ms is above request_total_ms',
+  ];
+  for (const text of sentences) {
+    setLanguage('ja');
+    assert.notEqual(sentence(text), text, text);
+    assert.equal(Object.hasOwn(dictionaries.en, text), true, text);
+    setLanguage('en');
+    assert.notEqual(sentence(text), text, text);
+  }
+  setLanguage('en');
+});
+
 test('the language is the saved one, else the first language of the browser that we have, else English', () => {
   assert.equal(pickLanguage('ja', ['en-US']), 'ja');
   assert.equal(pickLanguage(null, ['fr-FR', 'ja-JP']), 'ja');

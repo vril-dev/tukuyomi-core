@@ -19,6 +19,10 @@
 //! one of the places above (the `managed.dir` and the `challenge_dir` of `acme` included) and against `tmp_root` of the
 //! kernel, in the same way: the list and the record of its choice are kept there and nothing else may write there.
 //!
+//! The directory of the socket of `records.search`, when it is there, is a place of its own, checked first against the
+//! rules store, the records dir, the admin store and the directory of admin control and against `tmp_root` of the
+//! kernel, and then a place that the checks below keep out of as well.
+//!
 //! The directory and the files of `notifications` are checked against all of these as well, and against the directory
 //! of `reputation_store`, whether the file has `managed` or not (see `delivery`). So are the files of the `feed` of
 //! `reputation_store`, with or without `notifications`: the command that fetches the list reads them, and it writes in
@@ -28,6 +32,12 @@
 //! them (the directory of `reputation_store` and `tmp_root` of the kernel included), with a sentence of its own: the
 //! proxy writes the copies of the requests there and nothing else may write there. The directory of `notifications`
 //! and its files are checked against it as against the others (see `delivery`).
+//!
+//! The sockets of the units that the admin process asks (`admin.acme_socket` and `admin.reputation_socket`, see `admin`)
+//! are checked with the senders (below), whenever the file has one: neither is the control socket, they are two
+//! different files, and neither is inside a working directory of the file or is a file that is kept (a certificate, a
+//! key, an account, a connection string, a database, or the authorities that a part checks a server against): the
+//! socket is made by systemd, and a directory that another part writes in must not have one.
 //!
 //! The `managed` object itself, `{"dir"}`, is read here too: its directory is written as the rules store `dir` is.
 
@@ -105,10 +115,23 @@ pub(super) fn separate(
             .all(|(i, a)| places[i + 1..].iter().all(|b| !overlap(a, b))),
         "the rules store dir, the records dir, the admin store dir and the directory of admin control are the same or inside one another",
     )?;
+    // The socket of the search of the records is in a directory of its own, which the search process makes its own
+    // and hides from the other units; the work directory of the inspector processes is another place that it keeps out of.
+    if let Some(search) = records.and_then(|records| records.search.as_ref()) {
+        let dir = search.socket.parent().unwrap_or(Path::new("/"));
+        ensure(
+            places
+                .iter()
+                .chain([&kernel.0.tmp_root.as_path()])
+                .all(|place| !overlap(dir, place)),
+            "the directory of records search socket overlaps another working directory",
+        )?;
+        places.push(dir);
+    }
     if let Some(managed) = managed {
         ensure(
             places.iter().all(|place| !overlap(&managed.dir, place)),
-            "the managed dir is the same as, inside or around the rules store dir, the records dir, the admin store dir or the directory of admin control",
+            "the managed dir is the same as, inside or around the rules store dir, the records dir, the admin store dir, the directory of admin control or the directory of records search socket",
         )?;
         places.push(&managed.dir);
     }
@@ -185,6 +208,12 @@ struct Held<'a> {
 fn held<'a>(others: &Others<'a>) -> Held<'a> {
     let mut dirs: Vec<&Path> = vec![others.rules, &others.kernel.0.tmp_root];
     dirs.extend(others.records.map(|records| records.dir.as_path()));
+    dirs.extend(
+        others
+            .records
+            .and_then(|records| records.search.as_ref())
+            .and_then(|search| search.socket.parent()),
+    );
     dirs.extend(others.capture.map(|capture| capture.dir.as_path()));
     if let Some(admin) = others.admin {
         let AdminStoreConfig::File { dir } = &admin.store;
@@ -203,6 +232,12 @@ fn held<'a>(others: &Others<'a>) -> Held<'a> {
             .records
             .and_then(|records| records.ship.as_ref())
             .map(|ship| ship.dsn_file.as_path()),
+    );
+    kept.extend(
+        others
+            .records
+            .and_then(|records| records.search.as_ref())
+            .map(|search| search.dsn_file.as_path()),
     );
     kept.extend(others.geo.map(|geo| geo.country_db.as_path()));
     if let Some(acme) = others.acme {
@@ -241,7 +276,38 @@ pub(super) fn delivery(
     if let Some(reputation) = others.reputation {
         feed(reputation, notifications, &held)?;
     }
+    if let Some(admin) = others.admin {
+        sockets(admin, &held)?;
+    }
     Ok(())
+}
+
+/// The sockets of the units that the admin process asks are no working directory's, no kept file, not the control
+/// socket, and not one file.
+fn sockets(admin: &AdminConfig, held: &Held<'_>) -> Result<(), ConfigError> {
+    let files: Vec<&Path> = [&admin.acme_socket, &admin.reputation_socket]
+        .into_iter()
+        .flatten()
+        .map(PathBuf::as_path)
+        .collect();
+    ensure(
+        files
+            .iter()
+            .enumerate()
+            .all(|(i, file)| *file != admin.control.as_path() && !files[i + 1..].contains(file)),
+        "an admin socket is the control socket or is used twice",
+    )?;
+    ensure(
+        files.iter().all(|file| {
+            !held.dirs.iter().any(|place| file.starts_with(place))
+                && !held
+                    .kept
+                    .iter()
+                    .chain(&held.authorities)
+                    .any(|kept| kept == file)
+        }),
+        "an admin socket is inside a working directory or is a file that another part keeps",
+    )
 }
 
 /// The directory of `notifications` is none of the working directories of the file (the directory of `reputation_store`

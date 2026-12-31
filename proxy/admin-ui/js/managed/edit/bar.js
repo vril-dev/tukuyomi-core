@@ -157,10 +157,11 @@ export class EditScreen extends Screen {
     this.arrived = false;
     this.checkButton = button('', w('edit.check'), () => this.check());
     this.saveButton = button('primary', w('edit.save'), () => this.save());
+    this.saveOnlyButton = button('', w('edit.save_only'), () => this.saveOnly());
     this.discardButton = button('danger', w('edit.discard'), () => this.discard());
     this.barState = el('span', { class: 'tc-actions' });
     this.barNotes = el('div', { class: 'tc-stack', 'aria-live': 'polite' });
-    this.barBox = panelWith(w('edit.bar.title'), [this.barState], el('p', { class: 'tc-muted tc-small' }, w('edit.bar.memory')), this.barNotes, el('div', { class: 'tc-actions' }, this.checkButton, this.saveButton, this.discardButton)).node;
+    this.barBox = panelWith(w('edit.bar.title'), [this.barState], el('p', { class: 'tc-muted tc-small' }, w('edit.bar.memory')), this.barNotes, el('div', { class: 'tc-actions' }, this.checkButton, this.saveButton, this.saveOnlyButton, this.discardButton)).node;
     /** What the notices of the band and the notice of a base that moved were last drawn from: a notice that is not new is not drawn again, nor read out again. */
     this.toldFaults = null;
     this.toldSaid = null;
@@ -261,6 +262,7 @@ export class EditScreen extends Screen {
   drawBar(draft) {
     setBusy(this.checkButton, !this.mayCheck(draft));
     setBusy(this.saveButton, !this.maySave(draft));
+    setBusy(this.saveOnlyButton, !this.maySave(draft));
     setBusy(this.discardButton, this.locked());
     mount(this.barState, w('edit.bar.base'), ' ', fingerprintView(draft.base, { copy: false }), ' ', badge(draft.changed ? 'warn' : 'muted', draft.changed ? w('edit.bar.changed') : w('edit.bar.unchanged')));
     this.form.disabled = this.locked();
@@ -436,17 +438,21 @@ export class EditScreen extends Screen {
 
   // ---- the saving ----
 
-  /** Asks whether to save what the check `checked` found, with what changes from the base. */
-  askSave(draft, checked) {
+  /**
+   * Asks whether to save what the check `checked` found, with what changes from the base. `only` is for the saving that
+   * does not apply: it says so, and leaves out what only applying does (the groups and the checks that start again, the
+   * file that waits for the proxy).
+   */
+  askSave(draft, checked, only = false) {
     const toIssue = sitesToIssue(draft.baseVersion, checked.version);
     const name = this.defaultName();
     return confirmChange(this.layer, {
-      title: w('edit.confirm.title'),
+      title: only ? w('edit.confirm_only.title') : w('edit.confirm.title'),
       lines: [
-        el('p', {}, w('edit.confirm.what')),
+        el('p', {}, only ? w('edit.confirm_only.what') : w('edit.confirm.what')),
         changesView(changesBetween(draft.baseVersion, checked.version, name)),
-        this.fileWaits() ? notice('warn', w('managed.file_waits')) : null,
-        toIssue > 0 ? notice('warn', w('edit.confirm.to_issue', { n: toIssue })) : null,
+        !only && this.fileWaits() ? notice('warn', w('managed.file_waits')) : null,
+        toIssue > 0 ? notice('warn', only ? w('edit.confirm_only.to_issue', { n: toIssue }) : w('edit.confirm.to_issue', { n: toIssue })) : null,
         unreachedNotice('access', notReached(draft.baseVersion, checked.version, 'access')),
         unreachedNotice('rate_limit', notReached(draft.baseVersion, checked.version, 'rate_limit')),
         unreachedNotice('expose_waf_debug_headers', notReached(draft.baseVersion, checked.version, 'expose_waf_debug_headers')),
@@ -455,11 +461,11 @@ export class EditScreen extends Screen {
         unreachedNotice('reputation', notReached(draft.baseVersion, checked.version, 'reputation')),
         detectNotice(checked.detect),
         draft.choseChain() ? notice('info', w('edit.confirm.expiry')) : null,
-        el('p', { class: 'tc-muted tc-small' }, w('managed.confirm.groups_reset')),
-        el('p', { class: 'tc-muted tc-small' }, w('managed.confirm.health_reset')),
+        only ? null : el('p', { class: 'tc-muted tc-small' }, w('managed.confirm.groups_reset')),
+        only ? null : el('p', { class: 'tc-muted tc-small' }, w('managed.confirm.health_reset')),
       ],
       diff: diffView([w('managed.confirm.now'), w('managed.confirm.after')], diffRows(draft.base, checked.to, countsOf(draft.baseVersion, name), countsOf(checked.version, name))),
-      confirm: w('edit.save'),
+      confirm: only ? w('edit.save_only') : w('edit.save'),
     });
   }
 
@@ -481,6 +487,43 @@ export class EditScreen extends Screen {
       checked.body,
       (outcome) => this.heard(draft, checked, outcome),
       () => this.noteSending(draft, checked, prior),
+    );
+  }
+
+  /**
+   * Saves the draft as a new version and does not apply it (`POST /api/managed/save`): a check, a confirmation and the
+   * saving, which is answered when the version is in the store, and starts no job. The draft stays as it is: the version
+   * is another one than the base, and the screen of the versions opens it to issue its certificates and to apply it. A
+   * refusal goes on the draft as that of a saving does.
+   */
+  async saveOnly() {
+    const draft = heldDraft();
+    if (draft === null || !this.maySave(draft)) return;
+    const checked = await this.check();
+    if (checked === null || !this.alive || heldDraft() !== draft) return;
+    const yes = await this.askSave(draft, checked, true);
+    if (!yes || !this.alive || heldDraft() !== draft) return;
+    if (draft.revision !== checked.revision) {
+      draft.putSaid([{ tone: 'warn', words: w('edit.checked.stale') }]);
+      return;
+    }
+    const outcome = await this.change('managed-save', () => this.ctx.api.call('POST', '/api/managed/save', checked.body));
+    if (outcome === null) return;
+    if (outcome.error !== null) {
+      if (outcome.error instanceof ApiError && outcome.error.kind === 'unknown') {
+        mount(this.results, this.resultLost());
+        return;
+      }
+      draft.putFaults([refusalFault(outcome.error, checked.map, this.ctx.describe, true)]);
+      if (this.alive) this.openFirstFault(draft);
+      return;
+    }
+    const saved = outcome.body?.version;
+    mount(
+      this.results,
+      isFingerprint(saved)
+        ? notice('ok', w('edit.saved_only', { id: shortOf(saved) }), ' ', el('a', { class: 'tc-link', href: hashOf('managed', { id: saved }) }, w('edit.saved_only.open')))
+        : this.resultLost(),
     );
   }
 

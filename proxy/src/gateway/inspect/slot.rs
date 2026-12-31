@@ -21,10 +21,12 @@ use std::thread;
 use std::time::Instant;
 
 use tukuyomi_kernel::{
-    Engine, Matched, Reason, Refused, ReqId, Request, Shutdown, Status, Verdict,
+    Engine, Matched, Reason, Refused, ReqId, Request, Response, Shutdown, Status, Verdict,
 };
 
-use crate::inspect::driver::{Answer, InspectReq, Judge, Kernel, Outcome, Ticket};
+use crate::inspect::driver::{
+    Answer, InspectReq, InspectResp, Judge, Kernel, Outcome, Ticket, Work,
+};
 use crate::rules::bundle::{Fingerprint, Mode};
 
 /// A submitted ticket that waits for its result.
@@ -88,7 +90,7 @@ pub(super) fn deliver(
         // The request and the hold live to the end of this turn, after the send.
         let Ticket {
             engine: _,
-            req: _req,
+            work: _work,
             reply,
             hold: _hold,
         } = ticket;
@@ -132,6 +134,44 @@ pub(super) fn submit(kernel: &mut impl Kernel, req: &InspectReq) -> Result<ReqId
     })
 }
 
+/// Hands the response of a ticket to the kernel: the request it answers as the method, the path, the protocol and the
+/// `Host`, and the head and the first bytes of the response.
+pub(super) fn submit_response(
+    kernel: &mut impl Kernel,
+    resp: &InspectResp,
+) -> Result<ReqId, Refused> {
+    let client = resp.client.ip().to_canonical().to_string();
+    let server = resp.server.ip().to_canonical().to_string();
+    let headers: Vec<(&[u8], &[u8])> = resp
+        .headers
+        .iter()
+        .map(|(name, value)| (&name[..], &value[..]))
+        .collect();
+    kernel.submit_response(&Response {
+        client_addr: client.as_bytes(),
+        client_port: resp.client.port(),
+        server_addr: server.as_bytes(),
+        server_port: resp.server.port(),
+        method: &resp.method,
+        path: &resp.path,
+        proto: resp.proto,
+        host: &resp.host,
+        status: resp.status,
+        resp_proto: resp.resp_proto,
+        headers: &headers,
+        body: &resp.body.bytes,
+        body_cut: resp.cut,
+    })
+}
+
+/// Hands the work of a ticket to the kernel.
+fn submit_work(kernel: &mut impl Kernel, work: &Work) -> Result<ReqId, Refused> {
+    match work {
+        Work::Request(req) => submit(kernel, req),
+        Work::Response(resp) => submit_response(kernel, resp),
+    }
+}
+
 /// The kernel of one generation and the requests it holds.
 pub(super) struct Slot<K> {
     pub(super) generation: Fingerprint,
@@ -170,7 +210,7 @@ impl<K: Kernel> Slot<K> {
         if ticket.reply.is_closed() {
             return Ok(());
         }
-        match submit(&mut self.kernel, &ticket.req) {
+        match submit_work(&mut self.kernel, &ticket.work) {
             Ok(id) => match self.pending.entry(id) {
                 Entry::Occupied(_) => Err("duplicate request id"),
                 Entry::Vacant(entry) => {

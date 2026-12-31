@@ -27,7 +27,7 @@ fn the_hello_says_what_the_process_is_and_a_drain_ends_it_with_bye() {
     assert_eq!((hello.run(), hello.inc()), (RUN, INC));
     assert_eq!(usize::try_from(hello.len()).unwrap(), hello.payload().len());
     let mut f = Fields::new(hello.payload());
-    assert_eq!(f.u16(), 1, "version of the protocol");
+    assert_eq!(f.u16(), 2, "version of the protocol");
     assert_eq!(f.u32(), p.pid());
     assert_eq!(f.array::<16>(), NONCE);
     assert_eq!(f.u64(), RUN);

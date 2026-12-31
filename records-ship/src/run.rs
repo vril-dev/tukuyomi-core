@@ -20,10 +20,16 @@
 //! other codes are those of the proxy: 1 for any other end, 2 for a wrong argument or a refused configuration.
 //! The log is the proxy's: one line of JSON for each text on the standard error, with no text from the connection
 //! string, from a record or from the server.
+//!
+//! With the argument `search` before the path, the same executable is the search process instead (see `search`
+//! here, and the library module of the same name): it answers the searches of the admin process in the database,
+//! and ships nothing.
 
 mod host;
 mod notify;
+mod search;
 mod signals;
+mod socket;
 mod start;
 
 pub use start::{EXIT_FAILED, EXIT_OK, start};

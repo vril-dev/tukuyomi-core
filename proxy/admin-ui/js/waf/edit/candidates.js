@@ -21,7 +21,7 @@ export const isRuleNumber = (rule) => Number.isSafeInteger(rule) && rule > 0;
 
 /** The numbers that a rule of the CRS has when it adds to the score or decides on the verdict, and those that the proxy keeps for itself: no exclusion is made of them. */
 const REFUSED = [
-  [4000001, 4000011, 'reserved'],
+  [4000001, 4000013, 'reserved'],
   [949000, 949999, 'evaluation'],
   [959000, 959999, 'evaluation'],
   [980000, 980999, 'evaluation'],

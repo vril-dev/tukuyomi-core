@@ -1,7 +1,7 @@
 use super::*;
 use crate::testkit::{INC, RUN, begin_with, golden, golden_names, header_bytes, inbound, out};
 
-// The vectors of the golden file by direction. Every name of the file is in one of the three lists.
+// The vectors of the golden file by direction. Every name of the file is in one of the five lists.
 const SENT: [&str; 13] = [
     "hello",
     "verdict_continue",
@@ -28,15 +28,24 @@ const RECEIVED: [&str; 9] = [
     "tx_end",
     "drain",
 ];
-const REFUSED: [&str; 7] = [
+const REFUSED: [&str; 8] = [
     "bad_verdict_rules_17",
     "bad_verdict_more_short",
     "bad_verdict_severity",
     "bad_verdict_score",
     "bad_verdict_rule_id",
-    "bad_verdict_rules_phase",
     "bad_verdict_no_tail",
+    "bad_verdict_response_data",
+    "bad_verdict_detected_phase3",
 ];
+// The VERDICTs of the response phases: this inspector has no response phase and never writes them.
+const NOT_SENT: [&str; 3] = [
+    "verdict_response_block",
+    "verdict_response_detected",
+    "verdict_response_rules",
+];
+// The TX_BEGIN of a transaction made for a response (the header flag 02): this inspector reads no such frame.
+const FLAGGED: [&str; 2] = ["tx_begin_response", "bad_tx_begin_response_body"];
 
 fn detail(ids: &[i64], severity: u8, score: i32) -> RuleDetail {
     RuleDetail {
@@ -68,7 +77,7 @@ fn verdict(
 
 #[test]
 fn every_vector_of_the_golden_file_is_tried() {
-    let mut all: Vec<&str> = [SENT.as_slice(), &RECEIVED, &REFUSED].concat();
+    let mut all: Vec<&str> = [SENT.as_slice(), &RECEIVED, &REFUSED, &NOT_SENT, &FLAGGED].concat();
     let mut names = golden_names();
     all.sort_unstable();
     names.sort_unstable();
@@ -141,7 +150,7 @@ fn what_the_inspector_sends_is_byte_identical_to_the_golden_vectors() {
             "verdict_truncated",
             verdict(
                 6,
-                4,
+                2,
                 Decision::Block,
                 (1040, 403),
                 (&long_action, &long_data),
@@ -328,8 +337,15 @@ fn parse_verdict(p: &[u8]) -> Option<Parsed> {
 }
 
 #[test]
+fn the_flag_of_a_transaction_made_for_a_response_is_not_taken() {
+    for name in FLAGGED {
+        assert_eq!(golden_header(name), Err(ConnError::Flags(2)), "{name}");
+    }
+}
+
+#[test]
 fn every_refused_vector_is_refused() {
-    for name in REFUSED {
+    for name in REFUSED.into_iter().chain(NOT_SENT) {
         // The frame is a good one but for the one thing that its name says; a VERDICT is not a frame
         // that the inspector takes.
         assert_eq!(

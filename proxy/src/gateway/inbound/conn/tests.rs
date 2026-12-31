@@ -25,7 +25,7 @@ use crate::inbound::challenge::Challenge;
 use crate::inbound::http1::run as run_session;
 use crate::inbound::session::{RequestIds, serve, serve_on};
 use crate::inbound::transport::tls::Tls;
-use crate::inspect::driver::{Answer, Ingress, Outcome};
+use crate::inspect::driver::{Answer, Ingress, Outcome, Work};
 use crate::inspect::engines::Gates;
 use crate::log::capture::{self, Captures};
 use crate::log::counters::Counters;
@@ -104,6 +104,9 @@ pub(in crate::gateway::inbound) fn config() -> ProxyConfig {
         upstream_keepalive: 0,
         upstream_keepalive_timeout: secs(5),
         upstream_keepalive_requests: 1000,
+        socket_activation: false,
+        inspect_response_body: 1024,
+        inspect_response_wait: Duration::from_secs(2),
     }
 }
 
@@ -114,6 +117,8 @@ pub(in crate::gateway::inbound) enum Mode {
     Answer(Outcome),
     /// Answers a ticket for Coraza with the first and one for ModSecurity with the second.
     Split(Outcome, Outcome),
+    /// Answers a ticket for a request with the first and a ticket for a response with the second.
+    Respond(Outcome, Outcome),
     /// Keeps every ticket and never answers.
     Hold,
     /// The driver is gone: the way to it is closed.
@@ -156,12 +161,50 @@ fn answered(outcome: Outcome, engine: Engine) -> Answer {
 }
 
 /// The driver of a test: `answer` is what it answers a ticket for Coraza and a ticket for ModSecurity, or none.
-fn driver(rx: Receiver<Msg>, answer: Option<[Outcome; 2]>) -> JoinHandle<Vec<Seen>> {
+fn driver(
+    rx: Receiver<Msg>,
+    answer: Option<[Outcome; 2]>,
+    response: Option<Outcome>,
+) -> JoinHandle<Vec<Seen>> {
     thread::spawn(move || {
         let mut kept = Vec::new();
         while let Ok(msg) = rx.recv() {
             let Msg::Ticket(ticket) = msg else { continue };
-            let req = &ticket.req;
+            let req = match &ticket.work {
+                Work::Request(req) => req,
+                Work::Response(resp) => {
+                    // What a response ticket tells is kept like a request: the method of the request, the path, the
+                    // fields and the bytes of the response.
+                    let seen = Seen {
+                        engine: ticket.engine,
+                        method: format!("RESPONSE {}", resp.status),
+                        uri: String::from_utf8_lossy(&resp.path).into_owned(),
+                        proto: String::from_utf8_lossy(resp.resp_proto).into_owned(),
+                        client: resp.client,
+                        headers: resp
+                            .headers
+                            .iter()
+                            .map(|(n, v)| {
+                                (
+                                    String::from_utf8_lossy(n).into_owned(),
+                                    String::from_utf8_lossy(v).into_owned(),
+                                )
+                            })
+                            .collect(),
+                        body: resp.body.bytes.to_vec(),
+                        cut: resp.cut,
+                        abandoned: false,
+                    };
+                    match response {
+                        Some(outcome) => {
+                            let _ = ticket.reply.send(answered(outcome, ticket.engine));
+                            kept.push((seen, None));
+                        }
+                        None => kept.push((seen, Some(ticket))),
+                    }
+                    continue;
+                }
+            };
             let seen = Seen {
                 engine: ticket.engine,
                 method: String::from_utf8_lossy(&req.method).into_owned(),
@@ -257,7 +300,7 @@ impl Rig {
         let (log, lines) = recording();
         let shared = Arc::new(Shared {
             budget,
-            gates: Gates::new(PERMITS),
+            gates: Gates::new(PERMITS, PERMITS, 2),
             log,
             captures: None,
             ingress: Arc::new(Ingress::new(tx.clone())),
@@ -283,11 +326,19 @@ impl Rig {
             shared,
         });
         let (driver, full) = match mode {
-            Mode::Answer(outcome) => (Some(driver(rx, Some([outcome, outcome]))), None),
-            Mode::Split(coraza, modsecurity) => {
-                (Some(driver(rx, Some([coraza, modsecurity]))), None)
-            }
-            Mode::Hold => (Some(driver(rx, None)), None),
+            Mode::Answer(outcome) => (
+                Some(driver(rx, Some([outcome, outcome]), Some(outcome))),
+                None,
+            ),
+            Mode::Split(coraza, modsecurity) => (
+                Some(driver(rx, Some([coraza, modsecurity]), Some(coraza))),
+                None,
+            ),
+            Mode::Respond(request, response) => (
+                Some(driver(rx, Some([request, request]), Some(response))),
+                None,
+            ),
+            Mode::Hold => (Some(driver(rx, None, None)), None),
             Mode::Gone => (None, None),
             Mode::Full => {
                 tx.try_send(Msg::Stop {
@@ -463,6 +514,7 @@ impl Rig {
         for engine in ENGINES {
             let gate = self.ctx.shared.gates.of(engine);
             assert_eq!(gate.inspect.available_permits(), PERMITS);
+            assert_eq!(gate.response.available_permits(), PERMITS);
         }
         seen
     }
@@ -508,8 +560,8 @@ pub(in crate::gateway::inbound) async fn read_all(sock: &TcpStream) -> Vec<u8> {
 
 pub(in crate::gateway::inbound) struct Parsed {
     pub(in crate::gateway::inbound) status: u16,
-    headers: Vec<(String, String)>,
-    body: Vec<u8>,
+    pub(in crate::gateway::inbound) headers: Vec<(String, String)>,
+    pub(in crate::gateway::inbound) body: Vec<u8>,
 }
 
 impl Parsed {

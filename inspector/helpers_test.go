@@ -103,6 +103,11 @@ func (b tBegin) payload() []byte {
 	return w.b
 }
 
+// responseBegin is the request that is made for a response: no body, only the Host.
+func responseBegin() tBegin {
+	return tBegin{"127.0.0.1", 40000, "127.0.0.1", 8080, "GET", "/a", "HTTP/1.1", 0, [][2]string{{"Host", "example.test"}}}
+}
+
 func respPayload(status uint16, proto string, declared uint64, headers [][2]string) []byte {
 	w := &pw{}
 	w.u16(status)
@@ -261,6 +266,7 @@ type fakeTx struct {
 	procSets    []string                          // the values given to Set of REQBODY_PROCESSOR
 	tx          *fakeMap                          // the TX collection, made when it is first asked for
 	serverNames []string
+	matches     []types.MatchedRule // what MatchedRules returns
 
 	owner  uint64 // goroutine that made the fake, else of the first call
 	active int    // calls in progress
@@ -377,8 +383,11 @@ func (f *fakeTx) ProcessRequestHeaders() *types.Interruption {
 	}
 	return f.phase1
 }
-func (f *fakeTx) MatchedRules() []types.MatchedRule { defer f.enter("matched")(); return nil }
-func (f *fakeTx) IsRuleEngineOff() bool             { defer f.enter("ruleoff")(); return false }
+func (f *fakeTx) MatchedRules() []types.MatchedRule {
+	defer f.enter("matched")()
+	return f.matches
+}
+func (f *fakeTx) IsRuleEngineOff() bool { defer f.enter("ruleoff")(); return false }
 func (f *fakeTx) IsRequestBodyAccessible() bool {
 	defer f.enter("reqaccess")()
 	return f.reqAccess && (f.accessLost == 0 || f.count("reqaccess") < f.accessLost)
@@ -492,6 +501,16 @@ func (f *fakeTx) ProcessLogging() { defer f.enter("logging")() }
 func (f *fakeTx) Close() error {
 	defer f.enter("close")()
 	return nil
+}
+
+// responseFake is a fake transaction of a response: its matched rules say that the two rules that make the engine
+// DetectionOnly and then On again ran (rules 4000012 and 4000013).
+func responseFake(f *fakeTx) *fakeTx {
+	f.matches = []types.MatchedRule{
+		fakeMatch{meta: fakeMeta{id: responseBeginID}, log: false},
+		fakeMatch{meta: fakeMeta{id: responseResumeID}, log: false},
+	}
+	return f
 }
 
 // harness drives a table with fake transactions and a capture sender.

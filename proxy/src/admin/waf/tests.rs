@@ -3,6 +3,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::SystemTime;
@@ -11,7 +12,7 @@ use bytes::Bytes;
 use http::HeaderMap;
 use http::header::{CONTENT_TYPE, HeaderValue};
 use serde_json::Value;
-use tukuyomi_kernel::Engine;
+use tukuyomi_kernel::{Engine, Matched};
 
 use super::*;
 use crate::acme::base64;
@@ -20,6 +21,7 @@ use crate::admin::file_store::FileAdminStore;
 use crate::admin::file_store::tests::{TestDir, scratch};
 use crate::admin::waf::history::{Activation, Ended, Kind};
 use crate::config::Keep;
+use crate::inbound::conn::probe::Terms;
 use crate::log;
 use crate::log::sink::RecordFile;
 use crate::policy::reputation::Store;
@@ -28,6 +30,7 @@ use crate::rules::file_store::FileStore;
 use crate::rules::routes::Routes;
 use crate::rules::store::{NOT_EXPECTED, Staged};
 use crate::rules::trial::{Failed, Finish};
+use crate::rules::tryout::{Case, Decided, Fate, Ran};
 
 const CX: Cx<'static> = Cx {
     id: "0123456789abcdef-1",
@@ -260,6 +263,25 @@ struct FakeTrial {
     tried: Arc<Mutex<Vec<(Engine, Mode)>>>,
     /// The configuration has an inspector for ModSecurity.
     modsecurity: Arc<AtomicBool>,
+    /// What the runs of the tries did, and what they are told to do.
+    trying: Arc<Mutex<TryLog>>,
+}
+
+/// The runs of the tries that the fake made: the directory, the fingerprint and the number of the requests of each (with whether the
+/// directory was there), and what the next ones are told to do.
+#[derive(Default)]
+struct TryLog {
+    runs: Vec<(PathBuf, Fingerprint, usize, bool)>,
+    /// The engine of each run.
+    engines: Vec<Engine>,
+    /// The run with this number (from 0) ends with a process or a directory that is left.
+    unclean: Option<usize>,
+    /// The run with this number (from 0) fails with this.
+    fail: Option<(usize, Failed)>,
+    /// Runs at the start of the first run.
+    hook: Option<Hook>,
+    /// The first run, which is the one of the base, finds every request blocked; the others find none.
+    block_base: bool,
 }
 
 impl Trial for FakeTrial {
@@ -296,6 +318,57 @@ impl Trial for FakeTrial {
             clean: true,
         })
     }
+
+    fn tryout(
+        &self,
+        dir: &Path,
+        fingerprint: Fingerprint,
+        engine: Engine,
+        _: Mode,
+        _: &Routes,
+        cases: &[Case],
+        stop: &AtomicBool,
+    ) -> Result<Ran, &'static str> {
+        let mut log = self.trying.lock().unwrap();
+        let at = log.runs.len();
+        log.engines.push(engine);
+        log.runs
+            .push((dir.to_path_buf(), fingerprint, cases.len(), dir.is_dir()));
+        let hook = log.hook.take();
+        let fail = log
+            .fail
+            .take_if(|(number, _)| *number == at)
+            .map(|(_, failed)| failed);
+        let block = log.block_base && at == 0;
+        let clean = log.unclean != Some(at);
+        drop(log);
+        if let Some(hook) = hook {
+            hook();
+        }
+        let result = match fail {
+            _ if stop.load(Ordering::SeqCst) => Err(Failed::Interrupted),
+            Some(failed) => Err(failed),
+            None => Ok(vec![
+                if block {
+                    Fate::Judged(
+                        Decided::Block {
+                            rule_id: 949110,
+                            status: 403,
+                        },
+                        Matched::NONE,
+                    )
+                } else {
+                    Fate::Judged(Decided::Allow, Matched::NONE)
+                };
+                cases.len()
+            ]),
+        };
+        Ok(Ran {
+            result,
+            detail: None,
+            clean,
+        })
+    }
 }
 
 /// An audit sink that writes the file and takes nothing while `fail` is set.
@@ -322,6 +395,7 @@ struct Rig {
     runs: Arc<AtomicUsize>,
     tried: Arc<Mutex<Vec<(Engine, Mode)>>>,
     modsecurity: Arc<AtomicBool>,
+    trying: Arc<Mutex<TryLog>>,
     proxy: Option<Proxy>,
 }
 
@@ -363,16 +437,23 @@ fn rig_with(with_proxy: bool, records: Option<Records>, default_engine: Engine) 
         crs_dir: None,
         records: records.as_ref(),
         waits: WAITS,
+        terms: Terms {
+            max_head_bytes: 8192,
+            max_body: 1 << 20,
+            inspect_body: 16384,
+        },
         default_engine,
         notifications: None,
         reputation: None,
     };
     let modsecurity = Arc::new(AtomicBool::new(false));
+    let trying = Arc::new(Mutex::new(TryLog::default()));
     let trial = FakeTrial {
         fail: trial_fails.clone(),
         runs: runs.clone(),
         tried: tried.clone(),
         modsecurity: modsecurity.clone(),
+        trying: trying.clone(),
     };
     let waf = Waf::new(config, admin.clone(), audit.clone(), Box::new(trial));
     Rig {
@@ -386,6 +467,7 @@ fn rig_with(with_proxy: bool, records: Option<Records>, default_engine: Engine) 
         runs,
         tried,
         modsecurity,
+        trying,
         proxy,
     }
 }
@@ -1254,6 +1336,7 @@ fn the_records_route_reads_the_record_files_or_says_that_there_are_none() {
         keep: Keep::BestEffort,
         sync_ms: None,
         ship: None,
+        search: None,
     };
     let rig = rig_with(false, Some(config), Engine::Coraza);
     let found = rig.get(Op::Records, "/api/records", "id=0123456789abcdef-3");
@@ -1298,6 +1381,7 @@ fn the_records_route_filters_by_the_engine_that_judged_the_request() {
         keep: Keep::BestEffort,
         sync_ms: None,
         ship: None,
+        search: None,
     };
     let rig = rig_with(false, Some(config), Engine::Coraza);
     let of = |query: &str| rig.get(Op::Records, "/api/records", query);
@@ -1665,7 +1749,13 @@ fn the_table_gives_each_route_its_role_and_a_generation_in_a_path_is_a_star() {
         body_limit(&Method::POST, "/api/generations"),
         Some(12 << 20)
     );
-    for path in ["/api/generations", "/api/activate", "/api/rollback"] {
+    assert_eq!(body_limit(&Method::POST, "/api/try"), Some(12 << 20));
+    for path in [
+        "/api/generations",
+        "/api/try",
+        "/api/activate",
+        "/api/rollback",
+    ] {
         assert!(slow(&Method::POST, path), "{path}");
     }
     assert!(!slow(&Method::GET, "/api/generations"));
@@ -1689,7 +1779,7 @@ fn the_table_gives_each_route_its_role_and_a_generation_in_a_path_is_a_star() {
         assert_eq!(route.least, Some(least), "{} {}", route.method, route.path);
         assert!(route.path.starts_with("/api/"));
     }
-    assert_eq!(ROUTES.len(), 12);
+    assert_eq!(ROUTES.len(), 13);
     // The server gives an answer the longer of an import with a trial that runs out all its times (6 s here) and two
     // waits for a switch (16 s), and a margin.
     let mut rig = rig(false);
@@ -2231,4 +2321,343 @@ fn the_reputation_route_is_unavailable_for_a_store_that_is_not_sound_and_for_a_r
     unavailable(&rig);
     drop(reading);
     assert!(ok(&rig));
+}
+
+// ---- the try of an edit ----
+
+impl Rig {
+    fn try_it(&self, body: &Value) -> Answer {
+        self.call(Op::Try, "POST", "/api/try", "", &body.to_string())
+    }
+
+    /// The directories of the store that hold a bundle between a start and an end, by name: `staging` and `tries`.
+    fn leftovers(&self) -> (usize, usize) {
+        let count = |name: &str| {
+            fs::read_dir(self.dir.path().join("rules").join(name)).map_or(0, Iterator::count)
+        };
+        (count("staging"), count("tries"))
+    }
+}
+
+fn try_body(base: Fingerprint, request: Value) -> Value {
+    json!({
+        "base": base.hex(),
+        "put": [{"path": "rules/fp.conf", "data": b64(b"SecDebugLogLevel 9\n")}],
+        "load": ["rules/fp.conf", "rules/r.conf"],
+        "probe": {"host": "shop.example", "method": "POST", "path": "/cart", "request": request},
+    })
+}
+
+#[test]
+fn a_try_runs_the_base_and_the_edit_makes_no_generation_leaves_nothing_and_writes_one_line_with_no_content()
+ {
+    let rig = rig(false);
+    let base = rig.make(1);
+    rig.trying.lock().unwrap().block_base = true;
+    let secret = "SESSION=secret-cookie-value";
+    let answer = rig.try_it(&try_body(
+        base,
+        json!({"query": "q=%3Cscript%3E", "headers": [{"name": "Cookie", "value": secret}], "body": {"type": "application/x-www-form-urlencoded", "data": b64(b"password=secret-body-value")}}),
+    ));
+    assert_eq!(answer.status, StatusCode::OK, "{:?}", answer.body);
+    // The base is blocked in the fake and the edit is not: the request passes, and no sample was newly stopped.
+    assert_eq!(answer.body["request"]["effect"], "passes");
+    assert_eq!(answer.body["samples"]["tried"], 27);
+    assert_eq!(
+        answer.body["samples"]["newly_passing"]
+            .as_array()
+            .unwrap()
+            .len(),
+        27
+    );
+    assert_eq!(answer.body["changed"], true);
+    assert_eq!(answer.body["base"], base.hex());
+    assert_ne!(answer.body["edited"], base.hex());
+    // Both generations block, and the samples say the places they were put in: a `POST` has a form.
+    assert_eq!(
+        (&answer.body["mode"], &answer.body["edited_mode"]),
+        (&json!("block"), &json!("block"))
+    );
+    assert_eq!(
+        answer.body["samples"]["places"],
+        json!(["query", "form", "cookie"])
+    );
+    // Two runs: the base in its own directory and the edit in a directory of the tries, which was there while it ran; of 28 requests.
+    let runs = rig.trying.lock().unwrap().runs.clone();
+    assert_eq!(runs.len(), 2);
+    assert_eq!(
+        runs[0].0,
+        rig.dir
+            .path()
+            .join("rules")
+            .join("generations")
+            .join(base.hex())
+    );
+    assert!(
+        runs[1]
+            .0
+            .starts_with(rig.dir.path().join("rules").join("tries"))
+    );
+    assert_eq!(
+        (runs[0].2, runs[1].2, runs[0].3, runs[1].3),
+        (28, 28, true, true)
+    );
+    // Nothing is left: no generation, no staged bundle, no bundle of a try. It is no trial of an import.
+    assert_eq!(rig.store().list().unwrap().len(), 1);
+    assert_eq!(rig.leftovers(), (0, 0));
+    assert_eq!(rig.runs.load(Ordering::SeqCst), 0);
+    // One line: the action, the edited generation as the target, the base and the edit; and none of what was pasted, here or in the answer.
+    let lines = rig.lines();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(
+        fields(&lines[0], &["action", "result", "actor", "before", "after"]),
+        [
+            "try",
+            "ok",
+            "ola",
+            base.hex().as_str(),
+            answer.body["edited"].as_str().unwrap()
+        ]
+    );
+    assert_eq!(lines[0]["target"], answer.body["edited"]);
+    for text in [lines[0].to_string(), answer.body.to_string()] {
+        for secret in [
+            secret,
+            "secret-body-value",
+            "%3Cscript%3E",
+            "/cart",
+            "shop.example",
+        ] {
+            assert!(!text.contains(secret), "{secret}");
+        }
+    }
+}
+
+#[test]
+fn the_answer_has_the_mode_of_each_generation_and_a_request_with_no_body_has_no_form() {
+    let rig = rig(false);
+    let base = rig.make(1);
+    // An edit that makes the generation only detect, for a `GET`: the modes differ, and there is no form among the places.
+    let mut body = try_body(base, json!({}));
+    body["detect_only"] = json!(true);
+    body["probe"]["method"] = json!("GET");
+    let answer = rig.try_it(&body);
+    assert_eq!(answer.status, StatusCode::OK, "{:?}", answer.body);
+    assert_eq!(
+        (&answer.body["mode"], &answer.body["edited_mode"]),
+        (&json!("block"), &json!("detect"))
+    );
+    assert_eq!(answer.body["samples"]["places"], json!(["query", "cookie"]));
+    assert_eq!(answer.body["samples"]["tried"], 18);
+}
+
+#[test]
+fn a_try_takes_no_lock_of_the_rules_store_and_the_base_cannot_be_removed_while_it_runs() {
+    let rig = rig(false);
+    let (base, other) = (rig.make(1), rig.make(2));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (path, log) = (rig.dir.path().join("rules"), seen.clone());
+    rig.trying.lock().unwrap().hook = Some(Box::new(move || {
+        let mut store = FileStore::open(&path).unwrap();
+        // The lock of the store is free: a bundle is staged and made, a generation is chosen, one that nothing uses is removed.
+        let made = bundle(Engine::Coraza, 3, Mode::Block, Routes::default());
+        log.lock().unwrap().push(
+            store
+                .stage(&made)
+                .map(|_| ())
+                .and_then(|()| store.commit().map(|_| ()))
+                .map_err(|e| e.0),
+        );
+        log.lock()
+            .unwrap()
+            .push(store.activate(other).map_err(|e| e.0));
+        // The base is held, as a running proxy holds a generation.
+        log.lock()
+            .unwrap()
+            .push(store.remove(base).map_err(|e| e.0));
+    }));
+    let answer = rig.try_it(&try_body(base, json!({"query": "a=1"})));
+    assert_eq!(answer.status, StatusCode::OK, "{:?}", answer.body);
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            Ok(()),
+            Ok(()),
+            Err("the generation is used by a running proxy")
+        ]
+    );
+    // After the try the hold is let go: the base can be removed, once it is not the chosen one.
+    assert_eq!(rig.current(), Some(other));
+    rig.store().remove(base).unwrap();
+}
+
+#[test]
+fn a_second_try_is_409_a_base_that_is_not_there_is_404_and_the_input_that_is_refused_starts_nothing()
+ {
+    let rig = rig(false);
+    let base = rig.make(1);
+    {
+        let _trying = rig.waf.trying().unwrap_or_else(|_| panic!("taken"));
+        let answer = rig.try_it(&try_body(base, json!({})));
+        assert_eq!(
+            (answer.status, answer.body["error"].as_str()),
+            (StatusCode::CONFLICT, Some("a try is under way"))
+        );
+    }
+    assert!(rig.trying.lock().unwrap().runs.is_empty());
+    assert_eq!(
+        rig.try_it(&try_body(Fingerprint::of(b"none"), json!({})))
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    // A header that would start another field is refused with the name of the header, and no run starts, no line is written.
+    let bad = rig.try_it(&try_body(
+        base,
+        json!({"headers": [{"name": "X-A", "value": "a\r\nHost: evil"}]}),
+    ));
+    assert_eq!(
+        (bad.status, bad.body["subject"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("X-A"))
+    );
+    let bad = rig.try_it(&json!({"base": base.hex(), "probe": {"host": "a", "method": "GET", "path": "/"}, "crs": true}));
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+    assert!(rig.trying.lock().unwrap().runs.is_empty());
+    assert!(rig.lines().is_empty());
+    assert_eq!(rig.leftovers(), (0, 0));
+    // A base of an engine that cannot be used here is refused as an import is, and so is an edit that makes one.
+    let ms = rig.make_for(Engine::ModSecurity, 5);
+    let answer = rig.try_it(&try_body(ms, json!({})));
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+    let mut engine = try_body(base, json!({}));
+    engine["engine"] = "modsecurity".into();
+    assert_eq!(rig.try_it(&engine).status, StatusCode::BAD_REQUEST);
+    assert!(rig.trying.lock().unwrap().runs.is_empty());
+}
+
+#[test]
+fn a_run_that_fails_is_422_with_the_run_and_everything_is_given_back_and_a_stop_ends_a_try() {
+    let rig = rig(false);
+    let base = rig.make(1);
+    rig.trying.lock().unwrap().fail = Some((1, Failed::NotReady));
+    let answer = rig.try_it(&try_body(base, json!({})));
+    assert_eq!(answer.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        (answer.body["run"].as_str(), answer.body["error"].as_str()),
+        (Some("edited"), Some("the try failed"))
+    );
+    assert_eq!(rig.leftovers(), (0, 0));
+    assert_eq!(
+        fields(&rig.lines()[0], &["action", "result", "reason"]),
+        ["try", "failed", "trial"]
+    );
+    // The runs are counted over the whole life of the rig: this is the third.
+    rig.trying.lock().unwrap().fail = Some((2, Failed::NotReady));
+    let answer = rig.try_it(&try_body(base, json!({})));
+    assert_eq!(
+        (answer.status, answer.body["run"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("base"))
+    );
+    // The second run was not made after the first failed.
+    assert_eq!(rig.trying.lock().unwrap().runs.len(), 3);
+    rig.waf.interrupt();
+    let answer = rig.try_it(&try_body(base, json!({})));
+    assert_eq!(answer.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(answer.body["failure"], "stopped by a signal");
+    assert_eq!(rig.leftovers(), (0, 0));
+}
+
+#[test]
+fn a_try_is_not_started_when_the_audit_log_cannot_take_its_line() {
+    let rig = rig(false);
+    let base = rig.make(1);
+    rig.audit_fails.store(true, Ordering::SeqCst);
+    let answer = rig.try_it(&try_body(base, json!({})));
+    assert_eq!(answer.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(rig.trying.lock().unwrap().runs.is_empty());
+    assert_eq!(rig.leftovers(), (0, 0));
+}
+
+#[test]
+fn a_run_that_leaves_a_process_or_a_directory_fails_the_try_as_the_trial_of_an_import_does() {
+    let rig = rig(false);
+    let base = rig.make(1);
+    // The runs are counted over the whole life of the rig: the edited run of the first try is the second.
+    rig.trying.lock().unwrap().unclean = Some(1);
+    let answer = rig.try_it(&try_body(base, json!({})));
+    assert_eq!(answer.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        (
+            answer.body["run"].as_str(),
+            answer.body["failure"].as_str(),
+            answer.body["unclean"].as_bool()
+        ),
+        (
+            Some("edited"),
+            Some("the inspector did not stop cleanly; a process or a directory may be left behind"),
+            Some(true)
+        )
+    );
+    assert_eq!(rig.leftovers(), (0, 0));
+    // The base that does not end cleanly stops the try before the second run.
+    rig.trying.lock().unwrap().unclean = Some(2);
+    let answer = rig.try_it(&try_body(base, json!({})));
+    assert_eq!(answer.body["run"].as_str(), Some("base"));
+    assert_eq!(rig.trying.lock().unwrap().runs.len(), 3);
+    assert_eq!(
+        fields(&rig.lines()[0], &["action", "result", "reason"]),
+        ["try", "failed", "trial"]
+    );
+}
+
+#[test]
+fn a_request_that_one_engine_refuses_is_tried_by_neither_and_each_run_gets_the_request_for_its_engine()
+ {
+    let rig = rig(false);
+    rig.allow_modsecurity();
+    let base = rig.make(1);
+    // An XML body is read by Coraza and refused (415) by ModSecurity, so an edit that moves the generation from one to the other
+    // has no request that both could be given.
+    let request = json!({"body": {"type": "application/xml", "data": b64(b"<a>b</a>")}});
+    let mut body = try_body(base, request.clone());
+    body["engine"] = "modsecurity".into();
+    let answer = rig.try_it(&body);
+    assert_eq!(answer.status, StatusCode::OK, "{:?}", answer.body);
+    assert_eq!(
+        answer.body["request"],
+        json!({"proxy_answer": 415, "reason": "body type not supported", "engine": "modsecurity", "run": "edited"})
+    );
+    // Both runs have the samples only (27: the method is POST), and each was made for its own engine.
+    let log = rig.trying.lock().unwrap();
+    assert_eq!(log.engines, [Engine::Coraza, Engine::ModSecurity]);
+    assert_eq!((log.runs[0].2, log.runs[1].2), (27, 27));
+    drop(log);
+    // Without a change of the engine both runs have the request.
+    let answer = rig.try_it(&try_body(base, request));
+    assert_eq!(answer.body["request"]["effect"], "not_reproduced");
+    let log = rig.trying.lock().unwrap();
+    assert_eq!((log.runs[2].2, log.runs[3].2), (28, 28));
+}
+
+#[test]
+fn the_refusals_of_the_rules_store_say_what_a_try_is_about() {
+    for (store, words) in [
+        (
+            "the bundle cannot be written to the rules store",
+            "the edited rules cannot be written to the rules store",
+        ),
+        (
+            "the generation is being removed",
+            "the base generation is being removed",
+        ),
+        (
+            "the rules store directory cannot be read",
+            "the rules store directory cannot be read",
+        ),
+    ] {
+        let answer = tryout::try_refused(StoreError(store));
+        assert_eq!(
+            (answer.status, answer.body["error"].as_str()),
+            (StatusCode::CONFLICT, Some(words))
+        );
+    }
 }

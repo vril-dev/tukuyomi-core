@@ -10,13 +10,15 @@ The paths in this document (`/opt/tukuyomi-core`, `/etc/tukuyomi-core`, `/var/li
 
 | Component | Content |
 |---|---|
-| `tukuyomi-proxy` (Rust, `proxy/`) | Receives HTTP/HTTPS requests and forwards them. It embeds the inspection kernel (`kernel/`, a Rust library) and starts, stops, and restarts the inspector processes. The same executable also provides the rules store commands (`rules`), the managed configuration commands (`managed`), the commands for the list of IP reputation (`reputation import` and `reputation fetch`), the notification process and its test (`notify`), the certificate command (`acme renew`), the configuration check (`config check`), and the admin process (`admin`) |
+| `tukuyomi-proxy` (Rust, `proxy/`) | Receives HTTP/HTTPS requests and forwards them. It embeds the inspection kernel (`kernel/`, a Rust library) and starts, stops, and restarts the inspector processes. The same executable also provides the rules store commands (`rules`), the managed configuration commands (`managed`), the notification process and its test (`notify`), the certificate command (`acme renew`, and `acme serve` for the admin screen), the commands for the list of IP reputation (`reputation import`, `reputation fetch`, and `reputation serve` for the admin screen), the configuration check (`config check`), and the admin process (`admin`) |
 | `tukuyomi-inspector` (Go, `inspector/`) | Inspects requests with Coraza. The proxy starts it as a child process, and the two communicate over an inherited pair of Unix domain sockets. It has no listening port. Specify it with `kernel.inspector` in the configuration |
 | `tukuyomi-inspector-modsecurity` (Rust and C++, `inspector-modsecurity/`) | Inspects requests with ModSecurity v3 (libmodsecurity 3.0.19). It is needed only when you use a ModSecurity generation (`rules import --engine modsecurity`) or when you set `modsecurity` as the default engine or an upstream engine, and hosts that do not use it can omit it. The proxy starts it as a child process, and the two communicate over an inherited pair of Unix domain sockets. It has no listening port. Specify it with `kernel.engines.modsecurity.inspector` in the configuration |
-| `tukuyomi-records-ship` (Rust, `records-ship/`) | The records shipper. It ships the lines of the proxy's log files to a PostgreSQL or MySQL table. It is needed only when you ship logs to a DB, and hosts that do not ship logs can omit it. It runs in a unit separate from the proxy and reads the same configuration file. It has no listening port |
+| `tukuyomi-records-ship` (Rust, `records-ship/`) | The records shipper. It ships the lines of the proxy's log files to a PostgreSQL or MySQL table. It is needed only when you ship logs to a DB or search them there, and hosts that do neither can omit it. It runs in a unit separate from the proxy and reads the same configuration file. It has no listening port |
+| Search process | `tukuyomi-records-ship search <config>`, the same executable as the records shipper. Run it in a unit separate from the others. It reads the log table in the DB and answers the searches that the admin process asks for over a Unix domain socket. It is needed only when you search the logs in the DB from the admin screens and the admin API (see "Searching the Logs in the DB" in the [operator reference](../operations/operator-reference.md)). It has no listening port |
 | Admin process | `tukuyomi-proxy admin <config>`, the same executable. Run it in a unit separate from the proxy. It listens on a loopback address and provides the admin API and the admin screens (already embedded in the executable). It operates on rule generations and asks the proxy to switch them through the control socket |
 | Notification process | `tukuyomi-proxy notify <config>`, the same executable. Run it in a unit separate from the proxy. It reads the monitoring listener (`status`) of the proxy and sends notifications to a webhook. It is needed only when you use notifications (see "Notifications" in the [operator reference](../operations/operator-reference.md)). Its notifications are not guaranteed to arrive |
 | Reputation list update | `tukuyomi-proxy reputation fetch <config>`, the same executable. A short command that a timer runs, in a unit separate from the proxy. It takes the list for IP reputation from one HTTPS address (`reputation_store.feed`) and chooses it. It is needed only when you fetch the list (see "IP Reputation" in the [operator reference](../operations/operator-reference.md)) |
+| Socket units of the admin screen | `tukuyomi-proxy acme serve <config>` and `tukuyomi-proxy reputation serve <config>`, the same executable. Short commands that a socket unit of systemd starts for each connection, in units separate from the proxy and the admin process. The admin screen asks them to issue the certificates of a managed configuration version before it is applied, and to fetch or import a reputation list, so that the admin process needs no way out of the host, no account key, and no URL. They are needed only when you want those buttons (see "Socket Units for the Admin Screen" below) |
 | Configuration file | A single JSON file. A setting key that is not optional has no default value, so write it (the optional ones are `acme`, `records`, `capture`, `access`, `rate_limit`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `reputation_store`, `reputation`, `geo`, `admin`, and others). The proxy, the admin process, the records shipper, and the notification process read the same file |
 | Rules store | The directory that holds the rule set generations (`rules.store.dir` in the configuration). `rules import` creates generations, and `rules activate` chooses the generation to use for each engine (Coraza or ModSecurity). The admin process performs the same operations |
 | Inspector work directory | The parent directory in which a temporary directory is created at each start (`kernel.tmp_root` in the configuration) |
@@ -24,13 +26,14 @@ The paths in this document (`/opt/tukuyomi-core`, `/etc/tukuyomi-core`, `/var/li
 | Log directory | The directory that holds copies of the logs written to standard error (`records.dir` in the configuration). The proxy writes to it, and the admin process and the records shipper read it. The records shipper also writes the shipped position (`ship.state`) here |
 | Capture directory | The directory that holds the copies of the requests that a rule blocked (`capture.dir` in the configuration). It is needed only when you use request capture. The proxy writes to it. The admin process and the records shipper do not read it |
 | Connection string file | A file that holds the string (including the password) that the records shipper uses to connect to the DB (`records.ship.db_dsn_file` in the configuration). Only the records shipper reads it |
+| Search connection string file and search socket | The file that holds the string of the DB user for the search (`records.search.db_dsn_file`), which only the search process reads, and the Unix domain socket that the search process listens on and the admin process asks at (`records.search.socket`) |
 | Admin store | The directory in which the admin process keeps users, API tokens, the audit log, and the switch history (`admin.store.dir` in the configuration) |
 | Control socket | The Unix domain socket on which the proxy receives requests from the admin process (`admin.control` in the configuration) |
 | Notification files | The URL file, the key file, and the CA file of the webhook (`notifications.webhook` in the configuration), and the directory of the notification process (`notifications.dir`). They hold secrets and the state of the notification process |
 | Reputation store | The directory that keeps the list for IP reputation (`reputation_store.dir` in the configuration). It is needed only when you use IP reputation. `reputation import` and `reputation fetch` put the list in, and the proxy reads it. The operator prepares the list or chooses the provider; no list is included with the proxy |
 | Country database | A file in MaxMind DB format, used for country lists in access control (`access`) (`geo.country_db` in the configuration). The operator provides it |
 
-The inspector processes, the admin process, the records shipper, and the notification process run as the same OS user as the proxy.
+The inspector processes, the admin process, the records shipper, the search process, and the notification process run as the same OS user as the proxy.
 
 ## Requirements
 
@@ -44,7 +47,7 @@ The inspector processes, the admin process, the records shipper, and the notific
   - If the `spec_store_bypass_disable` mode of the Linux kernel applies the speculative store bypass mitigation to seccomp tasks (`/sys/devices/system/cpu/vulnerabilities/spec_store_bypass` shows the mode), installing the filter also turns that mitigation on for the inspector process, which can make it slower on some CPUs.
   - What can be restricted depends on the Linux version. You cannot tell from the outside which Landlock ABI version was used for the restriction. The table in "Restricting the Inspector Processes" below shows what each version restricts.
 - The only shared libraries needed on a host that runs the ModSecurity inspector process are libstdc++, libgcc_s, libc, and libm. libmodsecurity, YAJL, and PCRE2 are statically linked into the executable, so you do not need to install them.
-- One proxy always runs, plus one inspector process for each started engine (the admin process, the records shipper, and the notification process are separate processes).
+- One proxy always runs, plus one inspector process for each started engine (the admin process, the records shipper, the search process, and the notification process are separate processes).
   - With Coraza only, there is one inspector process; if both Coraza and ModSecurity are started, there are two.
   - While an engine's generation is being switched, that engine temporarily has one more inspector process. Only one switch can run at a time across the whole proxy.
   - For each import trial, the admin process starts one inspector process (the `rules import` command does the same).
@@ -87,7 +90,7 @@ Since 0.1.0, a tarball of executables for Linux x86_64 has been distributed thro
 - The executables were built on Ubuntu 26.04.1 LTS (glibc 2.43, gcc 15.2.0) with `rustc` 1.94.1 and Go 1.27.2. They have been tested only on the host where they were built.
 - The host that runs them needs glibc 2.39 or later (`tukuyomi-proxy` uses `GLIBC_2.39` symbols). The ModSecurity inspector process also needs the libstdc++ symbols `GLIBCXX_3.4.29` and `CXXABI_1.3.15`. They do not run on an older Linux, so build from source there (see "Building from Source" below).
 - The inspector process (`tukuyomi-inspector`) is statically linked. The TLS library (aws-lc) is also statically linked into the executable.
-- Place the executables in, for example, `/opt/tukuyomi-core/bin/`. From there, the steps are the same as for a build from source (see "OS User and Directories" and "First Start" below).
+- Place the executables in, for example, `/opt/tukuyomi-core/bin/`, owned by root with permissions 0711 (see "Installing the Executables" below). From there, the steps are the same as for a build from source (see "OS User and Directories" and "First Start" below).
 
 ## Building from Source
 
@@ -151,7 +154,7 @@ If they do not match, the inspection kernel writes one of `hello toolchain diffe
 
 ### Records Shipper
 
-Build it only when you ship logs to a DB. Build it in `records-ship/`; the proxy library is built along with it.
+Build it only when you ship logs to a DB or search them there (the search process is the same executable). Build it in `records-ship/`; the proxy library is built along with it.
 
 ```bash
 (cd records-ship && cargo build --release --locked)
@@ -188,15 +191,16 @@ The proxy does not run as root. If any of the process's four user IDs (real, eff
 - `acme renew` also refuses to run as root, because the proxy, which runs as another OS user, cannot read keys created by root.
 - Run the admin process (`admin`) and its short-lived commands (`admin bootstrap` and `admin reset`) as the same OS user, because only that OS user can use the rules store, the log directory, the control socket, and the managed store (0700). None of them can be used if you run as a different OS user.
 - Run the records shipper as the same OS user too, because it reads the log directory and writes `ship.state` there. The records shipper does not run as root either.
+- Run the search process (`tukuyomi-records-ship search`) as the same OS user too, because the admin process, which runs as that OS user, asks it over a socket that only that OS user can use (0600, in a 0700 directory). The search process does not run as root either.
 - Run the notification process (`notify`) and its test (`notify test`) as the same OS user as well, because the admin process reads the state file that the process writes. The notification process does not run as root either.
 
 Examples of directories and files:
 
 | Example | Setting key | Owner and permissions |
 |---|---|---|
-| `/opt/tukuyomi-core/bin/tukuyomi-proxy`, `/opt/tukuyomi-core/bin/tukuyomi-inspector` | `kernel.inspector` (for the Coraza inspector process) | root. Place them where the OS user of the service cannot modify them |
-| `/opt/tukuyomi-core/bin/tukuyomi-inspector-modsecurity` | `kernel.engines.modsecurity.inspector` (for the ModSecurity inspector process; optional) | root. Place it where the OS user of the service cannot modify it |
-| `/opt/tukuyomi-core/bin/tukuyomi-records-ship` | (the records shipper unit; optional) | root. Place it where the OS user of the service cannot modify it |
+| `/opt/tukuyomi-core/bin/tukuyomi-proxy`, `/opt/tukuyomi-core/bin/tukuyomi-inspector` | `kernel.inspector` (for the Coraza inspector process) | root, permissions 0711 (see "Installing the Executables" below) |
+| `/opt/tukuyomi-core/bin/tukuyomi-inspector-modsecurity` | `kernel.engines.modsecurity.inspector` (for the ModSecurity inspector process; optional) | root, permissions 0711 |
+| `/opt/tukuyomi-core/bin/tukuyomi-records-ship` | (the records shipper unit; optional) | root, permissions 0711 |
 | `/etc/tukuyomi-core/config.json` | (the start argument) | root. The OS user of the service must be able to read it. The size is up to 256 KiB |
 | `/var/lib/tukuyomi-core/store` | `rules.store.dir` | The OS user of the service. Permissions 0700 |
 | `/var/lib/tukuyomi-core/tmp` | `kernel.tmp_root` | The OS user of the service. Permissions 0700. Do not set setgid |
@@ -211,14 +215,16 @@ Examples of directories and files:
 | `/var/lib/tukuyomi-reputation` | `reputation_store.dir` (when you use IP reputation) | The OS user of the service. Permissions 0700 exactly. Use it only for the store. The proxy and the admin process only read it, and `reputation import` and `reputation fetch` create `current`, `lock`, and the list inside, with 0600 |
 | `/etc/tukuyomi-reputation/` | The files of `reputation_store.feed`: `url_file` (`feed.url`) and `ca_file` (`roots.pem`) (when you fetch the list) | root owns the directory, and the OS user of the service cannot change it. Hide it from the other units (see "Reputation List Update Timer" below). `feed.url` belongs to the OS user of the service with permissions 0600. `roots.pem` cannot be changed by the OS user of the service |
 | `/etc/tukuyomi-notifications/` | The files of `notifications.webhook`: `url_file` (`webhook.url`), `secret_file` (`webhook.key`, only for `signed_json`), and `ca_file` (`roots.pem`) (when you use notifications) | root owns the directory, and the OS user of the service cannot change it. The other units cannot read it (see "Notifications Unit" below). `webhook.url` and `webhook.key` belong to the OS user of the service with permissions 0600. `roots.pem` cannot be changed by the OS user of the service |
+| `/etc/tukuyomi-search/records.dsn` | `records.search.db_dsn_file` (when you search the logs in the DB) | The owner is the OS user of the service, and the permissions are 0600 (the search process checks the owner and permissions). Keep it in a directory that only root can change, and hide the directory from the other units (see "Search Process Unit" below). It is a different file from the connection string of the records shipper: it is the DB user that can only read |
+| `/var/lib/tukuyomi-search` | The directory in which `records.search.socket` is placed (the example socket is `/var/lib/tukuyomi-search/search.sock`) | The OS user of the service. Permissions 0700. Use it only for the socket. The search process creates the socket with 0600. The socket path is up to 107 bytes |
 | `/var/lib/tukuyomi-notifications` | `notifications.dir` (when you use notifications) | The OS user of the service. Permissions 0700 exactly. Use it only for the notification process: it creates `lock` and `notify.state` inside |
 | `/var/lib/tukuyomi-core/control` | The directory in which `admin.control` is placed (the example socket is `/var/lib/tukuyomi-core/control/proxy.sock`) | The OS user of the service. Permissions 0700. The proxy creates the socket with 0600. The socket path is up to 107 bytes |
 | `/var/lib/tukuyomi-core/crs-4.25.3` | `admin.crs_dir` (when you import the CRS through the admin API) | The directory created in "Fetching the CRS". The OS user of the service must be able to read it |
 | `/etc/tukuyomi-core/country.mmdb` | `geo.country_db` | root. Make it readable by the OS user of the service and not modifiable by it (0644). The proxy does not check the owner and permissions |
 
 - Write `kernel.inspector` in the configuration even on a host that uses ModSecurity generations only (it is not an optional setting key). Write `kernel.engines` only when you use ModSecurity generations. Without it, a ModSecurity generation can be neither imported nor chosen, and the proxy rejects it at start as well (see "`kernel`" in the [operator reference](../operations/operator-reference.md)). When you set `kernel.default_engine` to `modsecurity`, you still write `kernel.inspector` (and `kernel.engines` is also needed).
-- Create the directories in the table above beforehand. Neither the proxy nor the commands create them. The commands and the proxy create what is inside the rules store (`generations/`, `staging/`, `using/`, and so on); the commands, the admin process, and `acme renew` create what is inside the managed store; the admin process creates what is inside the admin store; and the proxy creates the log files, the capture files, and the control socket.
-- Use separate directories for the rules store, the log directory, the capture directory, the admin store, the directory for the control socket, the managed store, `challenge_dir`, the reputation store, and the directory of the notifications (`notifications.dir`). They cannot be the same directory or be placed inside one another (the configuration is rejected). The reputation store, the directory of the notifications, and the capture directory must also be separate from `kernel.tmp_root`, with neither directory inside the other. In the example in the table above, they are all separate directories under `/var/lib/tukuyomi-core`, except the directory of the notifications (`/var/lib/tukuyomi-notifications`) and the reputation store (`/var/lib/tukuyomi-reputation`). The notification unit and the unit of the reputation list update hide `/var/lib/tukuyomi-core`, so do not place these two directories under it. Overlap is checked by comparing the paths as written, so do not use symbolic links.
+- Create the directories in the table above beforehand. Neither the proxy nor the commands create them. The commands and the proxy create what is inside the rules store (`generations/`, `staging/`, `using/`, and so on; the admin process makes `tries/`, where it writes the edited bundle of a try); the commands, the admin process, and `acme renew` create what is inside the managed store; the admin process creates what is inside the admin store; and the proxy creates the log files, the capture files, and the control socket.
+- Use separate directories for the rules store, the log directory, the capture directory, the admin store, the directory for the control socket, the managed store, `challenge_dir`, the reputation store, the directory of the notifications (`notifications.dir`), and the directory of the search socket (`records.search.socket`). They cannot be the same directory or be placed inside one another (the configuration is rejected). The reputation store, the directory of the notifications, the directory of the search socket, and the capture directory must also be separate from `kernel.tmp_root`, with neither directory inside the other. In the example in the table above, they are all separate directories under `/var/lib/tukuyomi-core`, except the directory of the notifications (`/var/lib/tukuyomi-notifications`) and the reputation store (`/var/lib/tukuyomi-reputation`). The notification unit and the unit of the reputation list update hide `/var/lib/tukuyomi-core`, so do not place these two directories under it. Overlap is checked by comparing the paths as written, so do not use symbolic links.
 - The example unit in "systemd" below uses `ReadWritePaths=/var/lib/tukuyomi-core` to make the directories under it writable. If you also place the managed store or the capture directory under it, you do not need to change the unit. If you place either elsewhere, add it to `ReadWritePaths`. The proxy and the admin process only read the reputation store, so it does not need to be in `ReadWritePaths` (in the example it is outside `/var/lib/tukuyomi-core`, and the unit of the reputation list update writes it; see "Reputation List Update Timer" below). Run `reputation import` as the OS user of the service, in a place where the store can be written.
 - For the rules store, the work directory, the log directory, the capture directory, the admin store, the directory for the control socket, and the managed store, the following are checked: it is a directory and not a symbolic link, it is owned by the OS user of the process, and it has no permissions for the group and other users. When the checks run differs from directory to directory.
   - The rules store is checked at proxy start, in `config check`, and in the `rules` commands, and also when the admin process opens it. If the conditions are not met, the operation is refused with exit 1.
@@ -229,12 +235,30 @@ Examples of directories and files:
   - The directory for the control socket is checked at proxy start. If the conditions are not met, the proxy does not start (exit 1).
   - The admin store is checked at admin process start and in `admin bootstrap` and `admin reset`. If the conditions are not met, they refuse with exit 1.
   - The reputation store is checked at proxy start, in `config check`, in `reputation import`, and in `reputation fetch`, and the proxy looks at the directory and `current` again every second while it runs. It is checked more strictly than the stores above: the permissions of the directory must be exactly 0700, and every file in it must be a regular file owned by the OS user, with permissions 0600 and no other hard link (see "IP Reputation" in the [operator reference](../operations/operator-reference.md)).
+  - The directory of the search socket is checked when the search process starts: it is a directory and not a symbolic link, owned by the OS user of the process, with no permissions for the group and other users. If the conditions are not met, the process does not start (exit 1). `config check` checks only that the directory does not overlap the other working directories, and does not open it.
   - The directory of the notifications is checked when the notification process starts: it is a real directory of the OS user of the process with permissions exactly 0700, and `lock` in it is the user's own with 0600. If the conditions are not met, the process does not start (exit 1). The admin process checks the directory and `notify.state` again when it reads the state (`GET /api/notifications`; it gives 503), but not `lock`. `config check` checks only that the directory does not overlap the other working directories, and does not open it.
   - `config check` and `acme renew` do not check the work directory. `config check` does not check the log directory, the capture directory, the directory for the control socket, or the admin store either.
 - The parent directories of the directories above are not checked. It is the operator's responsibility to prevent other OS users from creating or replacing names inside them.
 - If setgid is set on the work directory, the directories created inside it inherit that attribute and fail the permission check, so the inspector process cannot start.
 - `acme renew` writes the certificate, key, and challenge files as temporary files in their own directories (for an ACME site, inside `acme/` in the managed store) and then replaces the targets, so the OS user of the service must be able to write to these directories.
 - If you run a command as an OS user that cannot read the configuration file, the configuration is rejected when it is read. If you run it as an OS user other than the owner of the rules store or the managed store, it is rejected when that store is opened.
+
+### Installing the Executables
+
+Install the executables owned by root, with permissions 0711: the owner can read, write, and run them, and the other users can only run them. Do not use 0755. Leave out the executables that you do not use.
+
+```bash
+sudo install -d -m 0755 -o root -g root /opt/tukuyomi-core/bin
+sudo install -m 0711 -o root -g root tukuyomi-proxy tukuyomi-inspector \
+  tukuyomi-inspector-modsecurity tukuyomi-records-ship /opt/tukuyomi-core/bin/
+```
+
+- The services run as the same OS user, and the `InaccessiblePaths=` lines of a unit hide a file only in the file system of that unit. A process of another unit that runs as the same OS user could still open the file as `/proc/<pid>/root/<path>` of a process in a unit that can see it (for example, the connection string of the search process). It could also read the environment (`/proc/<pid>/environ`), the memory (`/proc/<pid>/mem`), and the open files (`/proc/<pid>/fd`) of that process.
+- When the OS user of the service cannot read the executable, the kernel treats the process started from it as not dumpable, and closes these four paths of the process to the other processes of the same OS user. So the lines hide the file in the file system of the unit, and the mode of the executable closes the way through `/proc`. Both are needed for every unit in this section that hides a file (the search process, the notification process, the reputation list update, and the others).
+- A process that is not dumpable also leaves no core dump that the OS user of the service can read: none is written, or only root can read it. That holds when the sysctl `fs.suid_dumpable` is 0 or 2 (with 1, any user can read the dump, so do not use it). To debug on a test host, install the executables with 0755 for the time being.
+- Nothing in tukuyomi core reads the executable file. The proxy starts the inspector processes by running the file at the path of `kernel.inspector` (and of the ModSecurity inspector), (also for the trial of `rules import`), and `config check` and the other commands only check the form of the path. When you read an executable yourself (a checksum, `ldd`, a copy), do it as root.
+- To check it, run `sudo -u tukuyomi head -c 1 /opt/tukuyomi-core/bin/tukuyomi-proxy`: it must give "Permission denied". While a service runs, `sudo -u tukuyomi ls /proc/$(systemctl show -p MainPID --value tukuyomi-core-search.service)/root/` must give "Permission denied" as well. With 0755, it lists the directory.
+- The mode applies to a process when it starts, so restart a service after you replace its executable. This does not keep root out, and it does not replace running each service as a separate OS user.
 
 ### Country Database
 
@@ -308,7 +332,7 @@ If you write `managed` in the configuration file (that is, you use the managed c
 
 ## systemd
 
-Here is an example service unit.
+Here is an example service unit. The lines that hide files from the other units (`InaccessiblePaths=`) work together with the mode of the executables (0711): see "Installing the Executables" above.
 
 ```ini
 [Unit]
@@ -336,7 +360,9 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 ReadWritePaths=/var/lib/tukuyomi-core
+InaccessiblePaths=-/etc/tukuyomi-core/records-db.dsn
 LimitNOFILE=65536
+InaccessiblePaths=-/run/tukuyomi-core-remote
 
 [Install]
 WantedBy=multi-user.target
@@ -378,10 +404,106 @@ WantedBy=multi-user.target
   SIGUSR1 switches each engine to its chosen generation, one engine at a time, in order. An engine that has a chosen generation but is not running is started (see "SIGUSR1 (Generation Switch)" in the [operator reference](../operations/operator-reference.md)).
 
 - Place the log directory, the capture directory, the directory for the control socket, the admin store, and the managed store inside `ReadWritePaths` (under `/var/lib/tukuyomi-core` in the example above). If you place them elsewhere, add them to `ReadWritePaths`.
-- Listening on ports 80 and 443 (and on UDP port 443, with `http3`) requires `CAP_NET_BIND_SERVICE`. The ambient capability is inherited by the inspector processes too, but an inspector process discards all capabilities at start.
+- Listening on ports 80 and 443 (and on UDP port 443, with `http3`) requires `CAP_NET_BIND_SERVICE`. The ambient capability is inherited by the inspector processes too, but an inspector process discards all capabilities at start. When a socket unit passes the sockets (see "Socket Unit" below), the proxy does not bind the TCP listeners itself.
 - With `http3`, a restart or a stop also ends the QUIC connections. The UDP sockets are not handed over to a new process.
 - Make `LimitNOFILE` larger than the sum of the accepted connections (`max_conns`) and the connections to upstreams. Each connection uses a file descriptor.
 - When the start is refused because of a configuration error or a similar problem, `Restart=on-failure` restarts it every `RestartSec`. Check the configuration with `config check` before you change it.
+- `InaccessiblePaths=-/etc/tukuyomi-core/records-db.dsn` hides the connection string file of the records shipper. The proxy does not read it, but every service runs as the same OS user, so a process of the proxy that was taken over could read it. With the `-` at the start, the line does no harm when you do not use the records shipper.
+
+### Socket Unit
+
+With a socket unit, systemd opens the listening sockets and keeps them, and the proxy takes them when it starts (socket activation). A restart of the proxy then does not close the sockets. The connections that arrive while the old proxy stops and the new proxy starts wait in the queue of the socket, and the new proxy accepts them when it is ready. New connections are not refused. This is optional. Without it, the proxy binds its listeners itself, and connections are refused from the time the old proxy closes its listeners until the new proxy listens.
+
+A restart still ends some connections and some state, and "What Is Still Cut" below lists them. It is not an update without effects.
+
+Add a socket unit with the addresses of `proxy.listeners` (here, `tukuyomi-core.socket`):
+
+```ini
+[Unit]
+Description=tukuyomi-core WAF listening sockets
+
+[Socket]
+ListenStream=0.0.0.0:80
+ListenStream=0.0.0.0:443
+
+[Install]
+WantedBy=sockets.target
+```
+
+Then add two lines to the `[Unit]` section of the proxy unit, and set `socket_activation` to `true` in `proxy` of the configuration (see `proxy.socket_activation` in the [operator reference](../operations/operator-reference.md)). The rest of the unit is as above.
+
+```ini
+[Unit]
+Requires=tukuyomi-core.socket
+After=network-online.target tukuyomi-core.socket
+```
+
+- `Requires=` is needed. systemd does not make the service depend on its socket unit, so without it the service can start without the sockets, and the proxy then refuses to start (`start: passed sockets refused: proxy.socket_activation is true, and no socket is passed`). With it, stopping or restarting the socket unit stops or restarts the service too.
+- `ListenStream=`: write one for each listener, with the address as `proxy.listeners` writes it. The proxy matches the sockets and the listeners one to one by address. `0.0.0.0:80` and `[::]:80` are different addresses. A port alone (`ListenStream=443`) is `[::]:443`, and `BindIPv6Only=` decides whether it takes IPv4 clients too. The proxy accepts `both` and `ipv6-only` for a listener at `[::]`. If the sockets and the listeners do not match, the proxy writes the address that does not match and stops (see `proxy.socket_activation` in the operator reference).
+- `FileDescriptorName=`: the proxy does not read it. You can set it as a label, and it changes nothing.
+- `FreeBind=yes`: add it to a `ListenStream=` with an IP address of the host, so that the socket can be opened before the address is set on an interface. It is not needed for `0.0.0.0` and `[::]`.
+- `Backlog=`: leave it out. The queue then has the length of the `net.core.somaxconn` setting of the host (4096 on a typical host). A proxy that binds itself asks for 128. The connections that arrive while the proxy is stopped wait in this queue. When it is full, the system drops new connection attempts, and the clients try again after about a second. They are not refused. The queue has to hold the new connections that arrive while the proxy restarts: the number per second times the seconds that the restart takes.
+- `NoDelay=` and `KeepAlive=`: leave them out. The proxy sets `TCP_NODELAY` on every connection it accepts, and does not set keep-alive probes on client connections.
+- `Accept=`: leave the default (`no`). With `yes`, systemd starts a service for each connection and passes connected sockets, and the proxy refuses to start with them. `SocketProtocol=`: do not set `mptcp`. The proxy refuses sockets that are not TCP.
+- `Service=`: not needed, because the socket unit and the service unit have the same name.
+- `TriggerLimitIntervalSec=` and `TriggerLimitBurst=`: leave the defaults (20 starts in 2 seconds). A connection that arrives while the service is not running starts it. When the limit is exceeded, systemd puts the socket unit in the failed state, and new connections are refused until it is started again. Keep `RestartSec` as in the example, so that a start that keeps failing does not reach the limit.
+- Keep the monitoring listener (`status`), the control socket, and the UDP sockets of `http3` out of the socket unit. The proxy binds them itself. The admin process, the records shipper, and the notification process do not take sockets, so do not give them a socket unit.
+- The proxy does not bind the TCP listeners then, so it does not need `CAP_NET_BIND_SERVICE` for them. You can leave `AmbientCapabilities` out if no listener has `http3`, and the monitoring listener, the admin process, and the other addresses use ports of 1024 or higher. Do not leave `CapabilityBoundingSet` out: write `CapabilityBoundingSet=` with an empty value, which removes every capability from the proxy (see `systemd.exec(5)`).
+
+Operate it as follows.
+
+- To update, replace the executables, check the configuration with `config check`, and restart the service unit.
+
+  ```bash
+  sudo systemctl restart tukuyomi-core.service
+  ```
+
+  Do not restart the socket unit for this. It closes the sockets, so the connections that wait in them are dropped, and (because of `Requires=`) it restarts the service as well.
+- `systemctl stop tukuyomi-core.service` alone leaves the socket unit active, so the next connection starts the service again (`systemctl` prints a warning). To stop both, name both units.
+
+  ```bash
+  sudo systemctl stop tukuyomi-core.socket tukuyomi-core.service
+  ```
+- To change an address, change `ListenStream=` and `proxy.listeners` together, run `systemctl daemon-reload`, and restart the socket unit. A reload (SIGHUP) cannot add, remove, or change the address of a listener while `socket_activation` is `true` (it is refused with `proxy.listeners cannot change while running`), and the restart of the socket unit refuses connections for the time it takes, as a restart without a socket unit does. You can also split the addresses over several socket units and list the others in `Sockets=` of the service (see `systemd.socket(5)` and `systemd.service(5)`).
+- A start that fails leaves the sockets open. The clients that connect wait in the queue until `Restart=on-failure` starts the service again, and are not refused. A load balancer that checks only that the TCP connection to a listener succeeds therefore sees the listener as healthy while the proxy is down. Check `/readyz` of the monitoring listener instead (see "systemd" above).
+
+### What Is Still Cut
+
+New connections are not refused during the restart. The restart still has the following effects.
+
+- New connections wait from the time the old proxy stops accepting until the new proxy is ready. The wait is the time that the old proxy takes to stop, plus the time that the new proxy takes to start (the name lookup and the start of the inspector processes). The first is short when no request is in progress. Otherwise the old proxy waits for the requests up to `stop_wait_ms` (see "Stopping" in the [operator reference](../operations/operator-reference.md)).
+- A connection that the old proxy had accepted but that sends its first request after the stop began gets 503 and is closed.
+- When all of `max_conns` are in use, the proxy has accepted one more connection for each listener and holds it, waiting for a free slot. That connection is reset when the proxy stops.
+- A request in progress is finished until `stop_wait_ms`. WebSocket tunnels, responses of routes with `stream`, and everything else still open at that time are cut.
+- QUIC connections of `http3` are cut, and the UDP socket is closed while the proxy restarts. Clients use TCP meanwhile.
+- The monitoring listener (`status`) and the control socket are closed while the proxy restarts, so a check against them is refused.
+- What the proxy keeps in memory is lost: the rate limit tables, the failure counts, drains, and weights of the upstream servers, the key of sticky cookies, the metrics, and the state of the inspector processes.
+
+### Moving to a Socket Unit
+
+The steps for a proxy that binds its own listeners (0.5.1 and earlier) are as follows. The old proxy cannot hand over its sockets, so this first move refuses connections for a short time. After it, updates do not.
+
+1. Replace all the executables with the new ones (see "Version Updates" in the operator reference). The running proxy goes on with the old files.
+2. Check the current configuration with the new `config check`.
+3. Add the socket unit, add the two lines to the proxy unit, and run `systemctl daemon-reload`. Enable the socket unit (`systemctl enable tukuyomi-core.socket`), so that it starts at boot; this does not start it. Nothing stops.
+4. Add `"socket_activation": true` to `proxy` in the configuration, and check it with `config check`. Do not run `systemctl reload` on the old proxy: it refuses the new setting key as an unknown one.
+5. Switch. The connections are refused from the time the old proxy closes its listeners, which is the first thing it does when it stops, until the socket unit has opened the sockets. To keep that time short, ask systemd to stop the old proxy without waiting for it (`--no-block`), and start the socket unit at once. Start it again until it succeeds: it cannot open an address that the old proxy still has.
+
+   ```bash
+   sudo systemctl stop --no-block tukuyomi-core.service
+   sudo systemctl start tukuyomi-core.socket
+   sudo systemctl start tukuyomi-core.service
+   ```
+
+   The last command starts the new proxy. It waits until the stop of the old one has ended, and then until the new proxy is ready. Do not use `systemctl kill` to stop the old proxy: it only sends a signal, the unit stays active until systemd sees the process end, and a `start` on a unit that is still active does nothing, so without a client connection the new proxy would not start. The simple way is `systemctl stop tukuyomi-core.service`, `systemctl start tukuyomi-core.socket`, and `systemctl start tukuyomi-core.service`, but the connections are refused for the whole time the old proxy takes to stop.
+6. Check with `ss -ltnp` that the listening sockets belong to systemd, and that `/readyz` and the `start: listening` line show that the proxy is ready.
+
+To go back to a proxy without a socket unit:
+
+1. Stop both units (`systemctl stop tukuyomi-core.service tukuyomi-core.socket`). The connections are refused from here on.
+2. Restore the configuration file from before, without `socket_activation`. The earlier proxy refuses the setting key as an unknown one (exit 2).
+3. Remove the two lines from the proxy unit, and run `systemctl disable tukuyomi-core.socket` and `systemctl daemon-reload`. An earlier proxy refuses to start when a socket is passed to it (`a descriptor above 2 is not close-on-exec`).
+4. Restore the earlier executables, and start the service unit. The connections are refused until it listens, as with any restart of such a proxy. Restore the rules store and the other stores as in "Going Back to the Previous Version" in the operator reference.
 
 ### Admin Process Unit
 
@@ -408,6 +530,13 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 ReadWritePaths=/var/lib/tukuyomi-core
+InaccessiblePaths=-/etc/tukuyomi-core/records-db.dsn
+InaccessiblePaths=-/var/lib/tukuyomi-core/acme
+InaccessiblePaths=-/var/lib/tukuyomi-core/tls
+InaccessiblePaths=-/var/lib/tukuyomi-core/challenges
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 
 [Install]
 WantedBy=multi-user.target
@@ -423,6 +552,7 @@ WantedBy=multi-user.target
 - The admin process starts even if the proxy is not running. While the proxy is not running, it cannot ask for a generation switch or for the managed configuration to be applied.
 - To use it from outside, forward from a route of the proxy's TLS listener to the address in `admin.listen`. `admin.listen` can be specified as an upstream server. With a configuration that has `managed`, forward with `admin.route` instead of a route, and `admin.listen` cannot be specified as an upstream server (see "`admin`" in the [operator reference](../operations/operator-reference.md)). For how to write the route, see "Access from Outside" in the [admin reference](../operations/admin-reference.md); the same document covers how to use the screens and the API.
 - Logs go to the journal. The audit log is also written to `audit/` in the admin store.
+- The admin unit hides the connection string file of the records shipper in the same way (`InaccessiblePaths=-/etc/tukuyomi-core/records-db.dsn`): the admin process does not read it. It also hides the account key, the TLS keys, and the challenge directory (`/var/lib/tukuyomi-core/acme`, `tls`, and `challenges`), which the admin process neither reads nor writes. `IPAddressDeny=any` with `IPAddressAllow=localhost` keeps it from connecting to any address but its own host: the admin process listens on a loopback address only (`admin.listen`; the configuration refuses any other), and reaches the proxy by a Unix socket, so `localhost` (127.0.0.0/8 and ::1) is all that it needs. `RestrictAddressFamilies` leaves it Unix and IP sockets. If you keep the key files elsewhere, hide those places instead. All the units run as one OS user, so a taken-over admin process still has what its unit leaves it (see "Socket Units for the Admin Screen").
 
 ### Records Shipper Unit
 
@@ -448,6 +578,7 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 ReadWritePaths=/var/lib/tukuyomi-core
+InaccessiblePaths=-/run/tukuyomi-core-remote
 
 [Install]
 WantedBy=multi-user.target
@@ -459,9 +590,71 @@ WantedBy=multi-user.target
 - If the DB refuses the login, the records shipper ends with exit 1, and `Restart=on-failure` restarts it every `RestartSec`. It repeats this until you fix the connection string.
 - If the DB server's certificate was issued by your own certificate authority, pass a file that contains that authority's certificate with `Environment=SSL_CERT_FILE=<path>`.
 - The records shipper reads the configuration file and the connection string file only once, at start (unlike the proxy, it does not reload on SIGHUP). After you change them, restart with `systemctl restart`. Do not set `ExecReload` (for the records shipper, SIGHUP is a stop signal).
-- The records shipper reads the same configuration file as the proxy, and rejects a configuration file that contains an unknown setting key. Before you write a new setting key (`managed`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `reputation_store`, `reputation`, `notifications`, `kernel.default_engine`, the upstream keys `engine`, `balance`, `health` and `sticky`, the listener key `proxy_protocol`, and so on) in the configuration, replace the records shipper executable with the same build as the proxy. If it stays on the previous build, the records shipper rejects the configuration at the next start and does not start (see "Starting the Records Shipper" in the [operator reference](../operations/operator-reference.md)).
+- The records shipper reads the same configuration file as the proxy, and rejects a configuration file that contains an unknown setting key. Before you write a new setting key (`managed`, `host_policies`, `expose_waf_debug_headers`, `block_response`, `upstream_error_response`, `reputation_store`, `reputation`, `notifications`, `kernel.default_engine`, `kernel.response_queue`, `proxy.inspect_response_body`, `proxy.inspect_response_wait_ms`, the route key `inspect_response`, the upstream keys `engine`, `balance`, `health` and `sticky`, the listener key `proxy_protocol`, and so on) in the configuration, replace the records shipper executable with the same build as the proxy. If it stays on the previous build, the records shipper rejects the configuration at the next start and does not start (see "Starting the Records Shipper" in the [operator reference](../operations/operator-reference.md)).
 - The records shipper starts even if the proxy is not running, and ships the logs that are in the files. The proxy shows that the records shipper is not running (`ship.state` is older than 90 seconds) by refusing requests to `required` routes.
 - The logs of the records shipper go to the journal.
+
+### Search Process Unit
+
+If you search the logs in the DB from the admin screens, run the search process in a unit separate from the others. It is the `search` command of the same executable as the records shipper, and uses the same configuration file and OS user as the proxy. Write `records.search` in the configuration first (see "Searching the Logs in the DB" in the [operator reference](../operations/operator-reference.md), which also has the DB user and the connection string). Make the directories first, install this unit and the lines for the other units (below), restart the services, and then start this unit. Here is an example unit.
+
+```ini
+# tukuyomi-core-search.service
+[Unit]
+Description=tukuyomi-core log search
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+User=tukuyomi
+Group=tukuyomi
+ExecStart=/opt/tukuyomi-core/bin/tukuyomi-records-ship search /etc/tukuyomi-core/config.json
+KillSignal=SIGTERM
+TimeoutStopSec=30
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/var/lib/tukuyomi-search
+InaccessiblePaths=-/var/lib/tukuyomi-core
+InaccessiblePaths=-/etc/tukuyomi-core/records-db.dsn
+InaccessiblePaths=-/etc/tukuyomi-core/country.mmdb
+InaccessiblePaths=-/etc/tukuyomi-notifications
+InaccessiblePaths=-/var/lib/tukuyomi-notifications
+InaccessiblePaths=-/etc/tukuyomi-reputation
+InaccessiblePaths=-/var/lib/tukuyomi-reputation
+
+[Install]
+WantedBy=multi-user.target
+```
+
+- Use `Type=notify`. The search process sends `READY=1` after its checks at start, and `STOPPING=1` when it begins to stop. It does not connect to the DB at start, so you do not need to order it after the DB unit. `TimeoutStopSec=30` is enough: a search under way has up to 10 seconds to end.
+- `ReadWritePaths` is the only place where it writes: the directory of the socket (`records.search.socket`). Make the directory before you start the unit (owned by the OS user of the service, permissions 0700; see "OS User and Directories" above). If it does not exist, systemd can fail to prepare `ReadWritePaths` before the process runs. If the process runs and cannot use the directory, it writes `records-search: search socket refused: <reason>` and exits with 1.
+- The `InaccessiblePaths=` lines hide the places that the search process does not read: the directories of the proxy (`/var/lib/tukuyomi-core`), the connection string file of the records shipper (the DB user that can write), the country database, and the files and the stores of the notifications and of the reputation list update (they do no harm if you do not use them). It reads `/etc/tukuyomi-core/config.json` and its own connection string file, so do not hide them. Change the lines to fit your layout. The lines hide a file only in the file system of the unit: the way through `/proc` of the process is closed by the mode of the executable (0711, see "Installing the Executables" above), so install the executables as described there. Keep the connection string file of the search (`records.search.db_dsn_file`, `/etc/tukuyomi-search/records.dsn` in the example) where only this unit can read it: the next table hides it from the others.
+- `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6` is what the process itself uses (`NOTIFY_SOCKET`, the socket, and the connection to the DB). To let it connect only to the DB, add `IPAddressDeny=any` and `IPAddressAllow=<the address of the DB>` (`localhost` for a DB on this host). These lines do not affect Unix domain sockets.
+- `User=` is the same OS user as the proxy and the admin process: the socket is 0600 in a 0700 directory, so only that OS user can use it. The search process does not run as root.
+- Do not set `ExecReload`: for the search process, SIGHUP is a stop signal, and it does not read the configuration or the connection string again. After you change them, restart it with `systemctl restart`.
+- The search process reads the same configuration file as the proxy, and rejects a configuration file that contains an unknown setting key. Replace the records shipper executable with the same build as the proxy before you write `records.search`.
+- The search process starts even if the proxy or the DB is not running. A DB that cannot be reached is the answer to the search that meets it, not a reason to stop.
+- The log goes to the journal, one JSON line each. It has no client address and no value of a request: the lines are about the process, the DB, and, for each search, the names of its conditions and how many logs it gave (see "Starting the Search Process" in the [operator reference](../operations/operator-reference.md)).
+
+Hide the connection string and the socket of the search from the other units. Add the following lines under `[Service]` in each unit that you use, run `sudo systemctl daemon-reload`, and restart the running services that you changed: the lines take effect at the next start of a unit. A process that could read the connection string could read every log in the DB, and one that could connect to the socket could ask for them, so only the admin process may reach the socket. Both the lines below and the mode of the executable are needed.
+
+| Unit | Lines to add |
+|---|---|
+| `tukuyomi-core.service` | `InaccessiblePaths=-/etc/tukuyomi-search` and `InaccessiblePaths=-/var/lib/tukuyomi-search` |
+| `tukuyomi-core-admin.service` | `InaccessiblePaths=-/etc/tukuyomi-search` |
+| `tukuyomi-core-records-ship.service`, `tukuyomi-core-acme.service`, `tukuyomi-core-notifications.service`, and `tukuyomi-core-reputation.service` | The same as `tukuyomi-core.service` |
+
+- The admin process must reach the socket, so do not hide `/var/lib/tukuyomi-search` in its unit. `ProtectSystem=strict` makes the directory read-only in that unit, which does not stop it from connecting to a socket in it.
+- The files that the proxy and the admin process read and write are in `/var/lib/tukuyomi-core`, so the directory of the search socket is not under it (the search unit hides `/var/lib/tukuyomi-core`).
 
 ### Certificate Renewal Timer
 
@@ -484,6 +677,7 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 ReadWritePaths=/var/lib/tukuyomi-core
+InaccessiblePaths=-/run/tukuyomi-core-remote
 ```
 
 ```ini
@@ -505,7 +699,7 @@ WantedBy=timers.target
 - `ExecStopPost` runs even if the command fails. If even one certificate ends up `failed`, the command ends with exit 1, but SIGUSR2 is still sent, so the other certificates that were renewed go into use. The file of a `failed` certificate is left as it was, and SIGUSR2 replaces certificates only when all the certificates it loads pass the check, so it is safe to send it after a failure.
 - The `+` at the start of `ExecStopPost` runs `systemctl kill` as root. The command itself runs as the OS user of the service.
 - If you have a unit that sends SIGUSR2 with `ExecStartPost=+`, change that line to the `ExecStopPost=+` line above and run `systemctl daemon-reload`. `ExecStartPost` runs only when the command ends with exit 0, so a single `failed` certificate keeps the other renewed certificates out of use until SIGUSR2 or SIGHUP is next sent.
-- Do not run two `acme renew` processes with the same configuration at the same time. Nothing prevents concurrent runs. systemd timers do not overlap, but if you run it from cron or a similar tool, make sure the runs do not overlap.
+- Two `acme renew` processes with the same configuration are kept apart by a lock (the file `.lock` in `acme.challenge_dir`), which a run takes right before it writes the first file of a challenge. A run with a version (an operator's, or one that the admin screen asked for) that finds it held ends that certificate with `acme renew: <place>: another acme renew is running`. The run of the timer tries once a second for up to 60 seconds, so an operator's run at the time of the timer does not cost a day. systemd timers do not overlap. The lock does not exist in 0.5.1, so during an update do not run the old command and the new one together.
 - When you apply a managed configuration version that changes the hosts of an ACME site, run this service with `systemctl start tukuyomi-core-acme.service` without waiting for the timer (see "ACME Sites" in the [operator reference](../operations/operator-reference.md)).
 - For how to issue the first certificates, see "ACME" in the [operator reference](../operations/operator-reference.md).
 
@@ -544,6 +738,7 @@ InaccessiblePaths=-/etc/tukuyomi-core/records-db.dsn
 InaccessiblePaths=-/etc/tukuyomi-core/country.mmdb
 InaccessiblePaths=-/etc/tukuyomi-reputation
 InaccessiblePaths=-/var/lib/tukuyomi-reputation
+InaccessiblePaths=-/run/tukuyomi-core-remote
 
 [Install]
 WantedBy=multi-user.target
@@ -604,6 +799,7 @@ InaccessiblePaths=-/etc/tukuyomi-core/records-db.dsn
 InaccessiblePaths=-/etc/tukuyomi-core/country.mmdb
 InaccessiblePaths=-/etc/tukuyomi-notifications
 InaccessiblePaths=-/var/lib/tukuyomi-notifications
+InaccessiblePaths=-/run/tukuyomi-core-remote
 ```
 
 ```ini
@@ -640,8 +836,177 @@ Hide the URL file and the store from the other services. Add the following lines
 | `tukuyomi-core-acme.service` | The same as `tukuyomi-core-records-ship.service` |
 | `tukuyomi-core-notifications.service` | The same as `tukuyomi-core-records-ship.service` (the example in "Notifications Unit" already has them; add them to a unit that you made before) |
 
-- The proxy reads the store, and the admin process reads it for the state of the list. `ReadOnlyPaths` makes the path read-only inside that unit, and changes neither the owner nor the permissions of the files. `ProtectSystem=strict` already allows reading, and they write nothing there. Do not hide the store from these two units with `InaccessiblePaths`: they have to read it. The file permissions alone do not keep the URL file from the other services, which run as the same OS user, and the checks of the paths in the configuration do not keep another process from reading it either: the lines in the table are what hide it.
+- The proxy reads the store, and the admin process reads it for the state of the list. `ReadOnlyPaths` makes the path read-only inside that unit, and changes neither the owner nor the permissions of the files. `ProtectSystem=strict` already allows reading, and they write nothing there. Do not hide the store from these two units with `InaccessiblePaths`: they have to read it. The file permissions alone do not keep the URL file from the other services, which run as the same OS user, and the checks of the paths in the configuration do not keep another process from reading it either: the lines in the table are what hide it, and the mode of the executables closes the way through `/proc` of the process of the unit that can see it (see "Installing the Executables" above).
 - If you share the CA file of the `feed` with another unit (the CA file of the upstreams, of ACME, or of the notifications), keep it outside the hidden directory, in a place that the service user can read but not change.
+
+If you use the socket units of the admin screen, hide their directory from every unit in this section too, except the admin unit: add `InaccessiblePaths=-/run/tukuyomi-core-remote` to the proxy, the records shipper, the notification process, the certificate renewal, and the reputation list update (the examples have the line; see "Socket Units for the Admin Screen" below).
+
+### Socket Units for the Admin Screen
+
+The admin screen can issue the certificates of a managed configuration version before you apply the version, and it can fetch or import a reputation list. The admin process does none of this itself. It has no way out of the host, no ACME account key, no certificate key, and no list URL. It asks a socket unit of systemd instead. systemd starts one instance of a service for each connection, with the connection as the standard input, output, and error of the instance, and the command in the instance (`acme serve`, `reputation serve`) does the work. The command checks the request, the configuration, and the store again, as it does when you run it by hand, and the screen shows what the command wrote.
+
+To use this, write the path of the socket of each unit in the `admin` object (see "`admin`" in the [operator reference](../operations/operator-reference.md)): `acme_socket` for the issue of certificates, and `reputation_socket` for the fetch and the import. Both are optional, and only the admin process reads them. Without a key, the admin screen has no button for it, and shows the command to run on the host instead. The proxy refuses a reload that changes `admin`, so after you change them, restart the proxy and the admin process.
+
+Here are the units for the issue of certificates.
+
+```ini
+# tukuyomi-core-acme-issue.socket
+[Unit]
+Description=tukuyomi-core: the admin screen asks for certificates
+
+[Socket]
+ListenStream=/run/tukuyomi-core-remote/acme.sock
+SocketUser=tukuyomi
+SocketGroup=tukuyomi
+SocketMode=0600
+Accept=yes
+MaxConnections=1
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=sockets.target
+```
+
+```ini
+# tukuyomi-core-acme-issue@.service
+[Unit]
+Description=tukuyomi-core certificate issue for the admin screen (%i)
+After=network-online.target
+Wants=network-online.target
+CollectMode=inactive-or-failed
+
+[Service]
+Type=oneshot
+User=tukuyomi
+Group=tukuyomi
+ExecStart=/opt/tukuyomi-core/bin/tukuyomi-proxy acme serve /etc/tukuyomi-core/config.json
+ExecStopPost=+/bin/systemctl kill --kill-whom=main -s SIGUSR2 tukuyomi-core.service
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+TimeoutStartSec=700
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/tukuyomi-core/managed
+ReadWritePaths=/var/lib/tukuyomi-core/acme
+ReadWritePaths=/var/lib/tukuyomi-core/challenges
+InaccessiblePaths=-/var/lib/tukuyomi-core/admin
+InaccessiblePaths=-/var/lib/tukuyomi-core/records
+InaccessiblePaths=-/var/lib/tukuyomi-core/capture
+InaccessiblePaths=-/var/lib/tukuyomi-core/control
+InaccessiblePaths=-/var/lib/tukuyomi-core/tls
+InaccessiblePaths=-/etc/tukuyomi-core/records-db.dsn
+InaccessiblePaths=-/etc/tukuyomi-reputation
+InaccessiblePaths=-/var/lib/tukuyomi-reputation
+InaccessiblePaths=-/etc/tukuyomi-notifications
+InaccessiblePaths=-/var/lib/tukuyomi-notifications
+InaccessiblePaths=-/etc/tukuyomi-search
+InaccessiblePaths=-/var/lib/tukuyomi-search
+InaccessiblePaths=-/run/tukuyomi-core-remote
+```
+
+Here are the units for the fetch and the import of a reputation list.
+
+```ini
+# tukuyomi-core-reputation-serve.socket
+[Unit]
+Description=tukuyomi-core: the admin screen asks for the reputation list
+
+[Socket]
+ListenStream=/run/tukuyomi-core-remote/reputation.sock
+SocketUser=tukuyomi
+SocketGroup=tukuyomi
+SocketMode=0600
+Accept=yes
+MaxConnections=1
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=sockets.target
+```
+
+```ini
+# tukuyomi-core-reputation-serve@.service
+[Unit]
+Description=tukuyomi-core reputation list for the admin screen (%i)
+After=network-online.target
+Wants=network-online.target
+CollectMode=inactive-or-failed
+
+[Service]
+Type=oneshot
+User=tukuyomi
+Group=tukuyomi
+ExecStart=/opt/tukuyomi-core/bin/tukuyomi-proxy reputation serve /etc/tukuyomi-core/config.json
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+TimeoutStartSec=90
+TimeoutStopSec=10
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/var/lib/tukuyomi-reputation
+InaccessiblePaths=-/var/lib/tukuyomi-core
+InaccessiblePaths=-/etc/tukuyomi-core/records-db.dsn
+InaccessiblePaths=-/etc/tukuyomi-core/country.mmdb
+InaccessiblePaths=-/etc/tukuyomi-notifications
+InaccessiblePaths=-/var/lib/tukuyomi-notifications
+InaccessiblePaths=-/etc/tukuyomi-search
+InaccessiblePaths=-/var/lib/tukuyomi-search
+InaccessiblePaths=-/run/tukuyomi-core-remote
+```
+
+- The configuration then has `"acme_socket": "/run/tukuyomi-core-remote/acme.sock"` and `"reputation_socket": "/run/tukuyomi-core-remote/reputation.sock"` in `admin`. Neither path may be the control socket, the other path, or inside a working directory of the configuration (the rules store, the log directory, the admin store, the directory of the control socket, the managed store, the challenge directory, the reputation list store, or the like). `/run/tukuyomi-core-remote` is made by the socket units, owned by root and readable by every user, but the socket itself is owned by the OS user of the service and has the mode 0600, so no other user can connect. Use the same OS user for the admin process and for the units.
+- The directory of the sockets, `/run/tukuyomi-core-remote`, has to belong to root and must not be writable for the OS user of the service. A process of that user that could make or replace a file there could put its own socket in front of the admin process, or remove the socket. A socket unit makes the directories of its path itself, as root with the mode 0755 (`DirectoryMode=`), so you do not need to do anything for this. To have the directory at every boot, also before the socket units start, and to be sure that nobody made it with other rights, add the file `/etc/tmpfiles.d/tukuyomi-core-remote.conf` with the line `d /run/tukuyomi-core-remote 0755 root root -`. The socket files in it belong to the OS user of the service and have the mode 0600.
+- Hide that directory from every unit but the admin unit: `InaccessiblePaths=-/run/tukuyomi-core-remote` is in the examples of the proxy, the records shipper, the notification process, the certificate renewal, the reputation list update, and of the two units above. Add it to the unit of the search process too, if you use one. All of them run as one OS user, and a proxy that has been taken over, if it could connect to a socket, could ask for certificates or send `import ... force`. The `-` makes systemd skip the path when it does not exist yet, and the line of tmpfiles above makes it exist before any unit starts. The two units above hide `/var/lib/tukuyomi-search` and `/etc/tukuyomi-search` (the place and the DSN file of the search process) in the same way.
+- `Accept=yes` makes systemd start one instance of the service for each connection. `MaxConnections=1` lets one run at a time: systemd closes a second connection at once, and the screen says the unit is busy. The commands refuse to run twice at the same time as well.
+- `TriggerLimitIntervalSec=0` turns off the start limit of the socket unit. With the default limit, a few starts in a short time put the socket unit in the failed state, and it stays there until `systemctl reset-failed`. The admin process holds a fetch for a minute from its start and nothing else, and the commands keep their own limits (the lock, the record of the hosts that the CA found wrong, and the 10 minutes after a list was put in; see "ACME Sites" and "IP Reputation" in the operator reference), so the limit of systemd is not needed. A fetch that failed has no other limit than that minute.
+- `StandardInput=socket` and `StandardOutput=socket` make the connection the standard input and output of the command, and `StandardError=journal` sends the standard error to the journal. The command writes every line of its answer to both: the admin screen shows what it wrote, and the journal keeps it (`journalctl -u 'tukuyomi-core-acme-issue@*'`), so that a failure can be read later, when the screen shows another run. Do not use `StandardError=socket`: every line would come twice. The exit code of a service does not come back through a connection, so the command writes `exit 0`, `exit 1`, or `exit 2` as the last line, and the admin process takes an answer without that line as a failure.
+- The argument of the command is `serve`. It reads one request from the standard input (a line of at most 128 bytes, which names a version of the managed store for the issue, and for the import also the list that follows), within 5 seconds, and refuses everything else with exit 2. The request has no path, URL, or host. The address of the list is only in the files that the configuration names.
+- `CollectMode=inactive-or-failed` lets systemd remove an instance that failed. Without it, a failed instance stays loaded, and a later connection from the same peer can be refused.
+- `ExecStopPost=+...` is the same as in the certificate renewal timer: when the version in force has new certificates, the proxy loads them. For a version that is not in force yet, it does nothing.
+- Make `TimeoutStartSec` of the issue longer than `acme.timeout_ms` (up to 600 seconds). The fetch needs 30 seconds at most, and the import a few seconds.
+- The issue service writes only what it needs: the managed store, the directory of the account key, and the challenge directory (`ReadWritePaths`), not all of `/var/lib/tukuyomi-core`. The `InaccessiblePaths` lines hide the admin store (the sessions, the tokens, the audit log), the logs, the capture, the control socket, and the TLS keys, which a run for a version does not read. If you keep the TLS files or the account key elsewhere, change the lines to fit. The reputation service writes only the store of the list. Keep the lines that hide the files that the command does not read, as in the other units.
+- The admin unit keeps `ReadOnlyPaths=-/var/lib/tukuyomi-reputation`: the admin process does not write the store, and the command in the unit does. The admin unit also has `IPAddressDeny=any` with `IPAddressAllow=localhost`, and hides the account key (`/var/lib/tukuyomi-core/acme`), the TLS keys (`/var/lib/tukuyomi-core/tls`), and the challenge directory: the admin process reads and writes none of them (it reads the managed store, which has the chains of the issued certificates, and only looks whether a key is there). With the lines, a taken-over admin process cannot connect to any address but its own host, and cannot see the account key, the TLS keys, or the challenges; the code of the admin process keeps to this as well. The managed store stays writable, because the admin process writes the versions in it. What a taken-over process of the same OS user can still do, in the rights that this unit leaves it: read and write the managed store (which holds the keys of the issued certificates of the sites), the rules store, and the admin store, and ask the two socket units for anything that they take, `import ... force` included.
+
+Check the units before you use the screen.
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now tukuyomi-core-acme-issue.socket tukuyomi-core-reputation-serve.socket
+systemctl status tukuyomi-core-acme-issue.socket tukuyomi-core-reputation-serve.socket
+# Both say "active (listening)". A request that the command does not take shows that the command runs, and changes nothing:
+sudo -u tukuyomi python3 -c '
+import socket
+s = socket.socket(socket.AF_UNIX)
+s.connect("/run/tukuyomi-core-remote/reputation.sock")
+s.sendall(b"x\n")
+s.shutdown(socket.SHUT_WR)
+print(s.makefile().read(), end="")
+'
+```
+
+The answer is `reputation: the request is not one that this command takes` and `exit 2`. Use the path of the other socket to check the issue.
+
+When the unit is missing or does not work, the admin screen says that the unit was not reached, with the reason:
+
+| Reason | Meaning | What to check |
+|---|---|---|
+| `missing` | There is no socket at the path. | The socket unit is installed, enabled, and `active (listening)`. A socket unit that hit its start limit is `failed`, and its socket is gone: `systemctl reset-failed` and start it. The path in the configuration is the same as `ListenStream`. |
+| `denied` | The admin process may not use the socket. | `SocketUser`, `SocketGroup`, and `SocketMode`, and the OS user of the admin process. |
+| `busy` | The unit closed the connection before it said anything. | Another run is still going (`MaxConnections=1`), or the start limit was hit. |
+| `timeout` | No answer in time. | The instance may still be running: `systemctl list-units 'tukuyomi-core-*@*'`. |
+| `cut` | The answer was cut or is not in the form. | The service does not have the three `Standard...=socket` lines, or the command was killed. |
+
+A command that fails is a result of its own: the screen shows what the command wrote, and `failed` (exit 1) or `refused` (exit 2).
 
 ## Restricting the Inspector Processes
 
@@ -695,4 +1060,4 @@ Proxy start, `rules import` (which starts an inspector process for the trial), a
 - SIGCHLD is not ignored. The inspection kernel itself waits for its child processes to exit.
 - All file descriptors greater than 2 are close-on-exec. This keeps unnecessary descriptors from being passed to the inspector processes.
 
-Both conditions are met when you start from systemd.
+Both conditions are met when you start from systemd. When a socket unit passes sockets to the proxy, the proxy sets close-on-exec on them itself before it makes this check.

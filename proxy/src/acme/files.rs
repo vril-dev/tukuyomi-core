@@ -1,4 +1,5 @@
-//! The files of the command: the account key, the files of the challenges, and the certificate and key it writes.
+//! The files of the command: the account key, the files of the challenges and their reservations, and the certificate
+//! and key it writes.
 //!
 //! The account key is read from its file; if there is no such file a key is made and put there with mode 0600
 //! (`create_new`). It is written and synced to a file of its own in the same directory (see `Staged`) and then linked
@@ -7,7 +8,8 @@
 //! key. A file of a challenge is named by the token of the CA, which must be a token (see
 //! `inbound::challenge::is_token`) before it is a file name; it is written beside its place and renamed to it, so
 //! that a reader never sees half of it, and it is removed when the `Challenges` are dropped, whichever way the order
-//! ended.
+//! ended. The file `<token>.host`, which names the host that the token is for, is put before it and removed with it
+//! (see `inbound::challenge`). `replace` writes a small file of the command (the record of `guard`) whole in the same way.
 //!
 //! A certificate and its key are written by `install`: both are written to files of their own in the directories of
 //! their places and synced first, so that a fault in writing leaves the old files as they were, and then the key is
@@ -24,9 +26,13 @@ use std::path::{Path, PathBuf};
 use rustls::crypto::aws_lc_rs::default_provider;
 
 use super::Failure;
+use super::guard::{Held, Refused};
 use super::key::Key;
-use crate::inbound::challenge::is_token;
+use crate::inbound::challenge::{HOST_SUFFIX, is_token};
 use crate::inbound::transport::tls::{Fault, read_file};
+
+/// The sentence of a file of a challenge that cannot be written.
+const FILE: Failure = Failure::Text("a file of a challenge cannot be written");
 
 /// The longest account key file in bytes: a key of P-256 in PEM is a few hundred.
 const MAX_KEY_FILE: u64 = 64 * 1024;
@@ -118,42 +124,83 @@ impl Drop for Staged {
 }
 
 /// The files of the challenges that were put in place for an order.
-pub struct Challenges {
+pub struct Challenges<'a> {
     dir: PathBuf,
     written: Vec<PathBuf>,
+    /// The lock of the run, which the first `put` takes (see `guard`); none: no lock is taken.
+    held: Option<&'a mut Held>,
 }
 
-impl Challenges {
-    pub fn new(dir: &Path) -> Challenges {
+impl<'a> Challenges<'a> {
+    /// The files of an order that takes no lock.
+    #[cfg(test)]
+    pub fn new(dir: &Path) -> Challenges<'a> {
         Challenges {
             dir: dir.to_path_buf(),
             written: Vec::new(),
+            held: None,
         }
     }
 
-    /// Puts `content` in the file named `token`. A token that is not one is refused before any file is made.
-    pub fn put(&mut self, token: &str, content: &str) -> Result<(), Failure> {
+    /// The files of an order of the run whose lock is `held`: the first file that is put takes it.
+    pub fn locked(dir: &Path, held: &'a mut Held) -> Challenges<'a> {
+        Challenges {
+            dir: dir.to_path_buf(),
+            written: Vec::new(),
+            held: Some(held),
+        }
+    }
+
+    /// Puts `content` in the file named `token`, for the host `host`. A token that is not one is refused before any
+    /// file is made. The lock of the run is taken first, if there is one and it is not held yet: a lock that is held
+    /// by another run is `another acme renew is running`, and one that cannot be taken is the failure of the file.
+    /// The file `<token>.host`, which holds the host in lowercase, is put before the file of the token: the proxy
+    /// answers for a host that its configuration does not have only when this file names exactly that host, and a
+    /// name with a `.` is never a token.
+    pub async fn put(&mut self, token: &str, content: &str, host: &str) -> Result<(), Failure> {
         if !is_token(token.as_bytes()) {
             return Err("the CA gave a token that is not allowed".into());
         }
-        let path = self.dir.join(token);
+        if let Some(held) = self.held.as_deref_mut() {
+            match held.take(&self.dir).await {
+                Ok(()) => {}
+                Err(Refused::Held) => return Err("another acme renew is running".into()),
+                Err(Refused::Cannot) => return Err(FILE),
+            }
+        }
+        self.write(
+            &format!("{token}{HOST_SUFFIX}"),
+            host.to_ascii_lowercase().as_bytes(),
+        )?;
+        self.write(token, content.as_bytes())
+    }
+
+    /// Writes one file of the directory, whole as soon as it is there.
+    fn write(&mut self, name: &str, content: &[u8]) -> Result<(), Failure> {
+        let path = self.dir.join(name);
         // Kept first, so that a file that is half done is removed too.
         self.written.push(path.clone());
-        let mut staged = Staged::new(&path, content.as_bytes(), 0o644)
-            .map_err(|_| "a file of a challenge cannot be written")?;
+        let mut staged = Staged::new(&path, content, 0o644).map_err(|_| FILE)?;
         staged
             .rename()
             .and_then(|()| sync_dir(&self.dir))
-            .map_err(|_| "a file of a challenge cannot be written".into())
+            .map_err(|_| FILE)
     }
 }
 
-impl Drop for Challenges {
+impl Drop for Challenges<'_> {
     fn drop(&mut self) {
         for path in &self.written {
             let _ = fs::remove_file(path);
         }
     }
+}
+
+/// Replaces the file at `path` with `data` (mode 0600), whole: it is written beside it, synced and renamed.
+pub fn replace(path: &Path, data: &[u8]) -> io::Result<()> {
+    let mut staged = Staged::new(path, data, 0o600)?;
+    staged.rename()?;
+    path.parent().map_or(Ok(()), sync_dir)
 }
 
 /// Puts the key and the chain (both PEM) in the places of `key_file` and `cert_file`, as the head of this file says.

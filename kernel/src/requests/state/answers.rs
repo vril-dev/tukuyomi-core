@@ -171,6 +171,11 @@ impl Engine {
             }
             return self.discard(now, Some(ri));
         }
+        if self.held[ti].resp {
+            return self.verdict_resp(
+                now, ti, msg, phase, block, detected, rule_id, status, matched,
+            );
+        }
         // The phase the stage is in, and the frame whose continue completes it.
         let (in_phase, last) = match stage {
             Stage::P1 => (1, l.begin_msg),
@@ -206,6 +211,73 @@ impl Engine {
             };
             self.advance(now, ti, done);
         } else {
+            self.end_tx(now, ti, Ending::Uninspectable(Why::Order));
+        }
+        Ok(())
+    }
+
+    /// A VERDICT for a work for a response, not yet decided. In P1 only the continue of phase 1 fits (the request that is
+    /// made for a response cannot block). Behind it the response frames go out, and in Body and P2 these fit: the
+    /// continue of phase 3 (answers RESP_BEGIN and changes nothing), a block of phase 3 or 4 (decides), and the continue
+    /// of phase 4 that answers RESP_END (decides; with the detected flag it is the response that a rule matched while
+    /// the rules only detect). Any other answer is out of order.
+    #[allow(clippy::too_many_arguments)]
+    fn verdict_resp(
+        &mut self,
+        now: Instant,
+        ti: usize,
+        msg: u32,
+        phase: u8,
+        block: bool,
+        detected: bool,
+        rule_id: i64,
+        status: u16,
+        matched: Matched,
+    ) -> Result<(), ConnFault> {
+        let l = &self.held[ti];
+        let (stage, ri, correlated, end) = (
+            l.stage,
+            l.req,
+            l.correlated(phase, msg),
+            l.body_end_msg == Some(msg),
+        );
+        let fits = match stage {
+            Stage::P1 => phase == 1 && !block,
+            Stage::Body | Stage::P2 => matches!(phase, 3 | 4),
+            Stage::BeginQueued | Stage::Ended => false,
+        };
+        if !fits || !correlated {
+            self.end_tx(now, ti, Ending::Uninspectable(Why::Order));
+            return Ok(());
+        }
+        rec(&mut self.reqs, ri).out.created = true;
+        if block {
+            self.end_tx(
+                now,
+                ti,
+                Ending::Block {
+                    phase,
+                    rule_id,
+                    status,
+                    matched,
+                },
+            );
+        } else if stage == Stage::P1 {
+            self.advance(now, ti, Ending::Done { matched });
+        } else if phase == 4 && end {
+            let done = if detected {
+                Ending::Detected {
+                    rule_id,
+                    status,
+                    matched,
+                }
+            } else {
+                Ending::Done { matched }
+            };
+            self.set_result(now, ti, done);
+            self.close_tx(now, ti, 1);
+        } else if phase != 3 || detected {
+            // A continue of phase 4 that answers a RESP_BODY, or the detected flag on a continue that is not the last.
             self.end_tx(now, ti, Ending::Uninspectable(Why::Order));
         }
         Ok(())
@@ -269,16 +341,31 @@ impl Engine {
             Stage::P1 => {
                 l.stage = Stage::Body;
                 l.verdict_due = None;
-                let tx = l.tx;
-                for i in 0..self.reqs[&ri].req.body.len() {
+                let (tx, resp) = (l.tx, l.resp);
+                if resp {
                     self.out.push_back(QFrame {
                         tx,
-                        kind: QKind::Body(i),
+                        kind: QKind::RespBegin,
+                    });
+                }
+                let n = self.reqs[&ri]
+                    .req
+                    .resp
+                    .as_ref()
+                    .map_or_else(|| self.reqs[&ri].req.body.len(), |p| p.body.len());
+                for i in 0..n {
+                    self.out.push_back(QFrame {
+                        tx,
+                        kind: if resp {
+                            QKind::RespBody(i)
+                        } else {
+                            QKind::Body(i)
+                        },
                     });
                 }
                 self.out.push_back(QFrame {
                     tx,
-                    kind: QKind::BodyEnd,
+                    kind: if resp { QKind::RespEnd } else { QKind::BodyEnd },
                 });
             }
             Stage::P2 => {

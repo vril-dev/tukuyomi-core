@@ -11,6 +11,7 @@ use super::listeners::{self, status};
 
 pub(super) mod capture;
 pub(super) mod notifications;
+pub(super) mod response;
 
 use super::{
     Built, ConfigError, GIB, KIB, MAX_CONN_MS, MAX_MS, MAX_STORE_DIR, MIB, MainFile, Object,
@@ -79,6 +80,8 @@ pub(super) fn build(file: RawFile, sha256: [u8; 32]) -> Result<Built, ConfigErro
         wire_high.is_some_and(|high| within(p.max_body_wire, bytes(p.max_body), high)),
         "max_body_wire is out of range",
     )?;
+    let (inspect_response_body, inspect_response_wait) =
+        response::proxy(p.inspect_response_body, p.inspect_response_wait_ms)?;
     // One request holds the inspected bytes, the kernel's copy of them with the fields, and the piece of the rest of
     // the body that is on its way.
     let one_request = bytes(p.inspect_body)
@@ -255,6 +258,9 @@ pub(super) fn build(file: RawFile, sha256: [u8; 32]) -> Result<Built, ConfigErro
         || reputation_store
             .as_ref()
             .is_some_and(|store| store.feed.is_some())
+        || admin
+            .as_ref()
+            .is_some_and(|admin| admin.acme_socket.is_some() || admin.reputation_socket.is_some())
     {
         places::delivery(
             notifications.as_ref(),
@@ -281,6 +287,8 @@ pub(super) fn build(file: RawFile, sha256: [u8; 32]) -> Result<Built, ConfigErro
         max_head_bytes: p.max_head_bytes,
         max_body: p.max_body,
         inspect_body: p.inspect_body,
+        inspect_response_body,
+        inspect_response_wait,
         max_body_wire: p.max_body_wire,
         max_buffered_bytes: p.max_buffered_bytes,
         upstream_max_headers: p.upstream_max_headers,
@@ -308,8 +316,12 @@ pub(super) fn build(file: RawFile, sha256: [u8; 32]) -> Result<Built, ConfigErro
         upstream_keepalive: p.upstream_keepalive,
         upstream_keepalive_timeout,
         upstream_keepalive_requests: p.upstream_keepalive_requests,
+        socket_activation: p.socket_activation.unwrap_or(false),
     };
     kernel::relations(&proxy, &kernel)?;
+    if let Some(forward) = &forward {
+        response::consistent(&proxy, &kernel, forward, admin.as_ref())?;
+    }
 
     let main = MainFile {
         proxy,

@@ -1,11 +1,10 @@
-//! The rules that matched a request, as a VERDICT of the request phases says it: the value that the kernel hands on
-//! with the verdict, and the end of the VERDICT payload that carries it.
+//! The rules that matched a request or a response, as a VERDICT says it: the value that the kernel hands on with the
+//! verdict, and the end of the VERDICT payload that carries it.
 //!
 //! The end of a VERDICT is the count of the listed rule ids (u8, 0 to 16), that many ids (i64, each above 0), the
 //! severity (u8, 0 to 7 with 0 the heaviest, or 255 for none) and the score (i32, -1 for none, 0 and up a score).
 //! The flag `FLAG_MORE_RULES` of the VERDICT says that more rules matched than the 16 that are listed; it needs a
-//! full list. Only a VERDICT of the phases 1 and 2 carries anything: phases 3 and 4 carry the form that says
-//! nothing, 0, 255 and -1. The same limits as the Go constants (`codec.go`).
+//! full list. The same limits as the Go constants (`codec.go`).
 #![forbid(unsafe_code)]
 
 use super::{ContentError, Cursor};
@@ -17,7 +16,7 @@ const MAX_SEVERITY: u8 = 7;
 const SEVERITY_NONE: u8 = 255;
 const SCORE_NONE: i32 = -1;
 
-/// The rules that matched a request: a fixed-size value, so that the answer for a request stays `Copy`.
+/// The rules that matched a request or a response: a fixed-size value, so that the answer for a request stays `Copy`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Matched {
     /// How many of `ids` are listed, 0 to 16.
@@ -56,9 +55,9 @@ impl Default for Matched {
     }
 }
 
-/// Reads the end of a VERDICT of `phase`; `more` is its flag `FLAG_MORE_RULES`. Every value is checked against the
-/// limits before it is kept, and the rules of the phases 3 and 4 are refused. The cursor is left behind the score.
-pub(super) fn read(c: &mut Cursor<'_>, phase: u8, more: bool) -> Result<Matched, ContentError> {
+/// Reads the end of a VERDICT; `more` is its flag `FLAG_MORE_RULES`. Every value is checked against the limits before it
+/// is kept. The cursor is left behind the score.
+pub(super) fn read(c: &mut Cursor<'_>, more: bool) -> Result<Matched, ContentError> {
     let count = c.u8()?;
     if usize::from(count) > MAX_RULE_IDS {
         return Err(ContentError("verdict rule count out of range"));
@@ -83,17 +82,11 @@ pub(super) fn read(c: &mut Cursor<'_>, phase: u8, more: bool) -> Result<Matched,
             "verdict more flag needs a full list of rule ids",
         ));
     }
-    let matched = Matched {
+    Ok(Matched {
         count,
         ids,
         more,
         severity,
         score,
-    };
-    if phase > 2 && matched != Matched::NONE {
-        return Err(ContentError(
-            "verdict of a response phase carries rules, a severity or a score",
-        ));
-    }
-    Ok(matched)
+    })
 }

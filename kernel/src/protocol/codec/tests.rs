@@ -5,7 +5,7 @@ use std::io;
 
 const GOLDEN: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../inspector/testdata/v1-golden.txt"
+    "/../inspector/testdata/v2-golden.txt"
 ));
 const RUN: u64 = 0x0102_0304_0506_0708;
 const INC: u32 = 7;
@@ -35,7 +35,7 @@ const RECEIVED: [&str; 13] = [
     "bye",
 ];
 /// The VERDICTs that the receiver must refuse (the names that start with `bad_`), each with the reason.
-const REFUSED: [(&str, &str); 7] = [
+const REFUSED: [(&str, &str); 8] = [
     ("bad_verdict_rules_17", "verdict rule count out of range"),
     (
         "bad_verdict_more_short",
@@ -44,11 +44,15 @@ const REFUSED: [(&str, &str); 7] = [
     ("bad_verdict_severity", "verdict severity out of range"),
     ("bad_verdict_score", "verdict score out of range"),
     ("bad_verdict_rule_id", "verdict rule id out of range"),
-    (
-        "bad_verdict_rules_phase",
-        "verdict of a response phase carries rules, a severity or a score",
-    ),
     ("bad_verdict_no_tail", "payload too short"),
+    (
+        "bad_verdict_response_data",
+        "verdict of a response phase carries data",
+    ),
+    (
+        "bad_verdict_detected_phase3",
+        "verdict detected flag needs a continue of phase 2 or 4",
+    ),
 ];
 /// The whole frame of the HELLO of version 0: the HELLO of the golden file with the version 0000.
 const HELLO_V0: &str = concat!(
@@ -109,7 +113,25 @@ fn rust_to_go_frames_are_byte_identical_to_the_golden_vectors() {
     })
     .unwrap();
     let tx_end = encode_tx_end(1).unwrap();
-    // The response vectors stay in the golden file (Go receives them); Rust does not send them.
+    let response_begin = encode_resp_begin(&RespBegin {
+        status: 200,
+        proto: b"HTTP/1.1",
+        declared: 3,
+        headers: &[(b"Content-Type", b"text/plain")],
+    })
+    .unwrap();
+    let request_of_a_response = encode_tx_begin(&TxBegin {
+        client_addr: b"127.0.0.1",
+        client_port: 40000,
+        server_addr: b"127.0.0.1",
+        server_port: 8080,
+        method: b"GET",
+        uri: b"/a",
+        proto: b"HTTP/1.1",
+        declared: 0,
+        headers: &[(b"Host", b"example.test")],
+    })
+    .unwrap();
     let cases = [
         (
             "tx_begin",
@@ -126,6 +148,30 @@ fn rust_to_go_frames_are_byte_identical_to_the_golden_vectors() {
         (
             "body_end",
             encode_frame(KIND_BODY_END, 0, RUN, INC, 0x10, 3, &[]),
+        ),
+        (
+            "tx_begin_response",
+            encode_frame(
+                KIND_TX_BEGIN,
+                FLAG_RESPONSE,
+                RUN,
+                INC,
+                0x10,
+                1,
+                &request_of_a_response,
+            ),
+        ),
+        (
+            "resp_begin",
+            encode_frame(KIND_RESP_BEGIN, 0, RUN, INC, 0x10, 4, &response_begin),
+        ),
+        (
+            "resp_body",
+            encode_frame(KIND_RESP_BODY, 0, RUN, INC, 0x10, 5, b"xyz"),
+        ),
+        (
+            "resp_end",
+            encode_frame(KIND_RESP_END, 0, RUN, INC, 0x10, 6, &[]),
         ),
         (
             "tx_end",
@@ -173,7 +219,7 @@ fn golden_hello_reads_and_decodes() {
     assert_eq!(
         hello,
         Hello {
-            version: 1,
+            version: 2,
             pid: 0x1092,
             nonce,
             run: RUN,
@@ -249,7 +295,7 @@ fn golden_verdicts_read_and_decode() {
         (
             "verdict_truncated",
             hdr(KIND_VERDICT, 312, 0x10, 6),
-            v(4, true, 3, 1040, 403, &[b'a'; 32], &[b'd'; 256], none),
+            v(2, true, 3, 1040, 403, &[b'a'; 32], &[b'd'; 256], none),
         ),
         (
             "verdict_detected",
@@ -307,6 +353,48 @@ fn golden_verdicts_read_and_decode() {
                 matched(&[], false, 3, -1),
             ),
         ),
+        (
+            "verdict_response_block",
+            hdr(KIND_VERDICT, 36, 0x10, 8),
+            v(
+                4,
+                true,
+                0,
+                959100,
+                403,
+                b"deny",
+                b"",
+                matched(&[951230], false, 2, 5),
+            ),
+        ),
+        (
+            "verdict_response_detected",
+            hdr(KIND_VERDICT, 36, 0x10, 9),
+            v(
+                4,
+                false,
+                FLAG_DETECTED,
+                959100,
+                403,
+                b"deny",
+                b"",
+                matched(&[951230], false, 2, 5),
+            ),
+        ),
+        (
+            "verdict_response_rules",
+            hdr(KIND_VERDICT, 40, 0x10, 10),
+            v(
+                4,
+                false,
+                0,
+                0,
+                0,
+                b"",
+                b"",
+                matched(&[951230, 950130], false, 3, 3),
+            ),
+        ),
     ];
     for (name, want_h, want_v) in cases {
         let (h, p) = read_golden(name);
@@ -331,7 +419,7 @@ fn every_valid_golden_verdict_decodes_and_every_bad_one_is_refused_for_its_reaso
     let bad: Vec<&str> = names
         .iter()
         .copied()
-        .filter(|name| name.starts_with("bad_"))
+        .filter(|name| name.starts_with("bad_verdict"))
         .collect();
     // A refused vector that this table does not name would never be tried.
     assert_eq!(bad, REFUSED.map(|(name, _)| name));
@@ -348,7 +436,7 @@ fn every_valid_golden_verdict_decodes_and_every_bad_one_is_refused_for_its_reaso
             valid += 1;
         }
     }
-    assert_eq!(valid, 8);
+    assert_eq!(valid, 11);
 }
 
 #[test]
@@ -423,23 +511,46 @@ fn sent_goldens_are_wrong_direction_for_check_header() {
 }
 
 #[test]
-fn the_cut_flag_is_sent_on_tx_begin_only_and_is_not_accepted_when_received() {
+fn the_flags_are_sent_on_tx_begin_only_and_are_not_accepted_when_received() {
     let begin = encode_tx_begin(&begin()).unwrap();
+    let request_of_a_response = golden_payload("tx_begin_response");
     let flags = |kind, flags, payload: &[u8]| {
         encode_frame(kind, flags, RUN, INC, 0x10, 1, payload).map_err(|e| e.0)
     };
     assert!(flags(KIND_TX_BEGIN, FLAG_BODY_CUT, &begin).is_ok());
-    // Any other bit, and the flag on any other kind, is refused before the payload is looked at.
+    assert!(flags(KIND_TX_BEGIN, FLAG_RESPONSE, &request_of_a_response).is_ok());
+    // Any other bit, both bits, and a flag on any other kind, is refused before the payload is looked at.
     let refused = Err("frame flags out of range");
-    assert_eq!(flags(KIND_TX_BEGIN, 0x02, &begin), refused);
+    assert_eq!(flags(KIND_TX_BEGIN, 0x04, &begin), refused);
     assert_eq!(flags(KIND_TX_BEGIN, 0x03, &begin), refused);
     assert_eq!(flags(KIND_BODY, FLAG_BODY_CUT, b"x"), refused);
+    assert_eq!(flags(KIND_BODY, FLAG_RESPONSE, b"x"), refused);
     assert_eq!(flags(KIND_BODY_END, FLAG_BODY_CUT, b""), refused);
+    assert_eq!(flags(KIND_RESP_END, FLAG_RESPONSE, b""), refused);
     assert_eq!(flags(KIND_TX_END, FLAG_BODY_CUT, &[1]), refused);
-    // What Rust receives has no flags: the frame with the flag is not a frame it takes.
-    let b = golden("tx_begin_cut");
-    let head: [u8; HEADER_LEN] = b[..HEADER_LEN].try_into().unwrap();
-    assert_eq!(check_header(&head, RUN, INC), Err(ConnError::Flags(1)));
+    // What the flags say of the declared length: a cut body has bytes, the request of a response has none.
+    assert_eq!(
+        flags(KIND_TX_BEGIN, FLAG_RESPONSE, &begin),
+        Err("request of a response with a body")
+    );
+    assert_eq!(
+        flags(
+            KIND_TX_BEGIN,
+            FLAG_RESPONSE,
+            &golden_payload("bad_tx_begin_response_body")
+        ),
+        Err("request of a response with a body")
+    );
+    assert_eq!(
+        flags(KIND_TX_BEGIN, FLAG_BODY_CUT, &request_of_a_response),
+        Err("cut body without declared bytes")
+    );
+    // What Rust receives has no flags: the frames with a flag are not frames it takes.
+    for (name, flag) in [("tx_begin_cut", 1), ("tx_begin_response", 2)] {
+        let b = golden(name);
+        let head: [u8; HEADER_LEN] = b[..HEADER_LEN].try_into().unwrap();
+        assert_eq!(check_header(&head, RUN, INC), Err(ConnError::Flags(flag)));
+    }
 }
 
 #[test]
@@ -448,16 +559,31 @@ fn encode_frame_accepts_only_the_kinds_rust_sends() {
     let received = Err(ContentError(
         "frame kind is received, not sent, by this side",
     ));
-    let response = Err(ContentError("frame kind is not sent by this side"));
     let unknown = Err(ContentError("unknown frame kind"));
     let big = vec![0u8; MAX_BODY + 1];
     for (kind, _) in RECV {
         assert_eq!(encode_frame(kind, 0, RUN, INC, 0, 1, &big), received);
     }
-    for kind in [KIND_RESP_BEGIN, KIND_RESP_BODY, KIND_RESP_END] {
-        assert_eq!(encode_frame(kind, 0, RUN, INC, 0x10, 1, b"x"), response);
-        assert_eq!(encode_frame(kind, 0, RUN, INC, 0, 1, &big), response);
-    }
+    // The response kinds are sent, with the ranges of their payloads: RESP_BEGIN is checked as `encode_resp_begin`
+    // builds it, RESP_BODY has 1 to 64 KiB, RESP_END none.
+    assert!(encode_frame(KIND_RESP_END, 0, RUN, INC, 0x10, 2, &[]).is_ok());
+    assert!(encode_frame(KIND_RESP_BODY, 0, RUN, INC, 0x10, 2, b"x").is_ok());
+    assert_eq!(
+        encode_frame(KIND_RESP_END, 0, RUN, INC, 0x10, 2, b"x"),
+        Err(ContentError("payload length out of range"))
+    );
+    assert_eq!(
+        encode_frame(KIND_RESP_BODY, 0, RUN, INC, 0x10, 2, &[]),
+        Err(ContentError("payload length out of range"))
+    );
+    assert_eq!(
+        encode_frame(KIND_RESP_BODY, 0, RUN, INC, 0x10, 2, &big),
+        Err(ContentError("payload length out of range"))
+    );
+    assert_eq!(
+        encode_frame(KIND_RESP_BEGIN, 0, RUN, INC, 0x10, 2, b"x"),
+        Err(ContentError("payload too short"))
+    );
     for kind in [0x00, 0x17, 0x7f] {
         assert_eq!(encode_frame(kind, 0, RUN, INC, 0x10, 1, b""), unknown);
     }
@@ -812,12 +938,13 @@ fn verdict_rejects_out_of_range_values_with_the_matching_reason() {
         let why = "verdict continue carries interruption fields";
         assert_eq!(reason(decode_verdict(&p)), why);
     }
-    // The detection flag belongs to a continue of phase 2 only: not to a block, not to another phase.
-    let why = "verdict detected flag needs a continue of phase 2";
-    for (phase, decision) in [(2, 1), (1, 0), (3, 0), (4, 0)] {
+    // The detection flag belongs to a continue of phase 2 or 4 only: not to a block, not to another phase.
+    let why = "verdict detected flag needs a continue of phase 2 or 4";
+    for (phase, decision) in [(2, 1), (4, 1), (1, 0), (3, 0)] {
         let p = verdict(phase, decision, FLAG_DETECTED, 0, 1, 403, b"deny", b"");
         assert_eq!(reason(decode_verdict(&p)), why, "phase {phase}");
     }
+    assert!(decode_verdict(&verdict(4, 0, FLAG_DETECTED, 0, 1, 403, b"deny", b"")).is_ok());
     // One byte over the limits of action (32) and data (256); a cut flag needs the exact cut length.
     let bad = |flags, action: &[u8], data: &[u8]| {
         reason(decode_verdict(&verdict(
@@ -871,16 +998,10 @@ fn the_rules_that_matched_are_held_to_their_limits() {
         let why = "verdict score out of range";
         assert_eq!(reason(phase2(0, tail(&[1], 2, score))), why);
     }
-    // The phases 3 and 4 carry the end that says nothing and no other.
-    let why = "verdict of a response phase carries rules, a severity or a score";
+    // The phases 3 and 4 carry the rules like the phases 1 and 2, and a response phase never carries data.
     for phase in [3, 4] {
-        assert_eq!(
-            decode(phase, 0, NO_TAIL.to_vec()).unwrap().matched,
-            Matched::NONE
-        );
-        for end in [tail(&[1], 255, -1), tail(&[], 0, -1), tail(&[], 255, 0)] {
-            assert_eq!(reason(decode(phase, 0, end)), why, "phase {phase}");
-        }
+        let got = decode(phase, 0, tail(&[1], 2, 5)).unwrap();
+        assert_eq!(got.matched, matched(&[1], false, 2, 5), "phase {phase}");
     }
 }
 
@@ -913,7 +1034,7 @@ fn error_rejects_out_of_range_values_with_the_matching_reason() {
 fn hello_accepts_the_string_boundaries_and_rejects_the_rest() {
     let s = |n: usize| vec![b'x'; n];
     let lens =
-        |toolchain, engine, source| decode_hello(&hello(1, &s(toolchain), &s(engine), &s(source)));
+        |toolchain, engine, source| decode_hello(&hello(2, &s(toolchain), &s(engine), &s(source)));
     let h = lens(64, 64, 128).unwrap();
     let got = (
         h.toolchain.len(),
@@ -929,8 +1050,8 @@ fn hello_accepts_the_string_boundaries_and_rejects_the_rest() {
             "{toolchain} {engine} {source}"
         );
     }
-    let why = "hello contract version is not v1";
-    for version in [0, 2] {
+    let why = "hello contract version is not v2";
+    for version in [0, 1, 3] {
         assert_eq!(reason(decode_hello(&hello(version, b"g", b"v", b"s"))), why);
     }
 }
@@ -945,12 +1066,12 @@ fn a_hello_of_version_0_is_refused() {
     assert_eq!(&bytes[HEADER_LEN..HEADER_LEN + 2], [0, 0]);
     let (h, p) = read_frame(&mut &bytes[..], RUN, INC).unwrap();
     assert_eq!(h, hdr(KIND_HELLO, 111, 0, 0));
-    assert_eq!(reason(decode_hello(&p)), "hello contract version is not v1");
-    // The same payload with the version 0001 is the HELLO of the golden file.
-    let mut v1 = p;
-    v1[1] = 1;
-    assert_eq!(v1, golden_payload("hello"));
-    assert!(decode_hello(&v1).is_ok());
+    assert_eq!(reason(decode_hello(&p)), "hello contract version is not v2");
+    // The same payload with the version 0002 is the HELLO of the golden file.
+    let mut v2 = p;
+    v2[1] = 2;
+    assert_eq!(v2, golden_payload("hello"));
+    assert!(decode_hello(&v2).is_ok());
 }
 
 #[test]
@@ -1169,7 +1290,7 @@ type Mutation = (&'static str, fn(&mut Hello));
 fn hello_of(engine: Engine) -> Hello {
     let build = engine.pinned();
     Hello {
-        version: 1,
+        version: 2,
         pid: PID,
         nonce: NONCE,
         run: RUN,
@@ -1208,7 +1329,7 @@ fn checked_against(h: &Hello, engine: Engine) -> Result<(), &'static str> {
 fn hello_matches_and_every_field_is_checked() {
     assert_eq!(checked(&good_hello()), Ok(()));
     let one: [Mutation; 14] = [
-        ("hello contract version is not v1", |h| h.version = 0),
+        ("hello contract version is not v2", |h| h.version = 1),
         ("hello pid is not the child's pid", |h| h.pid += 1),
         ("hello nonce differs", |h| h.nonce[15] ^= 1),
         ("hello run id differs", |h| h.run += 1),

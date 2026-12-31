@@ -12,6 +12,7 @@ Main features:
 
 - Receiving HTTP/1.1 requests, and HTTP/2 and HTTP/3 requests over TLS, and forwarding them to upstreams
 - Request inspection with Coraza or ModSecurity v3 (managing rule set generations, and a detect-only mode)
+- Response inspection with Coraza, for the routes that you choose (off when omitted; the start of a response is inspected before it is sent)
 - Access control by IP address and country, and rate limiting (global and per host)
 - IP reputation, which refuses requests from IP addresses on a list that the operator provides (off when omitted; global and per host; the list is put in by import or by a fetch over HTTPS)
 - WAF detection headers, which show in the response headers the rule IDs that the WAF reports for a request that passed inspection (off when omitted; global and per host)
@@ -35,6 +36,7 @@ tukuyomi core runs not as one process but as several processes, each with its ow
 | Inspector process (ModSecurity v3, `tukuyomi-inspector-modsecurity`) | Inspects requests with ModSecurity v3. Needed only when you use ModSecurity | Has no listening port |
 | Admin process (`tukuyomi-proxy admin`) | Provides the admin API and the admin screens, and works with rule set generations and the managed configuration | Listens on a loopback address. It is reached from outside through the proxy |
 | Records shipper (`tukuyomi-records-ship`) | Ships the lines of the proxy's log files to a PostgreSQL or MySQL table. Needed only when you ship logs to a DB | Has no listening port |
+| Search process (`tukuyomi-records-ship search`) | Reads the log table in the DB and answers the searches that the admin process asks for. Needed only when you search the logs in the DB from the admin screens. The same executable as the records shipper | Has no listening port. Listens on a Unix domain socket that only the OS user of the service can use. It connects to the DB with a connection string of its own, for a user that can only read |
 | Notification process (`tukuyomi-proxy notify`) | Reads the state of the monitoring listener and sends notifications through a webhook. Needed only when you use notifications. It is a command of the same executable as the proxy, not a separate executable | Has no listening port. It connects to the monitoring listener, to DNS, and to the destination |
 
 ### Proxy
@@ -55,7 +57,7 @@ Besides the proxy, the same executable provides the following commands, which ar
 
 ### Inspector Processes
 
-An inspector process only inspects requests. The proxy starts it as a child process, and the two communicate over a pair of Unix domain sockets that the inspector process inherits from the proxy. It has no listening port.
+An inspector process inspects requests, and, in a Coraza generation, the responses of the routes that ask for it. The proxy starts it as a child process, and the two communicate over a pair of Unix domain sockets that the inspector process inherits from the proxy. It has no listening port.
 
 There are two inspection engines. The Coraza inspector process is written in Go. The ModSecurity v3 inspector process is written in Rust and C++, and statically links libmodsecurity 3.0.19 into the executable.
 
@@ -74,6 +76,10 @@ The admin process also holds users, roles (`viewer`, `operator`, `owner`), sessi
 ### Records Shipper
 
 The records shipper reads the log files that the proxy writes and ships their lines to a DB table. The libraries that connect to the DB and the DB password exist only in this process; the proxy, which receives external requests, has neither. When the records shipper cannot connect to the DB, it waits, and once the connection returns, it continues from where it stopped. Chapter 7 explains it in detail.
+
+### Search Process
+
+The search process reads the log table in the DB and answers the admin process over a Unix domain socket, so that the admin screens and the admin API can search logs that are older than the log files hold. It is the same executable as the records shipper, started with another argument. The admin process holds no connection string and does not connect to the DB. Only an operator or above can use the search. Chapter 7 explains it in detail.
 
 ### Process Boundaries
 
@@ -95,7 +101,7 @@ Keep the following in mind when you run tukuyomi core:
 
 - **A request that cannot be inspected is not allowed**: when inspection fails for a technical reason, such as an unavailable inspector process or a full inspection queue, the proxy responds with 503 and does not forward the request. Not inspecting on purpose, as on a bypass route, is handled separately from failing to inspect.
 - **Only the start of the body is inspected**: the proxy inspects the body up to the configured number of bytes (at most 1 MiB), and after allowing the request, passes the rest to the upstream without inspection. On an inspected route, a gzip body is decompressed and inspected as a whole, so the proxy refuses it with 413 unless both its compressed length and its decompressed length fit within the inspected length. The body types that can be inspected are also limited (XML is inspected only in Coraza generations). For details, see "Request Body Limits and Inspected Length" and "Body Types" in Appendix A (Operator Reference).
-- **Responses are not inspected**: 0.5.2 has no feature that inspects what comes back from the upstream.
+- **Responses are inspected only on the routes that you choose, and only the start of them**: a route inspects responses only when it has `inspect_response`, and only a Coraza generation does it. The proxy inspects the first part of the body of a response (16 KiB when omitted), and a response with `Content-Encoding`, or of a type that is not text, JSON, or XML, is not inspected. For details, see "Response Inspection" in Appendix A (Operator Reference).
 - **Upstream failures get 502**: the proxy can return 502 if it cannot connect to the upstream or does not receive the response headers in time. You can set a body for that response (see Chapter 6). If the time limit for the whole request expires, the proxy returns 503. Once forwarding of the response has begun, a failure does not replace it with a 502 response.
 
 ## 1.4 The Configuration File and the Processes
@@ -159,6 +165,7 @@ This section summarizes what 0.5.2 implements, following the items of "Current S
 | Item | Content |
 |---|---|
 | Request inspection | The inspection kernel inspects the URI, the headers, and the start of the body of each request on an inspected route. The body types that can be inspected are limited (XML is inspected only in Coraza generations) |
+| Response inspection | On a route with `inspect_response`, the inspection kernel inspects the start of the body and the header section of the response of the upstream before it is sent. In `block`, a response that a rule stops is replaced with the status code of the rule; in `detect`, the response is sent and the rules only record what they found. Only Coraza generations do it (see "Response Inspection" in Appendix A) |
 | Rule generations | Importing rule sets, choosing and switching generations for each engine, choosing the inspection engine for each upstream, detect-only mode, and bypass routes. The admin API and the admin screens can also import, choose, switch, and roll back, and make a new generation from a generation by editing its files or upgrading its CRS. On the admin screens, you can also summarize possible false positives from the access log, and make a rule exclusion from one and add it to the draft in Edit rules |
 | HTTP/HTTPS receiving and forwarding | Listeners for plain HTTP, TLS, and redirect to https. A TLS listener can also receive HTTP/2 and HTTP/3 (HTTP/3 over QUIC, on a UDP socket at the address and port of the listener), and the responses of a listener that receives HTTP/3 carry an `Alt-Svc` header that names the port of HTTP/3. A listener can also be one that a TCP load balancer sends its connections to with the PROXY protocol (`proxy_protocol`), and it takes the client address from the header. TLS connections to each upstream, server selection by weight, marking failing servers as failed, and forwarding of WebSocket (opened with `Upgrade` on HTTP/1.1, and on HTTP/2 and HTTP/3 with an extended CONNECT, which the proxy always tells clients that it accepts; frames are not inspected). An upstream can choose how a server is picked (`balance`: `round_robin`, `least_conn`, or `hash`), keep a client on one server (`sticky`), and check its servers (`health`), and an operator can drain a server and override its weight while the proxy runs. A route can match the path with a regular expression (`path_regex`) and can have a `priority` |
 | Access control and rate limits | Global allow and deny by IP address and country, and per-client rate limits. Both can be set differently for each host with host policies. The country database is not bundled; the operator provides it |
@@ -166,8 +173,9 @@ This section summarizes what 0.5.2 implements, following the items of "Current S
 | IP reputation | The operator puts in a reputation list with `reputation import` or fetches it over HTTPS with `reputation fetch`, and the proxy refuses requests from the IP addresses on it with 403. You can set networks that are excluded from the IP reputation check, and switch IP reputation on or off with the global settings and the host policies. The list is not bundled. The fetch is a command that you run, for example from a systemd timer. The admin API and the Overview screen show the state of the list |
 | WAF detection headers | The proxy adds the headers `X-WAF-Hit` and `X-WAF-RuleIDs` to the response of the upstream, with the rule IDs that the WAF reports for a request that passed inspection. They are off when omitted, and are switched with the global settings and the host policies. Clients can see the rule IDs |
 | Managed configuration | Sites and certificates, upstreams, routes, and so on are saved as versions. They are changed from the admin screens and the admin API and applied without stopping the proxy |
-| Logs | One JSON object per line is written to standard error and, if configured, also to log files. The records shipper can ship the lines to PostgreSQL or MySQL. The admin API and the admin screens can search the log files |
+| Logs | One JSON object per line is written to standard error and, if configured, also to log files. The records shipper can ship the lines to PostgreSQL or MySQL. The admin API and the admin screens can search the log files, and the logs in the DB through the search process |
 | Monitoring | `/healthz`, `/readyz`, and `/metrics` (Prometheus text format) on the monitoring listener, and notifications to systemd (`Type=notify`) |
+| Restart without refused connections | Optional. With a socket unit of systemd and `proxy.socket_activation`, the proxy takes its TCP listening sockets from systemd, and the connections that arrive while it restarts wait instead of being refused. Some connections and the state in memory are still lost (see "Socket Unit" in section 3.5) |
 | Request capture | The proxy writes the requests that a rule blocked, or would have blocked in detect-only mode, to files of their own, with the query, the headers, and the beginning of the body that the logs do not record. You choose the routes with `capture` in the configuration file and in the routes. Nothing is sent anywhere, and the admin process does not read the files |
 | Notifications | The notification process reads the state of the monitoring listener and tells you through a webhook (signed JSON or Slack-compatible) of a surge of refusals, inspection that is unavailable, and the state of the proxy (starting, stopping, or cannot be read). Delivery is not guaranteed. You choose whether to use it with `notifications` in the configuration file |
 | Certificates | Placed as files, or issued and renewed with `acme renew` (ACME HTTP-01). Reloaded with SIGUSR2 |
@@ -193,7 +201,7 @@ For the changes since 0.1.0, see Appendix C (Release Notes).
 - Handling the TLS private key in a process separate from the proxy
 - Signed audit logs and tracing
 - Storing users, API tokens, and history anywhere other than files
-- Storing logs anywhere other than PostgreSQL and MySQL. Searching logs from the DB through the admin API and the admin screens
+- Storing logs anywhere other than PostgreSQL and MySQL
 - Built executables for environments other than Linux x86_64
 - Running the inspector processes as services independent of the proxy
 - Running each process as a different OS user

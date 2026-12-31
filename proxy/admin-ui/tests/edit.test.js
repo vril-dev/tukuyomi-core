@@ -922,6 +922,25 @@ test('the capture of a route is written as it is chosen, and left unset it is no
   assert.deepEqual(routeTags({}), []);
 });
 
+test('the response inspection of a route is written as it is chosen, and left unset it is not written', () => {
+  const draft = draftOf(routedVersion());
+  const [first, second] = draft.routes;
+  assert.equal(draft.routeForm(first).inspect_response, '');
+  for (const word of ['off', 'block', 'detect']) {
+    draft.write(draft.routeForm(second), 'inspect_response', word);
+    assert.equal(draft.build().version.routes[1].inspect_response, word);
+  }
+  draft.write(draft.routeForm(second), 'inspect_response', '');
+  assert.equal(Object.hasOwn(draft.build().version.routes[1], 'inspect_response'), false);
+  // The list tells it as one of the settings of a route.
+  assert.deepEqual(routeTags({ inspect_response: 'detect' }), ['inspect_response']);
+  assert.deepEqual(routeTags({ capture: 'off', inspect_response: 'block' }), ['capture', 'inspect_response']);
+  // A route of a version that has it is read, and one that has it as another type is not.
+  const routeWith = (more) => ({ ...sampleVersion(), routes: [{ upstream: 'app', ...more }] });
+  assert.equal(readableVersion(routeWith({ inspect_response: 'block' })), true);
+  assert.equal(readableVersion(routeWith({ inspect_response: 1 })), false);
+});
+
 test('the path of a route is written as a path or as a regular expression by its choice, and a priority left empty is not written', () => {
   const version = sampleVersion();
   version.routes = [

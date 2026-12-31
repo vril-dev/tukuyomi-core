@@ -8,6 +8,7 @@ import { ENGINE_IDS, forgetWorking, outcomeView, perform, working } from '../js/
 import { draftFromVersion, forgetDraft, heldDraft } from '../js/managed/edit/draft.js';
 import { screens as generationScreens } from '../js/waf/generations.js';
 import { screens as candidateScreens } from '../js/waf/edit/candidate-screen.js';
+import { screens as editScreens } from '../js/waf/edit/edit.js';
 import { CRS_SETUP, RuleDraft, forgetRuleDraft, heldRuleDraft, holdRuleDraft } from '../js/waf/edit/draft.js';
 import { stateOf as notificationStateOf } from '../js/waf/notifications.js';
 import { stateOf as reputationStateOf } from '../js/waf/reputation/reputation.js';
@@ -17,9 +18,10 @@ import { jobResult } from '../js/managed/job.js';
 import { detectNotice } from '../js/managed/edit/bar.js';
 import { removalView, screens as managedScreens } from '../js/managed/managed.js';
 import { countsOf, defaultGroupView, diffRows } from '../js/managed/screen.js';
+import { screens as searchScreens } from '../js/search/search.js';
 import { valueTree } from '../js/managed/history.js';
 import { drainLeaves, failsOf, healthOf, parseWeight, readOf, screens as upstreamScreens, stateOf } from '../js/upstreams/state.js';
-import { parseRoute, start } from '../js/app.js';
+import { describe as describeError, parseRoute, start } from '../js/app.js';
 
 // `el` builds elements with the DOM of the page. A small stand-in is enough for what these tests look at: it keeps the
 // tree, the attributes and the listeners, finds elements by a few selectors, and has the focus. Each
@@ -616,16 +618,22 @@ const fpDetail = (fingerprint, engine = 'coraza') => ({
  * `navigated` the addresses that the screen went to, `state.gate` a promise that the detail of a generation waits for, and
  * `state.recordsGate` one that the records wait for.
  */
-async function candidateScreen({ role = 'operator', records, keepDraft = false, statusFails = false, modsecurity = false }) {
+async function candidateScreen({ role = 'operator', records, keepDraft = false, statusFails = false, modsecurity = false, describing = (error) => String(error.sentence) }) {
   setLanguage('en');
   globalThis.addEventListener = () => {};
   globalThis.removeEventListener = () => {};
   if (!keepDraft) forgetRuleDraft();
-  const state = { current: CURRENT, asked: [], modsecurity, gate: null, recordsGate: null, detailCurrent: true };
+  const state = { current: CURRENT, asked: [], modsecurity, gate: null, recordsGate: null, detailCurrent: true, tried: [], tryGate: null, tryAnswer: null, tryFails: null };
   const navigated = [];
   const api = {
-    async call(method, path) {
+    async call(method, path, body) {
       state.asked.push(path);
+      if (path === '/api/try') {
+        state.tried.push(JSON.parse(JSON.stringify(body)));
+        await state.tryGate;
+        if (state.tryFails !== null) throw state.tryFails;
+        return state.tryAnswer;
+      }
       if (path.startsWith('/api/records?')) {
         await state.recordsGate;
         return { records };
@@ -639,7 +647,7 @@ async function candidateScreen({ role = 'operator', records, keepDraft = false, 
       throw new ApiError('not found', 404, 'not found', {});
     },
   };
-  const ctx = { user: { name: 'ann', role }, api, describe: (error) => String(error.sentence), navigate: (hash) => navigated.push(hash) };
+  const ctx = { user: { name: 'ann', role }, api, describe: describing, navigate: (hash) => navigated.push(hash) };
   const root = document.createElement('main');
   document.body.append(root);
   const mounted = candidateScreens[0].mount(ctx, root, { id: null, query: {} });
@@ -950,6 +958,349 @@ test('the same exclusion is not added twice, and one for an argument of the same
   await wait();
   assert.deepEqual(heldRuleDraft().rules.map((file) => file.path).sort(), ['rules/before.conf', 'rules/fp-4001001.conf', 'rules/fp-4001002.conf', 'rules/fp-4001003.conf']);
   again.mounted.stop();
+  forgetRuleDraft();
+});
+
+// ---- the try of an edit ----
+
+const tryField = (page, name) => ['input', 'textarea', 'select'].flatMap((tag) => page.root.querySelectorAll(tag)).find((item) => item.getAttribute('name') === `try-${name}`);
+const seenOf = (patch = {}) => ({ kind: 'block', rule: 949110, status: 403, rules: [941100, 941110], fixed: [949110], more: false, score: 20, severity: 2, ...patch });
+const tryAnswer = (patch = {}) => ({
+  base: CURRENT,
+  edited: OTHER,
+  engine: 'coraza',
+  edited_engine: 'coraza',
+  mode: 'block',
+  edited_mode: 'block',
+  request: { effect: 'passes', base: seenOf(), edited: seenOf({ kind: 'allow', rule: null, status: null, rules: [], fixed: [], score: null }) },
+  samples: { tried: 27, newly_passing: [], newly_stopped: [], not_stopped_by_base: [], differ: [] },
+  changed: true,
+  ...patch,
+});
+
+/** The candidate screen with the panel of the exclusion open, and a way to fill the fields of the try and press its button. */
+async function tryPage(options = {}) {
+  const page = await candidateScreen({ records: [fpRecord({ id: 'a9-1', path: '/orders/v1.json' })], ...options });
+  press(page.buttons('Create an exclusion')[0]);
+  await wait();
+  await wait();
+  const fill = (name, value) => {
+    tryField(page, name).value = value;
+  };
+  const run = async () => {
+    press(page.buttons('Try')[0]);
+    await wait();
+    await wait();
+  };
+  return { ...page, fill, run, field: (name) => tryField(page, name) };
+}
+
+test('the try sends the exclusion as an edit of the chosen generation with the request of the log, shows what the answer says, empties the secrets, and keeps nothing of what was pasted but in its fields', async () => {
+  setLanguage('en');
+  const stored = [];
+  globalThis.localStorage = { getItem: () => null, setItem: (key, value) => stored.push([key, value]), removeItem: () => {} };
+  const page = await tryPage();
+  page.state.tryAnswer = tryAnswer();
+  page.fill('query', 'a=1&b=%3Cx%3E');
+  page.fill('headers', 'Referer: http://x/\nContent-Length: 9');
+  page.fill('cookie', 'SESSION=secret-cookie-1');
+  page.fill('authorization', 'Bearer secret-token-2');
+  page.fill('proxy-authorization', 'Basic secret-proxy-3');
+  page.fill('api-key', 'secret-key-4');
+  page.fill('body-type', 'application/x-www-form-urlencoded');
+  page.fill('body', 'q=%3Cscript%3E');
+  await page.run();
+  // One request, of the form of the API: the body that a draft of the chosen generation with the exclusion would save, and the probe.
+  assert.equal(page.state.tried.length, 1);
+  const [body] = page.state.tried;
+  assert.deepEqual([body.base, body.put.map((file) => file.path), body.load.at(2), Object.keys(body).sort()], [CURRENT, ['rules/fp-4001001.conf'], 'rules/fp-4001001.conf', ['base', 'load', 'probe', 'put']]);
+  assert.deepEqual([body.probe.host, body.probe.method, body.probe.path, body.probe.arg], ['shop.example:8443', 'PATCH', '/orders/v1.json', undefined]);
+  assert.deepEqual(body.probe.request.headers, [{ name: 'Referer', value: 'http://x/' }, { name: 'Cookie', value: 'SESSION=secret-cookie-1' }, { name: 'Authorization', value: 'Bearer secret-token-2' }, { name: 'Proxy-Authorization', value: 'Basic secret-proxy-3' }, { name: 'X-API-Key', value: 'secret-key-4' }]);
+  assert.deepEqual([body.probe.request.query, body.probe.request.body.type], ['a=1&b=%3Cx%3E', 'application/x-www-form-urlencoded']);
+  // The text that the screen shows for the answer says that the edit does not promise the real request.
+  const text = page.root.textContent;
+  for (const part of ['After this edit, no rule stops the request with the content you pasted.', 'This does not promise that the real request passes.', 'All 27 sample attacks', 'These headers were left out, because the request makes them from its host, the type of its body and its body: Content-Length']) assert.equal(text.includes(part), true, part);
+  // The secrets are emptied after the call; the other fields stay for the next try, and no value of the secrets is anywhere on the screen.
+  assert.deepEqual(['cookie', 'authorization', 'proxy-authorization', 'api-key'].map((name) => page.field(name).value), ['', '', '', '']);
+  assert.deepEqual([page.field('query').value, page.field('body').value === 'q=%3Cscript%3E'], ['a=1&b=%3Cx%3E', true]);
+  assert.equal(['secret-cookie-1', 'secret-token-2', 'secret-proxy-3', 'secret-key-4'].some((value) => text.includes(value)), false);
+  // The four fields of the secrets are masked, and a browser is told that they are a new password: it neither fills them in nor offers to keep them.
+  for (const name of ['cookie', 'authorization', 'proxy-authorization', 'api-key']) assert.deepEqual([page.field(name).getAttribute('type'), page.field(name).getAttribute('autocomplete')], ['password', 'new-password'], name);
+  assert.deepEqual([page.field('query').getAttribute('autocomplete'), page.field('query').getAttribute('spellcheck')], ['off', 'false']);
+  // Nothing was kept: no draft, no address, nothing in the storage of the browser.
+  assert.deepEqual([heldRuleDraft(), page.navigated, stored], [null, [], []]);
+  // The values go away with the screen.
+  page.mounted.stop();
+  assert.deepEqual(['query', 'headers', 'body', 'body-type'].map((name) => page.field(name).value), ['', '', '', '']);
+  delete globalThis.localStorage;
+});
+
+test('the try does not call for a form with a fault: it says which field and why, puts the focus on the first, and sends nothing', async () => {
+  setLanguage('en');
+  const page = await tryPage();
+  page.fill('query', 'a=b c');
+  page.fill('headers', 'no colon\nCookie: a=b');
+  page.fill('body', 'x');
+  await page.run();
+  assert.equal(page.state.tried.length, 0);
+  const text = page.root.textContent;
+  for (const part of ['The query has a character that cannot be sent as it is.', 'Line 1 is not in the form "Name: value".', 'When you enter a body, enter its type too.']) assert.equal(text.includes(part), true, part);
+  assert.equal(document.activeElement, page.field('query'));
+  assert.equal(page.field('query').getAttribute('aria-invalid'), 'true');
+  // The part that holds what was pasted is open where a fault is in it.
+  assert.equal(page.root.querySelectorAll('details').some((item) => item.open === true), true);
+  // An argument that does not fit is refused before the request is made.
+  const scope = page.root.querySelectorAll('select').find((item) => item.getAttribute('name') === 'scope');
+  page.fill('query', '');
+  page.fill('headers', '');
+  page.fill('body', '');
+  scope.value = 'arg';
+  scope.dispatch('change');
+  await page.run();
+  assert.deepEqual([page.state.tried.length, page.root.textContent.includes('To exclude one argument only, enter the name of the argument.')], [0, true]);
+  // With the argument, it is the name of the samples.
+  const arg = page.root.querySelectorAll('input').find((item) => item.getAttribute('name') === 'arg');
+  arg.value = 'user.name';
+  arg.dispatch('input');
+  page.state.tryAnswer = tryAnswer({ request: null });
+  await page.run();
+  assert.equal(page.state.tried[0].probe.arg, 'user.name');
+  assert.equal(page.state.tried[0].probe.request, undefined);
+  page.mounted.stop();
+});
+
+test('what stops the request is told as the rules that an exclusion can take away and the ones that it cannot, and the states of the answer have their words', async () => {
+  setLanguage('en');
+  const page = await tryPage();
+  const shown = async (answer) => {
+    page.state.tryAnswer = answer;
+    await page.run();
+    return page.root.textContent;
+  };
+  const still = (edited) => tryAnswer({ request: { effect: 'still_stopped', base: seenOf(), edited } });
+  let text = await shown(still(seenOf({ rules: [941110, 941160], more: true, score: 15 })));
+  for (const part of ['After this edit, the rules still stop this request.', 'Rules that stop it: 941110, 941160', '949110', 'This rule adds up the score and decides on the block. It cannot be excluded.', 'More rules matched than are shown.', 'Score: base generation 20, after the edit 15']) assert.equal(text.includes(part), true, part);
+  // Only rules of the evaluation or the inspector's own: no rule is named as one to take away.
+  text = await shown(still(seenOf({ rule: 4000003, rules: [] })));
+  for (const part of ['Only rules that no exclusion can take away stop it.', '4000003', 'The inspector keeps this rule for itself.']) assert.equal(text.includes(part), true, part);
+  assert.equal(text.includes('Rules that stop it:'), false);
+  text = await shown(tryAnswer({ request: { effect: 'not_reproduced', base: seenOf({ kind: 'allow' }), edited: seenOf({ kind: 'allow' }) } }));
+  assert.equal(text.includes('The base generation does not stop the pasted content either'), true);
+  text = await shown(tryAnswer({ request: { effect: 'newly_stopped', base: seenOf({ kind: 'allow' }), edited: seenOf() } }));
+  assert.equal(text.includes('which the base generation did not stop'), true);
+  text = await shown(tryAnswer({ request: { proxy_answer: 415, reason: 'body type not supported', engine: 'modsecurity', run: 'base' } }));
+  for (const part of ['With the base generation (ModSecurity), the proxy answers this with 415 before the rules inspect it', 'Coraza inspects XML, ModSecurity does not', 'The pasted request was not tried with either generation.']) assert.equal(text.includes(part), true, part);
+  text = await shown(tryAnswer({ request: { effect: 'passes', base: seenOf(), edited: seenOf({ kind: 'bypassed', rule: null, rules: [], fixed: [] }) } }));
+  assert.equal(text.includes('falls under a route that skips the inspection'), true);
+  // A generation that only detects says that it lets the request through.
+  text = await shown(tryAnswer({ edited_mode: 'detect', request: { effect: 'still_stopped', base: seenOf(), edited: seenOf({ kind: 'detected' }) } }));
+  for (const part of ['After this edit, the generation only detects.', 'The edited generation only detects, so the request is let through.']) assert.equal(text.includes(part), true, part);
+  // The samples: the ones that are no longer stopped, the ones that the base does not stop, and no change at all.
+  text = await shown(tryAnswer({ samples: { tried: 27, newly_passing: [{ name: 'SQL injection: always true', place: 'query' }], newly_stopped: [], not_stopped_by_base: [{ name: 'SSRF: cloud metadata', place: 'cookie' }], differ: [{}] } }));
+  for (const part of ['are no longer stopped after the edit.', 'SQL injection: always true', '(query)', 'SSRF: cloud metadata', '(cookie)', 'say nothing about the edit']) assert.equal(text.includes(part), true, part);
+  assert.equal(text.includes('All 27 sample attacks'), false);
+  text = await shown(tryAnswer({ request: null, changed: false }));
+  assert.equal(text.includes('Without a pasted request, this cannot show whether the edit works for the request in the log.'), true);
+  text = await shown(tryAnswer({ changed: false }));
+  assert.equal(text.includes('In what was tried, this edit changed no result.'), true);
+  // An answer that is not in the form is not drawn as one.
+  text = await shown({ unexpected: true });
+  assert.equal(text.includes('The answer could not be read.'), true);
+  page.mounted.stop();
+});
+
+test('a change of the mode is told first and never as a stop that was there before, whichever way it goes', async () => {
+  setLanguage('en');
+  const page = await tryPage();
+  const shown = async (answer) => {
+    page.state.tryAnswer = answer;
+    await page.run();
+    return page.root.textContent;
+  };
+  const samples = (patch = {}) => ({ tried: 27, places: ['query', 'form', 'cookie'], newly_passing: [], newly_stopped: [], not_stopped_by_base: [], differ: [], ...patch });
+  const has = (text, parts, yes = true) => parts.forEach((part) => assert.equal(text.includes(part), yes, part));
+  const not = ['are stopped as before', 'All 27 sample attacks', 'the rules still stop this request', 'newly stopped'];
+  // The base only detects and the edit blocks: nothing was stopped before, and the samples are not told as stopped as before.
+  let text = await shown(tryAnswer({ mode: 'detect', edited_mode: 'block', request: { effect: 'still_stopped', base: seenOf({ kind: 'detected' }), edited: seenOf() }, samples: samples() }));
+  has(text, ['After this edit, the generation blocks.', 'The base generation only detected', 'After this edit, rules match and stop this request. The base generation only detected, and did not stop it.', '27 sample attacks (put in query, form, cookie) were tried.']);
+  has(text, not, false);
+  // The base blocks and the edit only detects: the request is let through, and the samples are not told as stopped.
+  text = await shown(tryAnswer({ mode: 'block', edited_mode: 'detect', request: { effect: 'still_stopped', base: seenOf(), edited: seenOf({ kind: 'detected' }) }, samples: samples() }));
+  has(text, ['After this edit, the generation only detects.', 'After this edit, rules still match. The edited generation only detects, so the request is let through.', '27 sample attacks (put in query, form, cookie) were tried.']);
+  has(text, not, false);
+  // Both only detect: the line that nothing changed is there, and it does not say that anything was stopped.
+  text = await shown(tryAnswer({ mode: 'detect', edited_mode: 'detect', request: null, samples: samples() }));
+  has(text, ['All 27 sample attacks (put in query, form, cookie) match rules as before. This generation only detects, so it stops none.']);
+  has(text, ['are stopped as before', 'the generation blocks'], false);
+  // The base only detects and the edit takes the match away: it matched, it was not stopped.
+  text = await shown(tryAnswer({ mode: 'detect', edited_mode: 'detect', request: { effect: 'passes', base: seenOf({ kind: 'detected' }), edited: seenOf({ kind: 'allow', rule: null, rules: [], fixed: [], score: null }) }, samples: samples({ newly_passing: [{ name: 'XSS: script element', place: 'query' }] }) }));
+  has(text, ['The base generation only detected: rules matched the content you pasted, but it did not stop the request. After this edit, no rule matches it.', 'These samples matched rules in the base generation, and match none after the edit.']);
+  has(text, ['no rule stops the request', 'no longer stopped'], false);
+  // A request that the base does not match, and that the edit matches in a generation that only detects.
+  text = await shown(tryAnswer({ mode: 'block', edited_mode: 'detect', request: { effect: 'newly_stopped', base: seenOf({ kind: 'allow' }), edited: seenOf({ kind: 'detected' }) }, samples: samples({ newly_stopped: [{ name: 'PHP code', place: 'cookie' }] }) }));
+  has(text, ['After this edit, rules match this request. The edited generation only detects, so the request is let through.', 'These samples match a rule after the edit, and did not before.']);
+  has(text, ['newly stopped', 'stop this request'], false);
+  // The base skips the inspection: the pasted request says nothing about the edit, and it is not told as one that is not stopped.
+  text = await shown(tryAnswer({ request: { effect: 'not_reproduced', base: seenOf({ kind: 'bypassed', rule: null, rules: [], fixed: [] }), edited: seenOf({ kind: 'allow' }) } }));
+  has(text, ['In the base generation, the request falls under a route that skips the inspection, so it is not inspected.']);
+  has(text, ['does not stop the pasted content either'], false);
+  // A request with no body has no form among the places of the samples.
+  text = await shown(tryAnswer({ request: null, samples: samples({ tried: 18, places: ['query', 'cookie'] }) }));
+  has(text, ['All 18 sample attacks (put in query, cookie) are stopped as before.']);
+  has(text, ['(put in query, form, cookie)'], false);
+  page.mounted.stop();
+});
+
+test('a result is cleared, with a word, when the scope, the argument or what was pasted changes, and "Clear what was pasted" empties the fields', async () => {
+  setLanguage('en');
+  const page = await tryPage();
+  const result = () => page.root.textContent.includes('All 27 sample attacks');
+  page.state.tryAnswer = tryAnswer({ request: null });
+  await page.run();
+  assert.equal(result(), true);
+  // The scope of the exclusion changes the edit that was tried.
+  const scope = page.root.querySelectorAll('select').find((item) => item.getAttribute('name') === 'scope');
+  scope.value = 'arg';
+  scope.dispatch('change');
+  assert.deepEqual([result(), page.root.textContent.includes('The earlier result was cleared because the input or the edit changed.')], [false, true]);
+  const arg = page.root.querySelectorAll('input').find((item) => item.getAttribute('name') === 'arg');
+  arg.value = 'user.name';
+  arg.dispatch('input');
+  page.fill('query', 'a=1');
+  await page.run();
+  assert.equal(result(), true);
+  // A field that was pasted into, and the argument, each take the result away.
+  page.field('query').value = 'a=2';
+  page.field('query').dispatch('input');
+  assert.deepEqual([result(), page.root.textContent.includes('The earlier result was cleared')], [false, true]);
+  await page.run();
+  arg.value = 'user.id';
+  arg.dispatch('input');
+  assert.equal(result(), false);
+  // "Clear what was pasted" empties every field that was pasted into and takes the result away without a word of its own.
+  page.fill('query', 'a=1');
+  page.fill('headers', 'X-A: b');
+  page.fill('cookie', 'c=1');
+  page.fill('body', 'x');
+  await page.run();
+  press(page.buttons('Clear what was pasted')[0]);
+  assert.deepEqual(['query', 'headers', 'cookie', 'authorization', 'proxy-authorization', 'api-key', 'body-type', 'body', 'client'].map((name) => page.field(name).value), ['', '', '', '', '', '', '', '', '']);
+  assert.equal(result(), false);
+  // The hint says what stays, and to make the route before a secret is pasted.
+  const text = page.root.textContent;
+  for (const part of ['stay in the fields after a try until you leave this screen', 'make /api/try a bypass route']) assert.equal(text.includes(part), true, part);
+  page.mounted.stop();
+});
+
+test('a line of a secret in the box of the headers is refused with a hint, and so are a Set-Cookie and a Host of another value', async () => {
+  setLanguage('en');
+  const page = await tryPage();
+  // The first fault of a field is the one that is shown there.
+  for (const [line, part] of [['X-Api-Key: zz-secret-zz', 'cannot be entered here'], ['Set-Cookie: a=b', 'Set-Cookie is a header of a response'], ['Host: other.example', 'is not the host of the request']]) {
+    page.fill('headers', line);
+    await page.run();
+    assert.equal(page.root.textContent.includes(part), true, part);
+  }
+  assert.equal(page.state.tried.length, 0);
+  assert.equal(page.root.textContent.includes('zz-secret-zz'), false);
+  page.mounted.stop();
+});
+
+test('a try that fails says how, and the secrets are emptied whatever the end is; a second press while one runs sends nothing', async () => {
+  setLanguage('en');
+  const page = await tryPage({ describing: describeError });
+  const ends = async (failure) => {
+    page.state.tryFails = failure;
+    page.fill('cookie', 'SESSION=secret-cookie-9');
+    await page.run();
+    assert.equal(page.field('cookie').value, '');
+    return page.root.textContent;
+  };
+  let text = await ends(new ApiError('conflict', 409, 'a try is under way', { error: 'a try is under way' }));
+  assert.equal(text.includes('Another try is under way. Try again when it has ended.'), true);
+  text = await ends(new ApiError('forbidden', 403, '', null));
+  assert.equal(text.includes('The WAF of the proxy refused this request') && text.includes('/api/try'), true);
+  text = await ends(new ApiError('forbidden', 403, 'forbidden', { error: 'forbidden' }));
+  assert.equal(text.includes('The WAF of the proxy refused'), false);
+  text = await ends(new ApiError('refused', 422, 'the try failed', { error: 'the try failed', run: 'edited', failure: 'the inspector refused to start (exit code 11)', detail: 'rules build failed: duplicated rule id 941100' }));
+  for (const part of ['The try failed.', 'The inspection with the edited generation failed:', 'exit code 11', 'duplicated rule id 941100']) assert.equal(text.includes(part), true, part);
+  text = await ends(new ApiError('refused', 400, 'a header value has a control byte or is over 4096 bytes', { error: 'a header value has a control byte or is over 4096 bytes', subject: 'X-A' }));
+  assert.equal(text.includes('A header value has a control character, or is over 4096 bytes.') && text.includes('X-A'), true);
+  text = await ends(new ApiError('refused', 404, 'not found', { error: 'not found' }));
+  assert.equal(text.includes('The base generation is not in the rules store.'), true);
+  text = await ends(new ApiError('unknown', 0, '', null));
+  assert.equal(text.length > 0, true);
+  // While a try runs the button is off, a second press sends nothing, and an answer that comes after the screen was left is not drawn.
+  const hold = gate();
+  page.state.tryFails = null;
+  page.state.tryAnswer = tryAnswer();
+  page.state.tryGate = hold.promise;
+  const before = page.state.tried.length;
+  press(page.buttons('Try')[0]);
+  await wait();
+  assert.equal(page.buttons('Try')[0].disabled, true);
+  press(page.buttons('Try')[0]);
+  await wait();
+  assert.equal(page.state.tried.length, before + 1);
+  page.mounted.stop();
+  hold.release();
+  await wait();
+  assert.equal(page.root.textContent.includes('All 27 sample attacks'), false);
+});
+
+test('the editor of a draft has the try in a panel of its own and a button in its band; it starts with the request of the log that the draft was made for, and tries the body that a saving would send', async () => {
+  setLanguage('en');
+  globalThis.addEventListener = () => {};
+  globalThis.removeEventListener = () => {};
+  forgetRuleDraft();
+  const draft = new RuleDraft({ detail: fpDetail(CURRENT), session: null });
+  draft.hint = { host: 'shop.example:8443', method: 'PATCH', path: '/orders/v1.json', arg: 'path' };
+  assert.equal(draft.add({ name: 'fp-4001001.conf', placement: 'before', text: 'SecRule X "@rx y" "id:4001001"\n' }).ok, true);
+  holdRuleDraft(draft);
+  const tried = [];
+  const api = {
+    async call(method, path, body) {
+      if (path === '/api/try') {
+        tried.push(JSON.parse(JSON.stringify(body)));
+        return tryAnswer();
+      }
+      if (path === '/api/config') return { proxy: { max_body: 1 << 24 } };
+      return {};
+    },
+  };
+  const status = () => ({ data: { engines: [{ engine: 'coraza', current: CURRENT, rollback_to: null }] }, error: null, at: new Date(0), busy: false });
+  const ctx = { user: { name: 'ann', role: 'operator' }, api, status, onStatus: () => () => {}, refreshStatus: async () => {}, describe: String, navigate: () => {} };
+  const root = document.createElement('main');
+  document.body.append(root);
+  const mounted = editScreens[0].mount(ctx, root, { id: CURRENT, query: {} });
+  await wait();
+  const field = (name) => ['input', 'textarea', 'select'].flatMap((tag) => root.querySelectorAll(tag)).find((item) => item.getAttribute('name') === `try-${name}`);
+  assert.deepEqual([field('host').value, field('method').value, field('path').value, field('arg').value], ['shop.example:8443', 'PATCH', '/orders/v1.json', 'path']);
+  // The button of the band opens the panel and puts the focus in it.
+  const details = root.querySelectorAll('details').find((item) => item.querySelector('summary')?.textContent === 'Try this edit');
+  assert.equal(details.open === true, false);
+  press(root.querySelectorAll('button').find((item) => item.textContent === 'Try this edit'));
+  assert.deepEqual([details.open, document.activeElement === field('host')], [true, true]);
+  // A host that is not one is told at the field; with a good one, the body of the draft goes with the probe, and the password fields are empty after.
+  field('host').value = 'bad host';
+  field('cookie').value = 'SESSION=secret-cookie-3';
+  press(root.querySelectorAll('button').find((item) => item.textContent === 'Try'));
+  await wait();
+  assert.deepEqual([tried.length, field('host').getAttribute('aria-invalid'), field('cookie').value], [0, 'true', 'SESSION=secret-cookie-3']);
+  field('host').value = 'shop.example:8443';
+  press(root.querySelectorAll('button').find((item) => item.textContent === 'Try'));
+  await wait();
+  await wait();
+  assert.equal(tried.length, 1);
+  assert.deepEqual([tried[0].base, tried[0].put.map((file) => file.path), tried[0].probe.arg, tried[0].probe.request.headers, field('cookie').value], [CURRENT, ['rules/fp-4001001.conf'], 'path', [{ name: 'Cookie', value: 'SESSION=secret-cookie-3' }], '']);
+  assert.equal(root.textContent.includes('After this edit, no rule stops the request'), true);
+  // The same body as a saving: the draft is not changed by a try.
+  assert.deepEqual([tried[0].put, tried[0].load], [draft.build().body.put, draft.build().body.load]);
+  assert.equal(heldRuleDraft(), draft);
+  // Leaving the screen empties what was pasted.
+  field('query').value = 'a=1';
+  mounted.stop();
+  assert.deepEqual([field('query').value, field('cookie').value], ['', '']);
   forgetRuleDraft();
 });
 
@@ -3320,4 +3671,89 @@ test('a change that was not made says nothing changed, and one whose end is not 
     assert.equal(said.includes('Result unknown'), texts.includes('Result unknown'), error.sentence);
     assert.equal(asked.length, 2, error.sentence);
   }
+});
+
+test('the search in the database asks for nothing without a range, says how far it got when it found nothing, and goes on from that place', async () => {
+  setLanguage('en');
+  globalThis.addEventListener = () => {};
+  globalThis.removeEventListener = () => {};
+  const asked = [];
+  const record = { ts: '2026-12-30T12:00:00.000Z', type: 'request', client: '192.0.2.9', method: 'GET', host: 'h.example', path: '/x', class: 'blocked', status: 403, rule: 949110, id: 'a-1' };
+  const answers = [
+    { records: [], next: { ts: '2026-12-30T18:00:00.000001Z', id: '0' }, latest: '2026-12-31T00:00:00.000000Z' },
+    { records: [record], next: null, latest: '2026-12-31T00:00:00.000000Z' },
+  ];
+  const api = {
+    async call(method, path) {
+      asked.push(`${method} ${path}`);
+      const answer = answers.shift();
+      if (answer === undefined) throw new ApiError('unavailable', 503, 'the database did not answer in time', {});
+      return answer;
+    },
+  };
+  const ctx = { user: { name: 'ann', role: 'operator' }, api, describe: describeError, navigate: () => {} };
+  const [screen] = searchScreens;
+
+  const bare = document.createElement('main');
+  document.body.append(bare);
+  const idle = screen.mount(ctx, bare, { id: null, query: {} });
+  await wait();
+  assert.deepEqual(asked, []);
+  assert.equal(bare.textContent.includes('Choose a range and the filters, then search.'), true);
+  idle.stop();
+
+  const root = document.createElement('main');
+  document.body.append(root);
+  const query = { from: '2026-12-30T00:00:00Z', to: '2026-12-31T00:00:00Z', client: '192.0.2.9' };
+  screen.mount(ctx, root, { id: null, query });
+  await wait();
+  await wait();
+  assert.deepEqual(asked, ['GET /api/records/search?from=2026-12-30T00%3A00%3A00Z&to=2026-12-31T00%3A00%3A00Z&client=192.0.2.9']);
+  // Nothing was found, and the place that the search got to is said, with the way to go on.
+  for (const text of ['No log matched so far', 'The search went back to', 'The logs in the database go up to:']) assert.equal(root.textContent.includes(text), true, text);
+  const next = root.querySelectorAll('button').find((item) => item.textContent === 'Next');
+  assert.notEqual(next, undefined);
+  press(next);
+  await wait();
+  await wait();
+  assert.equal(asked[1], `${asked[0]}&after_ts=2026-12-30T18%3A00%3A00.000001Z&after_id=0`);
+  assert.equal(root.textContent.includes('/x'), true);
+  assert.equal(root.textContent.includes('The whole range was searched.'), true);
+  // A failure of the search is told with its words, and a timeout says what to do.
+  const failing = document.createElement('main');
+  document.body.append(failing);
+  screen.mount(ctx, failing, { id: null, query });
+  await wait();
+  await wait();
+  assert.equal(failing.textContent.includes('The database did not answer in time.'), true);
+  assert.equal(failing.textContent.includes('Make the range shorter'), true);
+});
+
+test('an answer that is under way when the filters are cleared is dropped, and the screen shows no record of the search that was left', async () => {
+  setLanguage('en');
+  globalThis.addEventListener = () => {};
+  globalThis.removeEventListener = () => {};
+  const record = { ts: '2026-12-30T12:00:00.000Z', type: 'request', client: '192.0.2.9', method: 'GET', host: 'h.example', path: '/left-behind', class: 'blocked', status: 403, id: 'a-1' };
+  const held = gate();
+  const api = {
+    async call() {
+      await held.promise;
+      return { records: [record], next: null, latest: null };
+    },
+  };
+  const ctx = { user: { name: 'ann', role: 'operator' }, api, describe: describeError, navigate: () => {} };
+  const root = document.createElement('main');
+  document.body.append(root);
+  const mounted = searchScreens[0].mount(ctx, root, { id: null, query: { from: '2026-12-30T00:00:00Z', to: '2026-12-31T00:00:00Z' } });
+  await wait();
+  // The user clears the filters while the read is under way, and then the answer comes.
+  mounted.show({ id: null, query: {} });
+  held.release();
+  await wait();
+  await wait();
+  assert.equal(root.textContent.includes('/left-behind'), false);
+  assert.equal(root.textContent.includes('Choose a range and the filters, then search.'), true);
+  // The buttons of the screen are not left turned off by the read that was dropped.
+  const search = root.querySelectorAll('button').find((item) => item.textContent === 'Search');
+  assert.equal(search.disabled, false);
 });

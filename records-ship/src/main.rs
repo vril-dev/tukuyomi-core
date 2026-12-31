@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
-//! The shipper process: `tukuyomi-records-ship <config>` (see `run`). This file starts the logger and the panic
+//! The shipper process, `tukuyomi-records-ship <config>`, and the search process, `tukuyomi-records-ship search <config>`
+//! (see `run`). This file starts the logger and the panic
 //! hook, runs `run::start`, and flushes the log before the process ends with the exit code that `start` gave, or
 //! the failure code if it panicked. The logger writes JSON, as the proxy's does.
 

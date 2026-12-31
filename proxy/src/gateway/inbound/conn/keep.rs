@@ -111,10 +111,16 @@ impl Conn {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
+        let response = self
+            .response
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
         Noted {
             via,
             body,
             judged,
+            response,
             keeping: self.take_keeping(),
             ..Noted::new(self.request.clone(), reply, self.client.ip()).of(&self.head)
         }

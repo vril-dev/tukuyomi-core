@@ -2,6 +2,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
 use super::*;
+use crate::acme::guard::Guard;
 use crate::acme::tests::Scratch;
 
 fn mode(path: &Path) -> u32 {
@@ -72,23 +73,104 @@ fn a_temporary_file_that_a_stop_left_is_not_the_account_key_and_a_key_that_is_th
     );
 }
 
+fn run<F: std::future::Future>(body: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(body)
+}
+
 #[test]
-fn a_challenge_file_is_put_whole_over_an_old_one_and_removed_with_the_challenges() {
+fn a_challenge_file_is_put_whole_over_an_old_one_with_its_host_and_both_are_removed_with_the_challenges()
+ {
     let dir = Scratch::new();
-    {
+    run(async {
         let mut challenges = Challenges::new(dir.path());
         fs::write(dir.join("Tok_-1"), b"old").unwrap();
-        challenges.put("Tok_-1", "abc.def").unwrap();
-        challenges.put("T2", "x").unwrap();
+        challenges
+            .put("Tok_-1", "abc.def", "WWW.Example.test")
+            .await
+            .unwrap();
+        challenges.put("T2", "x", "b.test").await.unwrap();
         assert_eq!(fs::read(dir.join("Tok_-1")).unwrap(), b"abc.def");
+        // The host is reserved in lowercase, by a file that no token is named like.
+        assert_eq!(
+            fs::read(dir.join("Tok_-1.host")).unwrap(),
+            b"www.example.test"
+        );
+        assert_eq!(mode(&dir.join("Tok_-1.host")) & !0o644, 0);
         // A token that is not one makes no file, and no file is made outside the directory.
         for bad in ["", "..", "a/b", "../x", "a.b", "a b", &"a".repeat(129)] {
-            assert!(challenges.put(bad, "x").is_err(), "{bad:.20}");
+            assert!(
+                challenges.put(bad, "x", "a.test").await.is_err(),
+                "{bad:.20}"
+            );
         }
-        assert_eq!(names(dir.path()), ["T2", "Tok_-1"]);
-        challenges.put(&"a".repeat(128), "x").unwrap();
-    }
+        assert_eq!(
+            names(dir.path()),
+            ["T2", "T2.host", "Tok_-1", "Tok_-1.host"]
+        );
+        challenges
+            .put(&"a".repeat(128), "x", "a.test")
+            .await
+            .unwrap();
+    });
     assert!(names(dir.path()).is_empty());
+}
+
+#[test]
+fn the_lock_of_the_run_is_taken_by_the_first_file_that_is_put_and_not_by_a_token_that_is_refused() {
+    let dir = Scratch::new();
+    run(async {
+        let mut held = Held::new(None);
+        {
+            let mut challenges = Challenges::locked(dir.path(), &mut held);
+            // A token that is not one is refused before anything: no lock, no file.
+            assert!(challenges.put("a.b", "x", "a.test").await.is_err());
+            assert!(!dir.join(".lock").exists());
+            challenges.put("T1", "x", "a.test").await.unwrap();
+            assert!(dir.join(".lock").exists());
+        }
+        // The run goes on to hold it after the files of the order are gone, and the next order does not take it again.
+        assert!(held.guard().is_some());
+        let mut challenges = Challenges::locked(dir.path(), &mut held);
+        challenges.put("T2", "x", "a.test").await.unwrap();
+        drop(challenges);
+        drop(held);
+
+        // Another run holds it: no file is made, and the sentence is the one of the lock.
+        let other = Guard::take(dir.path()).unwrap();
+        let mut held = Held::new(None);
+        let mut challenges = Challenges::locked(dir.path(), &mut held);
+        let refused = challenges.put("T3", "x", "a.test").await.err().unwrap();
+        assert_eq!(refused.to_string(), "another acme renew is running");
+        assert!(names(dir.path()).iter().all(|name| name == ".lock"));
+        drop(challenges);
+        drop(other);
+        // A directory that is not there is the failure of the file, as it was before the lock.
+        let mut held = Held::new(None);
+        let mut challenges = Challenges::locked(&dir.join("no"), &mut held);
+        let refused = challenges.put("T4", "x", "a.test").await.err().unwrap();
+        assert_eq!(
+            refused.to_string(),
+            "a file of a challenge cannot be written"
+        );
+    });
+}
+
+#[test]
+fn a_file_is_replaced_whole_with_the_mode_0600() {
+    let dir = Scratch::new();
+    let path = dir.join("state");
+    fs::write(&path, b"old").unwrap();
+    replace(&path, b"new").unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"new");
+    assert_eq!(mode(&path), 0o600);
+    assert_eq!(names(dir.path()), ["state"]);
+    // A directory that is not there: nothing is made, and the error is the caller's.
+    assert!(replace(&dir.join("no/state"), b"x").is_err());
+    assert_eq!(names(dir.path()), ["state"]);
 }
 
 #[test]
